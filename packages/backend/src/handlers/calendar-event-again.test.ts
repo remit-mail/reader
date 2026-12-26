@@ -46,6 +46,8 @@ const LUNCH = {
 	end: "2026-09-02T11:00:00Z",
 };
 
+const CANCELLED = [`Cancel ${ANNA}`, `Cancel ${BEN}`, `Cancel ${CLEO}`];
+
 const WEEKLY = { recurrenceRule: "FREQ=WEEKLY" };
 
 type Caller = HandlerContext<"smtp" | "calendar">;
@@ -111,6 +113,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		let jobs: SendMessageEvent[];
 		let mails: string[];
 		let onStep: (step: Step) => Promise<void>;
+		let restart: () => void;
 
 		before(async () => {
 			({ client, close } = await open());
@@ -149,6 +152,27 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				connectionState: ConnectionState.Authenticated,
 			});
 			const { outboxMessage, calendarStore } = client;
+			const openQueue = () =>
+				new OutboxQueueService({
+					outboxMessageService: Object.assign(Object.create(outboxMessage), {
+						createScheduled: async (
+							...messages: Parameters<typeof outboxMessage.createScheduled>
+						) => {
+							await onStep("store");
+							return outboxMessage.createScheduled(...messages);
+						},
+					}),
+					outboxAttachmentService: client.outboxAttachment,
+					outboxSchedulingPartService: client.outboxSchedulingPart,
+					accountService: client.account,
+					queue: {
+						kind: "Standard",
+						send: async ({ body }) => {
+							await onStep("queue");
+							jobs.push(body);
+						},
+					} as QueueProducer<SendMessageEvent>,
+				});
 			const by: Caller = {
 				client: {
 					...client,
@@ -161,29 +185,13 @@ for (const [host, open] of Object.entries(HOSTS)) {
 							return saved;
 						},
 					},
-					outboxQueue: new OutboxQueueService({
-						outboxMessageService: Object.assign(Object.create(outboxMessage), {
-							createScheduled: async (
-								...messages: Parameters<typeof outboxMessage.createScheduled>
-							) => {
-								await onStep("store");
-								return outboxMessage.createScheduled(...messages);
-							},
-						}),
-						outboxAttachmentService: client.outboxAttachment,
-						outboxSchedulingPartService: client.outboxSchedulingPart,
-						accountService: client.account,
-						queue: {
-							kind: "Standard",
-							send: async ({ body }) => {
-								await onStep("queue");
-								jobs.push(body);
-							},
-						} as QueueProducer<SendMessageEvent>,
-					}),
+					outboxQueue: openQueue(),
 				},
 				config: testApiConfig(),
 				identity: { kind: "user", accountConfigId, sub, email: OWN },
+			};
+			restart = () => {
+				by.client.outboxQueue = openQueue();
 			};
 			await ask(
 				listEvents as never,
@@ -289,13 +297,14 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			}),
 			(attempt) => attempt(),
 		];
-		/** The person got no answer to this try. */
+		/** The server stopped during this try, so the person got no answer. */
 		const stopAt = (at: Step, nth: number, attempt: Try): Promise<unknown> => {
 			let left = nth;
 			return new Promise((stopped, failed) => {
 				onStep = (step) => {
 					if (step === at) left -= 1;
 					if (left > 0) return Promise.resolve();
+					restart();
 					stopped(null);
 					return new Promise(() => {});
 				};
@@ -565,12 +574,8 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			assert.equal((await events()).length, 2);
 		});
 
-		/** Runs the second request while the first one is still under way. */
-		const overlapping = async (
-			at: Step,
-			first: Try,
-			second: Try,
-		): Promise<void> => {
+		/** Holds the first request from now on that comes to this step. */
+		const holdAt = (at: Step) => {
 			const reached = Promise.withResolvers<void>();
 			const released = Promise.withResolvers<void>();
 			let isHeld = false;
@@ -580,12 +585,27 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				reached.resolve();
 				await released.promise;
 			};
+			return { reached: reached.promise, release: released.resolve };
+		};
+
+		/** Until a request is that far, or for a moment when it waits for another one. */
+		const orWaiting = (isThere: Promise<unknown>): Promise<unknown> =>
+			Promise.race([isThere, new Promise((done) => setTimeout(done, 200))]);
+
+		/** Runs the second request while the first one is still under way. */
+		const overlapping = async (
+			at: Step,
+			first: Try,
+			second: Try,
+		): Promise<void> => {
+			const held = holdAt(at);
 			const busy = first().catch(() => {});
-			await reached.promise;
-			await second();
+			await held.reached;
+			const next = second();
+			await orWaiting(next);
 			await deliver();
-			released.resolve();
-			await busy;
+			held.release();
+			await Promise.all([busy, next]);
 			await deliver();
 		};
 
@@ -625,6 +645,60 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				]);
 				assert.deepEqual(await outbox(), []);
 			}
+		});
+
+		it("tells every guest that an event is gone when it is deleted three times at once", async () => {
+			const event = await invited();
+			const again = () => remove(event)().catch(() => {});
+
+			const save = holdAt("save");
+			const first = again();
+			await save.reached;
+			const nextSave = holdAt("save");
+			const second = again();
+			await orWaiting(nextSave.reached);
+			const queue = holdAt("queue");
+			save.release();
+			await queue.reached;
+			const nextQueue = holdAt("queue");
+			const third = again();
+			await orWaiting(nextQueue.reached);
+			nextSave.release();
+			await orWaiting(second);
+			nextQueue.release();
+			queue.release();
+			await Promise.all([first, second, third]);
+			await deliver();
+
+			assert.deepEqual(mails.sort(), CANCELLED);
+			assert.deepEqual(await outbox(), []);
+		});
+
+		it("tells every guest that an event is gone when one of three deletes is slow", async () => {
+			const event = await invited();
+			const again = () => remove(event)().catch(() => {});
+
+			const store = holdAt("store");
+			const slow = again();
+			await store.reached;
+			const save = holdAt("save");
+			const second = again();
+			await orWaiting(save.reached);
+			const slowSave = holdAt("save");
+			store.release();
+			await slowSave.reached;
+			save.release();
+			await orWaiting(second);
+			await deliver();
+			const third = again();
+			await orWaiting(third);
+			await deliver();
+			slowSave.release();
+			await Promise.all([slow, second, third]);
+			await deliver();
+
+			assert.deepEqual(mails.sort(), CANCELLED);
+			assert.deepEqual(await outbox(), []);
 		});
 
 		it("shows the mail of a guest who wasn't reached in the Outbox, and sends it at the next save", async () => {

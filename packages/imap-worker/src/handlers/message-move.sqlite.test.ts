@@ -9,7 +9,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import type { MessageMoveEvent } from "../events.js";
+import type { MessageMoveEvent, PlacementMovePushEvent } from "../events.js";
 import {
 	mail,
 	openStore,
@@ -17,6 +17,7 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -88,6 +89,18 @@ const pauseSource = (a: Arranged) =>
 	a.w.client.mailbox.update(a.w.account.accountId, a.inboxId, {
 		cursorState: MailboxCursorState.rebuilding,
 	});
+
+/** Runs the search that the handler asked for last. */
+const search = (w: World, receiveCount = 1) =>
+	handlePlacementMovePush(
+		w
+			.queued()
+			.findLast(
+				({ type }) => type === "PLACEMENT_MOVE_PUSH",
+			) as unknown as PlacementMovePushEvent,
+		w.ctx(),
+		receiveCount,
+	);
 
 /** One round notices the new UIDVALIDITY, and the next renumbers the rows. */
 const rebuildSource = async (a: Arranged): Promise<void> => {
@@ -505,6 +518,7 @@ describe("a message move", () => {
 		a.w.imap.empty("INBOX");
 
 		await run(a);
+		await search(a.w);
 
 		assert.equal(await a.w.row(a.messageId), undefined);
 	});
@@ -526,6 +540,7 @@ describe("a message move", () => {
 		});
 
 		await run(a);
+		await search(a.w);
 
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.status, MessageStatus.active);
@@ -539,11 +554,12 @@ describe("a message move", () => {
 			{ messageId: a.messageId, uid: a.uid, newUid: 0 },
 		]);
 		a.w.imap.empty("INBOX");
+
+		await run(a);
 		a.w.imap.failNext.SEARCH = new Error("Connection reset");
+		await assert.rejects(search(a.w), /Connection reset/);
 
-		await assert.rejects(run(a), /Connection reset/);
-
-		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.moving);
+		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.active);
 	});
 
 	it("leaves a later move to its own event", async () => {

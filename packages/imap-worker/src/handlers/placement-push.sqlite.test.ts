@@ -1211,7 +1211,10 @@ describe("a placement move push", () => {
 		const gone = await arrange({ messageIdHeader: "" });
 		const goneEvent = await moveToJunk(gone);
 		gone.w.imap.uidplus = false;
+		const [{ raw }] = gone.w.imap.messages("INBOX");
 		gone.w.imap.empty("INBOX");
+		await gone.w.folder("Archive");
+		gone.w.imap.deliver("Archive", raw);
 		await pushMove(gone, goneEvent);
 		await pushMove(gone, goneEvent, 2);
 		assert.equal(

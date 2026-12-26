@@ -48,13 +48,7 @@ describe("a path the spec does not route", () => {
 	});
 });
 
-describe("an operation the spec has and no handler serves yet", () => {
-	it("answers 501", async () => {
-		const response = await send("GET", "/calendar-changes");
-
-		assert.equal(response.statusCode, 501);
-	});
-
+describe("a path that a provider's own path also matches", () => {
 	// `/accounts/oauth/{provider}` also matches Microsoft's own paths.
 	it("leaves Microsoft's sign-in with its own handler", () => {
 		for (const [method, step, operationId] of [

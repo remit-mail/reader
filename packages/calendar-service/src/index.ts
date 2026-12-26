@@ -87,6 +87,7 @@ export {
 export {
 	type ParsedCalendar,
 	parseCalendar,
+	parseEventPart,
 	serializeCalendar,
 } from "./parse.js";
 export {
@@ -136,6 +137,12 @@ export {
 	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
+export {
+	type ConnectedAnswer,
+	planConnectedAnswer,
+	shownPartOf,
+	versionOfPerson,
+} from "./resolve.js";
 export { messageSubjectOf, saysTheSame } from "./says-the-same.js";
 export {
 	applyAnswer,

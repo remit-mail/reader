@@ -25,7 +25,7 @@ import type {
 	UnreadablePart,
 } from "@remit/mail-oauth-service";
 import pMap from "p-map";
-import { besideWaiting } from "./calendar-change.js";
+import { askAnew, besideWaiting } from "./calendar-change.js";
 
 /** How many parts are looked at together. */
 const PARTS_AT_ONCE = 100;
@@ -197,7 +197,16 @@ export const readConnectedCalendar = async (
 				}),
 			);
 		}
-		eventWrites.push(...changeWrites);
+		eventWrites.push(
+			...(change && change.state !== CalendarChangeState.Pending
+				? await askAnew(
+						change,
+						{ before: stored?.icalData ?? null, after: icalData },
+						changeWrites,
+						calendar,
+					)
+				: changeWrites),
+		);
 		if (eventWrites.length > 0) {
 			await add([
 				{

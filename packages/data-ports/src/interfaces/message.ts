@@ -86,8 +86,11 @@ export interface IMessageRepository {
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is
 	 * taking out of it, as one read: a row that settles meanwhile is never missed.
+	 * With a `uid`, only the rows that carry it.
 	 */
-	listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]>;
+	listAllInOrLeaving(mailboxId: string, uid?: number): Promise<MessageItem[]>;
+	/** The UID of every row that names this folder, also one that is still on its way in or out. */
+	listUids(mailboxId: string): Promise<number[]>;
 	/**
 	 * Whether a move, copy or delete of our own that has not settled takes a mail
 	 * into or out of this folder. Does not see a copy that is still to be made of
@@ -96,6 +99,17 @@ export interface IMessageRepository {
 	hasPlacementOnTheWay(mailboxId: string): Promise<boolean>;
 	/** Every row of this account that waits for its copy to be made on the server. */
 	listWaitingCopies(accountId: string): Promise<MessageItem[]>;
+	/**
+	 * Claim the mails of these rows right before they are erased (imap-mutations
+	 * R3). A mail is claimed with all its rows or not at all: every row that
+	 * stands in the folder with its UID, or is on its way out of it, has to be one
+	 * of `rows`, still `deleting` and unwritten since the caller read it. Resolves
+	 * with the rows it claimed.
+	 */
+	claimForErase(
+		mailboxId: string,
+		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid" | "updatedAt">>,
+	): Promise<MessageItem[]>;
 	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
 	 * still belongs to the folder it is moving out of, a move that names no source,

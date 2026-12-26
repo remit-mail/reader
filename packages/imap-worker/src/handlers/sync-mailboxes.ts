@@ -10,6 +10,7 @@ import type {
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
 	MailboxItem,
+	UpdateAccountInput,
 } from "@remit/data-ports";
 import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
@@ -244,7 +245,6 @@ const syncMailboxesForAccount = async (
 	// The sweep can take long. A mailbox that was imported again meanwhile has the
 	// same id, and must not get the state of this round.
 	await stop();
-	await accountService.update(accountId, { lastSyncAt: Date.now() });
 
 	log.info({ result }, "Mailbox sync complete");
 
@@ -321,9 +321,24 @@ const syncMailboxesForAccount = async (
 		log.info({ accountId, skipped }, "Skipped mailboxes with nothing to sync");
 	}
 
+	// One write begins the round and sets its count. A folder that is done between
+	// two writes would count towards the new round, and the reset would lose it.
+	const beginRound = async (
+		progress: Pick<
+			UpdateAccountInput,
+			"syncPhase" | "mailboxCountTotal" | "mailboxCountSynced"
+		>,
+	): Promise<void> => {
+		await stop();
+		await accountService.update(accountId, {
+			...progress,
+			lastSyncAt: Date.now(),
+		});
+	};
+
 	if (allMailboxes.length === 0) {
 		log.info({ accountId }, "No mailboxes to sync messages for");
-		await accountService.update(accountId, {
+		await beginRound({
 			syncPhase: SyncPhase.complete,
 			mailboxCountTotal: 0,
 			mailboxCountSynced: 0,
@@ -333,7 +348,7 @@ const syncMailboxesForAccount = async (
 
 	if (mailboxes.length === 0) {
 		log.info({ accountId }, "No mailbox changed; nothing to sync");
-		await accountService.update(accountId, {
+		await beginRound({
 			syncPhase: SyncPhase.complete,
 			mailboxCountTotal: allMailboxes.length,
 			mailboxCountSynced: allMailboxes.length,
@@ -351,15 +366,15 @@ const syncMailboxesForAccount = async (
 	//
 	// The counter is progress through THIS round, not a lifetime total: a new
 	// round restarts it, which is why it can read lower than a moment ago while
-	// a previous round is still draining. That is the same instant
-	// `account.lastSyncAt` is stamped, and the per-mailbox completion guard in
-	// sync-messages.ts keys off exactly that stamp — so a completion still in
-	// flight from the previous round counts once towards the new one, and each
+	// a previous round is still draining. The same write stamps
+	// `account.lastSyncAt`, and the per-mailbox completion guard in
+	// sync-messages.ts keys off exactly that stamp — so a job still in flight from
+	// the previous round leaves its mailbox to the new round's own job, and each
 	// mailbox counts at most once per round.
 	const inboxEnqueued = mailboxes.some(
 		(m) => m.fullPath.toUpperCase() === "INBOX",
 	);
-	await accountService.update(accountId, {
+	await beginRound({
 		syncPhase: inboxEnqueued
 			? SyncPhase.syncing_inbox
 			: SyncPhase.syncing_others,
