@@ -350,8 +350,8 @@ export const syncMessageBody = async (
 					},
 				);
 
-				// A broken body is terminal on a record the handler acks, so the
-				// handler-outcome series never sees it.
+				// The handler acks a record without a fault, so the handler-outcome
+				// series does not see a broken body there.
 				if (brokenMessageIds.length > 0) {
 					metrics.imapFailure(
 						"SYNC_MESSAGE_BODY_BROKEN",
@@ -360,8 +360,8 @@ export const syncMessageBody = async (
 					);
 				}
 
-				// The mails that did come and failed: a replay of the dead letter
-				// tries them again.
+				// Acked only when no mail in the batch had a fault, refused mails
+				// included: a replay of the dead letter tries those again.
 				if (fault) throw fault;
 			})()
 				.catch((error: unknown) => {

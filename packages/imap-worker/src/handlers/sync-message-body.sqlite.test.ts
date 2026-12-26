@@ -465,7 +465,19 @@ describe("a body batch with a mail whose text cannot be handled", () => {
 		assert.deepEqual(await failures(), [{ at: 1, attempts: 1 }]);
 		assert.equal(await isBroken(w, mails[1]), true);
 
-		await attempt(1);
+		const storage = {
+			...w.client.storage,
+			deleteKeys: async () => {
+				throw new Error("storage is away");
+			},
+		};
+		await assert.rejects(
+			attempt(1, { client: { ...w.client, storage } }),
+			/storage is away/,
+		);
+		assert.equal((await failures()).length, 1);
+
+		await attempt(2);
 		assert.deepEqual(await withText(), [0, 1, 2, 3]);
 		assert.deepEqual(await failures(), []);
 		assert.equal(await isBroken(w, mails[1]), false);

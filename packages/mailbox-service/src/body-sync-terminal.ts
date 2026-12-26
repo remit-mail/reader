@@ -122,8 +122,9 @@ const markMessageBodySyncFailed = async (
  *    should treat this as loud: the message is unrecoverable until an
  *    operator investigates.
  *
- * Neither outcome re-enqueues: both are terminal, so the caller acks the SQS
- * message either way — retrying a stale or broken message can never succeed.
+ * Neither outcome re-enqueues. The caller acks the SQS message only when no mail
+ * in the batch had a fault; otherwise it dead-letters, and a replay tries again
+ * what failed.
  */
 export const resolveExhaustedBodySyncFailures = async (
 	deps: ResolveExhaustedBodySyncDeps,

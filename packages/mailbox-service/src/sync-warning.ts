@@ -31,12 +31,13 @@ const listedUids = async (
 export class SyncWarningService {
 	constructor(private readonly repository: ISyncWarningRepository) {}
 
-	/** Answers with the uids whose warning went away. */
+	/** `beforeClearing` hears whose warning goes. When it fails, every warning stays for the next round. */
 	async settle(
 		context: SyncWarningContext,
 		stage: SyncWarningItem["stage"],
 		round: SyncWarningRound,
-	): Promise<number[]> {
+		beforeClearing: (uids: number[]) => Promise<void> = async () => {},
+	): Promise<void> {
 		await this.repository.recordFailures(
 			[...new Set(round.failedUids)].map((uid) => ({ ...context, uid, stage })),
 		);
@@ -50,7 +51,7 @@ export class SyncWarningService {
 				(row.stage === stage &&
 					(row.uidValidity !== context.uidValidity || synced.has(row.uid))),
 		);
+		await beforeClearing(cleared.map((row) => row.uid));
 		await this.repository.deleteMany(cleared.map((row) => row.syncWarningId));
-		return cleared.map((row) => row.uid);
 	}
 }

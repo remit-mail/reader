@@ -241,7 +241,6 @@ export interface SyncBodiesResult {
 	syncedCount: number;
 	syncedMessageIds: string[];
 	skippedCount: number;
-	failedCount: number;
 	failedMessageIds: string[];
 	/** What went wrong with single mails, for the job to throw once it is done. */
 	faults: unknown[];
@@ -735,7 +734,7 @@ export class BodySyncService {
 		failedUids: readonly number[],
 		synced: ReadonlyMap<number, string>,
 	): Promise<void> {
-		const cleared = await this.syncWarningService.settle(
+		await this.syncWarningService.settle(
 			{ accountConfigId, accountId, mailboxId, uidValidity },
 			SyncWarningStage.Body,
 			{
@@ -743,12 +742,13 @@ export class BodySyncService {
 				syncedUids: [...synced.keys()],
 				serverUids: { kind: "Unlisted" },
 			},
-		);
-		await clearMessageBodySyncBroken(
-			this.storageService,
-			accountConfigId,
-			accountId,
-			cleared.flatMap((uid) => synced.get(uid) ?? []),
+			(uids) =>
+				clearMessageBodySyncBroken(
+					this.storageService,
+					accountConfigId,
+					accountId,
+					uids.flatMap((uid) => synced.get(uid) ?? []),
+				),
 		);
 	}
 
@@ -804,7 +804,6 @@ export class BodySyncService {
 			syncedCount: syncedMessageIds.length,
 			syncedMessageIds,
 			skippedCount,
-			failedCount: failedMessageIds.length,
 			failedMessageIds,
 			faults,
 			connectionLost,
