@@ -303,8 +303,6 @@ export const selectUidsToSync = (
 const highestOf = (uids: number[]): number =>
 	uids.reduce((highest, uid) => Math.max(highest, uid), 0);
 
-const ROWS_PER_WRITE = 500;
-
 /** A FETCH row that names a message: everything downstream needs the envelope. */
 const hasEnvelope = <T extends { envelope?: ImapEnvelope }>(
 	msg: T,
@@ -701,15 +699,11 @@ export class MessageSyncService {
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
 	 * starts in between is neither undone nor left with a UID of the old axis.
 	 *
-	 * It reads the server and the rows in parts and writes nothing before both are
-	 * read, because only then it is sure that a proof is the only one of its kind.
-	 *
 	 * Idempotent by construction: re-entering mid-rebuild (crash recovery —
 	 * the mailbox was left `rebuilding`) simply redoes the same match/rewrite
 	 * pass, which converges on the same result. A row that lost its UID before the
 	 * stop is read again too, or a row that looks the same would seem to be the only
-	 * one. `cursorState` is stamped
-	 * `rebuilding` before any write and only cleared to `normal` after the
+	 * one. `cursorState` is stamped `rebuilding` before any write and only cleared to `normal` after the
 	 * watermarks are rebuilt, so a crash anywhere in between leaves the
 	 * mailbox paused rather than falling back to the stale axis.
 	 */
@@ -769,22 +763,18 @@ export class MessageSyncService {
 		// mail, and is searched for in every folder (`unlistedRowsOf`).
 		const mailOf = matchCursorRebuild(mails, rows);
 		const isKnown = new Uint8Array(mails.uids.length);
-		for (let start = 0; start < rowIds.length; start += ROWS_PER_WRITE) {
-			const renumbered = rowIds
-				.slice(start, start + ROWS_PER_WRITE)
-				.map((messageId, offset) => {
-					const at = start + offset;
-					const mail = mailOf[at] ?? -1;
-					if (mail >= 0 && isListed[at]) isKnown[mail] = 1;
-					return {
-						messageId,
-						uid: rows.uids[at] ?? 0,
-						newUid: mails.uids[mail] ?? 0,
-					};
-				})
-				.filter(({ uid, newUid }) => uid !== newUid);
-			await this.messageService.renumberUids(mailboxId, renumbered);
+		const renumbered: { messageId: string; uid: number; newUid: number }[] = [];
+		for (const [at, messageId] of rowIds.entries()) {
+			const uid = rows.uids[at] ?? 0;
+			// A row without a UID can also wait as `abandoned`. Sync binds it to its mail
+			// and clears that. Here it only counts as one that looks the same.
+			if (uid === 0) continue;
+			const mail = mailOf[at] ?? -1;
+			if (mail >= 0 && isListed[at]) isKnown[mail] = 1;
+			const newUid = mails.uids[mail] ?? 0;
+			if (uid !== newUid) renumbered.push({ messageId, uid, newUid });
 		}
+		await this.messageService.renumberUids(mailboxId, renumbered);
 		for (const [at, uid] of mails.uids.entries()) {
 			if (!isKnown[at]) leftUids.push(uid);
 		}
@@ -818,7 +808,7 @@ export class MessageSyncService {
 				mailboxId,
 				mailboxPath,
 				rows: rowIds.length,
-				matched: mailOf.filter((mail) => mail >= 0).length,
+				matched: mailOf.filter((mail, at) => mail >= 0 && rows.uids[at]).length,
 				left: leftUids.length,
 			},
 			"Mailbox cursor rebuild complete; returned to normal",
