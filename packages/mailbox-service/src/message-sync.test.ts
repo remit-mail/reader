@@ -10,6 +10,7 @@ import {
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import { ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
+import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
@@ -1216,13 +1217,59 @@ describe("a UIDVALIDITY change", () => {
 		});
 		connection.search = async () =>
 			Array.from({ length: 300_000 }, (_, index) => index + 1);
+		const fetch = connection.fetchEnvelopeSnapshots;
+		let largest = 0;
+		connection.fetchEnvelopeSnapshots = async (uids) => {
+			largest = Math.max(largest, uids.length);
+			return fetch(uids);
+		};
 
 		await sync(inbox);
 
+		assert.equal(largest, ENVELOPES_PER_FETCH);
 		const rebuilt = await stored(inbox);
 		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
 		assert.equal(rebuilt.highWaterMarkUid, 300_000);
 		assert.equal(rebuilt.lastSyncUid, 300_001);
+	});
+
+	it("gives mails that share a UID their own again after the update", async () => {
+		for (const folder of [inbox, receipts]) {
+			for (const id of ["a", "b", "c"]) {
+				imap.deliver(
+					folder.fullPath,
+					eml({ "Message-ID": `<${id}@${folder.mailboxId}.example>` }),
+				);
+			}
+			await settle(folder);
+		}
+		const [a, b, c] = await store.message.listAllByMailbox(inbox.mailboxId);
+		assert.ok(a && b && c);
+		await store.message.renumberUids(inbox.mailboxId, [
+			{ messageId: a.messageId, uid: 1, newUid: 2 },
+			{ messageId: b.messageId, uid: 2, newUid: 3 },
+		]);
+
+		store.runMailMigration(
+			"20261226195815_rebuild_cursor_of_folders_with_shared_uid",
+		);
+
+		assert.equal(
+			(await stored(receipts)).cursorState,
+			MailboxCursorState.normal,
+		);
+		await settle(inbox);
+		assert.equal((await stored(inbox)).cursorState, MailboxCursorState.normal);
+		assert.deepEqual(
+			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
+				({ messageId, uid }) => [messageId, uid],
+			),
+			[
+				[a.messageId, 1],
+				[b.messageId, 2],
+				[c.messageId, 3],
+			],
+		);
 	});
 
 	it("lists a mail the rebuild's snapshot missed", async () => {

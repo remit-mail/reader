@@ -34,6 +34,7 @@ import {
 import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
 import { addressBytesOf, ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
+import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import {
 	identifySightings,
 	type MovedRow,
@@ -728,21 +729,27 @@ export class MessageSyncService {
 		// seeding it would close the mailbox over a message it never stored.
 		const status = await connection.getMailboxStatus(mailboxPath);
 		const allUids = await connection.search(["ALL"]);
-		const snapshots = await connection.fetchEnvelopeSnapshots(allUids);
-		const serverSnapshots: CursorRebuildSnapshot[] = snapshots.map(
-			(snapshot) => ({
-				...sightedMailOf(snapshot),
-				internalDate: snapshot.internalDate.getTime(),
-			}),
-		);
+		const serverSnapshots: CursorRebuildSnapshot[] = [];
+		let envelopes = 0;
+		for (let start = 0; start < allUids.length; start += ENVELOPES_PER_FETCH) {
+			const snapshots = await connection.fetchEnvelopeSnapshots(
+				allUids.slice(start, start + ENVELOPES_PER_FETCH),
+			);
+			envelopes += snapshots.filter(hasEnvelope).length;
+			serverSnapshots.push(
+				...snapshots.map((snapshot) => ({
+					...sightedMailOf(snapshot),
+					internalDate: snapshot.internalDate.getTime(),
+				})),
+			);
+		}
 
 		const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
 			serverSnapshots,
 			await this.messageService.listRowsToRebuild(mailboxId),
 		);
 		// A mail the snapshot left out could be any of the rows that found none.
-		const everyMailSeen =
-			snapshots.filter(hasEnvelope).length === allUids.length;
+		const everyMailSeen = envelopes === allUids.length;
 
 		await this.messageService.renumberUids(mailboxId, [
 			...matched.filter((row) => row.uid !== row.newUid),
