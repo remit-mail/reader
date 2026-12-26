@@ -64,7 +64,7 @@ export class ConfigImportRepo implements IConfigImportRepository {
 	/** The write itself looks the accounts up, so a removal can't end in between. */
 	async create(
 		input: CreateConfigImportInput,
-		heldAccountIds: readonly string[] = [],
+		heldAccountIds: readonly string[],
 	): Promise<ConfigImportItem> {
 		const now = Date.now();
 		const values: typeof configImportTable.$inferSelect = {

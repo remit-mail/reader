@@ -21,7 +21,7 @@ export interface IConfigImportRepository {
 	 */
 	create(
 		input: CreateConfigImportInput,
-		heldAccountIds?: readonly string[],
+		heldAccountIds: readonly string[],
 	): Promise<ConfigImportItem>;
 	get(importId: string): Promise<ConfigImportItem>;
 	/** Newest first, so the caller reads the import a person just ran. */

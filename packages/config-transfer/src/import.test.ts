@@ -6,6 +6,7 @@ import type {
 	AccountSettingItem,
 	AddressItem,
 	FilterItem,
+	IAccountRepository,
 	IFilterRepository,
 	LabelItem,
 	MailboxItem,
@@ -70,15 +71,14 @@ const LISTS_ID = "mbx-lists";
 const OAUTH_INBOX_ID = "mbx-oauth-inbox";
 
 // ---------------------------------------------------------------------------
-// A configuration behind the repositories both halves take. Filters and imports
-// live in the real store, because what a filter waits for is decided there. The
-// rest is in memory: what is under test is which decisions cross and which never
-// do, and a store is not what decides either.
+// A configuration behind the repositories both halves take. Accounts, filters and
+// imports live in the real store, because what an import keeps and what a filter
+// waits for is decided there. The rest is in memory: what is under test is which
+// decisions cross and which never do, and a store is not what decides either.
 // ---------------------------------------------------------------------------
 
 interface Store {
 	accountConfigs: Map<string, AccountConfigItem>;
-	accounts: AccountItem[];
 	settings: Map<string, AccountSettingItem>;
 	mailboxes: MailboxItem[];
 	labels: LabelItem[];
@@ -101,7 +101,6 @@ const openSql = (): Store["sql"] =>
 
 const emptyStore = (): Store => ({
 	accountConfigs: new Map(),
-	accounts: [],
 	settings: new Map(),
 	mailboxes: [],
 	labels: [],
@@ -109,19 +108,25 @@ const emptyStore = (): Store => ({
 	sql: openSql(),
 });
 
-const storeFromFixture = (fixture: ConfigFixture): Store => ({
-	accountConfigs: new Map([
-		[fixture.accountConfig.accountConfigId, fixture.accountConfig],
-	]),
-	accounts: [...fixture.accounts],
-	settings: new Map(
-		fixture.settings.map((setting) => [setting.name, setting] as const),
-	),
-	mailboxes: [...fixture.mailboxes],
-	labels: [...fixture.labels],
-	addresses: [...fixture.addresses],
-	sql: openSql(),
-});
+const storeFromFixture = async (fixture: ConfigFixture): Promise<Store> => {
+	const sql = openSql();
+	for (const account of fixture.accounts) await sql.account.create(account);
+	return {
+		accountConfigs: new Map([
+			[fixture.accountConfig.accountConfigId, fixture.accountConfig],
+		]),
+		settings: new Map(
+			fixture.settings.map((setting) => [setting.name, setting] as const),
+		),
+		mailboxes: [...fixture.mailboxes],
+		labels: [...fixture.labels],
+		addresses: [...fixture.addresses],
+		sql,
+	};
+};
+
+const accountsOf = (store: Store): Promise<AccountItem[]> =>
+	store.sql.account.listAll();
 
 const filtersOf = (store: Store): Promise<FilterItem[]> =>
 	store.sql.filter.listByAccountConfig(TARGET_CONFIG_ID);
@@ -151,16 +156,6 @@ const awaitedFoldersOf = async (
 				.filter((ref) => ref.target === filterId)
 				.map((ref) => ref.folderPath),
 	);
-
-/** The real store takes nothing for an account that it doesn't have. */
-const storeAccounts = async (store: Store): Promise<void> => {
-	const stored = new Set(
-		(await store.sql.account.listAll()).map(({ accountId }) => accountId),
-	);
-	for (const account of store.accounts) {
-		if (!stored.has(account.accountId)) await store.sql.account.create(account);
-	}
-};
 
 // biome-ignore lint/suspicious/noExplicitAny: one fake standing in for every port
 const repositoriesOf = (store: Store, accountConfigId: string): any => {
@@ -199,37 +194,15 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 			},
 		},
 		account: {
-			listAllByAccountConfig: async () => {
-				await storeAccounts(store);
-				return store.accounts.filter(
-					(account) => account.accountConfigId === accountConfigId,
-				);
-			},
-			create: async (input: Partial<AccountItem>) => {
+			listAllByAccountConfig: (id: string) =>
+				store.sql.account.listAllByAccountConfig(id),
+			create: async (...args: Parameters<IAccountRepository["create"]>) => {
 				fail("account");
-				const row = makeAccount({
-					...input,
-					accountConfigId,
-					accountId: input.accountId ?? nextId("acc"),
-				} as Partial<AccountItem> & Pick<AccountItem, "accountId">);
-				store.accounts.push(row);
-				await storeAccounts(store);
-				return row;
+				return store.sql.account.create(...args);
 			},
-			updateUnchanged: async (
-				read: AccountItem,
-				patch: Partial<AccountItem>,
-				remove: (keyof AccountItem)[] = [],
-			) => {
-				const at = store.accounts.findIndex(
-					(account) => account.accountId === read.accountId,
-				);
-				if (at === -1) return null;
-				const next = { ...store.accounts[at], ...patch };
-				for (const field of remove) delete next[field];
-				store.accounts[at] = next;
-				return next;
-			},
+			updateUnchanged: (
+				...args: Parameters<IAccountRepository["updateUnchanged"]>
+			) => store.sql.account.updateUnchanged(...args),
 		},
 		accountSetting: {
 			listByAccountConfig: async () => [...store.settings.values()],
@@ -672,10 +645,11 @@ test("imported accounts land inactive, each needing the credential the file name
 		[OAUTH_ACCOUNT_ID, PASSWORD_ACCOUNT_ID].sort(),
 	);
 
-	const password = store.accounts.find(
+	const accounts = await accountsOf(store);
+	const password = accounts.find(
 		(account) => account.accountId === PASSWORD_ACCOUNT_ID,
 	);
-	const oauth = store.accounts.find(
+	const oauth = accounts.find(
 		(account) => account.accountId === OAUTH_ACCOUNT_ID,
 	);
 	assert.equal(password?.isActive, false);
@@ -707,14 +681,14 @@ test("validate writes nothing and still says what an apply would do", async () =
 			{ section: "accounts", key: "work@example.com", verdict: "created" },
 		],
 	);
-	assert.deepEqual(store.accounts, []);
+	assert.deepEqual(await accountsOf(store), []);
 	assert.deepEqual(store.labels, []);
 	assert.deepEqual(await importsOf(store), []);
 });
 
 test("a configuration that already holds something refuses the default import", async () => {
 	const document = await exportSource();
-	const store = storeFromFixture(sourceFixture());
+	const store = await storeFromFixture(sourceFixture());
 
 	const outcome = await importConfig(depsOf(store, ACCOUNT_CONFIG_ID), {
 		accountConfigId: ACCOUNT_CONFIG_ID,
@@ -1350,7 +1324,7 @@ for (const [change, refused] of Object.entries(REFUSED_CHANGES)) {
 
 	test(`a folder whose ${change} the server refused is bound by the import itself`, async () => {
 		const store = emptyStore();
-		store.accounts.push(
+		await store.sql.account.create(
 			makeAccount({
 				accountId: PASSWORD_ACCOUNT_ID,
 				accountConfigId: TARGET_CONFIG_ID,
@@ -1437,11 +1411,13 @@ test("a running filter whose folder another client deleted turns off with Folder
 test("an import with no folders to wait for is complete the moment it lands", async () => {
 	const document = await exportSource();
 	const store = emptyStore();
-	store.accounts.push(
+	await store.sql.account.create(
 		makeAccount({
 			accountId: PASSWORD_ACCOUNT_ID,
 			accountConfigId: TARGET_CONFIG_ID,
 		}),
+	);
+	await store.sql.account.create(
 		makeAccount({
 			accountId: OAUTH_ACCOUNT_ID,
 			accountConfigId: TARGET_CONFIG_ID,
@@ -1469,8 +1445,7 @@ test("an import with no folders to wait for is complete the moment it lands", as
 	);
 	// A merge onto a live account leaves the credential it already has alone.
 	assert.equal(
-		store.accounts.find((account) => account.accountId === PASSWORD_ACCOUNT_ID)
-			?.isActive,
+		(await store.sql.account.get(PASSWORD_ACCOUNT_ID)).isActive,
 		true,
 	);
 });
@@ -1488,7 +1463,7 @@ test("a file carrying a credential is refused, not stripped", async () => {
 	assert.equal(report.applied, false);
 	assert.equal(report.errors[0]?.code, "CredentialPresent");
 	assert.match(report.errors[0]?.message ?? "", /never carries one/);
-	assert.deepEqual(store.accounts, []);
+	assert.deepEqual(await accountsOf(store), []);
 });
 
 test("a document written by a newer reader is refused with its own version named", async () => {
@@ -1615,7 +1590,7 @@ test("the dry run names the same folders and credentials the apply does", async 
 		[...planned.accountsNeedingCredentials].sort(),
 		[...applied.accountsNeedingCredentials].sort(),
 	);
-	assert.deepEqual(planStore.accounts, []);
+	assert.deepEqual(await accountsOf(planStore), []);
 });
 
 test("a write that fails part-way reports what it did leave behind and names where it stopped", async () => {
@@ -1636,7 +1611,7 @@ test("a write that fails part-way reports what it did leave behind and names whe
 		),
 		true,
 	);
-	assert.equal(store.accounts.length > 0, true);
+	assert.equal((await accountsOf(store)).length > 0, true);
 });
 
 test("a stopped import imported again with merge reaches what one clean import holds", async () => {
@@ -1652,7 +1627,7 @@ test("a stopped import imported again with merge reaches what one clean import h
 
 	assert.deepEqual(report.errors, []);
 	const held = async (target: Store) => ({
-		accounts: target.accounts.map((account) => account.email).sort(),
+		accounts: (await accountsOf(target)).map((account) => account.email).sort(),
 		labels: target.labels.map((label) => label.name).sort(),
 		filters: (await filtersOf(target)).length,
 		addresses: target.addresses.length,
@@ -1696,13 +1671,13 @@ test("a second import of the same file over the same configuration changes nothi
 	const store = emptyStore();
 
 	await apply(store, document);
-	const accounts = store.accounts.length;
+	const accounts = (await accountsOf(store)).length;
 	const labels = store.labels.length;
 	const filters = (await filtersOf(store)).length;
 
 	const report = reportOf(await apply(store, document, "merge"));
 
-	assert.equal(store.accounts.length, accounts);
+	assert.equal((await accountsOf(store)).length, accounts);
 	assert.equal(store.labels.length, labels);
 	assert.equal((await filtersOf(store)).length, filters);
 	assert.equal(

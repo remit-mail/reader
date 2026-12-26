@@ -649,14 +649,17 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 					.onConflictDoNothing();
 				const startImport = async () =>
 					(
-						await imports.create({
-							accountConfigId,
-							schemaVersion: 4,
-							state: ConfigImportState.Complete,
-							document: {},
-							unresolvedRefs: [],
-							completedAt: 1,
-						})
+						await imports.create(
+							{
+								accountConfigId,
+								schemaVersion: 4,
+								state: ConfigImportState.Complete,
+								document: {},
+								unresolvedRefs: [],
+								completedAt: 1,
+							},
+							[],
+						)
 					).importId;
 				const importId = await startImport();
 				const filter = await repo.create(

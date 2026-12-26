@@ -132,33 +132,36 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			accountConfigId: string,
 			entries: { accountId: string; tag: string }[],
 		) =>
-			repos.configImport.create({
-				accountConfigId,
-				schemaVersion: 1,
-				state: ConfigImportState.Pending,
-				document: {
-					accounts: entries.map(({ accountId, tag }) => ({
-						accountId,
-						email: `${tag}@example.com`,
-						isActive: true,
-						signature: { plainText: tag, html: "" },
-					})),
-					filters: [
-						{ name: "files nowhere", actionFolder: null },
-						...entries.map(({ accountId, tag }, index) => ({
-							name: `rule ${index}`,
-							actionFolder: { accountId, folderPath: tag },
+			repos.configImport.create(
+				{
+					accountConfigId,
+					schemaVersion: 1,
+					state: ConfigImportState.Pending,
+					document: {
+						accounts: entries.map(({ accountId, tag }) => ({
+							accountId,
+							email: `${tag}@example.com`,
+							isActive: true,
+							signature: { plainText: tag, html: "" },
 						})),
-					],
+						filters: [
+							{ name: "files nowhere", actionFolder: null },
+							...entries.map(({ accountId, tag }, index) => ({
+								name: `rule ${index}`,
+								actionFolder: { accountId, folderPath: tag },
+							})),
+						],
+					},
+					unresolvedRefs: entries.map(({ accountId, tag }) => ({
+						kind: ConfigImportRefKind.FolderRole,
+						accountId,
+						folderPath: tag,
+						target: "Sent",
+						mailboxId: "None",
+					})),
 				},
-				unresolvedRefs: entries.map(({ accountId, tag }) => ({
-					kind: ConfigImportRefKind.FolderRole,
-					accountId,
-					folderPath: tag,
-					target: "Sent",
-					mailboxId: "None",
-				})),
-			});
+				[],
+			);
 
 		/** The account of each entry in the copy, and the one each rule files into. */
 		const copyOf = async (importId: string) => {
