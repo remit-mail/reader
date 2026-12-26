@@ -30,6 +30,8 @@ import { askAnew, besideWaiting } from "./calendar-change.js";
 /** How many parts are looked at together. */
 const PARTS_AT_ONCE = 100;
 const LOOKUPS_AT_ONCE = 10;
+/** How many stored events are held at once, with their text. */
+const STORED_AT_ONCE = 200;
 const ERROR_MAX_LENGTH = 512;
 
 export interface CalendarRead {
@@ -91,7 +93,7 @@ export const readConnectedCalendar = async (
 	started: CalendarCollectionItem,
 ): Promise<"Done" | "NeedsFullRead"> => {
 	const { accountConfigId, accountId, calendarId, timezone } = started;
-	const { calendarObject, calendarChange } = store.repos;
+	const { calendarCollection, calendarObject, calendarChange } = store.repos;
 	const isFull = started.syncCursor === "";
 	const checkedAt = Math.max(now, started.subscriptionCheckedAt);
 
@@ -308,17 +310,43 @@ export const readConnectedCalendar = async (
 		}
 	};
 
+	/** The stored calendar in pages. An event that is deleted meanwhile moves no other. */
+	async function* storedEvents(): AsyncGenerator<CalendarObjectItem> {
+		let after = "";
+		for (;;) {
+			const page = await calendarObject.listInIdOrder(calendarId, {
+				after,
+				limit: STORED_AT_ONCE,
+			});
+			yield* page;
+			const last = page.at(-1);
+			if (!last || page.length < STORED_AT_ONCE) return;
+			after = last.calendarObjectId;
+		}
+	}
+
 	/** Only after a full read: takes out of remit what the provider didn't list. */
 	const takeOutUnlisted = async (): Promise<void> => {
 		if (writes.length > 0) await commit();
+		const { syncSequence } = await calendarCollection.get(
+			accountConfigId,
+			calendarId,
+		);
+		// Listed once: a change that lands meanwhile still protects its event.
 		const changes = await listOpenChanges();
-		for (const object of await calendarObject.listByCalendar(calendarId)) {
+		for await (const object of storedEvents()) {
 			const { resourceName, calendarObjectId } = object;
 			const change = changes.get(calendarObjectId) ?? null;
 			changes.delete(calendarObjectId);
 			if (change?.state === CalendarChangeState.Pending) continue;
 			// The provider never lists one under this name.
 			if (change && isWaitingInvitation(resourceName)) continue;
+			// Somebody else wrote it since the first page, so the next read brings it again.
+			if (object.syncSequence > syncSequence) {
+				const { etag } = object;
+				seen.set(resourceName, { etag, dates: null, isLeftAlone: true });
+				continue;
+			}
 			const event = seen.get(resourceName);
 			if (!event) {
 				if (object.syncSequence > started.syncSequence) continue;

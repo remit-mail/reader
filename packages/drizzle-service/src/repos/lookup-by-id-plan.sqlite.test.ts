@@ -20,11 +20,12 @@ const SCHEMAS = [
 for (const [schema, { db, sqlite, immediate, close }] of SCHEMAS) {
 	describe(`lookups of a few rows by id on ${schema}`, () => {
 		after(close);
-		const { address, mailbox, messageLabel } = createSqliteRepositories(
-			sharedDatabases({ db, immediate }),
-			NODE_SQLITE_LIMITS,
-			messageObjectsInMemory(),
-		);
+		const { address, calendarObject, mailbox, messageLabel } =
+			createSqliteRepositories(
+				sharedDatabases({ db, immediate }),
+				NODE_SQLITE_LIMITS,
+				messageObjectsInMemory(),
+			);
 
 		for (const [name, index, run] of [
 			[
@@ -46,6 +47,11 @@ for (const [schema, { db, sqlite, immediate, close }] of SCHEMAS) {
 				"listByMessageIds",
 				"message_label_by_message_id",
 				() => messageLabel.listByMessageIds(["a", "b"]),
+			],
+			[
+				"calendar object listInIdOrder",
+				"calendar_object_primary",
+				() => calendarObject.listInIdOrder("calendar", { limit: 2 }),
 			],
 		] as const) {
 			test(`${name} searches ${index}`, async () => {
