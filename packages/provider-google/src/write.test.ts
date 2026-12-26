@@ -73,13 +73,19 @@ const signedIn = async () => {
 			),
 		});
 	};
-	const create = (event: GoogleEvent, id: string, writeId = "write-1") =>
+	const create = (
+		event: GoogleEvent,
+		id: string,
+		writeId = "write-1",
+		deleted: RemotePart | null = null,
+	) =>
 		write(token, {
 			kind: "Create",
 			writer: "me",
 			writeId,
 			at: { calendarId: PERSON, eventId: id, recurrenceId: "" },
 			icalData: toICalendar(event, PERSON).icalData,
+			deleted,
 		});
 	const remove = (part: RemotePart) =>
 		write(token, {

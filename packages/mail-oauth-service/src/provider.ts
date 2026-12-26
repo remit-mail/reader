@@ -160,6 +160,8 @@ export interface RemotePart {
 	icalData: string;
 	/** Guards a write: the provider refuses one that names an older version. */
 	version: string;
+	/** When it last changed, by the provider's clock. Left out when that isn't known. */
+	changedAt?: number;
 	/**
 	 * The id of the last write of each `writer` that landed on this part. On a
 	 * shared calendar several people can use remit.
@@ -209,10 +211,17 @@ export interface WriteSignature {
 export type RemoteWrite = WriteSignature &
 	/**
 	 * Leaves the guests out: they follow in a `Save`, which has a version. The
-	 * `eventId` is new, and has the same form for every provider: 32 hex digits.
+	 * `eventId` has the same form for every provider: 32 hex digits. When a
+	 * deleted event still holds it, that is `deleted`, and the new event takes its
+	 * place. `Gone` then means that the provider can't do that.
 	 */
 	(
-		| { kind: "Create"; at: PartAddress; icalData: string }
+		| {
+				kind: "Create";
+				at: PartAddress;
+				icalData: string;
+				deleted: RemotePart | null;
+		  }
 		| {
 				kind: "Save";
 				read: RemotePart;

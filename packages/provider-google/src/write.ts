@@ -2,6 +2,7 @@ import { calendarAddressOf } from "@remit/calendar-service";
 import type {
 	AccountProvider,
 	EventField,
+	RemotePart,
 	RemoteWrite,
 	RemoteWriteResult,
 	WriteSignature,
@@ -50,8 +51,19 @@ const CALLED_OFF = refused(
 	"Google deletes an event that is called off. Delete it instead.",
 );
 
-const writtenBy = ({ writer, writeId }: WriteSignature): Fields => ({
-	extendedProperties: { private: { [`${WRITE_ID}${writer}`]: writeId } },
+/** A new event has no guests yet, so nobody hears of it. */
+const NEW_EVENT = {
+	sendUpdates: "none",
+	supportsAttachments: "true",
+	conferenceDataVersion: "1",
+};
+
+const marksOf = ({ writer, writeId }: WriteSignature): Fields => ({
+	[`${WRITE_ID}${writer}`]: writeId,
+});
+
+const writtenBy = (signature: WriteSignature): Fields => ({
+	extendedProperties: { private: marksOf(signature) },
 });
 
 /** A patch merges a time into the one that is there, so what that has more is taken out. */
@@ -156,21 +168,52 @@ const idOf = (original: unknown): string => {
 	return id;
 };
 
+/**
+ * Makes a new event out of a deleted one with the same id. Google takes no
+ * second event with that id, and says to update the one that has it. The whole
+ * event is replaced, so nothing of the deleted one stays, its guests neither.
+ *
+ * A series could get back the dates that once differed from it, with guests of
+ * their own, so a series isn't brought back.
+ */
+const bringBack = async (
+	call: CallGoogle,
+	token: string,
+	deleted: RemotePart,
+	fields: Fields,
+	signature: WriteSignature,
+): Promise<RemoteWriteResult> => {
+	const current = deleted.original as GoogleEvent;
+	if (current.recurrence || fields.recurrence) return { kind: "Gone" };
+	const { extendedProperties: marks } = current;
+	const made = await call<GoogleEvent>(token, {
+		method: "PUT",
+		path: ["calendars", deleted.at.calendarId, "events", idOf(current)],
+		query: NEW_EVENT,
+		body: {
+			...fields,
+			status: fields.status ?? "confirmed",
+			extendedProperties: {
+				private: { ...marks?.private, ...marksOf(signature) },
+			},
+		},
+		ifMatch: deleted.version,
+	});
+	return { kind: "Written", part: partOf(made, deleted.at) };
+};
+
 const create = async (
 	call: CallGoogle,
 	token: string,
-	{ at, icalData, ...signature }: Write<"Create">,
+	{ at, icalData, deleted, ...signature }: Write<"Create">,
 ): Promise<RemoteWriteResult> => {
 	const fields = newEvent(fromICalendar(icalData));
 	if (fields.status === "cancelled") return CALLED_OFF;
+	if (deleted) return bringBack(call, token, deleted, fields, signature);
 	const made = await call<GoogleEvent>(token, {
 		method: "POST",
 		path: ["calendars", at.calendarId, "events"],
-		query: {
-			sendUpdates: "none",
-			supportsAttachments: "true",
-			conferenceDataVersion: "1",
-		},
+		query: NEW_EVENT,
 		body: { ...fields, id: at.eventId, ...writtenBy(signature) },
 	});
 	return { kind: "Written", part: partOf(made, at) };
