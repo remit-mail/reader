@@ -40,6 +40,7 @@
 	"delete-redelivered.spec.ts": 3.4,
 	"desktop-select-all-matching.spec.ts": 7.4,
 	"detail-routes.spec.ts": 74.5,
+	"erased-mail.spec.ts": 15,
 	"external-move-in.spec.ts": 6.3,
 	"first-run.spec.ts": 3,
 	"folder-lifecycle.spec.ts": 10,

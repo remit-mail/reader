@@ -327,8 +327,14 @@ describe("the search for a departed mail", () => {
 		await assertFollowed(both, both.projects, inFolder);
 	});
 
-	it("drops the row of a mail that is nowhere, but not in the first attempt", async () => {
+	it("drops the row and the labels of a mail that is nowhere, but not in the first attempt", async () => {
 		const a = await arrange();
+		const { messageId } = a.message;
+		await a.w.client.messageLabel.apply({
+			messageId,
+			labelId: "label",
+			accountConfigId: a.w.account.accountConfigId,
+		});
 		await giveBack(a);
 
 		await assert.rejects(search(a), /asking once more/);
@@ -338,6 +344,10 @@ describe("the search for a departed mail", () => {
 		await search(a, 2);
 		assert.equal(await a.w.row(a.message.messageId), undefined);
 		assert.deepEqual(await a.w.threadRows(a.message.messageId), []);
+		assert.deepEqual(
+			await a.w.client.messageLabel.listByMessageId(messageId),
+			[],
+		);
 		assert.ok(await a.w.undoneAt());
 	});
 

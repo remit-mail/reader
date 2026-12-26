@@ -51,9 +51,15 @@ Both also publish the queue sidecar on loopback (`E2E_QUEUE_PORT`), which is the
 one internal listener either lane puts on the host. At-least-once delivery is
 the queue's property and not the app's, so a redelivered event cannot be asked
 for over any public surface; a spec that wants one speaks the same SQS protocol
-the workers do and puts the event back itself (`src/queue.ts`). Nothing else in
-the suite reaches past the public surface, and a real deployment keeps this port
-on the compose network.
+the workers do and puts the event back itself (`src/queue.ts`). A real
+deployment keeps this port on the compose network.
+
+The source stack also tells the suite where its SQLite files are
+(`E2E_DATABASE_DIR`). What a deleted mail left behind is on no public surface, so
+`src/database.ts` opens the files read-only and looks for an ID in every column
+of every table. Only `erased-mail.spec.ts` uses it. On the image stack the files
+are inside a volume, and that spec is skipped by name. Nothing else in the suite
+reaches past the public surface.
 
 What the source stack does not have is the packaged edge: no Caddy, no APISIX.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.

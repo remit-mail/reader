@@ -1049,6 +1049,18 @@ export class ApiClient {
 		return this.json("POST", `/accounts/${accountId}/labels`, { name, color });
 	}
 
+	/** Put a label on mail by hand, as the label picker does. */
+	applyLabel(
+		messageIds: string[],
+		labelId: string,
+	): Promise<{ successCount: number; failureCount: number }> {
+		return this.json("POST", "/messages/labels", {
+			messageIds,
+			labelId,
+			action: "Apply",
+		});
+	}
+
 	async listLabels(accountId: string): Promise<Label[]> {
 		const result = await this.json<ResultList<Label>>(
 			"GET",
