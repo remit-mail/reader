@@ -2501,6 +2501,7 @@ describe("recovery branches on the recorded phase", () => {
 			snapshot: join(box.state, "snapshots", "run-1"),
 			services: ALL_SERVICES,
 			migrateBefore: "an-earlier-start",
+			restored: "no",
 			phase,
 		});
 		mkdirSync(join(box.state, "snapshots", "run-1"), { recursive: true });
@@ -2654,6 +2655,94 @@ describe("a run interrupted after its verdict is never rolled back (reader#494)"
 
 	it("brings the app plane back up", () => {
 		assert.ok(box.log().includes("compose up -d queue migrate backend"));
+	});
+});
+
+// The old version serves again, so the database holds what people stored since.
+describe("a server that went back keeps what is stored after that", () => {
+	const STORED = "stored after it went back";
+	const store = (box) => {
+		const db = new DatabaseSync(box.liveDb);
+		db.prepare("INSERT INTO message (id, subject) VALUES (2, ?)").run(STORED);
+		db.close();
+	};
+	const interrupted = (fields) => {
+		const box = sandbox({ realDb: true, scenario: { probe: "ok" } });
+		const snapshot = join(box.state, "snapshots", "run-1", DB_FILE);
+		mkdirSync(dirname(snapshot), { recursive: true });
+		copyFileSync(box.liveDb, snapshot);
+		store(box);
+		box.writeBreadcrumb({
+			runId: "run-1",
+			fromVersion: "v1.0.0",
+			targetVersion: "v1.5.0",
+			startedAt: "2026-07-20T08:00:00Z",
+			services: ALL_SERVICES,
+			migrateBefore: "an-earlier-start",
+			...fields,
+		});
+		const result = box.run(["update", "--recover"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		return box;
+	};
+
+	it("ends the update when a service does not start, and says what to do", () => {
+		const box = sandbox({
+			realDb: true,
+			scenario: { migrate_exit: 1, migrate_exit2: 0, up_fail: "web" },
+		});
+		assert.notEqual(box.run(["update"]).status, 0);
+		const { outcome, message } = box.stateJson().run;
+		assert.equal(outcome, "rolledBack");
+		assert.match(message, /did not start: web\..*run 'remit restart'/);
+
+		store(box);
+		assert.equal(box.run(["update", "--recover"]).status, 0);
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello", STORED]);
+	});
+
+	it("starts the rest and restores nothing when it is cut off after the check", () => {
+		const box = interrupted({ restored: "yes", phase: "restored" });
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello", STORED]);
+		assert.ok(box.running().includes("web"));
+	});
+
+	it("restores once, also when it is cut off before the check", () => {
+		const box = interrupted({ restored: "yes", phase: "rollingBack" });
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello", STORED]);
+	});
+
+	it("restores when it is cut off before the copy was in place", () => {
+		const box = interrupted({ restored: "no", phase: "rollingBack" });
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello"]);
+	});
+
+	it("restores nothing for a record that does not say whether it did", () => {
+		const box = interrupted({ phase: "rollingBack" });
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello", STORED]);
+	});
+
+	it("drops the updater's record of an earlier update when one runs at a shell", () => {
+		const box = sandbox({
+			operatorShell: true,
+			scenario: { probe: "ok", updater_volume: "present" },
+		});
+		const record = join(box.updaterState, "breadcrumb");
+		writeFileSync(record, "runId=run-1\nphase=rollingBack\n");
+		const result = box.run(["update"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.ok(!existsSync(record));
+	});
+
+	it("points at a restart when the rest does not start in an update at a shell", () => {
+		const box = sandbox({
+			operatorShell: true,
+			scenario: { probe: "ok", updater_volume: "present", up_fail: "web" },
+		});
+		const result = box.run(["update"]);
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, /did not start: web\..*run 'remit restart'/);
 	});
 });
 

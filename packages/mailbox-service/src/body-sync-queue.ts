@@ -19,12 +19,11 @@ export interface SyncMessageBodyEvent {
 	messageIds: string[];
 	messages?: SyncMessageBodyTarget[];
 	/**
-	 * Always true for this read-miss re-arm cue: the caller only reaches
-	 * `requestBodySync` when a `/content` read found `bodyStorageKey` set but
-	 * the storage object missing, so the worker must bypass its "already
-	 * stored" skip guard and re-fetch even though the DB row is stale.
+	 * True when `bodyStorageKey` is set but the storage object is missing, so the
+	 * worker must bypass its "already stored" skip guard and re-fetch even though
+	 * the DB row is stale. A `/content` read only asks for such a mail.
 	 */
-	force: true;
+	force: boolean;
 }
 
 export interface BodySyncQueueLogger {

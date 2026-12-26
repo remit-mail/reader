@@ -51,7 +51,7 @@ const feedOf = (summary: string, uidPrefix = ""): string =>
 			`UID:${uidPrefix}${index}@example.com`,
 			"DTSTART:20261010T140000Z",
 			`SUMMARY:${summary}`,
-			`DESCRIPTION:${"text ".repeat(12_000)}`,
+			`DESCRIPTION:${"text ".repeat(30_000)}`,
 			"END:VEVENT",
 		]).flat(),
 		"END:VCALENDAR",
