@@ -2017,10 +2017,20 @@ database_files() {
 }
 
 volume_run() {
-	capped_run "${2:-$HELPER_RUN_TIMEOUT}" docker run --rm --security-opt label=disable \
+	_vr_script=$1
+	shift
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable "$@" \
 		-v "$(sqlite_volume):/data/sqlite" -v "$STATE_MOUNT:/state" \
-		--entrypoint sh "$HELPER_IMAGE" -c "$1"
+		--entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
 }
+
+# A copy of the databases, either way. Its container has a name, because it
+# outlives a run that is killed: stop_everything removes it by that name.
+copy_run() {
+	(HELPER_RUN_TIMEOUT=none && volume_run "$1" --name "$(copy_container)")
+}
+
+copy_container() { printf '%s-update-copy' "$(compose_project)"; }
 
 # Copies the databases once everything has stopped, each distinct file once: on
 # a self-host all three functions share remit.db. A file copy takes a fraction of
@@ -2046,7 +2056,7 @@ snapshot_databases() {
 		_sd_lines="$_sd_lines
 copy_db $_sd \$snap/${_sd##*/}"
 	done
-	volume_run "set -eu
+	copy_run "set -eu
 snap=/state/snapshots/$1
 command -v sqlite3 >/dev/null 2>&1 || apk add --no-cache sqlite >/dev/null
 command -v su-exec >/dev/null 2>&1 || apk add --no-cache su-exec >/dev/null
@@ -2062,7 +2072,7 @@ copy_db() {
   rm -rf \"\$snap\"
   exit 1
 }$_sd_lines
-sync" none
+sync"
 }
 
 # Installs nothing: a rollback must not depend on the network whose failure it
@@ -2082,14 +2092,14 @@ restore_snapshot() {
 rm -f $_rs $_rs-wal $_rs-shm
 if [ -f \"\$snap/${_rs##*/}\" ]; then cp \"\$snap/${_rs##*/}\" $_rs; fi"
 	done
-	volume_run "set -eu
+	copy_run "set -eu
 snap=/state/snapshots/$1
 if [ ! -f \"\$snap/${_rs_app##*/}\" ]; then
   echo 'the snapshot for this run is missing' >&2
   exit 1
 fi$_rs_lines
 chown -R 1000:1000 /data/sqlite
-sync" none
+sync"
 }
 
 # --- the release's host-side files (reader#1072) ----------------------------
@@ -2795,8 +2805,10 @@ assert_bind_identity() {
 # collision during the restore.
 #
 # It succeeds only when nothing is left running: what comes next copies or
-# replaces the databases, or starts another version.
+# replaces the databases, or starts another version. A copy that a killed run
+# left behind goes too.
 stop_everything() {
+	docker rm -f "$(copy_container)" >/dev/null 2>&1 || true
 	_stopset=$(compose config --services 2>/dev/null | grep -vxE 'updater|caddy|tunnel' | tr '\n' ' ')
 	if [ -n "$_stopset" ]; then
 		# shellcheck disable=SC2086 # a service list, split on purpose
