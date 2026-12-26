@@ -16,10 +16,15 @@
  * `packages/config-transfer/src/import.test.ts`.
  */
 import { ApiClient, fetchBearerToken, signUp, waitFor } from "../src/api.js";
-import { imap } from "../src/env.js";
+import { rowsHolding } from "../src/database.js";
+import { imap, mintImapUser } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
 import { deleteServerMailbox, listServerMailboxes } from "../src/imap.js";
-import { provisionIsolatedRun } from "../src/provision.js";
+import {
+	connectIsolatedAccount,
+	provisionIsolatedRun,
+} from "../src/provision.js";
+import { databaseOnly } from "../src/stack.js";
 
 const STAMP = Date.now();
 const LABEL_NAME = `Facturen ${STAMP}`;
@@ -225,4 +230,93 @@ test.describe("A configuration file", () => {
 
 		if (createdPath) await deleteServerMailbox(source.imapUser, createdPath);
 	});
+});
+
+test("the stored copy of an import forgets a removed account, also in the rules", async () => {
+	databaseOnly("the stored copy of an import is on no public surface");
+
+	const run = await provisionIsolatedRun("E2E Copy Of An Import");
+	const api = new ApiClient(run);
+	const removed = await connectIsolatedAccount(api, "E2E Removed");
+	const folders = await waitFor(
+		() => api.listMailboxes(removed.accountId),
+		(list) => list.some(({ fullPath }) => fullPath === "Archive"),
+		{ what: "the Archive to be found" },
+	);
+	await api.createFilter(removed.accountId, {
+		name: FILTER_NAME,
+		scope: "Standing",
+		literalClauses: [{ field: "Subject", value: "nothing has this" }],
+		actionMailboxId: folders.find(({ fullPath }) => fullPath === "Archive")
+			?.mailboxId,
+	});
+	const { document } = await api.exportConfig();
+	const report = await api.importConfig({
+		document,
+		mode: "apply",
+		onExisting: "merge",
+	});
+	expect(report.errors).toEqual([]);
+
+	expect((await api.deleteAccount(removed.accountId)).ok).toBe(true);
+	await expect
+		.poll(() => rowsHolding([removed.accountId]), { timeout: 15_000 })
+		.toEqual({});
+});
+
+test("an import that is sent again after a lost answer still asks for the password", async ({
+	browser,
+}) => {
+	const run = await provisionIsolatedRun("E2E Lost Answer");
+	const { document } = await new ApiClient(run).exportConfig();
+	const imapUser = mintImapUser();
+	const [account] = document.accounts as Array<Record<string, unknown>>;
+	const file = {
+		...document,
+		accounts: [
+			account,
+			{
+				...account,
+				accountId: mintStoredId(),
+				email: imapUser,
+				username: imapUser,
+			},
+		],
+	};
+	const page = await browser.newPage({ storageState: run.storageState });
+	const check = page.getByRole("button", { name: "Check the file" });
+	const apply = page.getByRole("button", { name: /^Import \d+ changes$/ });
+
+	await page.goto("/import");
+	await page.locator('input[type="file"]').setInputFiles({
+		name: "reader-config.json",
+		mimeType: "application/json",
+		buffer: Buffer.from(JSON.stringify(file)),
+	});
+	await check.click();
+	await expect(apply).toBeVisible();
+	// The server writes the file, and its answer never arrives.
+	await page.route(
+		"**/api/config/import",
+		async (route) => {
+			await route.fetch();
+			await route.abort();
+		},
+		{ times: 1 },
+	);
+	await apply.click();
+	await expect(
+		page.getByText("The import ended without a report"),
+	).toBeVisible();
+
+	// The page says to import the same file again.
+	await check.click();
+	await apply.click();
+	await expect(
+		page
+			.getByRole("listitem")
+			.filter({ hasText: imapUser })
+			.filter({ hasText: "credentials needed" }),
+	).toBeVisible();
+	await page.close();
 });

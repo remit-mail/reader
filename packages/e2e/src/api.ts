@@ -514,6 +514,10 @@ export class ApiClient {
 		return this.json("POST", "/accounts", input);
 	}
 
+	deleteAccount(accountId: string): Promise<Response> {
+		return this.request("DELETE", `/accounts/${accountId}`);
+	}
+
 	testConnection(
 		input: Record<string, unknown>,
 	): Promise<{ imapSuccess: boolean; imapError?: string }> {
