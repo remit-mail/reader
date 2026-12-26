@@ -96,12 +96,13 @@ const runAttempt = async (
 	const { account: accountService, accountConfig, secrets } = ctx.client;
 	const account = await accountService.get(event.accountId);
 	if (isAccountDeleted(account, log)) return true;
+	// The account config is read first, because its row goes last.
 	const refuseRemoved = async (): Promise<void> => {
-		await stopWhenRemoved(accountService, account)();
 		const [config] = await accountConfig.get([account.accountConfigId]);
 		if (config?.deletedAt !== undefined) {
 			throw new AccountRemovedError(account.accountId);
 		}
+		await stopWhenRemoved(accountService, account)();
 	};
 
 	return withOAuthLifecycle(
