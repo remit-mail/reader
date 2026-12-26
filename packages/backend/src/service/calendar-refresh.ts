@@ -16,7 +16,11 @@ import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
 import { AccountService, CalendarSource } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import type { AccountProvider, ProviderList } from "@remit/mail-oauth-service";
+import type {
+	AccountProvider,
+	ProviderList,
+	SignInClient,
+} from "@remit/mail-oauth-service";
 import { inTurn } from "@remit/mailbox-service/in-turn";
 import pMap from "p-map";
 import type { RemitClient } from "./data-client.js";
@@ -133,6 +137,8 @@ export interface CalendarSignIn {
 	name: string;
 	refreshTokenHash: string;
 	calendar: NonNullable<AccountProvider["calendar"]>;
+	/** Absent when the host has none, or can't read it. */
+	client: SignInClient | undefined;
 }
 
 /** The sign-in that brings the calendars of an account, when it has one that is on. */
@@ -151,7 +157,8 @@ export const calendarSignInOf = async (
 	);
 	if (!listed?.provider.calendar) return undefined;
 	const { name, calendar } = listed.provider;
-	return { provider, name, refreshTokenHash, calendar };
+	const { client } = listed;
+	return { provider, name, refreshTokenHash, calendar, client };
 };
 
 /** Queues a read of this person's subscribed and connected calendars that are on. */

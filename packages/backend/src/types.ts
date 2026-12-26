@@ -267,6 +267,7 @@ export interface PublicHandlerContext<K extends QueueName = never> {
 export type PublicOperationIds =
 	| "MicrosoftOAuthOperations_microsoftOAuthCallback"
 	| "OAuthOperations_oauthCallback"
+	| "CalendarNotificationOperations_receiveCalendarNotification"
 	| "CalendarFeedOperations_getCalendarFeedIcal";
 
 /**

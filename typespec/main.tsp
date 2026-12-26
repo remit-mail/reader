@@ -1139,6 +1139,22 @@ namespace RemitApi {
       | UnauthorizedError;
   }
 
+  @route("/calendar-notifications/{provider}")
+  namespace CalendarNotificationOperations {
+    // The exact path of a provider goes into `PUBLIC_ROUTES` in
+    // packages/apisix/src/route-table.ts, as for the callback of a sign-in.
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
+    @useAuth(NoAuth)
+    @post
+    op receiveCalendarNotification(@path provider: String64):
+      | CalendarNoContent
+      | NotFoundError
+      | UnauthorizedError;
+  }
+
   @route("/calendar-free-busy")
   namespace CalendarFreeBusyOperations {
     @doc("List when you are busy between two moments, over all your calendars together. The moments have the same limits as for the list of events (400). Events of a subscribed calendar can be old. `calendars refresh` reads them again.")

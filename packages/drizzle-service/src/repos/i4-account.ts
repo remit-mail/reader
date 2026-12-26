@@ -12,13 +12,25 @@ import type {
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
-import { and, asc, eq, gt, isNull, like, or, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	eq,
+	exists,
+	gt,
+	isNull,
+	like,
+	or,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { accountTable } from "../schema/i4-account-config.js";
+import { calendarTable } from "../schema.js";
 import {
 	deleteCalendarsOfAccount,
 	throwOvertaken,
@@ -212,25 +224,47 @@ export class AccountRepo implements IAccountRepository {
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem> {
-		const row = await this.updateWhere(
-			and(
-				isUnchanged(read),
-				read.oauthRefreshTokenHash === undefined
-					? isNull(accountTable.oauthRefreshTokenHash)
-					: eq(accountTable.oauthRefreshTokenHash, read.oauthRefreshTokenHash),
-			),
-			input,
-			remove,
+		const asRead = and(
+			isUnchanged(read),
+			read.oauthRefreshTokenHash === undefined
+				? isNull(accountTable.oauthRefreshTokenHash)
+				: eq(accountTable.oauthRefreshTokenHash, read.oauthRefreshTokenHash),
 		);
+		const [, [row]] = await this.batch([
+			// First, because the account isn't as it was read any more after its own.
+			this.db
+				.update(calendarTable)
+				.set({ watchedUntil: 0 })
+				.where(
+					and(
+						eq(calendarTable.accountConfigId, read.accountConfigId),
+						eq(calendarTable.accountId, read.accountId),
+						exists(
+							this.db
+								.select({ accountId: accountTable.accountId })
+								.from(accountTable)
+								.where(asRead),
+						),
+					),
+				),
+			this.updateStatement(asRead, input, remove),
+		] as const);
 		if (!row) throw new AccountOvertakenError();
 		return rowToAccount(row);
 	}
 
 	private async updateWhere(
+		...update: Parameters<AccountRepo["updateStatement"]>
+	): Promise<typeof accountTable.$inferSelect | undefined> {
+		const [row] = await this.updateStatement(...update);
+		return row;
+	}
+
+	private updateStatement(
 		condition: SQL | undefined,
 		input: UpdateAccountInput,
 		remove: RemovableAccountField[] = [],
-	): Promise<typeof accountTable.$inferSelect | undefined> {
+	) {
 		const updates: Partial<typeof accountTable.$inferInsert> = {
 			...input,
 			lastError: clampLastError(input.lastError),
@@ -238,12 +272,11 @@ export class AccountRepo implements IAccountRepository {
 		};
 		for (const field of remove) updates[field] = null;
 
-		const [row] = await this.db
+		return this.db
 			.update(accountTable)
 			.set(updates)
 			.where(condition)
 			.returning();
-		return row;
 	}
 
 	async markAuthenticated(accountId: string): Promise<AccountItem> {
