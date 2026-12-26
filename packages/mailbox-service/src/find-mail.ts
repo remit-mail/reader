@@ -31,9 +31,9 @@ export type MailSearch =
 	| { kind: "Unclear" }
 	/**
 	 * The folder answered, and holds no such mail: every mail with the Message-ID of
-	 * the one searched for was looked at. `hasCopy` when another row lists one of them.
+	 * the one searched for was looked at, or every mail it has was read.
 	 */
-	| { kind: "Absent"; hasCopy?: true }
+	| { kind: "Absent" }
 	/**
 	 * The folder was never asked: the mail has no Message-ID and no body was
 	 * ever stored, so nothing would recognise it. Its silence says nothing.
@@ -47,11 +47,33 @@ export type MailSearch =
 export type SearchedFolder = Pick<MailboxItem, "fullPath"> &
 	Partial<Pick<MailboxItem, "mailboxId" | "uidValidity">>;
 
+/**
+ * Mails of a folder that were read one by one. A search can run behind the mail
+ * of its folder, or leave a mail out, and reading it can't.
+ */
+export interface ReadMails {
+	/** At least those with the Date of the mail that is looked for. */
+	mails: readonly SightedMail[];
+	/** Every mail in the folder was read, so no search is needed to say "absent". */
+	isWholeFolder: boolean;
+}
+
 /** Asks a folder, on the connection given, which UID one stored mail has there. */
 export type MailFinder = (
 	connection: IImapConnection,
 	folder: SearchedFolder,
+	read?: ReadMails,
 ) => Promise<MailSearch>;
+
+/** A stored mail that every folder is asked for. */
+export interface SoughtMail {
+	messageId: string;
+	/** What its Date says; none for a mail without one, which reading can't prove absent. */
+	sentDate: number | undefined;
+	/** A search by its Message-ID proves that a folder doesn't hold it. */
+	isSearchable: boolean;
+	find: MailFinder;
+}
 
 export interface FindMailDeps extends ContentComparisonDeps {
 	messageService: Pick<
@@ -65,20 +87,30 @@ interface AccountScope {
 	accountId: string;
 }
 
+type StoredRow = IdentityCandidate & { sentDate: number };
+
+const storedRowsOf = async (
+	deps: FindMailDeps,
+	account: AccountScope,
+	messageIds: string[],
+): Promise<StoredRow[]> => {
+	const stored = await deps.messageService.listIdentityCandidates(
+		account.accountConfigId,
+		account.accountId,
+		[],
+		messageIds,
+	);
+	return stored.flatMap(({ sentDate, ...row }) =>
+		sentDate === undefined ? [] : [{ ...row, sentDate }],
+	);
+};
+
 const storedRowOf = async (
 	deps: FindMailDeps,
 	account: AccountScope,
 	messageId: string,
-): Promise<(IdentityCandidate & { sentDate: number }) | undefined> => {
-	const [stored] = await deps.messageService.listIdentityCandidates(
-		account.accountConfigId,
-		account.accountId,
-		[],
-		[messageId],
-	);
-	const { sentDate } = stored ?? {};
-	return sentDate === undefined ? undefined : { ...stored, sentDate };
-};
+): Promise<StoredRow | undefined> =>
+	(await storedRowsOf(deps, account, [messageId]))[0];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -86,7 +118,35 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * A search by arrival day can match thousands of mails, and Dovecot refuses a
  * FETCH that names 15,000 of them.
  */
-const ENVELOPES_PER_FETCH = 500;
+export const ENVELOPES_PER_FETCH = 500;
+
+/**
+ * The envelopes of these mails of the open folder. A mail that was removed since
+ * it was listed is left out. One that is still there and wasn't served fails the
+ * read, because it could be the mail that is looked for.
+ */
+export const readMails = async (
+	connection: Pick<IImapConnection, "fetchEnvelopeSnapshots" | "search">,
+	uids: readonly number[],
+): Promise<SightedMail[]> => {
+	const read: SightedMail[] = [];
+	for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
+		const asked = uids.slice(start, start + ENVELOPES_PER_FETCH);
+		const served = (await connection.fetchEnvelopeSnapshots(asked)).filter(
+			({ envelope }) => envelope,
+		);
+		const servedUids = new Set(served.map(({ uid }) => uid));
+		const unserved = asked.filter((uid) => !servedUids.has(uid));
+		if (
+			unserved.length > 0 &&
+			(await connection.search([["UID", unserved.join(",")]])).length > 0
+		) {
+			throw new Error("FETCH returned no envelope for some mail of a folder");
+		}
+		read.push(...served.map(sightedMailOf));
+	}
+	return read;
+};
 
 /**
  * Whether a server can find this text as it stands in a header. It may decode the
@@ -95,6 +155,9 @@ const ENVELOPES_PER_FETCH = 500;
  */
 const isPlainWord = (text: string): boolean =>
 	/^[\x21-\x7e]+$/.test(text) && !text.includes("=?");
+
+const isSearchable = ({ messageIdHeader }: IdentityCandidate): boolean =>
+	isValidMessageId(messageIdHeader) && isPlainWord(messageIdHeader ?? "");
 
 /**
  * The mails of the open folder that can be this one: those with its Message-ID,
@@ -157,11 +220,14 @@ export const isStoredMailAt = async (
  * Each hit is held against the row by envelope, and by content when that leaves
  * doubt. Read-only (EXAMINE, not SELECT) — a verification probe, never a write.
  *
- * `Absent` lets a caller remove the row, so it needs proof, and only a search by
- * Message-ID gives it. The arrival day can change when a mail is filed again, and
- * whether a server finds a mail by the text of its Date differs per server. So a
- * mail without a Message-ID is never absent. Nor is one without a Date when a mail
- * with its Message-ID is there: it is known by its arrival day, which may differ.
+ * `Absent` lets a caller remove the row, so it needs proof. A search by
+ * Message-ID gives it, and so does a folder of which every mail was read. The
+ * arrival day can change when a mail is filed again, and whether a server finds a
+ * mail by the text of its Date differs per server. So a search never says that a
+ * mail without a Message-ID is absent. When the folder was read, such a mail is
+ * held against every mail with its Date. A mail without a Date is known by its
+ * arrival day, which may differ, so it is absent only when a search by its
+ * Message-ID finds nothing.
  *
  * A mail that another row lists is that row's, and is never the answer. A row
  * that lists the UID of a mail it does not describe is stale, and lists nothing.
@@ -170,90 +236,118 @@ export const isStoredMailAt = async (
  * already held (issue #1122). Where nothing was delivered, the highest is simply
  * the newest copy that was there before, and a caller that has not ruled that
  * case out binds itself to that one.
- *
- * What is known about the mail is read once, for every folder that is asked.
  */
+const findStoredMail = async (
+	deps: FindMailDeps,
+	account: AccountScope,
+	row: StoredRow,
+	connection: IImapConnection,
+	{ mailboxId, fullPath, uidValidity }: SearchedFolder,
+	read: ReadMails,
+): Promise<MailSearch> => {
+	const named = isValidMessageId(row.messageIdHeader);
+	const searchable = isSearchable(row);
+	const wasRead = read.isWholeFolder && !!row.dateRaw;
+	if (!wasRead && !named && (await storedHashOf(deps, row)) === undefined) {
+		return { kind: "Unsearchable" };
+	}
+
+	const box = await connection.openBox(fullPath, true);
+	const hits = wasRead ? [] : await searchLikely(connection, row);
+	if (hits.length === 0 && read.mails.length === 0 && searchable) {
+		return { kind: "Absent" };
+	}
+	const readUids = new Set(read.mails.map(({ uid }) => uid));
+	const likely = [
+		...read.mails,
+		...(await readMails(
+			connection,
+			hits.filter((uid) => !readUids.has(uid)),
+		)),
+	]
+		.filter((mail) =>
+			searchable || !wasRead
+				? couldBeSameMail(mail, row)
+				: mail.sentDate === row.sentDate,
+		)
+		.sort((a, b) => b.uid - a.uid);
+
+	const others =
+		likely.length > 0 &&
+		mailboxId !== undefined &&
+		box.uidvalidity === uidValidity
+			? await deps.messageService.listByUids(
+					mailboxId,
+					likely.map((mail) => mail.uid),
+				)
+			: [];
+	const facts =
+		others.length === 0
+			? []
+			: await deps.messageService.listIdentityCandidates(
+					account.accountConfigId,
+					account.accountId,
+					[],
+					others.map((other) => other.messageId),
+				);
+	const isOthersMail = (mail: SightedMail): boolean =>
+		facts.some(
+			(other) =>
+				other.messageId !== row.messageId &&
+				other.uid === mail.uid &&
+				isSameEnvelopeAndSize(mail, other),
+		);
+
+	let unclear = !(searchable || wasRead) || !row.dateRaw;
+	for (const mail of likely) {
+		if (isOthersMail(mail)) continue;
+		if (named && isSameEnvelopeAndSize(mail, row)) {
+			return { kind: "Found", uid: mail.uid };
+		}
+		// Without a stored body, an equal envelope says nothing certain about a mail
+		// that has no Message-ID.
+		if (!named && (await storedHashOf(deps, row)) === undefined) {
+			unclear = true;
+			continue;
+		}
+		const match = await matchContent(deps, mail, [row], () =>
+			connection.fetchMessageBody(mail.uid),
+		);
+		if (match.kind === "Same") return { kind: "Found", uid: mail.uid };
+		if (match.kind === "MailGone") {
+			throw new Error(`FETCH returned no body for a mail in ${fullPath}`);
+		}
+		unclear = true;
+	}
+	return unclear ? { kind: "Unclear" } : { kind: "Absent" };
+};
+
+const NOTHING_READ: ReadMails = { mails: [], isWholeFolder: false };
+
+/** {@link findStoredMail} for one mail; what is known about it is read once, for every folder that is asked. */
 export const mailFinderFor = (
 	deps: FindMailDeps,
 	account: AccountScope,
 	messageId: string,
 ): MailFinder => {
-	let stored: Awaited<ReturnType<typeof storedRowOf>>;
-	return async (connection, { mailboxId, fullPath, uidValidity }) => {
+	let stored: StoredRow | undefined;
+	return async (connection, folder, read = NOTHING_READ) => {
 		stored ??= await storedRowOf(deps, account, messageId);
-		const row = stored;
-		if (row === undefined) return { kind: "Unsearchable" };
-		const named = isValidMessageId(row.messageIdHeader);
-		if (!named && (await storedHashOf(deps, row)) === undefined) {
-			return { kind: "Unsearchable" };
-		}
-		const isProvable = named && isPlainWord(row.messageIdHeader ?? "");
-
-		const box = await connection.openBox(fullPath, true);
-		const uids = await searchLikely(connection, row);
-		if (uids.length === 0 && isProvable) return { kind: "Absent" };
-
-		const likely: SightedMail[] = [];
-		for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
-			const asked = uids.slice(start, start + ENVELOPES_PER_FETCH);
-			const hits = await connection.fetchEnvelopeSnapshots(asked);
-			if (hits.filter((hit) => hit.envelope).length < asked.length) {
-				throw new Error(
-					`FETCH returned no envelope for some of the mail found in ${fullPath}`,
-				);
-			}
-			likely.push(
-				...hits.map(sightedMailOf).filter((mail) => couldBeSameMail(mail, row)),
-			);
-		}
-		likely.sort((a, b) => b.uid - a.uid);
-
-		const others =
-			likely.length > 0 &&
-			mailboxId !== undefined &&
-			box.uidvalidity === uidValidity
-				? await deps.messageService.listByUids(
-						mailboxId,
-						likely.map((mail) => mail.uid),
-					)
-				: [];
-		const facts =
-			others.length === 0
-				? []
-				: await deps.messageService.listIdentityCandidates(
-						account.accountConfigId,
-						account.accountId,
-						[],
-						others.map((other) => other.messageId),
-					);
-		const isOthersMail = (mail: SightedMail): boolean =>
-			facts.some(
-				(other) =>
-					other.messageId !== messageId &&
-					other.uid === mail.uid &&
-					isSameEnvelopeAndSize(mail, other),
-			);
-
-		let unclear = !isProvable || !row.dateRaw;
-		let hasCopy = false;
-		for (const mail of likely) {
-			if (isOthersMail(mail)) {
-				hasCopy = true;
-				continue;
-			}
-			if (named && isSameEnvelopeAndSize(mail, row)) {
-				return { kind: "Found", uid: mail.uid };
-			}
-			const match = await matchContent(deps, mail, [row], () =>
-				connection.fetchMessageBody(mail.uid),
-			);
-			if (match.kind === "Same") return { kind: "Found", uid: mail.uid };
-			if (match.kind === "MailGone") {
-				throw new Error(`FETCH returned no body for a mail in ${fullPath}`);
-			}
-			unclear = true;
-		}
-		if (unclear) return { kind: "Unclear" };
-		return hasCopy ? { kind: "Absent", hasCopy } : { kind: "Absent" };
+		if (stored === undefined) return { kind: "Unsearchable" };
+		return findStoredMail(deps, account, stored, connection, folder, read);
 	};
 };
+
+/** The same for many mails, which are read from the store together. */
+export const soughtMailsOf = async (
+	deps: FindMailDeps,
+	account: AccountScope,
+	messageIds: string[],
+): Promise<SoughtMail[]> =>
+	(await storedRowsOf(deps, account, messageIds)).map((row) => ({
+		messageId: row.messageId,
+		sentDate: row.dateRaw ? row.sentDate : undefined,
+		isSearchable: isSearchable(row),
+		find: (connection, folder, read = NOTHING_READ) =>
+			findStoredMail(deps, account, row, connection, folder, read),
+	}));

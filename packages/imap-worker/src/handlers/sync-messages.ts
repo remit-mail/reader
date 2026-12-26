@@ -2,14 +2,20 @@ import type {
 	AccountItem,
 	IAccountRepository,
 	IMailboxRepository,
+	IMessageRepository,
 	MailboxLease,
+	MessageItem,
 } from "@remit/data-ports";
 import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
+	departedRowsOf,
+	guardConnectionCursor,
 	type IImapConnection,
+	isCursorRebuildNeeded,
+	isGivenBack,
 	isMailboxMutationInFlight,
 	MailConnectionError,
 	type MessageSyncService,
@@ -32,6 +38,7 @@ import type { SyncMessageBodyEvent, SyncMessagesEvent } from "../events.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearch } from "./departed-message.js";
 
 const EVENT_EMIT_CONCURRENCY = 10;
 
@@ -145,6 +152,7 @@ export const syncMessages = async (
 							{
 								accountService,
 								mailboxService,
+								messageService: ctx.client.message,
 								syncServiceFor: (connection) =>
 									messageSyncServiceFor(ctx, account, connection),
 								emit: emitFrom(ctx),
@@ -235,6 +243,7 @@ export const syncMessages = async (
 interface SyncDeps {
 	accountService: IAccountRepository;
 	mailboxService: IMailboxRepository;
+	messageService: IMessageRepository;
 	syncServiceFor: (connection: IImapConnection) => MessageSyncService;
 	emit: EmitEvent;
 	metrics: WorkerMetrics;
@@ -255,6 +264,7 @@ const syncMailboxMessages = async (
 	const {
 		accountService,
 		mailboxService,
+		messageService,
 		emit,
 		metrics,
 		config,
@@ -296,16 +306,39 @@ const syncMailboxMessages = async (
 		await lease.renew();
 	};
 
-	const result = await (async () => {
+	// Mail that left the folder is in no list of changes, so what the folder holds
+	// is held against its rows. That waits for the round that has read all else: a
+	// mail that only got another place here has been followed by then.
+	const departedSince = async (
+		connection: IImapConnection,
+	): Promise<MessageItem[]> => {
+		const synced = await mailboxService.get(account.accountId, mailboxId);
+		if (isCursorRebuildNeeded(synced.cursorState)) return [];
+		const guarded = guardConnectionCursor(
+			connection,
+			{ mailboxService },
+			account.accountId,
+			synced,
+		);
+		await guarded.openBox(synced.fullPath, true, true);
+		const rows = await departedRowsOf(guarded, messageService, mailboxId);
+		return rows.filter((row) => !isGivenBack(row));
+	};
+
+	const { departed, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 		const syncService = syncServiceFor(connection);
-		return syncService.syncMessages(
+		const round = await syncService.syncMessages(
 			mailboxId,
 			account.accountId,
 			account.accountConfigId,
 			queueBodies,
 			config.headerBatchSize,
 		);
+		return {
+			...round,
+			departed: round.hasMore ? [] : await departedSince(connection),
+		};
 	})().finally(() => borrowed.release());
 	await lease.renew();
 	log.info(
@@ -344,6 +377,21 @@ const syncMailboxMessages = async (
 		};
 		await emit(nextSyncEvent);
 		return;
+	}
+
+	// A mail that another program moved is followed by the sync of its new folder,
+	// so that goes first: this folder takes one more round behind it.
+	const [gone] = departed;
+	if (gone && event.isSecondLook) {
+		await requestSearch(emit, account, gone.messageId, mailboxId);
+	} else if (gone) {
+		const secondLook: Omit<SyncMessagesEvent, "eventId" | "timestamp"> = {
+			type: "SYNC_MESSAGES",
+			accountId: event.accountId,
+			mailboxId,
+			isSecondLook: true,
+		};
+		await emit(secondLook);
 	}
 
 	// Mailbox drained. Record the per-mailbox completion marker (used by the

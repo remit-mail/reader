@@ -1179,6 +1179,16 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.map(toMessageItem);
 	}
 
+	async listUids(mailboxId: string): Promise<number[]> {
+		const rows = await this.db
+			.select({ uid: messageTable.uid })
+			.from(messageTable)
+			.where(
+				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, 0)),
+			);
+		return rows.map(({ uid }) => uid);
+	}
+
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
 		const rows = await this.db
 			.select()

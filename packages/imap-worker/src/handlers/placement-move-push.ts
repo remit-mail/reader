@@ -177,7 +177,7 @@ export const handlePlacementMovePush = async (
 
 	const marker = await markerService.find(messageId);
 	if (!marker) {
-		await searchDepartedMail(messageId, ctx, account, receiveCount);
+		await searchDepartedMail(event, ctx, account, receiveCount);
 		return;
 	}
 
@@ -211,7 +211,7 @@ export const handlePlacementMovePush = async (
 			},
 			"Placement move superseded by a newer local action; marker dropped without pushing",
 		);
-		await searchDepartedMail(messageId, ctx, account, receiveCount);
+		await searchDepartedMail(event, ctx, account, receiveCount);
 		return;
 	}
 

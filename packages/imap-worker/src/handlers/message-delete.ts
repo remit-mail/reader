@@ -278,14 +278,15 @@ export const handleMessageDelete = async (
 
 	/**
 	 * Give up a delete without touching the mail: it goes back to its folder and
-	 * shows there as not deleted. Where it is by now is for sync to say (R2,
-	 * reconcile).
+	 * shows there as not deleted. Where it is by now is for sync to say, or for the
+	 * search when it left its folder (R2, reconcile).
 	 */
 	const refuseDelete = async (
 		metric: string,
 		reason: string,
+		next?: "Search",
 	): Promise<void> => {
-		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason);
+		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason, next);
 		await emitSettleResync();
 	};
 
@@ -619,18 +620,18 @@ export const handleMessageDelete = async (
 							connection,
 							uid,
 						);
-						if (isOwnMail === "Unrecognisable") {
+						const isConfirmedMail = isOwnMail === "Yes";
+						const hasLeft =
+							!isConfirmedMail &&
+							(await isMessageGoneFromOpenMailbox(connection, uid));
+						if (isOwnMail === "Unrecognisable" && !hasLeft) {
 							await refuseDelete(
 								"message_delete_unidentifiable",
 								"nothing Remit stored or could read tells the mail to erase from another",
 							);
 							return;
 						}
-						const isConfirmedMail = isOwnMail === "Yes";
-						if (
-							!isConfirmedMail &&
-							!(await isMessageGoneFromOpenMailbox(connection, uid))
-						) {
+						if (!isConfirmedMail && !hasLeft) {
 							await mailboxService.update(accountId, mailboxId, {
 								cursorState: MailboxCursorState.cursor_invalid,
 							});
@@ -668,6 +669,7 @@ export const handleMessageDelete = async (
 							await refuseDelete(
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
+								"Search",
 							);
 							return;
 						}

@@ -40,6 +40,12 @@ export interface SyncMessagesEvent extends BaseEvent {
 	type: "SYNC_MESSAGES";
 	mailboxId: string;
 	fullSync?: boolean; // If true, ignore lastSyncUid
+	/**
+	 * Set on the round that a round sends after itself when mail had left its
+	 * folder. The account's other folders come first in the line, so by then a mail
+	 * that was only moved has been followed.
+	 */
+	isSecondLook?: boolean;
 }
 
 /**
@@ -130,11 +136,16 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * Without a marker it asks for a search: a row whose move or delete was given
  * back, because another program took the mail, is looked for in every folder
  * (#1972). For any other row it does nothing.
+ *
+ * With `departedFrom` it is about every mail that left that folder without Remit
+ * (#1819), and `messageId` is one of them. A version that doesn't know the field
+ * finds no marker for that mail and ends the job.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
 	accountConfigId: string;
 	messageId: string;
+	departedFrom?: string;
 }
 
 /**
