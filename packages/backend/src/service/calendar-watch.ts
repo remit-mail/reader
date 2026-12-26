@@ -1,7 +1,7 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
 import type { CalendarCollectionItem } from "@remit/data-ports";
 import { deriveCalendarWatchId } from "@remit/data-ports/id";
 import type { SignInClient, WatchRequest } from "@remit/mail-oauth-service";
+import { readSignedText, signText } from "../signed-text.js";
 import {
 	type CalendarSignIn,
 	calendarSignInOf,
@@ -14,10 +14,7 @@ type ReportedCalendar = Pick<
 	"accountConfigId" | "calendarId"
 >;
 
-const signatureOf = (signed: string, { clientSecret }: SignInClient): Buffer =>
-	createHmac("sha256", `calendar-report-signing:${clientSecret}`)
-		.update(signed)
-		.digest();
+const LABEL = "calendar-report-signing";
 
 /**
  * What a provider sends along with each report, which proves that remit asked
@@ -25,24 +22,18 @@ const signatureOf = (signed: string, { clientSecret }: SignInClient): Buffer =>
  */
 export const signReport = (
 	{ accountConfigId, calendarId }: ReportedCalendar,
-	client: SignInClient,
-): string => {
-	const signed = `${accountConfigId}.${calendarId}`;
-	return `${signed}.${signatureOf(signed, client).toString("base64url")}`;
-};
+	{ clientSecret }: SignInClient,
+): string => signText(LABEL, `${accountConfigId}.${calendarId}`, clientSecret);
 
 /** The calendar that a report is about. Null when remit didn't sign the text. */
 export const readReport = (
-	text: string,
-	client: SignInClient,
+	signed: string,
+	{ clientSecret }: SignInClient,
 ): ReportedCalendar | null => {
+	const text = readSignedText(LABEL, signed, clientSecret);
+	if (text === null) return null;
 	const [accountConfigId = "", calendarId = ""] = text.split(".");
-	const reported = { accountConfigId, calendarId };
-	const given = Buffer.from(text);
-	const right = Buffer.from(signReport(reported, client));
-	const isSigned =
-		given.length === right.length && timingSafeEqual(given, right);
-	return isSigned ? reported : null;
+	return { accountConfigId, calendarId };
 };
 
 /**

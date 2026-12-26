@@ -302,23 +302,28 @@ describe("a person who signs in with Google", () => {
 		assert.ok(team);
 		await client.calendarCollection.update(accountConfigId, team.calendarId, {
 			syncCursor: "cursor",
-			watchedUntil: Date.now(),
 		});
 		await signIn({ accountId });
-		const [asksAgain] =
-			await client.calendarCollection.listByAccountConfig(accountConfigId);
-		assert.equal(asksAgain?.watchedUntil, 0);
 		assert.deepEqual(
 			calendarJobs.sent.slice(1).map((job) => job.body.calendarId),
 			[undefined, team.calendarId],
 		);
 
+		await client.calendarCollection.update(accountConfigId, team.calendarId, {
+			watchedUntil: Date.now(),
+		});
 		calendarJobs.answer(async () => {
 			throw new Error("the queue is down");
 		});
 		const again = await signIn({ accountId });
 		calendarJobs.answer(async () => ({}));
 		assert.equal(again.connected, accountId);
+		// So the next look asks for reports of changes with the new sign-in.
+		const { watchedUntil } = await client.calendarCollection.get(
+			accountConfigId,
+			team.calendarId,
+		);
+		assert.equal(watchedUntil, 0);
 	});
 
 	it("has one account after two callbacks at once", async () => {

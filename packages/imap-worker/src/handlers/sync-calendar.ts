@@ -176,8 +176,9 @@ const askForReports = async (
 			return null;
 		});
 	if (!watched) return;
+	const { refreshTokenHash } = signIn;
 	await client.calendarStore.commit([
-		{ kind: "RequireConnectedCalendar", calendar },
+		{ kind: "RequireConnectedCalendar", calendar, refreshTokenHash },
 		{
 			kind: "UpdateCollection",
 			accountConfigId,

@@ -974,6 +974,43 @@ describe("the reports of changes at a provider", () => {
 		assert.deepEqual(provider.watches, []);
 	});
 
+	it("are asked for again after a new sign-in, also one that comes in while a job asks", async () => {
+		const month = Date.now() + 30 * DAY_MS;
+		const signInAgain = async (token: string) => {
+			const { account } = w.client;
+			return account.updateAsRead(await account.get(w.account.accountId), {
+				oauthRefreshTokenHash: await encryptRefreshToken(
+					token,
+					w.client.secrets,
+				),
+			});
+		};
+		provider.watch = () => ({ until: month });
+		await run(job());
+		const before = await w.client.account.get(w.account.accountId);
+		await signInAgain("second");
+		assert.equal((await row()).watchedUntil, 0);
+
+		provider.watch = async () => {
+			await signInAgain("third");
+			return { until: month };
+		};
+		await assert.rejects(run(job()), CalendarOvertakenError);
+		assert.equal((await row()).watchedUntil, 0);
+
+		provider.watch = () => ({ until: month });
+		await run(job());
+		assert.equal((await row()).watchedUntil, month);
+		assert.equal(
+			new Set(provider.watches.map(({ requestId }) => requestId)).size,
+			3,
+		);
+
+		// A sign-in that is too late changes nothing, so the reports still count.
+		await assert.rejects(w.client.account.updateAsRead(before, {}));
+		assert.equal((await row()).watchedUntil, month);
+	});
+
 	it("start one read for each change at the stand-in for Google", async (t) => {
 		const google = await startFakeGoogle();
 		t.after(() => google.close());

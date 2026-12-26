@@ -86,8 +86,10 @@ export const deriveCalendarFeedTokenId = (calendarId: string): string =>
 /**
  * Identity of a request to a provider to report changes in a calendar. The same
  * for a whole day of one sign-in, and a provider refuses an id that it knows. So
- * two jobs at once, or one that stopped before it stored the answer, never make
- * the provider report each change twice.
+ * two jobs at once don't make the provider report each change twice, and neither
+ * does one that stopped before it stored the answer, on the same day. The first
+ * read on the next day asks again, and until the first reports end that costs a
+ * second read for each change.
  */
 export const deriveCalendarWatchId = (
 	calendarId: string,

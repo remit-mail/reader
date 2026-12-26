@@ -36,7 +36,7 @@ export type CalendarAccount = Pick<
 	AccountItem,
 	"accountId" | "accountConfigId" | "syncedServices" | "deletedAt"
 > &
-	Partial<Pick<AccountItem, "authType">>;
+	Partial<Pick<AccountItem, "authType" | "oauthRefreshTokenHash">>;
 
 export interface CalendarStoreConformanceHarness {
 	createStore(): Promise<ICalendarStore>;
@@ -587,6 +587,19 @@ export function calendarStoreConformance(
 					await writesNothing([asRead(), ...work()]);
 				});
 			}
+
+			test("when the account got another sign-in and the work was for that one", async () => {
+				const signedInWith = (oauthRefreshTokenHash: string) =>
+					harness.saveAccount({ ...account, oauthRefreshTokenHash });
+				const refreshTokenHash = "first";
+				await signedInWith(refreshTokenHash);
+				await store.commit([asRead({ refreshTokenHash })]);
+
+				await signedInWith("second");
+
+				await writesNothing([asRead({ refreshTokenHash }), ...work()]);
+				await store.commit([asRead(), ...work()]);
+			});
 
 			test("when the calendar was made again", async () => {
 				await writesNothing([

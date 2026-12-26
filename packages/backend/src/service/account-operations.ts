@@ -80,7 +80,6 @@ import {
 import { deleteAccount } from "./account-deletion.js";
 import {
 	calendarSignInOf,
-	connectedTo,
 	requestAccountCalendars,
 } from "./calendar-refresh.js";
 import type { MailTransports } from "./create-remit-client.js";
@@ -209,25 +208,13 @@ export const triggerCalendarSyncSafe = async (
 	if (!(await calendarSignInOf(account, client.providers))) return;
 	const { accountId, accountConfigId } = account;
 	await fireAndForget(
-		async () => {
-			const calendars =
-				await client.calendarCollection.listByAccountConfig(accountConfigId);
-			// The reports of changes can have ended with the sign-in before.
-			await client.calendarStore.commit(
-				connectedTo(accountId, calendars).map(({ calendarId }) => ({
-					kind: "UpdateCollection",
-					accountConfigId,
-					calendarId,
-					patch: { watchedUntil: 0 },
-				})),
-			);
-			await requestAccountCalendars(
+		async () =>
+			requestAccountCalendars(
 				client.queues.calendar,
 				account,
-				calendars,
+				await client.calendarCollection.listByAccountConfig(accountConfigId),
 				Date.now(),
-			);
-		},
+			),
 		{
 			source: "sign_in",
 			message: "Failed to enqueue SYNC_CALENDAR after a sign-in (best-effort)",

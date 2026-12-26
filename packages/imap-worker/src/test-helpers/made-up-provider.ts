@@ -41,7 +41,8 @@ export class MadeUpProvider {
 	readonly watches: (WatchRequest & { calendarId: string; after: number })[] =
 		[];
 	/** What the provider answers to such a request. */
-	watch: () => { until: number } | null = () => null;
+	watch: () => { until: number } | null | Promise<{ until: number }> = () =>
+		null;
 	/** Runs after a part was handed over, with how many went before it. */
 	afterPart: (handedOver: number) => Promise<void> | void = () => {};
 	/** Runs once every part is handed over, and before the new cursor is. */
