@@ -74,7 +74,7 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 		lostBefore: number,
 	): Promise<SyncWarningItem[]> => {
 		const claimed = await this.batch(
-			this.rowsOf(keys, 0).map((slice) =>
+			this.rowsOf(keys, 0, 3).map((slice) =>
 				this.db
 					.insert(syncWarningTable)
 					.values(slice)
@@ -92,10 +92,14 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 		return claimed.flat();
 	};
 
-	/** New rows for these keys, in slices that each fit one statement. */
+	/**
+	 * New rows for these keys, in slices that each fit one statement together with
+	 * the parameters that it binds besides the rows.
+	 */
 	private rowsOf(
 		keys: SyncWarningKey[],
 		attempts: number,
+		reservedParameters = 0,
 	): SyncWarningItem[][] {
 		const createdAt = Date.now();
 		return chunkRows(
@@ -113,6 +117,7 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 				createdAt,
 			})),
 			this.maxBoundParameters,
+			reservedParameters,
 		);
 	}
 

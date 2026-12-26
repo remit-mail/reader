@@ -688,7 +688,16 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 					state: "Pending",
 				});
 			asked.length = 0;
-			await run({ ...first, accountExportRequestId });
+			await processAccountExport(
+				{ ...first, accountExportRequestId },
+				noopLogger,
+				{
+					services: cascadeServicesOf(repositories),
+					storageService: storage,
+					bodyQueue,
+					bodyBatchSize: MESSAGE_COUNT,
+				},
+			);
 			return asked.flatMap(({ messageIds }) => messageIds ?? []);
 		};
 		const failRound = (uid: number) =>
