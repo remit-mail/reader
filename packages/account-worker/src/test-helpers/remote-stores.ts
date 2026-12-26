@@ -1,12 +1,15 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import {
+	asyncBatch,
+	type SqliteLimits,
+	type SqliteStore,
+	type SqliteStores,
+} from "@remit/drizzle-service";
 import { nodeSQLiteCodecs } from "drizzle-orm/node-sqlite";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
-import { asyncBatch } from "./batch.js";
-import type { SqliteLimits } from "./bound-parameters.js";
-import type { SqliteStores } from "./databases.js";
-import type { SqliteStore } from "./db.js";
 
-const CLOUDFLARE_LIMITS: SqliteLimits = {
+/** What reader-cloudflare gives a job that reaches the mail database over calls. */
+const MAIL_PORT_LIMITS: SqliteLimits = {
 	maxBoundParameters: 100,
 	searchMatchesPerRead: 8000,
 	searchDocumentsPerWrite: 10,
@@ -138,7 +141,7 @@ export const openRemoteStores = (filename: string): RemoteStores => {
 			},
 			{ codecs: nodeSQLiteCodecs },
 		);
-		return { ...CLOUDFLARE_LIMITS, db, batch: asyncBatch(db) };
+		return { ...MAIL_PORT_LIMITS, db, batch: asyncBatch(db) };
 	};
 	const mail = storeOver(mailCall);
 	return {

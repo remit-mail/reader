@@ -2,6 +2,7 @@ export {
 	type AcceptCalendarSuggestionInput,
 	type AcceptedCalendarSuggestion,
 	acceptCalendarSuggestion,
+	answeredInvitation,
 	buildAcceptedCalendar,
 	SUGGESTION_STATE_OF_ANSWER,
 } from "./accept.js";
@@ -25,6 +26,7 @@ export {
 export {
 	type ConnectedUndo,
 	calendarAsAccount,
+	describeChange,
 	isConnected,
 	organizedElsewhere,
 	planConnectedEdit,
@@ -85,6 +87,7 @@ export {
 export {
 	type ParsedCalendar,
 	parseCalendar,
+	parseEventPart,
 	serializeCalendar,
 } from "./parse.js";
 export {
@@ -99,6 +102,7 @@ export {
 } from "./participation.js";
 export {
 	type CalendarObjectProjection,
+	hasRecurrence,
 	projectCalendar,
 } from "./project.js";
 export {
@@ -122,8 +126,8 @@ export {
 } from "./put.js";
 export {
 	answersOvertakenBy,
+	planReopen,
 	type ReopenCalendarSuggestionInput,
-	reopenCalendarSuggestion,
 } from "./reopen.js";
 export {
 	type RecordCalendarReplyInput,
@@ -133,6 +137,13 @@ export {
 	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
+export {
+	type ConnectedAnswer,
+	planConnectedAnswer,
+	shownPartOf,
+	versionOfPerson,
+} from "./resolve.js";
+export { messageSubjectOf, saysTheSame } from "./says-the-same.js";
 export {
 	applyAnswer,
 	applyGuestList,
@@ -205,6 +216,10 @@ export {
 	toOffsetIso,
 	toUtcIso,
 } from "./time.js";
+export {
+	isWaitingInvitation,
+	waitingInvitationName,
+} from "./waiting-invitation.js";
 export {
 	type BusySpan,
 	CALENDAR_WINDOW_LOOKBACK_DAYS,

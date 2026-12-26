@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { changedAtProvider, compareEventVersions } from "./compare.js";
+import {
+	changedAtProvider,
+	compareEventVersions,
+	keepMine,
+} from "./compare.js";
 import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
 
 type Lines = Record<string, string>;
@@ -672,6 +676,17 @@ describe("guests", () => {
 		});
 	});
 
+	it("sends another answer to a provider that asks again", async () => {
+		assert.deepEqual(
+			await compare(
+				{ ...SINGLE, ...bob("ACCEPTED") },
+				bob("DECLINED"),
+				bob("NEEDS-ACTION"),
+			),
+			{ "bob@example.com": "Send" },
+		);
+	});
+
 	it("leaves the answers and names of other guests alone", async () => {
 		assert.deepEqual(
 			await compare(
@@ -746,5 +761,86 @@ describe("what changed before a delete", () => {
 			"Europe/Amsterdam",
 		);
 		assert.equal(compared.ok, false);
+	});
+});
+
+describe("the person keeps theirs", () => {
+	/** What is left between the kept version and one that is written out. */
+	const kept = async (base: Lines, mine: Lines, theirs: Lines) => {
+		const result = await keepMine(
+			{
+				before: event(base),
+				mine: event({ ...base, ...mine }),
+				theirs: event({ ...base, ...theirs }),
+			},
+			"Europe/Amsterdam",
+		);
+		if (!result.ok) throw new Error(result.error.message);
+		return result.value;
+	};
+	const assertKept = async (
+		[base, mine, theirs]: [Lines, Lines, Lines],
+		expected: Lines,
+	) => {
+		const text = await kept(base, mine, theirs);
+		assert.ok(text);
+		const wanted = event({ ...base, ...expected });
+		assert.deepEqual(await compareTexts(wanted, text, wanted), {});
+	};
+
+	it("keeps a field that only the provider changed", () =>
+		assertKept(
+			[
+				SINGLE,
+				{ SUMMARY: ":Dinner" },
+				{ SUMMARY: ":Brunch", LOCATION: ":Hall" },
+			],
+			{ SUMMARY: ":Dinner", LOCATION: ":Hall" },
+		));
+
+	it("empties a field that the person emptied", () => {
+		const base = { ...SINGLE, LOCATION: ":Hall" };
+		return assertKept([base, { LOCATION: "" }, { LOCATION: ":Attic" }], {
+			LOCATION: "",
+		});
+	});
+
+	it("takes the whole time from the person when both moved it", () => {
+		const mine = { DTSTART: at("20261224T093000") };
+		const theirs = {
+			DTSTART: at("20261224T140000"),
+			DTEND: at("20261224T150000"),
+		};
+		return assertKept([SINGLE, mine, theirs], mine);
+	});
+
+	it("keeps the provider's rule when the person only changed the title", () => {
+		const rule = { RRULE: ":FREQ=WEEKLY;BYDAY=TU" };
+		return assertKept([SERIES, { SUMMARY: ":Sync" }, rule], {
+			SUMMARY: ":Sync",
+			...rule,
+		});
+	});
+
+	it("changes the guests one by one", () => {
+		const base = {
+			...SINGLE,
+			ORGANIZER: ":mailto:ada@example.com",
+			"ATTENDEE#1": ":mailto:bob@example.com",
+			"ATTENDEE#2": ":mailto:cy@example.com",
+		};
+		const mine = {
+			"ATTENDEE#1": "",
+			"ATTENDEE#3": ":mailto:dee@example.com",
+		};
+		const answered = {
+			"ATTENDEE#2": ";PARTSTAT=ACCEPTED:mailto:cy@example.com",
+		};
+		return assertKept([base, mine, answered], { ...mine, ...answered });
+	});
+
+	it("has nothing to keep when the provider has it all", async () => {
+		const mine = { SUMMARY: ":Dinner" };
+		assert.equal(await kept(SINGLE, mine, mine), null);
 	});
 });

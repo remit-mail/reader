@@ -17,7 +17,11 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
-import { CalendarSuggestionState } from "@remit/domain-enums";
+import {
+	CalendarSuggestionState,
+	MailboxSyncStatus,
+	SyncWarningStage,
+} from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -33,11 +37,12 @@ import {
 	lt,
 	ne,
 	not,
+	notInArray,
 	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { union, unionAll } from "drizzle-orm/sqlite-core";
+import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk, chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -70,6 +75,8 @@ import {
 	messageTable,
 	rawMessageStorageTable,
 } from "../schema/message-data.js";
+import { quarantineTable } from "../schema/quarantine.js";
+import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
@@ -327,6 +334,11 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 				: eq(messageTable.originalMailboxId, expected.originalMailboxId),
 		);
 	}
+	if (expected.stayingMailboxIds) {
+		terms.push(
+			sql`NOT EXISTS (SELECT 1 FROM ${mailboxTable} WHERE ${inArray(mailboxTable.mailboxId, [...expected.stayingMailboxIds])} AND ${mailboxTable.syncStatus} = ${MailboxSyncStatus.deleting})`,
+		);
+	}
 	return terms;
 };
 
@@ -400,6 +412,7 @@ const toMailFacts = (
 });
 
 const RENUMBER_BATCH_SIZE = 500;
+const MAIL_ERASE_BATCH_SIZE = 500;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
 	eq(messageTable.mailboxId, junkMailboxId),
@@ -1187,6 +1200,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				accountId: mailboxTable.accountId,
 				mailboxId: messageTable.mailboxId,
 				mailboxPath: mailboxTable.fullPath,
+				uidValidity: mailboxTable.uidValidity,
+				uid: messageTable.uid,
 				status: messageTable.status,
 				bodyStorageKey: messageTable.bodyStorageKey,
 			})
@@ -1214,16 +1229,206 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		};
 	}
 
-	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {
+	async listWithoutText(
+		{
+			accountConfigId,
+			accountId,
+		}: Parameters<IMessageRepository["listWithoutText"]>[0],
+		{
+			lateAfterMs,
+			limit,
+		}: Parameters<IMessageRepository["listWithoutText"]>[1],
+	): ReturnType<IMessageRepository["listWithoutText"]> {
+		const before = Date.now() - lateAfterMs;
+		const uidOnServer = sql`(${messageTable.mailboxId}, ${mailboxTable.uidValidity}, ${messageTable.uid})`;
+		const setAside = this.db
+			.select({
+				mailboxId: quarantineTable.mailboxId,
+				uidValidity: quarantineTable.uidValidity,
+				uid: quarantineTable.uid,
+			})
+			.from(quarantineTable)
+			.where(eq(quarantineTable.accountConfigId, accountConfigId));
+		const warned = alias(messageTable, "warned");
+		const notAskedNow = this.db
+			.select({
+				mailboxId: syncWarningTable.mailboxId,
+				uidValidity: syncWarningTable.uidValidity,
+				uid: syncWarningTable.uid,
+			})
+			.from(syncWarningTable)
+			.innerJoin(
+				warned,
+				and(
+					eq(warned.mailboxId, syncWarningTable.mailboxId),
+					eq(warned.uid, syncWarningTable.uid),
+				),
+			)
+			.where(
+				and(
+					eq(syncWarningTable.accountConfigId, accountConfigId),
+					eq(syncWarningTable.stage, SyncWarningStage.Body),
+					or(
+						gte(syncWarningTable.createdAt, before),
+						and(
+							gt(syncWarningTable.attempts, 0),
+							gte(
+								syncWarningTable.createdAt,
+								sql`${warned.createdAt} + ${lateAfterMs}`,
+							),
+						),
+					),
+				),
+			);
+		// The CROSS JOIN keeps SQLite starting at the mail without a text. It would
+		// start at the folders otherwise.
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uidValidity: mailboxTable.uidValidity,
+				uid: messageTable.uid,
+			})
+			.from(messageTable)
+			.crossJoin(mailboxTable)
+			.where(
+				and(
+					isNull(messageTable.bodyStorageKey),
+					eq(messageTable.status, "active"),
+					gt(messageTable.uid, 0),
+					lt(messageTable.createdAt, before),
+					eq(mailboxTable.mailboxId, messageTable.mailboxId),
+					eq(mailboxTable.accountId, accountId),
+					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
+					eq(mailboxTable.cursorState, "normal"),
+					eq(mailboxTable.statusRefused, false),
+					sql`${uidOnServer} not in ${setAside}`,
+					sql`${uidOnServer} not in ${notAskedNow}`,
+				),
+			)
+			.limit(limit);
+	}
+
+	async listAllInOrLeaving(
+		mailboxId: string,
+		uid?: number,
+	): Promise<MessageItem[]> {
+		const named = uid === undefined ? undefined : eq(messageTable.uid, uid);
 		// One OR over both halves reads every message; each half has an index.
 		const rows = await unionAll(
 			this.db
 				.select()
 				.from(messageTable)
-				.where(eq(messageTable.mailboxId, mailboxId)),
-			this.db.select().from(messageTable).where(isLeaving(mailboxId)),
+				.where(and(eq(messageTable.mailboxId, mailboxId), named)),
+			this.db
+				.select()
+				.from(messageTable)
+				.where(and(isLeaving(mailboxId), named)),
 		);
 		return rows.map(toMessageItem);
+	}
+
+	async listUids(mailboxId: string): Promise<number[]> {
+		const rows = await this.db
+			.select({ uid: messageTable.uid })
+			.from(messageTable)
+			.where(
+				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, 0)),
+			);
+		return rows.map(({ uid }) => uid);
+	}
+
+	async hasPlacementOnTheWay(mailboxId: string): Promise<boolean> {
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(
+				and(
+					sql`${messageTable.status} IN ('moving', 'deleting')`,
+					or(
+						isLeaving(mailboxId),
+						and(eq(messageTable.mailboxId, mailboxId), not(ownsItsUid)),
+					),
+				),
+			)
+			.limit(1);
+		return rows.length > 0;
+	}
+
+	async listWaitingCopies(accountId: string): Promise<MessageItem[]> {
+		const rows = await this.db
+			.select()
+			.from(messageTable)
+			.where(
+				and(
+					lacksSource,
+					eq(messageTable.uid, 0),
+					inArray(
+						messageTable.mailboxId,
+						this.db
+							.select({ mailboxId: mailboxTable.mailboxId })
+							.from(mailboxTable)
+							.where(eq(mailboxTable.accountId, accountId)),
+					),
+				),
+			);
+		return rows.map(toMessageItem);
+	}
+
+	async claimForErase(
+		mailboxId: string,
+		rows: Parameters<IMessageRepository["claimForErase"]>[1],
+	): Promise<MessageItem[]> {
+		const rowsByUid = new Map<number, (typeof rows)[number][]>();
+		for (const row of rows) {
+			rowsByUid.set(row.uid, [...(rowsByUid.get(row.uid) ?? []), row]);
+		}
+		const claimed: MessageItem[] = [];
+		// By UID, so that all rows of one mail are in one statement.
+		for (const batch of chunk([...rowsByUid.keys()], MAIL_ERASE_BATCH_SIZE)) {
+			const isAsRead = and(
+				eq(messageTable.status, "deleting"),
+				pairInList(
+					messageTable.messageId,
+					messageTable.updatedAt,
+					batch
+						.flatMap((uid) => rowsByUid.get(uid) ?? [])
+						.map((row) => [row.messageId, row.updatedAt] as const),
+				),
+			) as SQL;
+			const uidsOfOthers = (stands: SQL | undefined) =>
+				this.db
+					.select({ uid: messageTable.uid })
+					.from(messageTable)
+					.where(
+						and(
+							stands,
+							inList(messageTable.uid, batch),
+							ne(messageTable.status, "deleted"),
+							not(isAsRead),
+						),
+					);
+			const won = await this.db
+				.update(messageTable)
+				.set({
+					syncStatus: "synced",
+					abandonedMutation: "delete",
+					updatedAt: Date.now(),
+				})
+				.where(
+					and(
+						eq(messageTable.mailboxId, mailboxId),
+						inList(messageTable.uid, batch),
+						ownsItsUid,
+						isAsRead,
+						notInArray(messageTable.uid, uidsOfOthers(standsIn(mailboxId))),
+						notInArray(messageTable.uid, uidsOfOthers(isLeaving(mailboxId))),
+					),
+				)
+				.returning();
+			claimed.push(...won.map(toMessageItem));
+		}
+		return claimed;
 	}
 
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {

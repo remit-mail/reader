@@ -84,6 +84,24 @@ export const deriveCalendarFeedTokenId = (calendarId: string): string =>
 	base36uuidv5(`calendarfeedtoken:${calendarId}`, REMIT_NAMESPACE);
 
 /**
+ * Identity of a request to a provider to report changes in a calendar. The same
+ * for a whole day of one sign-in, and a provider refuses an id that it knows. So
+ * two jobs at once don't make the provider report each change twice, and neither
+ * does one that stopped before it stored the answer, on the same day. The first
+ * read on the next day asks again, and until the first reports end that costs a
+ * second read for each change.
+ */
+export const deriveCalendarWatchId = (
+	calendarId: string,
+	refreshTokenHash: string,
+	now: number,
+): string =>
+	base36uuidv5(
+		`calendarwatch:${calendarId}:${refreshTokenHash}:${new Date(now).toISOString().slice(0, 10)}`,
+		REMIT_NAMESPACE,
+	);
+
+/**
  * Identity of a calendar resource (issue #15). Derived from its collection and
  * its resource name — the last path segment of the resource's URL — so a
  * repeated PUT of the same resource rewrites its own row instead of forking a
@@ -99,6 +117,20 @@ export const deriveCalendarObjectId = (
 	resourceName: string,
 ): string =>
 	base36uuidv5(`calendarobject:${calendarId}:${resourceName}`, REMIT_NAMESPACE);
+
+/**
+ * Name of the event that takes the place of one the provider deleted, when the
+ * person keeps their version. Derived, so the same answer makes it once, also
+ * after the database was put back. 32 hex digits, which every provider takes.
+ */
+export const deriveRemadeEventName = (
+	calendarObjectId: string,
+	icalData: string,
+): string =>
+	uuidv5(
+		`calendarremade:${calendarObjectId}:${icalData}`,
+		REMIT_NAMESPACE,
+	).replaceAll("-", "");
 
 /**
  * Identity of one write of a change to the provider, which leaves it on the

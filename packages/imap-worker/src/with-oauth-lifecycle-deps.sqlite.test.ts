@@ -12,6 +12,7 @@ import { messageObjectsInMemory } from "@remit/drizzle-service";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { AccountItem } from "@remit/data-ports";
+import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
 import {
 	type AccountRepo,
@@ -24,6 +25,7 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
+import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import type { SecretsService } from "@remit/secrets-service";
 import type { TokenService } from "./context.js";
@@ -33,29 +35,34 @@ import {
 } from "./with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "./with-oauth-lifecycle-deps.js";
 
-const secrets = {
-	decrypt: async () => "decrypted",
-	encrypt: async () => ({}) as never,
-} as unknown as SecretsService;
-
-const tokenService: TokenService = {
-	getAccessToken: async () => {
-		throw new Error("no token is minted in these tests");
-	},
+const secrets: SecretsService = {
+	encrypt: async (plaintext) => ({
+		encryptedDek: Buffer.from("dek"),
+		encryptedData: Buffer.from(plaintext),
+		iv: Buffer.from("iv"),
+		authTag: Buffer.from("tag"),
+	}),
+	decrypt: async (payload) => payload.encryptedData.toString(),
 };
 
-/**
- * The real deps, with only credential resolution stubbed — minting a token is
- * a call to Microsoft and not what these tests are about. `updateConnectionState`
- * is the one under test and stays exactly as the handlers build it.
- */
-const deps = (): OAuthLifecycleDeps => ({
-	...buildLifecycleDeps(secrets, repo, tokenService),
-	resolveCredentials: async () => ({
-		status: "resolved",
-		credentials: { kind: "accessToken", accessToken: "access-token" },
+const stored = (refreshToken: string): Promise<string> =>
+	encryptRefreshToken(refreshToken, secrets);
+
+/** The real deps, over a provider that answers a refresh this way. */
+const deps = (
+	getAccessToken: TokenService["getAccessToken"] = async () => ({
+		accessToken: "access-token",
+		expiresAt: 0,
+		grantedScopes: [],
 	}),
-});
+): OAuthLifecycleDeps => buildLifecycleDeps(secrets, repo, { getAccessToken });
+
+const revoked = async (): Promise<never> => {
+	throw new RefreshTokenError({
+		kind: "reauth-required",
+		code: "invalid_grant",
+	});
+};
 
 const STALE_SYNC_ERROR = "Mailbox does not exist: [NONEXISTENT]";
 const REFUSAL =
@@ -72,7 +79,7 @@ const account = async (
 		username: "matthijs@example.com",
 		email: "matthijs@example.com",
 		authType: AccountAuthType.OauthMicrosoft,
-		oauthRefreshTokenHash: "encrypted-refresh-token",
+		oauthRefreshTokenHash: await stored("first"),
 		imapHost: "outlook.office365.com",
 		imapPort: 993,
 		imapTls: true,
@@ -111,9 +118,9 @@ describe("the reason an account card reads back", () => {
 				throw new MailConnectionError("auth", REFUSAL);
 			});
 
-			const stored = await repo.get(created.accountId);
-			assert.equal(stored.connectionState, ConnectionState.ReauthRequired);
-			assert.equal(stored.lastError, REFUSAL);
+			const row = await repo.get(created.accountId);
+			assert.equal(row.connectionState, ConnectionState.ReauthRequired);
+			assert.equal(row.lastError, REFUSAL);
 		});
 	}
 
@@ -126,21 +133,17 @@ describe("the reason an account card reads back", () => {
 		// Hours later the refresh token is revoked. Re-authenticating is now the
 		// whole story, and the mailbox that went missing is not it.
 		await withOAuthLifecycle(
-			deps(),
+			deps(revoked),
 			await repo.get(created.accountId),
 			noopLogger,
-			async () => {
-				throw new RefreshTokenError({
-					kind: "reauth-required",
-					code: "invalid_grant",
-				});
-			},
+			async () => assert.fail("there is no token to work with"),
 		);
 
-		const stored = await repo.get(created.accountId);
-		assert.equal(stored.connectionState, ConnectionState.ReauthRequired);
+		const ended = await repo.get(created.accountId);
+		assert.equal(ended.connectionState, ConnectionState.ReauthRequired);
+		assert.equal(ended.oauthRefreshTokenHash, undefined);
 		assert.equal(
-			stored.lastError,
+			ended.lastError,
 			undefined,
 			"a stale sync error beside a Reconnect button reads as the reason for it",
 		);
@@ -153,8 +156,117 @@ describe("the reason an account card reads back", () => {
 			throw new MailConnectionError("auth", "x".repeat(4000));
 		});
 
-		const stored = await repo.get(created.accountId);
-		assert.equal(stored.lastError?.length, 500);
+		const row = await repo.get(created.accountId);
+		assert.equal(row.lastError?.length, 500);
+	});
+});
+
+describe("a job from before a new sign-in", () => {
+	const refusal = new MailConnectionError("auth", REFUSAL);
+	const refusedByServer = async () => {
+		throw refusal;
+	};
+	const signInAgain = async ({ accountId }: AccountItem) =>
+		repo.updateAsRead(await repo.get(accountId), {
+			oauthRefreshTokenHash: await stored("second"),
+			connectionState: ConnectionState.NotAuthenticated,
+		});
+
+	it("leaves the new one alone when the old one has ended", async () => {
+		const old = await account();
+		let renewed: AccountItem | undefined;
+
+		await assert.rejects(
+			withOAuthLifecycle(
+				deps(async () => {
+					renewed = await signInAgain(old);
+					return revoked();
+				}),
+				old,
+				noopLogger,
+				async () => {},
+			),
+			AccountOvertakenError,
+		);
+
+		assert.deepEqual(await repo.get(old.accountId), renewed);
+	});
+
+	it("leaves the new one alone when the mail server refused the old one", async () => {
+		const old = await account();
+		let renewed: AccountItem | undefined;
+
+		await assert.rejects(
+			withOAuthLifecycle(deps(), old, noopLogger, async () => {
+				renewed = await signInAgain(old);
+				return refusedByServer();
+			}),
+			AccountOvertakenError,
+		);
+
+		assert.deepEqual(await repo.get(old.accountId), renewed);
+	});
+
+	it("leaves the first one alone when it found none", async () => {
+		const old = await account();
+		await repo.update(old.accountId, {}, ["oauthRefreshTokenHash"]);
+		const read = await repo.get(old.accountId);
+		const signedIn = await signInAgain(old);
+
+		await assert.rejects(
+			withOAuthLifecycle(deps(), read, noopLogger, async () => {}),
+			AccountOvertakenError,
+		);
+
+		assert.deepEqual(await repo.get(old.accountId), signedIn);
+	});
+
+	it("doesn't store its renewed token over the new one, and does its work", async () => {
+		const old = await account();
+		let renewed: AccountItem | undefined;
+		let worked = false;
+
+		await withOAuthLifecycle(
+			deps(async () => {
+				renewed = await signInAgain(old);
+				return {
+					accessToken: "access-token",
+					expiresAt: 0,
+					grantedScopes: [],
+					refreshToken: "renewed",
+				};
+			}),
+			old,
+			noopLogger,
+			async () => {
+				worked = true;
+			},
+		);
+
+		assert.equal(worked, true);
+		assert.deepEqual(await repo.get(old.accountId), renewed);
+	});
+
+	it("asks for a new sign-in when the server refuses the token it renewed itself", async () => {
+		const { accountId, oauthRefreshTokenHash } = await account();
+
+		await withOAuthLifecycle(
+			deps(async () => ({
+				accessToken: "access-token",
+				expiresAt: 0,
+				grantedScopes: [],
+				refreshToken: "renewed",
+			})),
+			await repo.get(accountId),
+			noopLogger,
+			refusedByServer,
+		);
+
+		const refused = await repo.get(accountId);
+		assert.equal(refused.connectionState, ConnectionState.ReauthRequired);
+		assert.equal(refused.lastError, REFUSAL);
+		assert.notEqual(refused.oauthRefreshTokenHash, oauthRefreshTokenHash);
+		assert.equal(refused.oauthRefreshTokenHash, await stored("renewed"));
 	});
 });
 
@@ -199,14 +311,9 @@ describe("which failures stop the work, and what the account row says after", ()
 		const created = await passwordAccount();
 		let worked = false;
 
-		await withOAuthLifecycle(
-			buildLifecycleDeps(secrets, repo, tokenService),
-			created,
-			noopLogger,
-			async () => {
-				worked = true;
-			},
-		);
+		await withOAuthLifecycle(deps(), created, noopLogger, async () => {
+			worked = true;
+		});
 
 		assert.equal(worked, false);
 		assert.equal(
@@ -229,12 +336,7 @@ describe("which failures stop the work, and what the account row says after", ()
 			connectionState: ConnectionState.Authenticated,
 		});
 
-		await withOAuthLifecycle(
-			buildLifecycleDeps(secrets, repo, tokenService),
-			created,
-			noopLogger,
-			async () => {},
-		);
+		await withOAuthLifecycle(deps(), created, noopLogger, async () => {});
 
 		assert.equal(
 			(await repo.get(created.accountId)).connectionState,
@@ -250,7 +352,7 @@ describe("which failures stop the work, and what the account row says after", ()
 		["any other error", new Error("boom")],
 	] as const) {
 		it(`redelivers ${name} on a password account and leaves its state alone`, async () => {
-			const created = await passwordAccount('{"ciphertext":"x"}');
+			const created = await passwordAccount(await stored("app-password"));
 
 			await assert.rejects(
 				withOAuthLifecycle(deps(), created, noopLogger, async () => {
@@ -271,12 +373,9 @@ describe("which failures stop the work, and what the account row says after", ()
 
 		await assert.rejects(
 			withOAuthLifecycle(
-				{
-					...deps(),
-					resolveCredentials: async () => {
-						throw new RefreshTokenError({ kind: "transient", code: "503" });
-					},
-				},
+				deps(async () => {
+					throw new RefreshTokenError({ kind: "transient", code: "503" });
+				}),
 				created,
 				noopLogger,
 				async () => {},

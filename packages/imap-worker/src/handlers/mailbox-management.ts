@@ -81,6 +81,7 @@ const attemptCreate = async (
 	const {
 		account: accountService,
 		mailbox: mailboxService,
+		message: messageService,
 		secrets,
 	} = ctx.client;
 	const { accountId, mailboxId, path, subscribe } = event;
@@ -96,6 +97,7 @@ const attemptCreate = async (
 			const scope = pool.borrow(account, credentials);
 			const managementService = new MailboxManagementService(
 				mailboxService,
+				messageService,
 				log,
 			);
 
@@ -202,6 +204,7 @@ const handleRename = async (
 		account: accountService,
 		accountSetting: accountSettingService,
 		mailbox: mailboxService,
+		message: messageService,
 		secrets,
 	} = ctx.client;
 
@@ -229,6 +232,7 @@ const handleRename = async (
 			const scope = pool.borrow(account, credentials);
 			const managementService = new MailboxManagementService(
 				mailboxService,
+				messageService,
 				log,
 			);
 
@@ -371,6 +375,7 @@ const handleDelete = async (
 	const {
 		account: accountService,
 		mailbox: mailboxService,
+		message: messageService,
 		secrets,
 	} = ctx.client;
 
@@ -404,12 +409,13 @@ const handleDelete = async (
 			const scope = pool.borrow(account, credentials);
 			const managementService = new MailboxManagementService(
 				mailboxService,
+				messageService,
 				log,
 			);
 
 			try {
 				await managementService
-					.syncDelete(accountId, mailboxId, folder, scope.getConnection)
+					.syncDelete(account, mailboxId, folder, scope.getConnection)
 					.then((result) => {
 						if (result.success) {
 							log.info(

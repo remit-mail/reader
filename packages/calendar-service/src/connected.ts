@@ -16,10 +16,12 @@ import {
 	CalendarSource,
 } from "@remit/domain-enums";
 import { type CalendarResult, calendarFailure } from "./errors.js";
-import type { ParsedCalendar } from "./parse.js";
+import { type ParsedCalendar, parseEventPart } from "./parse.js";
 import { calendarAddressOf, organizerOf } from "./participation.js";
+import { projectCalendar } from "./project.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
+import { isWaitingInvitation } from "./waiting-invitation.js";
 
 export const isConnected = ({
 	source,
@@ -72,10 +74,32 @@ export const calendarAsAccount = ({
 	syncedServices: [AccountService.Mail],
 });
 
+/**
+ * The title and the start of what a change is about. Both are empty for an event
+ * that only remit had and that is deleted again.
+ */
+export const describeChange = async (
+	{ changeId, kind, baseIcalData, icalData }: CalendarChangeItem,
+	timezone: string,
+): Promise<{ summary: string; start: string }> => {
+	const part = kind === CalendarChangeKind.Delete ? baseIcalData : icalData;
+	if (part === "") return { summary: "", start: "" };
+	const parsed = await parseEventPart(part);
+	const read = parsed.ok ? projectCalendar(parsed.value, timezone) : parsed;
+	if (!read.ok) {
+		throw new Error(
+			`stored change ${changeId} no longer parses: ${read.error.message}`,
+		);
+	}
+	return { summary: read.value.summary, start: read.value.dtStart };
+};
+
 export interface ConnectedEdit {
 	collection: CalendarCollectionItem;
 	/** The event as it was read. Null for a new one. */
 	object: CalendarObjectItem | null;
+	/** What the edit starts from, when that isn't the text of `object`. */
+	startsFrom?: string | undefined;
 	/** The open change of the event as it was read. */
 	open: CalendarChangeItem | null;
 	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
@@ -99,11 +123,13 @@ export interface PlannedConnectedEdit {
  * One event has one open change. A second edit of the same part goes into it,
  * from the same starting point and with a write that is on its way. An edit of
  * another part waits for it, and so does every edit while the change waits for
- * the person. Only the delete of the whole event takes its place at once.
+ * the person. Only the delete of the whole event takes its place at once, and an
+ * answer to an invitation that Remit still looks for: nothing of that one left.
  */
 export const planConnectedEdit = async ({
 	collection,
 	object,
+	startsFrom,
 	open,
 	write,
 	kind,
@@ -117,7 +143,8 @@ export const planConnectedEdit = async ({
 	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
 	const samePart = open?.recurrenceId === recurrenceId;
 	const isPending = open?.state === CalendarChangeState.Pending;
-	if (open && write.kind === "PutObject" && !(samePart && isPending)) {
+	const isReplaceable = isPending || isWaitingInvitation(resourceName);
+	if (open && write.kind === "PutObject" && !(samePart && isReplaceable)) {
 		return calendarFailure(
 			"ChangeOpen",
 			"Another change of this event comes first.",
@@ -127,7 +154,7 @@ export const planConnectedEdit = async ({
 	const partOf = (icalData: string) =>
 		eventPartOf(icalData, collection.timezone, recurrenceId);
 	const seen = object
-		? await partOf(object.icalData)
+		? await partOf(startsFrom ?? object.icalData)
 		: { ok: true as const, value: "" };
 	if (!seen.ok) return seen;
 	// A change that waits for the person shows the provider's version, so that is
@@ -189,9 +216,40 @@ export interface ConnectedUndo {
 	/** What the edit stored: the event and its change. */
 	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 	change: PutCalendarChangeInput;
+	/** The event that a new one took the place of, and its change, as they were before. */
+	replaced?: {
+		object: CalendarObjectItem | null;
+		open: CalendarChangeItem;
+		/** What that event became. */
+		write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
+	};
 	/** The open change as it is now. */
 	stored: CalendarChangeItem | null;
 }
+
+/** An event with the bytes it had before, or without it when it wasn't there. */
+const restoreEvent = async (
+	collection: CalendarCollectionItem,
+	object: CalendarObjectItem | null,
+	calendarObjectId: string,
+): Promise<PutCalendarObjectWrite | DeleteCalendarObjectWrite> => {
+	const { accountConfigId, calendarId } = collection;
+	if (!object) {
+		return deleteCalendarObjectWrite({
+			accountConfigId,
+			calendarId,
+			calendarObjectId,
+		});
+	}
+	const restored = await prepareCalendarObject(collection, {
+		...object,
+		accountConfigId,
+	});
+	if (restored.ok) return restored.value;
+	throw new Error(
+		`an event that was stored is refused: ${restored.error.code}`,
+	);
+};
 
 /**
  * The one commit that takes an edit back whose job couldn't be queued. The event
@@ -204,6 +262,7 @@ export const planConnectedUndo = async ({
 	open,
 	write,
 	change,
+	replaced,
 	stored,
 }: ConnectedUndo): Promise<CalendarWrite[] | null> => {
 	const isUntouched =
@@ -212,34 +271,33 @@ export const planConnectedUndo = async ({
 		stored.attempt?.writeId === change.attempt?.writeId &&
 		stored.attempt?.sentAgain === change.attempt?.sentAgain;
 	if (!isUntouched) return null;
-	const { accountConfigId, calendarId, calendarObjectId } = change;
-	const restored = object
-		? await prepareCalendarObject(collection, { ...object, accountConfigId })
-		: {
-				ok: true as const,
-				value: deleteCalendarObjectWrite({
-					accountConfigId,
-					calendarId,
-					calendarObjectId,
-				}),
-			};
-	if (!restored.ok) {
-		throw new Error(
-			`an event that was stored is refused: ${restored.error.code}`,
-		);
-	}
-	return [
-		{ kind: "RequireConnectedCalendar", calendar: collection },
+	const { accountConfigId, calendarObjectId } = change;
+	/** Puts an event and its change back, while they are as the edit left them. */
+	const putBack = async (
+		id: string,
+		was: Pick<ConnectedUndo, "object" | "open">,
+		left: Pick<ConnectedUndo, "write" | "stored">,
+	): Promise<CalendarWrite[]> => [
 		{
 			kind: "RequireEvent",
 			accountConfigId,
-			calendarObjectId,
-			object: write.kind === "PutObject" ? write.object : null,
-			change: stored,
+			calendarObjectId: id,
+			object: left.write.kind === "PutObject" ? left.write.object : null,
+			change: left.stored,
 		},
-		restored.value,
-		open
-			? { kind: "PutChange", change: open }
-			: { kind: "DeleteChange", accountConfigId, calendarObjectId },
+		await restoreEvent(collection, was.object, id),
+		was.open
+			? { kind: "PutChange", change: was.open }
+			: { kind: "DeleteChange", accountConfigId, calendarObjectId: id },
+	];
+	return [
+		{ kind: "RequireConnectedCalendar", calendar: collection },
+		...(await putBack(calendarObjectId, { object, open }, { write, stored })),
+		...(replaced
+			? await putBack(replaced.open.calendarObjectId, replaced, {
+					write: replaced.write,
+					stored: null,
+				})
+			: []),
 	];
 };

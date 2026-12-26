@@ -23,10 +23,14 @@ import {
 	NODE_SQLITE_LIMITS,
 	openSqliteDatabases,
 	syncStores,
+	syncWarningTable,
 } from "@remit/drizzle-service";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
-import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
+import {
+	type SyncMessageBodyEvent,
+	TEXT_IS_LATE_AFTER_MS,
+} from "@remit/mailbox-service";
 import {
 	buildExportArchiveKey,
 	type StorageService,
@@ -357,7 +361,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.equal((await requestOf(event)).missingMailCount, 0);
 		assert.match(
 			(await filesOf(event)).get("about-this-copy.txt") ?? "",
-			/Mails in this copy: 3\nMails that are missing: 0\n\nIt has all mail that Remit had at that moment\.\nMail that Remit hadn't read from your mail server by then can be missing\nwithout being counted\. So can mail that came in later\.\n$/,
+			/Mails in this copy: 3\nMails that are missing: 0\n\nIt has all mail that Remit had at that moment\.\nMail that Remit hadn't read from your mail server by then can be missing\nwithout being counted\. So can mail that came in later\.\n\nWhen Remit last read each account from your mail server:\nu@example\.com \| 2023-11-14 22:13 UTC\n$/,
 		);
 	});
 
@@ -463,12 +467,108 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			"Mail that Remit hadn't read from your mail server by then can be missing",
 			"without being counted. So can mail that came in later.",
 			"",
+			"When Remit last read each account from your mail server:",
+			"u@example.com | 2023-11-14 22:13 UTC",
+			"",
 			"u@example.com | INBOX | 2023-11-14 22:13 UTC | anna@example.com | Notes of Monday",
 			"u@example.com | INBOX | a mail that Remit was just adding",
 			"u@example.com | Big | up to 10 mails that Remit hadn't read from the mail server yet",
 			`u@example.com | Done | a mail that Remit can't read since ${new Date(warning.createdAt).toISOString().slice(0, 16).replace("T", " ")} UTC, number 7 on the mail server`,
 			"",
 		]);
+	});
+
+	it("counts what Remit still has to read in a folder, also when a mail was just moved there", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const [inbox] = await databases.mail
+			.select()
+			.from(mailboxTable)
+			.where(eq(mailboxTable.mailboxId, `${accountConfigId}-mbx`));
+		assert.ok(inbox);
+		const first = await mailRow(`${accountConfigId}-msg-1`);
+		const { uri } = await storeBody(event, 1, Buffer.from("Subject: 1\r\n"));
+		// The server had 10 mails in each when Remit had read up to number 20. One
+		// of those is here, and number 21 was moved there after that.
+		const folders = [
+			["First", undefined, NOW],
+			["Again", NOW - 1, NOW],
+			["Done", NOW, NOW],
+		] as const;
+		for (const [
+			fullPath,
+			initialSyncCompletedAt,
+			lastMessageSyncAt,
+		] of folders) {
+			const mailboxId = `${accountConfigId}-${fullPath}`;
+			await databases.mail.insert(mailboxTable).values({
+				...inbox,
+				mailboxId,
+				fullPath,
+				messageCount: 10,
+				highWaterMarkUid: 20,
+				lastMessageSyncAt,
+				initialSyncCompletedAt,
+			});
+			await databases.mail.insert(messageTable).values(
+				[20, 21].map((uid) => ({
+					...first,
+					messageId: `${mailboxId}-${uid}`,
+					mailboxId,
+					uid,
+					bodyStorageKey: uri,
+				})),
+			);
+		}
+
+		await run(event);
+
+		assert.equal((await requestOf(event)).missingMailCount, 18);
+		assert.deepEqual(
+			(await filesOf(event))
+				.get("about-this-copy.txt")
+				?.split("\n")
+				.filter((line) => line.includes("up to"))
+				.sort(),
+			["Again", "First"].map(
+				(folder) =>
+					`u@example.com | ${folder} | up to 9 mails that Remit hadn't read from the mail server yet`,
+			),
+		);
+	});
+
+	it("says when Remit last read each account, by the folder it read longest ago", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const [account] = await databases.app
+			.select()
+			.from(accountTable)
+			.where(eq(accountTable.accountId, `${accountConfigId}-acc`));
+		const [inbox] = await databases.mail
+			.select()
+			.from(mailboxTable)
+			.where(eq(mailboxTable.mailboxId, `${accountConfigId}-mbx`));
+		assert.ok(account && inbox);
+		await databases.app.insert(accountTable).values({
+			...account,
+			accountId: `${accountConfigId}-new`,
+			email: "new@example.com",
+		});
+		await databases.mail.insert(mailboxTable).values(
+			[NOW - 24 * 60 * 60 * 1000, 0].map((lastMessageSyncAt) => ({
+				...inbox,
+				mailboxId: `${accountConfigId}-${lastMessageSyncAt}`,
+				fullPath: `Folder ${lastMessageSyncAt}`,
+				lastMessageSyncAt,
+			})),
+		);
+
+		await run(event);
+
+		assert.match(
+			(await filesOf(event)).get("about-this-copy.txt") ?? "",
+			/^u@example\.com \| 2023-11-13 22:13 UTC\nnew@example\.com \| not yet$/m,
+		);
 	});
 
 	it("holds a mail that Remit copied, and nothing of a copy that failed", async () => {
@@ -517,7 +617,16 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 
 	const leftAlone: [string, UpdateAccountInput][] = [
 		["no longer syncs mail", { syncedServices: ["Calendar"] }],
-		["needs a new sign-in", { connectionState: "reauth_required" }],
+		[
+			"needs a new sign-in",
+			{
+				authType: "oauth",
+				provider: "example",
+				oauthRefreshTokenHash: "token",
+				connectionState: "reauth_required",
+			},
+		],
+		["has no sign-in any more", { authType: "oauth", provider: "example" }],
 		[
 			"could not be read by its last sync",
 			{ syncPhase: "error", lastError: "The mail server refused the password" },
@@ -573,6 +682,63 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 				force,
 			})),
 		);
+	});
+
+	it("does not read the same mails twice when a copy is asked for again", async () => {
+		const first = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = first;
+		const accountId = `${accountConfigId}-acc`;
+		await storage.deletePrefix(`accounts/${accountConfigId}/${accountId}/`);
+		const askedByCopy = async (): Promise<string[]> => {
+			const { accountExportRequestId } =
+				await repositories.accountExportRequest.create({
+					accountConfigId,
+					userId: "user000000000000000000001",
+					state: "Pending",
+				});
+			asked.length = 0;
+			await processAccountExport(
+				{ ...first, accountExportRequestId },
+				noopLogger,
+				{
+					services: cascadeServicesOf(repositories),
+					storageService: storage,
+					bodyQueue,
+					bodyBatchSize: MESSAGE_COUNT,
+				},
+			);
+			return asked.flatMap(({ messageIds }) => messageIds ?? []);
+		};
+		const failRound = (uid: number) =>
+			repositories.syncWarning.recordFailures([
+				{
+					accountConfigId,
+					accountId,
+					mailboxId: `${accountConfigId}-mbx`,
+					uidValidity: 1,
+					uid,
+					stage: "Body",
+				},
+			]);
+		const all = [1, 2, 3].map((uid) => `${accountConfigId}-msg-${uid}`);
+
+		assert.deepEqual(await askedByCopy(), all);
+		assert.deepEqual(await askedByCopy(), []);
+
+		await failRound(1);
+		await failRound(1);
+		assert.deepEqual(await askedByCopy(), [], "its job still has a try left");
+
+		await failRound(1);
+		assert.deepEqual(await askedByCopy(), [all[0]]);
+		assert.deepEqual(await askedByCopy(), []);
+
+		await databases.mail
+			.update(syncWarningTable)
+			.set({ createdAt: Date.now() - TEXT_IS_LATE_AFTER_MS - 1 })
+			.where(eq(syncWarningTable.uid, 2));
+		assert.deepEqual(await askedByCopy(), [all[1]], "its job got lost");
+		assert.deepEqual(await askedByCopy(), []);
 	});
 
 	const storeBody = (

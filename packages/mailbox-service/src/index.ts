@@ -9,6 +9,7 @@ export {
 	type ConnectionStateValue,
 	type CredentialResolution,
 	encryptRefreshToken,
+	hasSignInEnded,
 	hasStoredCredential,
 	type MissingCredential,
 	resolveConnectionCredentials,
@@ -28,7 +29,6 @@ export {
 export {
 	type BodySyncFolder,
 	type BodySyncLogger,
-	type BodySyncRoundFolder,
 	BodySyncService,
 	type ConnectionGetter,
 	extractSnippet,
@@ -36,6 +36,7 @@ export {
 	type PlacementConfig,
 	type QuarantineConfig,
 	type SyncBodiesResult,
+	TEXT_IS_LATE_AFTER_MS,
 	toParsedBody,
 } from "./body-sync.js";
 export {
@@ -80,6 +81,7 @@ export {
 } from "./connection-test.js";
 export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
+export { departedRowsOf, MIN_CUT_OFF } from "./departed-rows.js";
 export {
 	type CreatedFilter,
 	createFilter,
@@ -110,12 +112,17 @@ export {
 	ruleNarrowing,
 } from "./filters/rule.js";
 export {
+	ENVELOPES_PER_FETCH,
 	type FindMailDeps,
 	isStoredMailAt,
 	type MailFinder,
 	type MailSearch,
 	mailFinderFor,
+	type ReadMails,
+	readMails,
 	type SearchedFolder,
+	type SoughtMail,
+	soughtMailsOf,
 } from "./find-mail.js";
 export {
 	type FlagPushConfig,
@@ -207,6 +214,7 @@ export {
 	type ListIdBackfillResult,
 	type ListIdBackfillTotals,
 } from "./list-id-backfill.js";
+export { couldBeSameMail } from "./mail-identity.js";
 export {
 	guardConnectionCursor,
 	guardMailboxCursor,
@@ -385,11 +393,13 @@ export {
 	awaitsMoveBetween,
 	awaitsOwnErase,
 	carriesForeignUid,
+	isBeingErased,
 	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {
@@ -402,6 +412,7 @@ export {
 	resolveMailboxRole,
 	shapeFromMessageData,
 } from "./quarantine.js";
+export { recognisedUids } from "./recognised-mail.js";
 export {
 	type AccessMode,
 	accept,
@@ -487,4 +498,5 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	OtherMailMarkedError,
 } from "./types.js";

@@ -40,6 +40,12 @@ export interface SyncMessagesEvent extends BaseEvent {
 	type: "SYNC_MESSAGES";
 	mailboxId: string;
 	fullSync?: boolean; // If true, ignore lastSyncUid
+	/**
+	 * Set on the round that a round sends after itself when mail had left its
+	 * folder. The account's other folders come first in the line, so by then a mail
+	 * that was only moved has been followed.
+	 */
+	isSecondLook?: boolean;
 }
 
 /**
@@ -69,12 +75,12 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	/**
 	 * Set when `bodyStorageKey` is set but the storage object is missing: by the
 	 * read-miss re-arm cue (`BodySyncQueueService.requestBodySync`), and by a copy
-	 * of all mail that finds no text. Tells the consumer to bypass the "already stored" skip
-	 * guard and re-fetch + rewrite the body even though the DB row already
-	 * carries a `bodyStorageKey` — otherwise stale metadata (key set, object
-	 * gone) makes the read-miss retry loop forever, since the bulk skip guard
-	 * would keep treating the message as already synced. Optional so older
-	 * in-flight events (no force) keep the original skip behavior.
+	 * of all mail that finds no text. Tells the consumer to ask the storage, and not
+	 * the row, whether the body is stored, and to re-fetch + rewrite it when it is
+	 * gone — otherwise stale metadata (key set, object gone) makes the read-miss
+	 * retry loop forever, since the bulk skip guard would keep treating the message
+	 * as already synced. Optional so older in-flight events (no force) keep the
+	 * original skip behavior.
 	 */
 	force?: boolean;
 }
@@ -113,11 +119,17 @@ export type MailboxManagementEvent =
 	| MailboxDeleteEvent;
 
 /**
- * Event for appending a sent message to the Sent mailbox via IMAP APPEND.
+ * Event for appending a sent message to the Sent mailbox via IMAP APPEND, or for
+ * finding the copy that the server filed there itself.
  */
 export interface AppendSentMessageEvent extends BaseEvent {
 	type: "APPEND_SENT_MESSAGE";
 	outboxMessageId: string;
+	/**
+	 * `contentHashOf` the mail as it went out, over `SENT_COPY_HEADERS`, when the
+	 * server that took it files a copy in Sent by itself. Then that copy is looked for, and none is stored.
+	 */
+	filedContentHash?: string;
 }
 
 /**
@@ -130,11 +142,27 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * Without a marker it asks for a search: a row whose move or delete was given
  * back, because another program took the mail, is looked for in every folder
  * (#1972). For any other row it does nothing.
+ *
+ * With `departedFrom` it is about every mail that left that folder without Remit
+ * (#1819), and `messageId` is one of them. A version that doesn't know the field
+ * finds no marker for that mail and ends the job.
+ *
+ * `isErase` says that the person asked to erase this mail for good. Its labels
+ * then don't keep the row when another row lists a copy.
+ *
+ * `soughtBefore`, together with `departedFrom`, makes it the second look for the
+ * mails that had these UIDs there, and for no other: a search found them nowhere,
+ * and that was no proof yet. A folder never gives a UID out twice, so a mail that
+ * came back and left again isn't one of them. The first delivery only waits, so
+ * that the server's search can catch up.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
 	accountConfigId: string;
 	messageId: string;
+	departedFrom?: string;
+	isErase?: boolean;
+	soughtBefore?: number[];
 }
 
 /**

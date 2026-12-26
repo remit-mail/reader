@@ -13,6 +13,7 @@ import {
 import type { Logger } from "@remit/logger";
 import {
 	awaitsOwnErase,
+	isBeingErased,
 	isCursorRebuildNeeded,
 	lacksSource,
 } from "@remit/mailbox-service";
@@ -318,12 +319,22 @@ export const redriveStrandedPlacements = async (
 
 		// A copy's earlier COPY may have landed with its answer lost, so the
 		// re-drive marks it `failed`: the copy handler then asks the destination
-		// before it copies again.
+		// before it copies again. A row whose mail a job began to erase keeps that
+		// claim, because only the server's answer ends it.
 		const claimed = await client.message.transitionPlacement(
 			row.messageId,
-			{ status: row.status, mailboxId: row.mailboxId, uid: row.uid },
 			{
-				syncStatus: copy ? MessageSyncStatus.failed : MessageSyncStatus.pending,
+				status: row.status,
+				syncStatus: row.syncStatus,
+				mailboxId: row.mailboxId,
+				uid: row.uid,
+			},
+			{
+				syncStatus: copy
+					? MessageSyncStatus.failed
+					: isBeingErased(row)
+						? row.syncStatus
+						: MessageSyncStatus.pending,
 			},
 		);
 		if (!claimed) continue;

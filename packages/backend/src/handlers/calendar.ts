@@ -18,6 +18,7 @@ import {
 	writeCalendarFeed,
 } from "@remit/calendar-service";
 import type {
+	AccountItem,
 	CalendarCollectionItem,
 	CalendarWrite,
 	IAccountRepository,
@@ -224,17 +225,25 @@ export const findCalendarFor = async (
 	return { ok: true, value: found };
 };
 
-/** Whether a connected calendar is on, and its account still syncs calendars. */
-const isTurnedOn = async (
-	deps: CalendarDeps,
-	{ accountConfigId, accountId, subscriptionEnabled }: CalendarCollectionItem,
-): Promise<boolean> => {
-	if (!subscriptionEnabled) return false;
-	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
-	return accounts.some(
-		(account) =>
-			account.accountId === accountId &&
-			account.syncedServices.includes(AccountService.Calendar),
+/**
+ * These calendars without the connected ones that are off, or whose account
+ * doesn't sync calendars. They get no news, so nobody should plan by them.
+ */
+export const turnedOnOf = (
+	accounts: readonly AccountItem[],
+	collections: CalendarCollectionItem[],
+): CalendarCollectionItem[] => {
+	const syncing = new Set(
+		accounts
+			.filter(({ syncedServices }) =>
+				syncedServices.includes(AccountService.Calendar),
+			)
+			.map(({ accountId }) => accountId),
+	);
+	return collections.filter(
+		(collection) =>
+			!isConnected(collection) ||
+			(collection.subscriptionEnabled && syncing.has(collection.accountId)),
 	);
 };
 
@@ -249,6 +258,8 @@ export const findWritableCalendarFor = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 	calendarId: string,
+	/** Dropping a change writes nothing at the provider, so it needs no right to. */
+	{ alsoReadOnly = false } = {},
 ): Promise<CalendarOutcome<CalendarCollectionItem>> => {
 	const found = await findCalendarFor(deps, accountConfigId, calendarId);
 	if (!found.ok) return found;
@@ -265,13 +276,15 @@ export const findWritableCalendarFor = async (
 		);
 	}
 	if (!isConnected(found.value)) return found;
-	if (found.value.readOnly) {
+	if (found.value.readOnly && !alsoReadOnly) {
 		return refuseCalendar(
 			"ReadOnlyCalendar",
 			`you can look at "${found.value.displayName}", but not change it`,
 		);
 	}
-	if (!(await isTurnedOn(deps, found.value))) {
+	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
+	const [turnedOn] = turnedOnOf(accounts, [found.value]);
+	if (!turnedOn) {
 		return refuseCalendar(
 			"ReadOnlyCalendar",
 			`"${found.value.displayName}" is turned off — turn it on to change its events`,

@@ -165,7 +165,7 @@ model AppointFolderRoleConflict is FolderRoleConflict;
 @doc("""
   The write binds a durable reference — a role appointment, a filter's move target, a message's destination — to a folder whose own mutation has not settled, so the reference would point at something that may never exist.
   
-  `code: "mailbox_not_settled"` — `details` carries `mailboxId` and `syncStatus`, one of `pending` (the mail server has not confirmed the folder yet), `deleting` (it is on its way out) or `failed` (its last rename or delete did not land, and the user has a retry or a dismissal to make first). Clearing a reference is never refused this way, and neither is moving mail *out of* such a folder.
+  `code: "mailbox_not_settled"` — `details` carries `mailboxId` and `syncStatus`, one of `pending` (the mail server has not confirmed the folder yet), `deleting` (it is on its way out) or `failed` (its last rename or delete did not land, and the user has a retry or a dismissal to make first). Clearing a reference is never refused this way, and neither is moving mail *out of* a folder that is `pending` or `failed`. Moving or copying mail out of a `deleting` folder is.
   
   422 rather than a second 409: 409 means somebody else is changing this folder right now and the client should refresh, which is different copy and a different remedy.
   """)
@@ -212,6 +212,13 @@ model DeleteMessagesConflict is FolderRoleConflict;
   `code: "trash_changed"` — only for a request with a `confirmation`: Trash holds other messages than the ones it stands for, because some left or arrived. Read `getTrash` again and ask the user with the new number. A `messageCount` of 0 means that there is nothing left to erase. No `details`.
   """)
 model EmptyTrashConflict is FolderRoleConflict;
+
+@doc("""
+  The same flat 409 body. Nothing was removed.
+  
+  `code: "open_changes"` — the account has calendar changes that may not have reached the provider, and the request doesn't stand for exactly those. It has no confirmation, or a change was made or sent since. Read `listAccountOpenChanges` again and ask the user again. No `details`.
+  """)
+model OpenChangesConflict is ConflictError;
 
 @doc("""
   The same flat 409 body, with the two codes this endpoint can answer with.

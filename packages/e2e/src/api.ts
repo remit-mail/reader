@@ -66,6 +66,8 @@ export interface AccountSyncStatus {
 	mailboxCountTotal?: number;
 	mailboxCountSynced?: number;
 	syncRequestedAt?: number;
+	/** When the mail server last refused a change that Remit had taken. */
+	lastChangeUndoneAt?: number;
 	mailboxes: MailboxSyncProgress[];
 }
 
@@ -138,12 +140,14 @@ export interface Address {
  */
 export interface OutboxRow {
 	outboxMessageId: string;
+	accountId: string;
 	subject?: string;
 	status: string;
 	lastError?: string;
 	htmlBody?: string;
 	textBody?: string;
 	toAddresses?: string[];
+	ccAddresses?: string[];
 	/** The mail a forward still misses. Absent once the original is in it. */
 	missingOriginalId?: string;
 }
@@ -236,6 +240,7 @@ export interface OrganizeJob {
 
 export interface UpdateFilterInput {
 	name?: string;
+	state?: "Active" | "Disabled";
 	scope?: "Standing" | "Temporary";
 	expiresAt?: string;
 	matchOperator?: "And" | "Or";
@@ -280,6 +285,8 @@ export interface ConfigAccount {
 	connectionState: string;
 	imapHost: string;
 	imapPort: number;
+	smtpHost: string;
+	smtpPort: number;
 	grantedScopes: string[];
 }
 
@@ -512,6 +519,10 @@ export class ApiClient {
 		input: Record<string, unknown>,
 	): Promise<{ accountId: string }> {
 		return this.json("POST", "/accounts", input);
+	}
+
+	deleteAccount(accountId: string): Promise<Response> {
+		return this.request("DELETE", `/accounts/${accountId}`);
 	}
 
 	testConnection(

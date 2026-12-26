@@ -21,7 +21,7 @@ import type {
 	PlacementMovePushEvent,
 	SyncMessageBodyEvent,
 } from "../events.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
+import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { handleEmptyTrash } from "./empty-trash.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { handleMessageDelete } from "./message-delete.js";
@@ -215,6 +215,14 @@ const deletePermanently = async (a: Arranged): Promise<void> => {
 	);
 };
 
+/** The newest search that was asked for. It goes over every folder. */
+const search = (w: World, ctx = w.ctx(), receiveCount = 1): Promise<void> =>
+	handlePlacementMovePush(
+		last<PlacementMovePushEvent>(w, "PLACEMENT_MOVE_PUSH"),
+		ctx,
+		receiveCount,
+	);
+
 const deleteFolder = async (
 	{ w, folder }: Arranged,
 	moveMailTo: string | null = null,
@@ -265,14 +273,6 @@ describe("a mail that is gone for good leaves no invitation and no label", () =>
 		assert.deepEqual(await leftOf(a.w, a.messageId), NOTHING);
 	});
 
-	it("when it is deleted permanently and no folder has it any more", async () => {
-		const a = await arrange("INBOX");
-		a.w.imap.expunge("INBOX", a.uid);
-		await deletePermanently(a);
-		assert.equal(await a.w.row(a.messageId), undefined);
-		assert.deepEqual(await leftOf(a.w, a.messageId), NOTHING);
-	});
-
 	it("when its folder is deleted with its mail", async () => {
 		const a = await arrange("Old");
 		await deleteFolder(a);
@@ -281,7 +281,7 @@ describe("a mail that is gone for good leaves no invitation and no label", () =>
 	});
 });
 
-/** Remit moves a mail that another program took, and searches every folder for it twice. */
+/** Remit moves a mail that another program took, and searches every folder for it. */
 const moveAndSearch = async ({
 	w,
 	folders,
@@ -302,17 +302,38 @@ const moveAndSearch = async ({
 		w.ctx(),
 		1,
 	);
-	const event = last<PlacementMovePushEvent>(w, "PLACEMENT_MOVE_PUSH");
-	await assert.rejects(handlePlacementMovePush(event, w.ctx(), 1), /once more/);
-	await handlePlacementMovePush(event, w.ctx(), 2);
+	await search(w);
 };
 
 describe("a mail that a search finds nowhere", () => {
-	it("leaves nothing when no other row lists a copy", async () => {
+	it("comes back with its label and its answer when the server shows it again", async () => {
 		const a = await arrange("INBOX");
 		await moveAndSearch(a);
+		a.w.imap.deliver("Archive", INVITATION);
+		await assertReturns(a, a.folders.Archive);
+	});
+
+	it("comes back with its label and its answer after a permanent delete that erased nothing", async () => {
+		const a = await arrange("INBOX");
+		a.w.imap.expunge("INBOX", a.uid);
+		await deletePermanently(a);
+		await search(a.w);
+		a.w.imap.deliver("Archive", INVITATION);
+		await assertReturns(a, a.folders.Archive);
+	});
+
+	it("keeps its label and its answer after a permanent delete that erased nothing, when another row lists a copy", async () => {
+		const a = await arrange("INBOX");
+		a.w.imap.deliver("Archive", INVITATION);
+		await syncWithBodies(a.w, a.folders.Archive);
+		a.w.imap.expunge("INBOX", a.uid);
+		await deletePermanently(a);
+		await search(a.w);
 		assert.equal(await a.w.row(a.messageId), undefined);
-		assert.deepEqual(await leftOf(a.w, a.messageId), NOTHING);
+		assert.deepEqual(await leftOf(a.w, a.messageId), {
+			labels: [LABEL],
+			invitations: [Accepted],
+		});
 	});
 
 	it("keeps its row, label and answer when another row lists a copy, and its answer once the label is off", async () => {
@@ -325,11 +346,7 @@ describe("a mail that a search finds nowhere", () => {
 		assert.deepEqual(await leftOf(a.w, a.messageId), EVERYTHING);
 
 		await a.w.client.messageLabel.remove(a.messageId, LABEL);
-		await handlePlacementMovePush(
-			last<PlacementMovePushEvent>(a.w, "PLACEMENT_MOVE_PUSH"),
-			a.w.ctx(),
-			2,
-		);
+		await search(a.w, a.w.ctx(), 2);
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(await leftOf(a.w, a.messageId), {
 			labels: [],
@@ -351,6 +368,33 @@ describe("a mail that comes back keeps its label and its answer", () => {
 	it("when another program takes it out of Trash while Trash is emptied", async () => {
 		const a = await arrange("Trash");
 		await emptyTrash(a, () => moveElsewhere(a, "Trash", "Archive"));
+		await assertReturns(a, a.folders.Archive);
+	});
+
+	it("when its row has no UID, it is deleted to Trash, and the server's search runs behind", async () => {
+		const a = await arrange("INBOX");
+		const { w, folder, uid, messageId } = a;
+		const { accountConfigId, accountId } = w.account;
+		await w.client.message.renumberUids(folder.mailboxId, [
+			{ messageId, uid, newUid: 0 },
+		]);
+		moveElsewhere(a, "INBOX", "Archive");
+		const connection: IImapConnection = w.imap.connection();
+		connection.search = async () => [];
+		await w.client.messageMove.deleteMessage(
+			accountConfigId,
+			messageId,
+			accountId,
+		);
+		const behind = contextOver(w, connection);
+		await handleMessageDelete(
+			last<MessageDeleteEvent>(w, "MESSAGE_DELETE"),
+			behind,
+			1,
+		);
+		await search(w, behind);
+		await assert.rejects(search(w, behind), /once more/);
+		await search(w, behind, 2);
 		await assertReturns(a, a.folders.Archive);
 	});
 
@@ -382,6 +426,23 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		});
 	}
 
+	for (const [what, path, remove] of [
+		["Trash is emptied", "Trash", emptyTrash],
+		["its folder is deleted", "Old", deleteFolder],
+	] as const) {
+		it(`when ${what} and the server didn't show it there`, async () => {
+			const a = await arrange(path);
+			const { w, folder, messageId, uid } = a;
+			const newUid = w.imap.deliver(path, mail("<other@example.com>"));
+			await w.client.message.renumberUids(folder.mailboxId, [
+				{ messageId, uid, newUid },
+			]);
+			moveElsewhere(a, path, "Archive");
+			await remove(a);
+			await assertReturns(a, a.folders.Archive);
+		});
+	}
+
 	it("when mail comes and goes in the folder while it is deleted", async () => {
 		const a = await arrange("Old");
 		const connection: IImapConnection = a.w.imap.connection();
@@ -389,6 +450,14 @@ describe("a mail that comes back keeps its label and its answer", () => {
 			moveElsewhere(a, "Old", "Archive");
 		});
 		await deleteFolder(a, null, connection);
+		await assertReturns(a, a.folders.Archive);
+	});
+
+	it("when it is deleted permanently from a label and the server lists no view", async () => {
+		const a = await arrange("INBOX");
+		await a.w.folder("[Gmail]/Trash");
+		await deletePermanently(a);
+		a.w.imap.deliver("Archive", INVITATION);
 		await assertReturns(a, a.folders.Archive);
 	});
 

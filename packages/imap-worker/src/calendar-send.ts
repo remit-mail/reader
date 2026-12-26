@@ -8,6 +8,7 @@ import {
 	compareEventVersions,
 	deleteCalendarObjectWrite,
 	type EventPart,
+	isWaitingInvitation,
 	mergeEventParts,
 	prepareCalendarObject,
 } from "@remit/calendar-service";
@@ -33,18 +34,29 @@ import type {
 } from "@remit/mail-oauth-service";
 import {
 	besideWaiting,
+	DELETED_REASON,
+	hasGuests,
 	landedOn,
 	ownWriteIn,
 	putChange,
+	reasonFor,
 	withoutGuestsOf,
 } from "./calendar-change.js";
-
-const REASON_MAX_LENGTH = 512;
+import {
+	invitationUidOf,
+	movedCards,
+	type SoughtInvitation,
+	seekInvitation,
+} from "./calendar-invitation.js";
+import type { CalendarTokenOf } from "./calendar-token.js";
 
 /** An event that keeps changing goes back to the queue, so other jobs get their turn. */
 const MAX_PASSES = 10;
 
 type Attempt = NonNullable<CalendarChangeItem["attempt"]>;
+
+/** By how much the clocks of remit and a provider may differ. */
+const CLOCKS_DIFFER_MS = 5 * 60_000;
 
 /** What settling a change needs of a host's client. */
 export type CalendarChangeClient = Pick<
@@ -54,7 +66,7 @@ export type CalendarChangeClient = Pick<
 
 export type ChangeAddress = Pick<
 	PushCalendarChangeEvent,
-	"accountId" | "accountConfigId" | "calendarObjectId"
+	"accountId" | "accountConfigId" | "calendarObjectId" | "changeId"
 >;
 
 /** A pending change with everything it is decided on, as it was read. */
@@ -64,6 +76,22 @@ interface OpenChange {
 	object: CalendarObjectItem | null;
 	signIn: CalendarSignIn;
 }
+
+/**
+ * The open change of the event of a job. An answer to an invitation moves to the
+ * event once that is found, with the same `changeId`, and its job still names
+ * the invitation.
+ */
+export const findChangeOf = async (
+	{ repos }: Pick<CalendarChangeClient["calendarStore"], "repos">,
+	{ accountId, accountConfigId, calendarObjectId, changeId }: ChangeAddress,
+): Promise<CalendarChangeItem | null> => {
+	const { calendarChange } = repos;
+	const change = await calendarChange.find(accountConfigId, calendarObjectId);
+	if (change) return change;
+	const changes = await calendarChange.list(accountConfigId, accountId);
+	return changes.find((one) => one.changeId === changeId) ?? null;
+};
 
 /**
  * Null when there is nothing to do now: the change is settled, it waits for the
@@ -77,10 +105,10 @@ const findOpenChange = async (
 		calendarStore,
 		providers,
 	}: CalendarChangeClient,
-	{ accountId, accountConfigId, calendarObjectId }: ChangeAddress,
+	address: ChangeAddress,
 ): Promise<OpenChange | null> => {
-	const { calendarChange, calendarObject } = calendarStore.repos;
-	const change = await calendarChange.find(accountConfigId, calendarObjectId);
+	const { accountId, accountConfigId } = address;
+	const change = await findChangeOf(calendarStore, address);
 	if (change?.state !== CalendarChangeState.Pending) return null;
 	const [owner] = await account.get([accountId]);
 	const signIn = owner && (await calendarSignInOf(owner, providers));
@@ -88,9 +116,9 @@ const findOpenChange = async (
 		await calendarCollection.listByAccountConfig(accountConfigId)
 	).find(({ calendarId }) => calendarId === change.calendarId);
 	if (!signIn || !calendar?.subscriptionEnabled) return null;
-	const object = await calendarObject.find(
+	const object = await calendarStore.repos.calendarObject.find(
 		calendar.calendarId,
-		calendarObjectId,
+		change.calendarObjectId,
 	);
 	return { change, calendar, object, signIn };
 };
@@ -192,7 +220,7 @@ const leaveUnread = async (
 		baseIcalData || (isDelete && change.attempt?.icalData) || undefined;
 	const at = { calendarId: "", eventId, recurrenceId };
 	return [
-		putChange({ ...change, state, reason }),
+		putChange({ ...change, state, reason: await reasonFor(change, reason) }),
 		...(await storeParts(
 			open,
 			lastSeen ? [{ at, state: "Present", icalData: lastSeen }] : [],
@@ -200,6 +228,50 @@ const leaveUnread = async (
 		)),
 		// Only a full read takes out a date that the provider keeps no part for.
 		...(recurrenceId === "" ? [] : [readInFull(open)]),
+	];
+};
+
+/** What an answer to an invitation becomes, once its event was looked up. */
+const answerWrites = async (
+	client: CalendarChangeClient,
+	waiting: OpenChange,
+	sought: SoughtInvitation,
+	log: Logger,
+): Promise<CalendarWrite[]> => {
+	const { change } = waiting;
+	if (sought.kind === "Ask") {
+		const { state, reason } = sought;
+		return [putChange({ ...change, state, reason })];
+	}
+	const { accountConfigId, calendarId, calendarObjectId } = change;
+	const { event, part } = sought;
+	const { object, open } = event;
+	const removed = { accountConfigId, calendarObjectId };
+	const moved = { ...waiting, object, change: event.change };
+	const { icalData } = event.change;
+	return [
+		{
+			kind: "RequireEvent",
+			accountConfigId,
+			calendarObjectId: event.calendarObjectId,
+			object,
+			change: open,
+		},
+		deleteCalendarObjectWrite({ ...removed, calendarId }),
+		{ kind: "DeleteChange", ...removed },
+		...(sought.kind === "Move"
+			? [
+					putChange(event.change),
+					...(await storeParts(moved, [{ ...part, icalData }], log)),
+				]
+			: []),
+		...(await movedCards(
+			client.calendarStore,
+			accountConfigId,
+			calendarObjectId,
+			event.calendarObjectId,
+			event.answer,
+		)),
 	];
 };
 
@@ -222,6 +294,19 @@ interface Answer {
 /** The provider takes one write with this id at most over this version. */
 const copyOf = ({ writeId, version }: Attempt): string =>
 	`${writeId} ${version}`;
+
+/**
+ * Whether the provider's event with this id was deleted before the person made
+ * the new one. A deletion after that can be of the event that this change made,
+ * also when the database was put back since, so only the person knows.
+ */
+const wasDeletedBefore = (
+	{ createdAt }: CalendarChangeItem,
+	{ state, version, changedAt = Number.NaN }: RemotePart,
+): boolean =>
+	state === "Cancelled" &&
+	version !== "" &&
+	changedAt + CLOCKS_DIFFER_MS < createdAt;
 
 type Step =
 	| { kind: "Settle" }
@@ -252,17 +337,19 @@ const decide = async (
 	const { kind, icalData, baseIcalData, recurrenceId } = change;
 
 	const settle = (): Decision => ({ change, step: { kind: "Settle" } });
-	const ask = (
+	const ask = async (
 		reason: string,
 		state: CalendarChangeItem["state"] = CalendarChangeState.Conflict,
-	): Decision => ({
+	): Promise<Decision> => ({
 		change,
-		step: {
-			kind: "Ask",
-			state,
-			reason: reason.slice(0, REASON_MAX_LENGTH),
-		},
+		step: { kind: "Ask", state, reason: await reasonFor(change, reason) },
 	});
+	const askUnknown = async (reason: string): Promise<Decision> =>
+		ask(
+			kind === CalendarChangeKind.Put && (await hasGuests(calendar, icalData))
+				? `${reason} If you keep yours, your guests may get a second mail.`
+				: reason,
+		);
 	const send = async (version: string): Promise<Decision> => {
 		const text = await textToSend(change);
 		const writeId = deriveCalendarWriteId(change.changeId, text);
@@ -276,26 +363,42 @@ const decide = async (
 	};
 
 	if (landed?.isWhole) return settle();
+	// The person took back a delete whose answer never came. It isn't repeated.
+	const isTakenBack =
+		kind === CalendarChangeKind.Put && attempt?.icalData === "";
+	if (isTakenBack && icalData === open.baseIcalData) {
+		if (!isGone) return settle();
+		const { step } = await ask("Your own delete did arrive.");
+		return { change: { ...change, baseIcalData: "" }, step };
+	}
 	let unknown = "";
-	if (attempt && !landed) {
-		const isAnswered =
-			answer !== null && copyOf(answer.attempt) === copyOf(attempt);
-		const said = isAnswered ? answer.result : null;
+	const isAnswered =
+		attempt && answer !== null && copyOf(answer.attempt) === copyOf(attempt);
+	const said = isAnswered ? answer.result : null;
+	// Of a new event the provider can take the event and refuse its guests.
+	if (attempt && (!landed || said?.kind === "Refused")) {
 		if (said?.kind === "Refused") {
-			// A newer edit can be one that the provider takes.
+			// What goes out next can be one that the provider takes.
 			const isWhole = attempt.icalData === (await textToSend(change));
 			if (isWhole) return ask(said.reason, CalendarChangeState.Refused);
 		} else if (said?.kind !== "Stale" || attempt.sentAgain) {
+			// The write that makes a new event out of a deleted one.
+			const isRemake =
+				isGone &&
+				said?.kind !== "Gone" &&
+				baseIcalData === "" &&
+				attempt.icalData !== "";
 			const isUntouched =
 				attempt.version === ""
 					? part === null
-					: !isGone && part.version === attempt.version;
+					: (!isGone || isRemake) && part?.version === attempt.version;
 			// Of a save and the delete after it the provider takes one, so only the delete goes.
 			const isOvertaken =
 				kind === CalendarChangeKind.Delete &&
+				!isRemake &&
 				attempt.version !== "" &&
 				attempt.icalData !== "";
-			if (isUntouched && !isOvertaken) {
+			if (isUntouched && !isOvertaken && !isTakenBack) {
 				const again = { ...attempt, sentAgain: true };
 				return { change, step: { kind: "Send", attempt: again } };
 			}
@@ -315,7 +418,7 @@ const decide = async (
 
 	if (kind === CalendarChangeKind.Delete) {
 		if (isGone) return settle();
-		if (unknown) return ask(unknown);
+		if (unknown) return askUnknown(unknown);
 		const changed = await changedAtProvider(
 			{ before: baseIcalData, theirs: part.icalData },
 			timezone,
@@ -327,20 +430,31 @@ const decide = async (
 
 	if (icalData === baseIcalData) return settle();
 	if (isGone) {
-		const isNew = baseIcalData === "" && recurrenceId === "" && !part;
-		return isNew ? send("") : ask("You had changed it here.");
-	}
-	if (baseIcalData === "") {
-		return ask(unknown || `This event is already at ${name}.`);
+		const isNew = baseIcalData === "" && recurrenceId === "";
+		if (isNew && !part) return send("");
+		const canRemake =
+			isNew && !attempt && part && wasDeletedBefore(change, part);
+		return canRemake ? send(part.version) : ask(DELETED_REASON);
 	}
 	const compared = await compareEventVersions(
-		{ before: baseIcalData, mine: icalData, theirs: part.icalData },
+		{
+			before: baseIcalData || part.icalData,
+			mine: icalData,
+			theirs: part.icalData,
+		},
 		timezone,
 	);
-	if (!compared.ok) return ask(`Remit can't read this event at ${name}.`);
+	if (!compared.ok) {
+		// There is no other version to choose, so the person can only try again.
+		return ask(
+			`Remit can't read this event at ${name}.`,
+			CalendarChangeState.Unconfirmed,
+		);
+	}
 	const waiting = compared.value.filter(({ outcome }) => outcome !== "Landed");
 	if (waiting.length === 0) return settle();
-	if (unknown) return ask(unknown);
+	if (unknown) return askUnknown(unknown);
+	if (baseIcalData === "") return ask(`This event is already at ${name}.`);
 	return waiting.some(({ outcome }) => outcome === "Conflict")
 		? ask(`This event also changed at ${name}.`)
 		: send(part.version);
@@ -355,7 +469,9 @@ const writeOf = async (
 	read: RemotePart | null,
 ): Promise<RemoteWrite> => {
 	const signature = { writer: deriveCalendarWriter(accountId), writeId };
-	if (version === "") return { kind: "Create", ...signature, at, icalData };
+	if (version === "" || read?.state === "Cancelled") {
+		return { kind: "Create", ...signature, at, icalData, deleted: read };
+	}
 	if (!read)
 		throw new Error("a save and a delete name the version they replace");
 	if (icalData === "") {
@@ -377,14 +493,16 @@ const writeOf = async (
 
 export interface CalendarChangeSender {
 	client: CalendarChangeClient;
-	/** An access token for the calendar of this sign-in. */
-	tokenOf: (signIn: CalendarSignIn) => Promise<string>;
+	tokenOf: CalendarTokenOf;
 	log: Logger;
 }
 
 /**
  * Sends the open change of an event to its provider, until nothing of it is left
  * or it waits for the person. True when the calendar has to be read after it.
+ *
+ * An answer to an invitation that remit had no event for goes to that event
+ * first. The provider also finds one that it hides until the person answers.
  *
  * Each write is stored before it leaves, in a commit that holds only while the
  * change, the event, the calendar and the account are as they were read. So an
@@ -414,12 +532,30 @@ export const sendOpenChange = async (
 			recurrenceId: before.recurrenceId,
 		};
 		const token = await tokenOf(signIn);
+		if (isWaitingInvitation(before.resourceName)) {
+			const sought = await seekInvitation(
+				client.calendarStore,
+				calendar,
+				before,
+				await signIn.calendar.findInvitation(
+					token,
+					await invitationUidOf(before),
+					"",
+				),
+				signIn.name,
+			);
+			const writes = await answerWrites(client, open, sought, log);
+			if (!(await commitAsRead(client, open, writes))) continue;
+			if (sought.kind !== "Move") return false;
+			known = sought.part;
+			continue;
+		}
 		const part = known ?? (await signIn.calendar.readPart(token, at));
 		known = null;
 		if (part?.state === "Unreadable") {
 			const writes = await leaveUnread(
 				open,
-				CalendarChangeState.Conflict,
+				CalendarChangeState.Unconfirmed,
 				`Remit can't read this event at ${signIn.name}.`,
 				log,
 			);
@@ -429,8 +565,15 @@ export const sendOpenChange = async (
 
 		const { change, step } = await decide(open, part, answer);
 		const isPartDone = change.baseIcalData !== before.baseIcalData;
+		// Only a full read knows that a date whose delete was taken back isn't apart.
+		const isDateKept =
+			step.kind === "Settle" &&
+			before.recurrenceId !== "" &&
+			before.kind === CalendarChangeKind.Put &&
+			before.attempt?.icalData === "";
 		const dates =
-			(step.kind === "Settle" || isPartDone) && (await hasMoved(open, part))
+			isDateKept ||
+			((step.kind === "Settle" || isPartDone) && (await hasMoved(open, part)))
 				? [readInFull(open)]
 				: [];
 		log.info(
@@ -499,6 +642,18 @@ export const sendOpenChange = async (
 	throw new Error("The event kept changing while its change was sent");
 };
 
+const unconfirmedReason = ({
+	change,
+	signIn: { name },
+}: OpenChange): string => {
+	if (change.kind === CalendarChangeKind.Delete) {
+		return `${name} didn't answer when you deleted it.`;
+	}
+	return change.baseIcalData === ""
+		? `${name} didn't answer. Only you can see it.`
+		: `${name} didn't answer.`;
+};
+
 /**
  * Leaves a change to the person, once the queue gave up on its job. From then on
  * only the person sends it again. Its attempt stays, so sending again settles
@@ -511,16 +666,16 @@ export const sendOpenChange = async (
  */
 export const leaveChangeUnconfirmed = async (
 	client: CalendarChangeClient,
-	{ changeId, ...address }: ChangeAddress & { changeId: string },
+	address: ChangeAddress,
 	log: Logger,
 ): Promise<void> => {
 	for (let pass = 0; pass < MAX_PASSES; pass += 1) {
 		const open = await findOpenChange(client, address);
-		if (open?.change.changeId !== changeId) return;
+		if (open?.change.changeId !== address.changeId) return;
 		const writes = await leaveUnread(
 			open,
 			CalendarChangeState.Unconfirmed,
-			`${open.signIn.name} didn't answer.`,
+			unconfirmedReason(open),
 			log,
 		);
 		if (await commitAsRead(client, open, writes)) return;

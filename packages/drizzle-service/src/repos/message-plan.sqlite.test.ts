@@ -113,6 +113,22 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listWaitingCopies reads only the rows without a UID", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listWaitingCopies("account"),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
+			],
+		);
+	});
+
 	test("listByUids searches the folder by UID", async () => {
 		const plan = queryPlan(
 			sqlite,
@@ -141,6 +157,33 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listWithoutText looks only at mail without a text", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listWithoutText(
+					{ accountConfigId: "config", accountId: "account" },
+					{ lateAfterMs: 1, limit: 200 },
+				),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) /.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_body_storage_key (body_storage_key=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH quarantine USING INDEX quarantine_by_account_config_id (account_config_id=?)",
+				"SEARCH sync_warning USING INDEX sync_warning_by_account_config_id (account_config_id=?)",
+				"SEARCH warned USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
+			],
+		);
+		assert.deepEqual(
+			plan.filter((detail) => /CORRELATED/.test(detail)),
+			[],
+		);
+	});
+
 	test("listAllInOrLeaving reads the folder's rows and the pending ones, never all mail", async () => {
 		const plan = queryPlan(
 			sqlite,
@@ -153,6 +196,19 @@ describe("message lookups without sqlite_stat1", () => {
 			plan.filter((detail) => /^SCAN /.test(detail)),
 			["SCAN message USING INDEX message_by_pending_placement"],
 		);
+	});
+
+	test("hasPlacementOnTheWay reads only the pending rows, however big the folder is", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.hasPlacementOnTheWay("folder"),
+			),
+		);
+
+		assert.deepEqual(plan, [
+			"SCAN message USING INDEX message_by_pending_placement",
+		]);
 	});
 
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {

@@ -110,6 +110,28 @@ describe("sendMail", () => {
 		assert.equal(result.success, true);
 	});
 
+	it("hands over the message as the server gets it", async () => {
+		const smtp = await spawn();
+		const heard: Buffer[] = [];
+
+		await sendMail(
+			configFor(smtp.port),
+			{
+				...testMessage,
+				// Long enough to leave in pieces.
+				text: ".One\ntwo\r\nthree\n".repeat(20_000),
+			},
+			(piece) => heard.push(piece),
+		);
+
+		const taken = smtp.received
+			.join("")
+			.replace(/\r\n\.\r\n$/, "\r\n")
+			.replace(/^\.\./gm, ".");
+		assert.ok(heard.length > 1);
+		assert.ok(Buffer.concat(heard).equals(Buffer.from(taken)));
+	});
+
 	it("uses XOAUTH2 for access-token credentials", async () => {
 		const server = await spawn();
 		const result = await sendMail(
@@ -143,6 +165,33 @@ describe("sendMail", () => {
 			},
 		);
 	});
+
+	for (const answer of [
+		"454 4.7.0 Temporary authentication failure",
+		"421 4.7.0 Too many connections, closing",
+	]) {
+		for (const credentials of [
+			{ kind: "password", password: "secret" },
+			{ kind: "accessToken", accessToken: "token-abc" },
+		] as const) {
+			it(`reads \`${answer}\` at a login with a ${credentials.kind} as a server that is away, before any of the message left`, async () => {
+				const server = await spawn({ authResponse: `${answer}\r\n` });
+
+				await assert.rejects(
+					sendMail(configFor(server.port, credentials), testMessage),
+					(error: unknown) => {
+						assert.ok(error instanceof SmtpConnectionError);
+						assert.equal(error.kind, "network");
+						assert.equal(error.afterData, false);
+						assert.ok(error.message.includes(answer));
+						return true;
+					},
+				);
+				assert.equal(server.authCommands.length, 1);
+				assert.deepEqual(server.received, []);
+			});
+		}
+	}
 
 	it("treats a 5xx delivery rejection as a permanent failure", async () => {
 		const server = await spawn({

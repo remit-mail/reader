@@ -47,7 +47,8 @@ const requestDelete = () =>
 
 const current = () => store.mailbox.get(account.accountId, receipts.mailboxId);
 
-const management = () => new MailboxManagementService(store.mailbox);
+const management = () =>
+	new MailboxManagementService(store.mailbox, store.message);
 
 describe("MailboxQueueService.deleteMailbox records the intent", () => {
 	it("records deleting and enqueues one DELETE naming the server's folder", async () => {

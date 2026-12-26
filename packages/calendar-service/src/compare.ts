@@ -6,8 +6,12 @@ import {
 import type { EventField } from "@remit/mail-oauth-service";
 import ICAL from "ical.js";
 import type { CalendarResult } from "./errors.js";
-import { type ParsedCalendar, parseEventPart } from "./parse.js";
-import { attendeesOf, organizerOf } from "./participation.js";
+import {
+	type ParsedCalendar,
+	parseEventPart,
+	serializeCalendar,
+} from "./parse.js";
+import { attendeeLineOf, attendeesOf, organizerOf } from "./participation.js";
 import { hasRecurrence, projectEventDisplay, readString } from "./project.js";
 import {
 	canonicalZone,
@@ -224,7 +228,10 @@ const guestOutcome = (
 	if (invited && theirs) return "Landed";
 	// Taking a guest off the list also holds when they answered since.
 	if (before && !mine) return theirs ? "Send" : "Landed";
-	return outcomeOf(before, mine, theirs);
+	// A provider asks a guest again when the event moved. No answer clashes then.
+	const outcome = outcomeOf(before, mine, theirs);
+	const isAskedAgain = before && theirs === CalendarAttendeeStatus.NeedsAction;
+	return outcome === "Conflict" && isAskedAgain ? "Send" : outcome;
 };
 
 /** Whether one version leaves out a date that the other doesn't. */
@@ -407,3 +414,67 @@ export const changedAtProvider = (
 			],
 		};
 	});
+
+/** The lines of a VEVENT that hold each field. */
+const LINES: Record<FieldKind, string[]> = {
+	Summary: ["summary"],
+	Description: ["description"],
+	Location: ["location"],
+	Start: ["dtstart"],
+	End: ["dtend", "duration"],
+	RecurrenceRule: ["rrule", "exrule", "rdate", "exdate"],
+	Status: ["status"],
+	Transparency: ["transp"],
+};
+
+/** What says when an event happens. Half of each side is a time nobody chose. */
+const WHEN: FieldKind[] = ["Start", "End", "RecurrenceRule"];
+
+/**
+ * The person's changes on top of the provider's version: what an event becomes
+ * when the person keeps theirs. A field that only the provider changed keeps the
+ * provider's value. When both changed when the event happens, all of that comes
+ * from the person. Null when the provider has everything already.
+ */
+export const keepMine = async (
+	versions: EventVersions,
+	collectionTimezone: string,
+): Promise<CalendarResult<string | null>> => {
+	const compared = await compareEventVersions(versions, collectionTimezone);
+	if (!compared.ok) return compared;
+	const waiting = compared.value.filter(({ outcome }) => outcome !== "Landed");
+	if (waiting.length === 0) return { ok: true, value: null };
+	return refusing(async () => {
+		const kept = await parseEventPart(versions.theirs);
+		if (!kept.ok) return kept;
+		const mine = await parseEventPart(versions.mine);
+		if (!mine.ok) return mine;
+		const { component, master: event } = kept.value;
+		const { master: source } = mine.value;
+
+		const kinds = new Set<FieldKind>();
+		for (const { field, outcome } of waiting) {
+			if (field.kind === "Guest") {
+				const line = attendeeLineOf(event, field.email);
+				const wanted = attendeeLineOf(source, field.email);
+				if (line && wanted) {
+					const answer = wanted.getFirstParameter("partstat");
+					line.setParameter("partstat", answer || "NEEDS-ACTION");
+				} else if (wanted) event.addProperty(wanted);
+				else if (line) event.removeProperty(line);
+				continue;
+			}
+			kinds.add(field.kind);
+			if (outcome === "Conflict" && WHEN.includes(field.kind)) {
+				for (const kind of WHEN) kinds.add(kind);
+			}
+		}
+		const lines = [...kinds].flatMap((kind) => LINES[kind]);
+		if (!event.hasProperty("organizer")) lines.push("organizer");
+		for (const name of lines) {
+			event.removeAllProperties(name);
+			for (const line of source.getAllProperties(name)) event.addProperty(line);
+		}
+		return { ok: true, value: serializeCalendar(component) };
+	});
+};

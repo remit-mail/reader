@@ -95,9 +95,19 @@ export interface AccountMail {
 	accountId: string;
 	mailboxId: string;
 	mailboxPath: string;
+	uidValidity: number;
+	uid: number;
 	status: MessageItem["status"];
 	/** Where its text is. Mails that are copies of each other share one text. */
 	bodyStorageKey?: string;
+}
+
+/** A mail whose text is not stored, and where the mail server has it. */
+export interface MailWithoutText {
+	messageId: string;
+	mailboxId: string;
+	uidValidity: number;
+	uid: number;
 }
 
 /**
@@ -697,6 +707,11 @@ export type PlacementPredicate = {
 	 * up leaves its source here.
 	 */
 	originalMailboxId?: string | null;
+	/**
+	 * Only while no delete of any of these folders is recorded. That delete looks
+	 * once for mail on its way, so none may start after it.
+	 */
+	stayingMailboxIds?: readonly string[];
 };
 
 /**
@@ -952,6 +967,7 @@ export type CreateCalendarCollectionInput = Omit<
 	| "remoteCalendarId"
 	| "syncCursor"
 	| "readOnly"
+	| "watchedUntil"
 > & {
 	color?: CalendarCollectionItem["color"];
 	componentSet?: CalendarCollectionItem["componentSet"];
@@ -973,6 +989,7 @@ export type UpdateCalendarCollectionInput = Partial<
 		| "subscriptionError"
 		| "syncCursor"
 		| "readOnly"
+		| "watchedUntil"
 	>
 >;
 

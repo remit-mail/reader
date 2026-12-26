@@ -1,4 +1,9 @@
-import type { IMailboxRepository, MailboxItem } from "@remit/data-ports";
+import type {
+	AccountItem,
+	IMailboxRepository,
+	IMessageRepository,
+	MailboxItem,
+} from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { rebaseMailboxPath } from "@remit/data-ports/mailbox-name";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
@@ -14,6 +19,8 @@ import {
 	mayBeAbsentUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
+import { hasMailOnTheWay } from "./placement-settled.js";
+import { recognisedUids } from "./recognised-mail.js";
 import type { FlatMailboxInfo, IImapConnection } from "./types.js";
 
 /** The folder a recorded delete names, and what the delete may do to its mail. */
@@ -23,14 +30,17 @@ export type FolderDelete = Pick<
 >;
 
 /**
- * How many mails the server has in a folder, and which of them nobody marked
- * `\Deleted`. A client that moves by COPY plus `\Deleted` leaves a marked
- * original behind, so a marked mail can be in another folder.
+ * How many mails the server has in a folder, and which of them go for good with
+ * it: a mail that its row describes and that nobody marked `\Deleted`. A client
+ * that moves by COPY plus `\Deleted` leaves a marked original behind, so a marked
+ * mail can be in another folder.
  */
 interface FolderMail {
 	count: number;
-	unmarked: readonly number[];
+	forGood: readonly number[];
 }
+
+type AccountScope = Pick<AccountItem, "accountConfigId" | "accountId">;
 
 /** `erasedUids` are the mails that went for good with the folder. */
 type IssuedDelete =
@@ -180,6 +190,13 @@ export class MailboxManagementService {
 
 	constructor(
 		private mailboxService: IMailboxRepository,
+		private messageService: Pick<
+			IMessageRepository,
+			| "hasPlacementOnTheWay"
+			| "listWaitingCopies"
+			| "listAllByMailbox"
+			| "listIdentityCandidates"
+		>,
 		logger?: MailboxManagementLogger,
 	) {
 		this.log = logger ?? noopLogger;
@@ -750,17 +767,18 @@ export class MailboxManagementService {
 	 * Sync a DELETE operation to IMAP.
 	 * Called by worker after dequeuing MAILBOX_DELETE event.
 	 *
-	 * @param accountId - Account that owns the mailbox (tenant scope)
+	 * @param account - Account that owns the mailbox (tenant scope)
 	 * @param mailboxId - ID of the mailbox to delete
 	 * @param folder - The folder the delete was recorded for
 	 * @param getConnection - Factory to get IMAP connection
 	 */
 	syncDelete = async (
-		accountId: string,
+		account: AccountScope,
 		mailboxId: string,
 		folder: FolderDelete,
 		getConnection: () => Promise<IImapConnection>,
 	): Promise<MailboxManagementSyncResult> => {
+		const { accountId } = account;
 		const { path } = folder;
 		const standing = await this.deleteIntentStanding(accountId, mailboxId);
 		if (!standing) return { success: true };
@@ -773,15 +791,18 @@ export class MailboxManagementService {
 
 		// Any step can find the folder already gone: another client deleted it, or
 		// this delete landed and only its settle was lost.
-		const issued = await this.issueDelete(connection, standing, folder).catch(
-			async (error: unknown): Promise<IssuedDelete> => {
-				if (!mayBeAbsentUpstream(error)) throw error;
-				if (!(await this.isGoneUpstream(connection, standing, path))) {
-					throw error;
-				}
-				return { outcome: "Gone", erasedUids: [] };
-			},
-		);
+		const issued = await this.issueDelete(
+			connection,
+			account,
+			standing,
+			folder,
+		).catch(async (error: unknown): Promise<IssuedDelete> => {
+			if (!mayBeAbsentUpstream(error)) throw error;
+			if (!(await this.isGoneUpstream(connection, standing, path))) {
+				throw error;
+			}
+			return { outcome: "Gone", erasedUids: [] };
+		});
 		if (issued.outcome === "Kept") {
 			await this.failDelete(accountId, mailboxId, issued.reason);
 			return { success: false, error: issued.reason };
@@ -810,6 +831,7 @@ export class MailboxManagementService {
 	 */
 	private issueDelete = async (
 		connection: IImapConnection,
+		account: AccountScope,
 		standing: MailboxItem,
 		folder: FolderDelete,
 	): Promise<IssuedDelete> => {
@@ -818,8 +840,21 @@ export class MailboxManagementService {
 			reason,
 		});
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
+		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
+		// could repair it. Asked before the server counts, so mail that arrives in
+		// between is in the count.
+		const isWaiting = await hasMailOnTheWay(
+			this.messageService,
+			standing.accountId,
+			standing.mailboxId,
+		);
 		let found = await this.findFolder(connection, standing, folder);
-		let listed: FolderMail = { count: 0, unmarked: [] };
+		if (found.outcome === "Present" && isWaiting) {
+			return kept(
+				"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment",
+			);
+		}
+		let listed: FolderMail = { count: 0, forGood: [] };
 		let leavesForGood = false;
 		if (found.outcome === "Present" && found.messages > 0) {
 			if (moveMailTo) {
@@ -838,7 +873,7 @@ export class MailboxManagementService {
 				standing,
 				await this.mailboxService.listAllByAccount(standing.accountId),
 			);
-			listed = await this.listMail(connection, path);
+			listed = await this.listMail(connection, account, standing, path);
 			found = await this.findFolder(connection, standing, folder);
 		}
 
@@ -864,7 +899,7 @@ export class MailboxManagementService {
 		await connection.deleteMailbox(path);
 		// Another count means that mail came or went since the list was made.
 		const isGone = leavesForGood && listed.count === messages;
-		return { outcome: "Gone", erasedUids: isGone ? listed.unmarked : [] };
+		return { outcome: "Gone", erasedUids: isGone ? listed.forGood : [] };
 	};
 
 	/**
@@ -874,13 +909,23 @@ export class MailboxManagementService {
 	 */
 	private listMail = async (
 		connection: IImapConnection,
+		account: AccountScope,
+		{ mailboxId }: MailboxItem,
 		path: string,
 	): Promise<FolderMail> => {
 		await connection.openBox(path, true, true);
+		const recognised = await recognisedUids(
+			this.messageService,
+			account,
+			connection,
+			await this.messageService.listAllByMailbox(mailboxId),
+		);
+		// Selected again, so the lists are of now and not of before that read.
+		await connection.openBox(path, true, true);
 		const { length: count } = await connection.search(["ALL"]);
 		const unmarked = await connection.search(["UNDELETED", "ALL"]);
-		await connection.closeBox(false);
-		return { count, unmarked };
+		await connection.closeBox();
+		return { count, forGood: unmarked.filter((uid) => recognised.has(uid)) };
 	};
 
 	/**
@@ -957,7 +1002,7 @@ export class MailboxManagementService {
 	): Promise<void> => {
 		await connection.openBox(path, false);
 		await connection.moveAllMessages(destination);
-		await connection.closeBox(false);
+		await connection.closeBox();
 		this.log.info(
 			{ path, destination, intent: "delete" },
 			"Moved the folder's mail out before deleting it",

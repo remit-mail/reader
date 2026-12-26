@@ -30,7 +30,10 @@ export interface AccountProvider {
 			refreshToken: string,
 			service: AccountServiceName,
 		): Promise<AccessToken>;
-		/** Whether two addresses are one mailbox at this provider. */
+		/**
+		 * Whether two addresses are one mailbox at this provider. Also takes the
+		 * login of an account on its mail server, which can be without a domain.
+		 */
 		sameMailbox(a: string, b: string): boolean;
 	};
 	/** Holds for every account on its mail server, also one with an app password. */
@@ -47,10 +50,16 @@ export interface AccountProvider {
 	mail?: {
 		imap: ServerAddress;
 		smtp: ServerAddress;
-		/** The server files a copy of a sent mail in Sent by itself. */
+		/**
+		 * The server files a copy of a sent mail in Sent by itself. Then remit looks
+		 * for that copy, and stores none of its own.
+		 */
 		savesSentCopy: boolean;
 	};
-	/** Speaks iCalendar, so the core never sees the provider's own format. */
+	/**
+	 * Speaks iCalendar, so the core never sees the provider's own format. Each call
+	 * throws `AccessTokenRefusedError` when the provider doesn't take the token.
+	 */
 	calendar?: {
 		listCalendars(token: string): Promise<RemoteCalendar[]>;
 		/**
@@ -84,7 +93,29 @@ export interface AccountProvider {
 		writtenByOf(icalData: string): RemotePart["writtenBy"];
 		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
 		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
+		/**
+		 * Asks the provider to call an address at every change in a calendar. Null
+		 * when it can't do that for this one.
+		 */
+		watch(
+			token: string,
+			calendarId: string,
+			request: WatchRequest,
+		): Promise<{ until: number } | null>;
+		/**
+		 * The `signedText` that came with such a call, empty when it has none. Null
+		 * when the call reports no change.
+		 */
+		readNotification(headers: Headers): string | null;
 	};
+}
+
+export interface WatchRequest {
+	/** The provider refuses a second request with an id that it knows. */
+	requestId: string;
+	address: string;
+	/** Comes back with every call. Whoever has it can start a read. */
+	signedText: string;
 }
 
 export interface SignInRequest {
@@ -160,6 +191,8 @@ export interface RemotePart {
 	icalData: string;
 	/** Guards a write: the provider refuses one that names an older version. */
 	version: string;
+	/** When it last changed, by the provider's clock. Left out when that isn't known. */
+	changedAt?: number;
 	/**
 	 * The id of the last write of each `writer` that landed on this part. On a
 	 * shared calendar several people can use remit.
@@ -209,10 +242,17 @@ export interface WriteSignature {
 export type RemoteWrite = WriteSignature &
 	/**
 	 * Leaves the guests out: they follow in a `Save`, which has a version. The
-	 * `eventId` is new, and has the same form for every provider: 32 hex digits.
+	 * `eventId` has the same form for every provider: 32 hex digits. When a
+	 * deleted event still holds it, that is `deleted`, and the new event takes its
+	 * place. `Gone` then means that the provider can't do that.
 	 */
 	(
-		| { kind: "Create"; at: PartAddress; icalData: string }
+		| {
+				kind: "Create";
+				at: PartAddress;
+				icalData: string;
+				deleted: RemotePart | null;
+		  }
 		| {
 				kind: "Save";
 				read: RemotePart;

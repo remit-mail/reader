@@ -124,7 +124,7 @@ namespace RemitApi {
 
       When there are already accounts, labels, filters or choices about senders, the document is refused (409 `config_not_empty`), unless `onExisting` is `merge`.
 
-      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in.
+      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in. An app password that is here stays when the document has a sign-in that nobody can do here.
 
       An account of a provider that nobody can sign in with here is loaded all the same, with the warning `sign_in_not_offered`. A document that gives another mail server to an account that signs in with a provider is refused.
       """)
@@ -989,6 +989,7 @@ namespace RemitApi {
       | CalendarEventResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 
@@ -1017,6 +1018,8 @@ namespace RemitApi {
       `This` and `Following` need the `recurrenceId` of the occurrence. Refused (400) for a `recurrenceId` that the series doesn't have, and for `This` or `Following` in an event that doesn't repeat.
 
       `If-Match` takes the `etag` of the event you read. When somebody changed the event since, nothing is saved (412). A program with a token always gives it.
+
+      A change that says what the event has already mails no guest again. It only queues the mails about the event that were never sent.
 
       In a connected calendar `change.state` is `Pending` until the provider has the change. When the change can't be put on its way, nothing is saved and the answer is 500, so you can send the same request again. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
 
@@ -1069,6 +1072,8 @@ namespace RemitApi {
       In an event with `organizedElsewhere`, `Following` is refused (400 `not_organizer`). `This` and `All` go through.
 
       Answers with the cancellations that go out, in `sends`: one for each guest when you organize the event, and none otherwise.
+
+      When the event is gone already and some of its cancellations were never sent, those go out now, and `sends` has them. Otherwise the answer is 404.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -1117,7 +1122,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}/change")
   namespace CalendarEventChangeOperations {
-    @doc("Answer a change in a connected calendar that waits for you. `Mine` sends your version again, and `Theirs` drops it for the one of the provider. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the open change of the event is no longer the one in `changeId`.")
+    @doc("Answer a change in a connected calendar that waits for you. `Mine` sends your version again, and `Theirs` drops it for the one of the provider. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the open change of the event is no longer the one in `changeId`. `Mine` is refused (400 `series_has_changed_dates`) for a deleted series with dates that were changed on their own. The change then keeps waiting.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes resolve")
@@ -1132,6 +1137,22 @@ namespace RemitApi {
       | ValidationError
       | NotFoundError
       | ConflictError
+      | UnauthorizedError;
+  }
+
+  @route("/calendar-notifications/{provider}")
+  namespace CalendarNotificationOperations {
+    // The exact path of a provider goes into `PUBLIC_ROUTES` in
+    // packages/apisix/src/route-table.ts, as for the callback of a sign-in.
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
+    @useAuth(NoAuth)
+    @post
+    op receiveCalendarNotification(@path provider: String64):
+      | CalendarNoContent
+      | NotFoundError
       | UnauthorizedError;
   }
 
@@ -1543,7 +1564,7 @@ namespace RemitApi {
     // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
     // packages/apisix/src/route-table.ts leaves out. The exact callback path of
     // a provider goes into that list together with its handler.
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.
@@ -1571,6 +1592,20 @@ namespace RemitApi {
       | SignInStartAgainPage;
   }
 
+  @route("/accounts/{accountId}/open-changes")
+  namespace AccountOpenChangeOperations {
+    @doc("List the calendar changes of an account that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the account goes, or its sign-in. Ask the user with this list, then hand its `confirmation` to `disconnectSignIn` or `deleteAccount`. Changes nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @extension("x-remit-tool", "delete_account disconnect_sign_in")
+    @commandName("accounts open-changes")
+    @get
+    op listAccountOpenChanges(@path accountId: UUID):
+      | AccountOpenChangesResponse
+      | NotFoundError
+      | UnauthorizedError;
+  }
+
   @route("/accounts/{accountId}/sign-in")
   namespace AccountSignInOperations {
     @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, with the changes that have not reached the provider, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
@@ -1582,15 +1617,14 @@ namespace RemitApi {
     op disconnectSignIn(
       @path accountId: UUID,
 
-      @doc("The number of changes that may not have reached the provider, `openChanges` in the account's `signIn`, as the user saw it in the question. They are erased for good. With another number nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
       @extension("x-remit-token-required", true)
-      @minValue(0)
       @query(#{ explode: true })
-      confirmation?: int32,
+      confirmation?: string,
     ):
       | AccountResponse
       | ValidationError
-      | ConflictError
+      | OpenChangesConflict
       | NotFoundError
       | UnauthorizedError;
   }
@@ -1617,7 +1651,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Remove a mail account from remit. Its drafts and the mail that waits to be sent are erased for good. The mail at the provider stays.")
+    @doc("Remove a mail account from remit. Its drafts, the mail that waits to be sent and the calendar changes that have not reached the provider are erased for good. The mail and the calendars at the provider stay.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("accounts delete")
@@ -1630,9 +1664,14 @@ namespace RemitApi {
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
+
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @query(#{ explode: true })
+      changesConfirmation?: string,
     ):
       | DeleteAccountResponse
       | ValidationError
+      | OpenChangesConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -2335,13 +2374,15 @@ namespace RemitApi {
     @doc("""
       Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. The organizer gets no mail.
 
+      When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, `change` says how that stands. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider doesn't have it, or Remit can't pass the answer on, `change` is `Refused` with the reason and `answersIn` is absent. Accept it again to put it in another calendar.
+
       Accepting a suggestion again gives the same event, not a second one.
 
-      Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one, when a cancellation is answered with `Tentative`, when the calendar is a subscribed one, and when the invitation can't be read. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.
+      Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one, when a cancellation is answered with `Tentative`, when the calendar is a subscribed one, and when the invitation can't be read. Also refused (400) with `answer_in_connected_calendar` for another calendar than `answersIn`, with `not_organizer` when `event` corrects an event that `answersIn` takes the answer for, and with `connected_calendar` for a connected calendar that doesn't take the answer. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Sends no mail to the organizer.")
+    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Accept into the calendar in `answersIn` when it is there: its provider then tells the organizer. Otherwise the organizer gets no mail.")
     @commandName("suggestions accept")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2356,10 +2397,10 @@ namespace RemitApi {
       | ConflictError
       | UnauthorizedError;
 
-    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. Saying no again does no harm. Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
+    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. When the suggestion has `answersIn`, the answer goes to the provider of that calendar as `accept` describes, and the provider tells the organizer. Saying no again does no harm. Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Decline a calendar suggestion. Sends no mail to the organizer. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
+    @toolDescription("Decline a calendar suggestion. With `answersIn` the provider of that calendar tells the organizer. Otherwise the organizer gets no mail. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
     @commandName("suggestions decline")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2391,11 +2432,13 @@ namespace RemitApi {
     @doc("""
       Take the answer to a suggested event back, and remove the event it added. The suggestion is `Pending` again, also when you had declined it or put it aside. When you had changed the event from one occurrence on, the later part is removed too. The event stays when the answer to another suggestion still uses it. A filter that `muteSender` made stays, and you can delete it with your other filters. No mail is sent. A suggestion that is `Pending` already stays as it is.
 
+      An event in a connected calendar is never removed. Only your answer on it is taken back, as a `change` that goes to the provider, and the provider can tell the organizer. An answer that hadn't reached the provider yet is simply gone.
+
       Refused (400) for a suggestion that a newer one replaced (`Superseded`), for a cancellation (`Cancel`), and when the event was cancelled since (`answerOvertakenBy` is `Cancellation`). Refused (409 `change_open`) when taking the answer back has to wait for another open change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Return an answered or dismissed suggestion to pending, deleting the calendar event written by an accept when no other answer still uses it.")
+    @toolDescription("Return an answered or dismissed suggestion to pending, deleting the calendar event written by an accept when no other answer still uses it. An event in a connected calendar stays, and only the answer on it is taken back.")
     @commandName("suggestions reopen")
     @toolEffect(ToolEffect.Destroy)
     @post

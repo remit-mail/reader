@@ -59,7 +59,7 @@ export const composeSqliteRepositories = (
 		messageObjects,
 	);
 	const mailbox = new MailboxRepo(mail, message);
-	const account = new AccountRepo(app.db, mailbox);
+	const account = new AccountRepo(app, mailbox);
 	const calendarSuggestion = new CalendarSuggestionRepo(mail.db);
 	return {
 		accountConfig: new AccountConfigRepo(app.db, address),
@@ -75,7 +75,11 @@ export const composeSqliteRepositories = (
 		mailboxLock: new MailboxLockRepo(mail.db),
 		message,
 		messageFlag: new DrizzleMessageFlagRepository(mail.db),
-		outboxMessage: new OutboxMessageRepo(mail.db, mail.batch),
+		outboxMessage: new OutboxMessageRepo(
+			mail.db,
+			mail.batch,
+			mail.maxBoundParameters,
+		),
 		outboxSchedulingPart: new OutboxSchedulingPartRepo(mail.db),
 		outboxAttachment: new OutboxAttachmentRepo(mail),
 		threadMessage: new DrizzleThreadMessageRepository(mail, searchIndex),

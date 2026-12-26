@@ -183,7 +183,7 @@ model Account {
   @secret
   oauthRefreshTokenHash?: string;
 
-  @doc("Epoch seconds of last successful OAuth token refresh")
+  @doc("When the person last signed in with the provider, in epoch milliseconds. A refresh token that the provider replaces keeps it, so it tells two sign-ins apart.")
   @visibility(Lifecycle.Read)
   oauthTokenUpdatedAt?: int64;
 
@@ -380,7 +380,7 @@ model AccountSyncStatusResponse {
   @unixTime("milliseconds")
   syncRequestedAt?: int64;
 
-  @doc("When a change was last undone, in Unix milliseconds. For a read, unread or star change: the mail server refused it, or it didn't reach the server in time. For a move or delete: the server refused it, or another program had taken the message and the search for it has ended. The message is then in the folder where it was found, gone, or back in its old folder and marked as not moved or not deleted. By then the message and the unread count of its folder are right again. So when this time differs from the one you saw before, read again what you show of them. A change that the mail server takes doesn't move it, except in rare cases after a fault. Absent until the first time.")
+  @doc("When a change was last undone, in Unix milliseconds. For a read, unread or star change: the mail server refused it, or it didn't reach the server in time. For a move or delete: the server refused it, or another program had taken the message and the search for it has ended. It also moves when a sync misses a message that another program took, and the search for it has ended. The message is then in the folder where it was found, gone, or still in its old folder, marked as not moved or not deleted if you had moved or deleted it. By then the message and the unread count of its folder are right again. So when this time differs from the one you saw before, read again what you show of them. A change that the mail server takes doesn't move it, except in rare cases after a fault. Absent until the first time.")
   @unixTime("milliseconds")
   lastChangeUndoneAt?: int64;
 
@@ -415,7 +415,7 @@ model AccountSignIn {
 
   outsideClassification: OutsideClassification;
 
-  @doc("Calendar changes the provider doesn't have yet.")
+  @doc("How many calendar changes the provider doesn't have yet, also in a calendar that is turned off. `listAccountOpenChanges` says which.")
   openChanges: int32;
 }
 

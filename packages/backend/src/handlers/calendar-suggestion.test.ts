@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import {
-	acceptCalendarSuggestion,
-	reopenCalendarSuggestion,
-} from "@remit/calendar-service";
+import { acceptCalendarSuggestion } from "@remit/calendar-service";
 import type {
 	CalendarSuggestionItem,
 	CreateFilterInput,
@@ -383,7 +380,7 @@ const contextOf = (request: {
 
 const anAccount = (): {
 	accountConfigId: string;
-	caller: HandlerContext;
+	caller: HandlerContext<"calendar">;
 } => {
 	mintedSubs += 1;
 	const sub = `calendar-suggestion-sub-${mintedSubs}`;
@@ -1067,7 +1064,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 		const split = await updateCalendarEventFor(
 			calendarEventDepsOf(
 				calendarDepsOf(client),
-				(input, part) => client.outboxQueue.createAndSendScheduled(input, part),
+				client.outboxQueue,
 				async () => {},
 			),
 			accountConfigId,
@@ -1135,7 +1132,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 	});
 
 	test("a delete that fails part-way leaves the event and the answer as they were", async () => {
-		const { accountConfigId } = anAccount();
+		const { accountConfigId, caller } = anAccount();
 		const calendar = await calendarOf(accountConfigId);
 		const card = await acceptInto(
 			accountConfigId,
@@ -1169,10 +1166,10 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 
 		await assert.rejects(
 			() =>
-				reopenCalendarSuggestion(failing, {
-					accountConfigId,
-					suggestion: card,
-				}),
+				reopenSuggestion(
+					contextOf({ params: { suggestionId: card.suggestionId } }),
+					{ ...caller, client: { ...caller.client, calendarStore: failing } },
+				),
 			(error: unknown) =>
 				error instanceof Error &&
 				error.cause instanceof Error &&
@@ -1217,7 +1214,7 @@ describe("GET /calendar-suggestions leaves out events that are over", () => {
 	};
 
 	const listState = async (
-		caller: HandlerContext,
+		caller: HandlerContext<"calendar">,
 		state: CalendarSuggestionItem["state"],
 	): Promise<Card[]> =>
 		(

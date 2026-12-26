@@ -741,10 +741,14 @@ describe("ImapFlowConnection.openBox on a connection reused across operations", 
 });
 
 describe("ImapFlowConnection.deleteMessages", () => {
+	const done = { next: () => {}, response: { command: "OK" } };
+
 	/** `holds` answers each SEARCH in turn. */
 	const deleting = (...holds: Array<number[] | false>) => {
 		const erased: string[] = [];
 		const connection = buildConnectionWithClient({
+			capabilities: new Map([["UIDPLUS", true]]),
+			exec: async () => done,
 			search: async () => holds.shift(),
 			messageDelete: async (range: string) => {
 				erased.push(range);
@@ -776,6 +780,28 @@ describe("ImapFlowConnection.deleteMessages", () => {
 
 		const unknown = deleting([5], [5], false).connection;
 		await assert.rejects(unknown.deleteMessages([5]), /SEARCH failed/);
+	});
+
+	it("does not take mail as erased that another program took since the folder was opened", async () => {
+		let known = [5];
+		const connection = buildConnectionWithClient({
+			exec: async () => {
+				known = [];
+				return done;
+			},
+			search: async () => known,
+			messageDelete: async () => {
+				known = [];
+			},
+		});
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "Trash",
+		});
+
+		assert.deepEqual(await connection.deleteMessages([5]), {
+			erased: [],
+			unmarked: [],
+		});
 	});
 });
 
