@@ -59,8 +59,8 @@ interface OwedPush {
 	advancesMarker: boolean;
 }
 
-interface Started<Outcome> {
-	outcome: Outcome;
+interface Started {
+	outcome: PlacementMoveOutcome;
 	push?: OwedPush;
 }
 
@@ -158,31 +158,21 @@ export class PlacementMoveService {
 	};
 
 	/**
-	 * The moves of a bulk job. `handle` does what a mail needs before its move,
-	 * and then moves it, as its last step. The junk folders are read once for the
-	 * whole job, before the first move.
+	 * The moves of a bulk job. `filingOf` does what a mail needs before its move,
+	 * and says which move to make, or nothing when the folder is outside the
+	 * mail's account. The junk folders are read once for the whole job, before the
+	 * first move.
 	 */
-	moveSideBySide = async <Mail, Outcome>(
+	moveSideBySide = async <Mail>(
 		accountConfigId: string,
 		mails: readonly Mail[],
-		handle: (
-			mail: Mail,
-			move: (...filing: Filing) => Promise<PlacementMoveOutcome>,
-		) => Promise<Outcome>,
-	): Promise<PromiseSettledResult<Outcome>[]> => {
+		filingOf: (mail: Mail) => Promise<Filing | undefined>,
+	): Promise<PromiseSettledResult<PlacementMoveOutcome>[]> => {
 		const roles = await this.junkRolesOf(accountConfigId);
 		return this.startAndPush(mails, async (mail) => {
-			let push: OwedPush | undefined;
-			const outcome = await handle(mail, async (...filing) => {
-				const filed = await this.file(
-					accountConfigId,
-					async () => roles,
-					...filing,
-				);
-				push = filed.push;
-				return filed.outcome;
-			});
-			return { outcome, push };
+			const filing = await filingOf(mail);
+			if (!filing) return { outcome: "refused" };
+			return this.file(accountConfigId, async () => roles, ...filing);
 		});
 	};
 
@@ -191,16 +181,11 @@ export class PlacementMoveService {
 	 * in one batch. Only then do their markers go to `queued`: a push that the
 	 * queue refused, or a job that was cut off, leaves the marker at `pending`,
 	 * and that is what a next run finishes.
-	 *
-	 * The queue kick is a serious operational step, not a routine one. A refusal
-	 * is never swallowed: it is the outcome of its mail, and `moveMessage` throws
-	 * it, so the surrounding body-sync call fails, SQS redelivers, and a repeated
-	 * failure reaches the alarmed message-mgmt DLQ.
 	 */
-	private startAndPush = <Mail, Outcome>(
+	private startAndPush = <Mail>(
 		mails: readonly Mail[],
-		start: (mail: Mail) => Promise<Started<Outcome>>,
-	): Promise<PromiseSettledResult<Outcome>[]> =>
+		start: (mail: Mail) => Promise<Started>,
+	): Promise<PromiseSettledResult<PlacementMoveOutcome>[]> =>
 		inGroups(mails, async (group) => {
 			const started = await Promise.allSettled(
 				group.map((mail) => start(mail)),
@@ -224,10 +209,7 @@ export class PlacementMoveService {
 						throw new Error("The queue refused the push of a placement move");
 					}
 					if (push.advancesMarker) {
-						await this.markerService.updateState(
-							push.event.messageId,
-							"queued",
-						);
+						await this.markerService.markQueued(push.event.messageId);
 					}
 					return outcome;
 				}),
@@ -245,7 +227,7 @@ export class PlacementMoveService {
 			expectedSourceMailboxId,
 			decided,
 		]: Filing
-	): Promise<Started<PlacementMoveOutcome>> => {
+	): Promise<Started> => {
 		const event = { accountId, accountConfigId, messageId };
 		let message = await this.messageService.get(messageId);
 
@@ -468,7 +450,7 @@ export class PlacementMoveService {
 			const { accountId, accountConfigId, messageId } = marker;
 			const mailboxId = marker.destinationMailboxId;
 			const row = rowOf.get(messageId);
-			if (row?.mailboxId !== mailboxId) return { outcome: undefined };
+			if (row?.mailboxId !== mailboxId) return { outcome: "skipped" };
 			const { uid } = row;
 			await this.messageService.transitionPlacement(
 				messageId,
@@ -476,7 +458,7 @@ export class PlacementMoveService {
 				{ listedAt: { mailboxId, uid } },
 			);
 			return {
-				outcome: undefined,
+				outcome: "filed",
 				push: {
 					event: { accountId, accountConfigId, messageId },
 					advancesMarker: false,

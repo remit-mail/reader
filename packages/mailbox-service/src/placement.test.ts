@@ -122,6 +122,40 @@ const settleElsewhere = (messageId: string) => () =>
 	store.message.updateUid(messageId, 907, archive.mailboxId);
 
 describe("a classification filing", () => {
+	it("counts a mail as moved whose push has already run, and leaves its marker alone", async () => {
+		const confirmed = await rowIn(inbox, 42);
+		const running = await rowIn(inbox, 43);
+		const waiting = await rowIn(inbox, 44);
+		// Another job queued these pushes before the batch of this one is answered.
+		capture.answer(async () => {
+			await confirmMove(confirmed, 900);
+			await store.placementMove.updateState(running, "processing");
+		});
+
+		const ended = await filing().moveSideBySide(
+			account.accountConfigId,
+			[confirmed, running, waiting],
+			async (messageId) => [
+				messageId,
+				archive.mailboxId,
+				account.accountId,
+				inbox.mailboxId,
+			],
+		);
+
+		assert.deepEqual(
+			ended,
+			ended.map(() => ({ status: "fulfilled", value: "filed" })),
+		);
+		const markers = await Promise.all(
+			[confirmed, running, waiting].map((id) => store.placementMove.find(id)),
+		);
+		assert.deepEqual(
+			markers.map((marker) => marker?.state),
+			[undefined, "processing", "queued"],
+		);
+	});
+
 	it("moves the row and its listing locally, leaves a queued marker and enqueues the push", async () => {
 		const messageId = await rowIn(inbox, 42);
 

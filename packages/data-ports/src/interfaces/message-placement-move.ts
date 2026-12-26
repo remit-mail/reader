@@ -10,6 +10,8 @@ export interface IMessagePlacementMoveRepository {
 		messageId: string,
 		state: MessagePlacementMoveItem["state"],
 	): Promise<MessagePlacementMoveItem>;
+	/** Only from `pending`: the push can have moved the marker on, or dropped it. */
+	markQueued(messageId: string): Promise<void>;
 	delete(messageId: string): Promise<void>;
 	listByAccountId(accountId: string): Promise<MessagePlacementMoveItem[]>;
 	listByAccountIds(

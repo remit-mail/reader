@@ -22,10 +22,6 @@
       "types": "./src/test-d1.ts",
       "default": "./src/test-d1.ts"
     },
-    "./test-remote-stores": {
-      "types": "./src/test-remote-stores.ts",
-      "default": "./src/test-remote-stores.ts"
-    },
     "./test-query-plan": {
       "types": "./src/test-query-plan.ts",
       "default": "./src/test-query-plan.ts"
