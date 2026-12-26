@@ -8,6 +8,10 @@ export interface SurfacedSyncWarnings {
 export interface ISyncWarningRepository {
 	listByMailboxId(mailboxId: string): Promise<SyncWarningItem[]>;
 
+	/**
+	 * Leaves out a Body warning when no row has its uid any more. Its record stays
+	 * until the next sync of the folder, and a quiet folder can go long without one.
+	 */
 	listSurfacedByAccountConfigId(
 		accountConfigId: string,
 		minAttempts: number,

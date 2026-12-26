@@ -17,11 +17,11 @@ export interface SyncWarningRound {
 	syncedUids: readonly number[];
 	serverUids: ServerUids;
 	/**
-	 * Which of these uids have a row that was given back. Such a row can outlive its
-	 * mail, and its Body warning says that its text was asked for. So the warning
-	 * stays with the row.
+	 * Which of these uids still have a row. A row can outlive its mail in this folder,
+	 * and its Body warning says that its text was asked for. So the warning stays with
+	 * the row, and no round asks for that text again.
 	 */
-	givenBackUids?: (uids: number[]) => Promise<readonly number[]>;
+	uidsWithRow?: (uids: number[]) => Promise<readonly number[]>;
 }
 
 const listedUids = async (
@@ -59,15 +59,15 @@ export class SyncWarningService {
 		const gone = recorded.filter(
 			({ uid }) => listed !== undefined && !listed.has(uid),
 		);
-		const givenBack = new Set(
+		const withRow = new Set(
 			gone.length > 0
-				? await round.givenBackUids?.(gone.map(({ uid }) => uid))
+				? await round.uidsWithRow?.(gone.map(({ uid }) => uid))
 				: [],
 		);
 		const cleared = recorded.filter(
 			(row) =>
 				(gone.includes(row) &&
-					!(row.stage === SyncWarningStage.Body && givenBack.has(row.uid))) ||
+					!(row.stage === SyncWarningStage.Body && withRow.has(row.uid))) ||
 				(row.stage === stage &&
 					(row.uidValidity !== context.uidValidity || synced.has(row.uid))),
 		);

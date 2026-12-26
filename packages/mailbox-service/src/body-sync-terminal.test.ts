@@ -66,29 +66,16 @@ const isBroken = (messageId: string) =>
 	);
 
 describe("a body sync that exhausted its retries", () => {
-	it("removes the row and every thread copy of a message the server expunged", async () => {
+	it("gives the id of a message that left the folder, and does not mark it as broken", async () => {
 		const { uid, messageId } = await arrive("gone");
-		const [row] = await store.threadMessage.findAllByMessageId(
-			account.accountConfigId,
-			messageId,
-		);
-		await store.threadMessage.create({ ...row, threadId: "drifted-root" });
 		imap.expunge("INBOX", uid);
 
 		const result = await resolve([messageId]);
 
 		assert.deepEqual(result, {
-			reconciledMessageIds: [messageId],
+			departedMessageIds: [messageId],
 			brokenMessageIds: [],
 		});
-		await assert.rejects(store.message.get(messageId));
-		assert.deepEqual(
-			await store.threadMessage.findAllByMessageId(
-				account.accountConfigId,
-				messageId,
-			),
-			[],
-		);
 		assert.equal(await isBroken(messageId), false);
 	});
 
@@ -115,7 +102,7 @@ describe("a body sync that exhausted its retries", () => {
 			connection,
 		);
 
-		assert.deepEqual(result.reconciledMessageIds, []);
+		assert.deepEqual(result.departedMessageIds, []);
 		assert.deepEqual(
 			new Set(result.brokenMessageIds),
 			new Set([first.messageId, second.messageId]),
@@ -132,7 +119,7 @@ describe("a body sync that exhausted its retries", () => {
 		const result = await resolve([messageId]);
 
 		assert.deepEqual(result, {
-			reconciledMessageIds: [],
+			departedMessageIds: [],
 			brokenMessageIds: [],
 		});
 		assert.equal(await isBroken(messageId), false);
@@ -156,7 +143,7 @@ describe("a body sync that exhausted its retries", () => {
 		);
 
 		assert.deepEqual(result, {
-			reconciledMessageIds: [],
+			departedMessageIds: [],
 			brokenMessageIds: [],
 		});
 	});
