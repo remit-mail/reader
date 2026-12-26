@@ -487,6 +487,28 @@ describe("an answer to an invitation whose event is in the calendar", () => {
 	});
 });
 
+describe("an answer that the person gave at Google since", () => {
+	it("stays when the one on the card is taken back", async () => {
+		const event = await invited();
+		await read();
+		const card = await mailed();
+		await accept(card);
+		await send();
+		await google.changeEvent(HOME, event.id, {
+			attendees: [
+				{ email: HOST, responseStatus: "accepted", organizer: true },
+				{ email: OWN, responseStatus: "declined" },
+			],
+		});
+		await read();
+
+		assert.equal((await takeBack(card)).state, Pending);
+
+		assert.equal(await answerAtGoogle(event), "confirmed declined");
+		assert.deepEqual(await changes(), []);
+	});
+});
+
 describe("an answer that is there before its event", () => {
 	for (const hidden of [true, false]) {
 		it(`finds an invitation that Google ${hidden ? "hides" : "just got"}`, async () => {

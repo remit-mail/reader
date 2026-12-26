@@ -309,21 +309,24 @@ interface AnsweredText {
  * The event can have that answer already while the provider asks again, because
  * the organizer moved the event since. So the answer then starts from an open
  * question. The provider gets nothing twice: the job reads the event first.
+ *
+ * Taking back is for the answer that the card shows. Another one, that the
+ * person gave at the provider since, stays.
  */
 const answerOnEvent = async (
 	{ remoteCalendarId, timezone }: CalendarCollectionItem,
 	{ icalData }: CalendarObjectItem,
+	shown: CalendarSuggestionItem["state"],
 	answer: CalendarInviteAnswer | null,
 ): Promise<CalendarOutcome<AnsweredText | null>> => {
 	const address = calendarAddressOf(remoteCalendarId);
 	const parsed = await parseCalendar(icalData);
 	if (!parsed.ok) return parsed;
 	const says = participationOf(parsed.value.master, new Set([address]));
-	const isTheSame = says === (answer ?? CalendarParticipation.NeedsAction);
-	if (isTheSame && answer === null) return { ok: true, value: null };
+	if (answer === null && says !== shown) return { ok: true, value: null };
 	const next = await applyAnswer(icalData, timezone, address, answer, "");
 	if (!next.ok) return next;
-	if (!isTheSame) return { ok: true, value: { icalData: next.value } };
+	if (says !== answer) return { ok: true, value: { icalData: next.value } };
 	const open = await applyAnswer(icalData, timezone, address, null, "");
 	if (!open.ok) return open;
 	return { ok: true, value: { icalData: next.value, startsFrom: open.value } };
@@ -353,7 +356,7 @@ export const answerConnected = async (
 	}
 	let text: CalendarOutcome<AnsweredText | null>;
 	if (object && !isWaitingInvitation(object.resourceName)) {
-		text = await answerOnEvent(collection, object, answer);
+		text = await answerOnEvent(collection, object, suggestion.state, answer);
 	} else if (answer === null) {
 		const writes = removeWaiting({ collection, object, change });
 		if (writes.length > 0) await deps.calendarStore.commit(writes);
