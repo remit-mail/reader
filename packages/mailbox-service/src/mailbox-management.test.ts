@@ -111,7 +111,7 @@ const syncCreate = (
 	connection: FakeImapConnection = imap.connection(),
 	subscribe?: boolean,
 ) =>
-	new MailboxManagementService(store.mailbox).syncCreate(
+	new MailboxManagementService(store.mailbox, store.message).syncCreate(
 		account.accountId,
 		mailbox.mailboxId,
 		mailbox.fullPath,

@@ -8,20 +8,12 @@ import {
 import { watchRequestFor } from "@remit/backend/calendar-watch";
 import type { CalendarCollectionItem } from "@remit/data-ports";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
-import {
-	AccountService,
-	CalendarChangeState,
-	CalendarColor,
-} from "@remit/domain-enums";
-import {
-	RefreshTokenError,
-	type RemoteCalendar,
-} from "@remit/mail-oauth-service";
-import { resolveAccessToken } from "@remit/mailbox-service/account-credentials";
+import { CalendarChangeState, CalendarColor } from "@remit/domain-enums";
+import type { RemoteCalendar } from "@remit/mail-oauth-service";
 import { isAccountDeleted } from "../account-check.js";
 import { readConnectedCalendar } from "../calendar-read.js";
+import { withCalendarToken } from "../calendar-token.js";
 import type { ProcessContext } from "../context.js";
-import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
 const NAME_MAX_LENGTH = 140;
 const COLORS = Object.values(CalendarColor);
@@ -166,8 +158,9 @@ const askForReports = async (
 	if (calendar.watchedUntil - now >= ASK_AGAIN_MS) return;
 	const request = watchRequestFor(calendar, signIn, now);
 	if (!request) return;
-	const watched = await token()
-		.then((given) => signIn.calendar.watch(given, remoteCalendarId, request))
+	const given = await token();
+	const watched = await signIn.calendar
+		.watch(given, remoteCalendarId, request)
 		.catch((error: unknown) => {
 			log.warn(
 				{ calendarId, error },
@@ -231,10 +224,6 @@ const syncOneCalendar = async (
 	}
 };
 
-/** Whether a call for a token found that the person has to sign in again. */
-export const hasSignInEnded = (error: unknown): error is RefreshTokenError =>
-	error instanceof RefreshTokenError && error.error.kind === "reauth-required";
-
 /**
  * Brings the changes at an account's provider in. It never writes there.
  *
@@ -245,26 +234,12 @@ export const syncCalendar = async (
 	event: SyncCalendarEvent,
 	ctx: ProcessContext,
 ): Promise<void> => {
-	const { accountId, calendarId } = event;
-	const account = await ctx.client.account.get(accountId);
-	if (isAccountDeleted(account, ctx.log)) return;
-	const { client, oauth } = ctx;
-	const signIn = await calendarSignInOf(account, client.providers);
-	if (!signIn) return;
-	const token = () =>
-		resolveAccessToken(
-			accountId,
-			AccountService.Calendar,
-			signIn,
-			buildLifecycleDeps(client.secrets, client.account, oauth),
-		);
-	const sync = calendarId ? syncOneCalendar : syncCalendarList;
-	await sync(event, ctx, signIn, token).catch((error: unknown) => {
-		if (!hasSignInEnded(error)) throw error;
-		// Only the person can sign in again, so another try gives the same.
-		ctx.log.warn(
-			{ accountId, calendarId, errorCode: error.error.code },
-			"The sign-in that reads this calendar has ended",
-		);
+	const { client, log } = ctx;
+	const sync = event.calendarId ? syncOneCalendar : syncCalendarList;
+	await withCalendarToken(event.accountId, ctx, async (tokenOf) => {
+		const account = await client.account.get(event.accountId);
+		if (isAccountDeleted(account, log)) return;
+		const signIn = await calendarSignInOf(account, client.providers);
+		if (signIn) await sync(event, ctx, signIn, () => tokenOf(signIn));
 	});
 };

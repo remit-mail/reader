@@ -66,6 +66,8 @@ export interface AccountSyncStatus {
 	mailboxCountTotal?: number;
 	mailboxCountSynced?: number;
 	syncRequestedAt?: number;
+	/** When the mail server last refused a change that Remit had taken. */
+	lastChangeUndoneAt?: number;
 	mailboxes: MailboxSyncProgress[];
 }
 
@@ -517,6 +519,10 @@ export class ApiClient {
 		input: Record<string, unknown>,
 	): Promise<{ accountId: string }> {
 		return this.json("POST", "/accounts", input);
+	}
+
+	deleteAccount(accountId: string): Promise<Response> {
+		return this.request("DELETE", `/accounts/${accountId}`);
 	}
 
 	testConnection(

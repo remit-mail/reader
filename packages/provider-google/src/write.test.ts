@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { after, describe, it, type TestContext } from "node:test";
 import { startFakeGoogle } from "@remit/fake-google";
-import type {
-	EventField,
-	RemotePart,
-	RemoteWriteResult,
+import {
+	AccessTokenRefusedError,
+	type EventField,
+	type RemotePart,
+	type RemoteWriteResult,
 } from "@remit/mail-oauth-service";
 import { GoogleError, googleCaller } from "./call.js";
 import type { GoogleEvent, GoogleGuest } from "./event.js";
@@ -692,7 +693,6 @@ describe("an answer that isn't a yes", () => {
 		const answers = [
 			{ status: 403, reason: "rateLimitExceeded" },
 			{ status: 403, reason: "insufficientPermissions" },
-			{ status: 401, reason: "authError" },
 			{ status: 409, reason: "conflict" },
 			{ status: 429, reason: "rateLimitExceeded" },
 			{ status: 503, reason: "backendError" },
@@ -706,6 +706,17 @@ describe("an answer that isn't a yes", () => {
 		}
 		assert.deepEqual(await mails(), []);
 		written(await save(seen, { summary: "Mine" }, ["Summary"]));
+	});
+
+	it("says so when it is about the token", async () => {
+		const { google, add, read, save } = await signedIn();
+		const seen = await read(await add(LUNCH));
+		await google.endSignIn(PERSON);
+
+		await assert.rejects(
+			save(seen, { summary: "Mine" }, ["Summary"]),
+			AccessTokenRefusedError,
+		);
 	});
 
 	it("settles nothing when only the check of the calendar gets a page", async (t) => {
