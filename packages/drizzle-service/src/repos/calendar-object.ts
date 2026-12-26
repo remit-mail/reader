@@ -151,12 +151,15 @@ export class CalendarObjectRepo implements ICalendarObjectRepository {
 	async listNamesByUid(
 		calendarIds: readonly string[],
 		icalUids: readonly string[],
-	): Promise<Pick<CalendarObjectItem, "icalUid" | "resourceName">[]> {
-		const { calendarId, icalUid, resourceName } = calendarObjectTable;
+	): Promise<
+		Pick<CalendarObjectItem, "icalUid" | "resourceName" | "hasRecurrence">[]
+	> {
+		const { calendarId, icalUid, resourceName, hasRecurrence } =
+			calendarObjectTable;
 		const among = (values: readonly string[]) =>
 			sql`(select value from json_each(${JSON.stringify(values)}))`;
 		return this.db
-			.select({ icalUid, resourceName })
+			.select({ icalUid, resourceName, hasRecurrence })
 			.from(calendarObjectTable)
 			.where(
 				and(

@@ -1,7 +1,10 @@
 import type { ICalendarStore } from "@remit/data-ports";
-import { CalendarInviteMethod, RecurrenceScope } from "@remit/domain-enums";
+import {
+	CalendarInviteMethod,
+	CalendarSource,
+	RecurrenceScope,
+} from "@remit/domain-enums";
 import ICAL from "ical.js";
-import { isConnected } from "./connected.js";
 import { overridesBySlot } from "./expand.js";
 import {
 	type ParsedCalendar,
@@ -148,8 +151,7 @@ const targetsOf = async (
  *
  * The write is local: the organizer's copy is the calendar row, and it goes
  * through the single write path so the guest's answer reaches the occurrence
- * index too. In a connected calendar the provider takes the answer itself, and
- * the next read brings it, so it isn't written here. Nothing is sent back. A reply the reader does not organize, or
+ * index too. Nothing is sent back. A reply the reader does not organize, or
  * one older than the answer already held, changes nothing. Neither does an
  * invitation. It is the reader's own when they organize it and a calendar holds
  * the event at that revision or a later one. A cancellation of theirs always is.
@@ -191,7 +193,8 @@ const applyReply = async (
 		input.accountConfigId,
 	);
 	for (const collection of collections) {
-		if (isReply && isConnected(collection)) continue;
+		// The provider takes this answer itself, and the next read brings it.
+		if (isReply && collection.source === CalendarSource.Connected) continue;
 		work.spend(LOOKUP_WORK);
 		const object = await store.repos.calendarObject.findByUid(
 			collection.calendarId,

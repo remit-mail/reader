@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { CalendarSource } from "@remit/domain-enums";
 import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
@@ -166,6 +167,23 @@ describe("recordCalendarReply", () => {
 		);
 
 		assert.equal(outcome, "Stale");
+		assert.equal(
+			await annOf(store, object.calendarId, object.calendarObjectId),
+			"NeedsAction",
+		);
+	});
+
+	it("leaves the answer to the provider in a connected calendar", async () => {
+		const { store, object } = await seeded(organized());
+		const calendar = store.collections.get(object.calendarId);
+		assert.ok(calendar);
+		store.collections.set(object.calendarId, {
+			...calendar,
+			source: CalendarSource.Connected,
+		});
+
+		await record(store, reply("ACCEPTED", "20260902T100000Z"));
+
 		assert.equal(
 			await annOf(store, object.calendarId, object.calendarObjectId),
 			"NeedsAction",

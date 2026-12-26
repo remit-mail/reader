@@ -176,6 +176,7 @@ interface WindowRead {
  * Leaves out the events that a connected calendar among these holds too, by
  * their UID, so each is drawn once. The provider has the latest of such an event.
  * An invitation that stands in for its event gives way to that event as well.
+ * A series stays when the provider has only some of its dates.
  */
 const drawnOnce = async (
 	repository: CalendarWindowRepositories["calendarObject"],
@@ -195,16 +196,15 @@ const drawnOnce = async (
 		connected,
 		asked.map(({ icalUid }) => icalUid),
 	);
-	const drawn = new Set(
-		held
-			.filter(
-				({ resourceName }) =>
-					!inConnected || !isWaitingInvitation(resourceName),
-			)
-			.map(({ icalUid }) => icalUid),
-	);
+	const isElsewhere = ({ icalUid, hasRecurrence }: CalendarObjectItem) =>
+		held.some(
+			(one) =>
+				one.icalUid === icalUid &&
+				(one.hasRecurrence || !hasRecurrence) &&
+				!(inConnected && isWaitingInvitation(one.resourceName)),
+		);
 	return objects.filter(
-		(object) => !asked.includes(object) || !drawn.has(object.icalUid),
+		(object) => !asked.includes(object) || !isElsewhere(object),
 	);
 };
 

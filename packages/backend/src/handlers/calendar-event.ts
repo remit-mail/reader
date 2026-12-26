@@ -508,8 +508,13 @@ const prepareScopedWrite = async (
 	return { ok: true, value: [head.value, following.value] };
 };
 
-/** Which part of an event an edit is for, and whether it takes that part away. */
-type EditedPart = Pick<CalendarChangeItem, "kind" | "recurrenceId">;
+/**
+ * Which part of an event an edit is for, whether it takes that part away, and
+ * what it starts from when that isn't the event as it is stored.
+ */
+type EditedPart = Pick<CalendarChangeItem, "kind" | "recurrenceId"> & {
+	startsFrom?: string | undefined;
+};
 
 const partOf = (
 	kind: CalendarChangeItem["kind"],
@@ -568,7 +573,6 @@ export const commitConnected = async (
 	object: CalendarObjectItem | null,
 	write: EventWrite,
 	part: EditedPart,
-	startsFrom?: string,
 ): Promise<CalendarOutcome<null>> => {
 	const { accountConfigId, accountId } = collection;
 	const open =
@@ -580,7 +584,6 @@ export const commitConnected = async (
 	const planned = await planConnectedEdit({
 		collection,
 		object,
-		startsFrom,
 		open,
 		write,
 		...part,

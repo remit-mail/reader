@@ -37,11 +37,13 @@ export interface ICalendarObjectRepository {
 		calendarId: string,
 		icalUid: string,
 	): Promise<CalendarObjectItem | null>;
-	/** Which of these UIDs the collections hold, and under which names. */
+	/** Which of these UIDs the collections hold, under which names, and whether each repeats. */
 	listNamesByUid(
 		calendarIds: readonly string[],
 		icalUids: readonly string[],
-	): Promise<Pick<CalendarObjectItem, "icalUid" | "resourceName">[]>;
+	): Promise<
+		Pick<CalendarObjectItem, "icalUid" | "resourceName" | "hasRecurrence">[]
+	>;
 	listByUidPrefix(
 		calendarId: string,
 		prefix: string,

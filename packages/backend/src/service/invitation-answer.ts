@@ -380,13 +380,10 @@ export const answerConnected = async (
 		icalData,
 	});
 	if (!write.ok) return write;
-	const saved = await commitConnected(
-		deps,
-		collection,
-		object,
-		write.value,
-		{ kind: CalendarChangeKind.Put, recurrenceId: "" },
+	const saved = await commitConnected(deps, collection, object, write.value, {
+		kind: CalendarChangeKind.Put,
+		recurrenceId: "",
 		startsFrom,
-	);
+	});
 	return saved.ok ? { ok: true, value: calendarObjectId } : saved;
 };
