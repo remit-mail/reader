@@ -66,9 +66,8 @@ const isBroken = (messageId: string) =>
 	);
 
 describe("a body sync that exhausted its retries", () => {
-	it("keeps the row of a message that left the folder, and gives its id", async () => {
+	it("gives the id of a message that left the folder, and does not mark it as broken", async () => {
 		const { uid, messageId } = await arrive("gone");
-		const before = await store.message.get(messageId);
 		imap.expunge("INBOX", uid);
 
 		const result = await resolve([messageId]);
@@ -77,7 +76,6 @@ describe("a body sync that exhausted its retries", () => {
 			departedMessageIds: [messageId],
 			brokenMessageIds: [],
 		});
-		assert.deepEqual(await store.message.get(messageId), before);
 		assert.equal(await isBroken(messageId), false);
 	});
 

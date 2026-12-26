@@ -246,7 +246,7 @@ export class MessageGoneFromServerError extends NotFoundError {
 
 	constructor(messageId: string) {
 		super(
-			"This message is no longer in its folder on the mail server. Another mail app moved or deleted it.",
+			"This message is no longer in its folder on the mail server. Another mail app may have moved or deleted it.",
 		);
 		this.publicApiError = {
 			code: "message_gone_from_server",

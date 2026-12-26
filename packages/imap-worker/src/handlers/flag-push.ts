@@ -132,9 +132,7 @@ export const handleFlagPush = async (
 
 	const [message] = await messageService.get([messageId]);
 
-	// The message row is already gone — some other reconciliation path (body
-	// sync, placement move, a prior flag-push exhaustion) already deleted it.
-	// The marker is orphaned; drop it without touching IMAP.
+	// The row is gone, so its marker is orphaned; drop it without touching IMAP.
 	if (!message) {
 		await markerService.delete(marker);
 		log.info(

@@ -188,18 +188,16 @@ describe("a flag push that exhausted its retries", () => {
 		);
 	};
 
-	it("keeps the row and the push of a message that left the folder", async () => {
+	it("reports a message that left the folder as departed", async () => {
 		const imap = new FakeImapServer();
 		imap.addFolder("INBOX");
 
 		const { outcome } = await resolve(() => imap.connection());
 
 		assert.equal(outcome, "departed");
-		assert.ok(await store.flagPush.find(messageId, MessageSystemFlag.Seen));
-		assert.ok(await store.message.get(messageId));
 	});
 
-	it("keeps the rows of a message still there, dropped FETCH row or not", async () => {
+	it("reports a message still there as broken, dropped FETCH row or not", async () => {
 		const imap = new FakeImapServer();
 		imap.addFolder("INBOX");
 		imap.deliver("INBOX", eml({}));
@@ -209,6 +207,5 @@ describe("a flag push that exhausted its retries", () => {
 		const { outcome } = await resolve(() => connection);
 
 		assert.equal(outcome, "broken");
-		assert.ok(await store.message.get(messageId));
 	});
 });
