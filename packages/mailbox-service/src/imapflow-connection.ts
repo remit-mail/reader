@@ -100,6 +100,7 @@ const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 
 const VALUE_CRITERIA: Record<string, string> = {
 	UID: "uid",
+	SEQ: "seq",
 	FROM: "from",
 	TO: "to",
 	SUBJECT: "subject",
