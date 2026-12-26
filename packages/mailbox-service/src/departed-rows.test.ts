@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-<<<<<<< HEAD
 import type { IMessageRepository, RowPlacement } from "@remit/data-ports";
-import { departedOf, unlistedRowsOf } from "./departed-rows.js";
-=======
-import type { RowPlacement } from "@remit/data-ports";
 import { departedOf, MIN_CUT_OFF, unlistedRowsOf } from "./departed-rows.js";
->>>>>>> next/2067-on-2081
 
 const row = (uid: number) => ({ uid, status: "active" }) as RowPlacement;
 
