@@ -20,6 +20,8 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
 /// A copy that isn't ready by then most likely never will be.
 const PATIENCE: Duration = Duration::from_secs(60 * 60);
+/// The file in the ZIP that says what the copy holds and what is missing.
+const ABOUT_COPY: &str = "about-this-copy.txt";
 
 /// Lets `export` do all of it, next to the steps that the contract has.
 pub fn add_to_generated(command: Command) -> Command {
@@ -61,6 +63,7 @@ pub async fn run(session: &Session, matches: &ArgMatches) -> Result<(), Failure>
          halfway, get it later with: remit export --id {shown}"
     );
     let copy = ready(session, &export_id).await?;
+    let missing = copy.missing_mail_count;
     let (path, mails) = save(session, folder, copy).await.map_err(|failure| {
         let Failure { text, code } = failure;
         let text = format!("{text}\nThe server still has the copy: remit export --id {shown}");
@@ -70,14 +73,24 @@ pub async fn run(session: &Session, matches: &ArgMatches) -> Result<(), Failure>
     match matches.get_flag("json") {
         true => println!(
             "{}",
-            json!({ "exportId": export_id, "path": path, "mailCount": mails })
+            json!({
+                "exportId": export_id, "path": path, "mailCount": mails, "missingMailCount": missing
+            })
         ),
         false => println!("Saved {}, with {mails} mails", visible(&path)),
     }
+    if let Some(missing) = missing {
+        if missing > 0 {
+            eprintln!(
+                "{missing} mails are missing from this copy. {ABOUT_COPY} in the ZIP file says which."
+            );
+        }
+        return Ok(());
+    }
     let names = Names::read(session, &client).await?;
     let total = names.mail_count();
-    // The server leaves out mail that it hasn't loaded, and the copy doesn't say so. Its own
-    // numbers can be behind, so this isn't an error.
+    // An older server leaves out mail that it hasn't loaded, and doesn't say so. Its own numbers
+    // can be behind, so this isn't an error.
     if mails < total {
         eprintln!(
             "The server last counted {total} mails in your folders, more than in this copy. That \
@@ -97,9 +110,12 @@ async fn save(
     let address = copy.download_url.unwrap_or_default();
     let day: String = moment(copy.created_at).chars().take(10).collect();
     let name = format!("remit-{day}.zip");
+    // A server that says what is missing adds ABOUT_COPY to the mails.
+    let others = u64::from(copy.missing_mail_count.is_some());
     let mails = Cell::new(0);
     let check = |file: &mut File| {
-        mails.set(entries(file).ok_or("What arrived isn't a whole ZIP file.")?);
+        let files = entries(file).ok_or("What arrived isn't a whole ZIP file.")?;
+        mails.set(files.saturating_sub(others));
         Ok(())
     };
     let files = Files::new(&session.api, &session.token);

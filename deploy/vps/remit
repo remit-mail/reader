@@ -1066,6 +1066,8 @@ RUN_STARTED=""
 RUN_PHASE=""
 RUN_SERVICES=""
 RUN_MIGRATE_BEFORE=""
+# Whether the rollback has put the pre-update database back: yes or no.
+RUN_RESTORED=no
 GATE_REASON=""
 CHECK_VERSION=""
 CHECK_AVAILABLE=""
@@ -1186,6 +1188,7 @@ breadcrumb_write() {
 		printf 'snapshot=%s\n' "$STATE_DIR/snapshots/$RUN_ID"
 		printf 'services=%s\n' "$RUN_SERVICES"
 		printf 'migrateBefore=%s\n' "$RUN_MIGRATE_BEFORE"
+		printf 'restored=%s\n' "$RUN_RESTORED"
 		printf 'phase=%s\n' "$RUN_PHASE"
 	} | atomic_write "$STATE_DIR/breadcrumb"
 	fsync_path "$STATE_DIR/breadcrumb"
@@ -2040,7 +2043,8 @@ exec su-exec 1000:1000 sh -c '. /snapshot-db.sh$_sd_lines'"
 # sidecar beside a database that never wrote it. The chown is what keeps a
 # successful rollback from terminating as rollbackFailed: the updater is root,
 # every app container is uid 1000, and a root-owned file on that volume fails
-# the gate re-run with EACCES.
+# the gate re-run with EACCES. The sync is there because the breadcrumb then says
+# that the copy is in place, and it is put in place once.
 restore_snapshot() {
 	database_files || return 1
 	_rs_app=${DATABASE_FILES%% *}
@@ -2056,7 +2060,8 @@ if [ ! -f \"\$snap/${_rs_app##*/}\" ]; then
   echo 'the snapshot for this run is missing' >&2
   exit 1
 fi$_rs_lines
-chown -R 1000:1000 /data/sqlite"
+chown -R 1000:1000 /data/sqlite
+sync"
 }
 
 # --- the release's host-side files (reader#1072) ----------------------------
@@ -2796,21 +2801,23 @@ start_gate_set() {
 # profile restore reads it.
 #
 # The gate has already spoken by the time this runs and its verdict stands: the
-# tag and the database are in place, and only the app plane is missing. That is
-# exactly the state recover_run's committing branch is written for, so this says
-# which services are missing and points at it. Terminating instead would record
-# a verdict on the update that the gate already answered, and returning non-zero
-# would trip set -e at the call site with nothing said at all.
+# tag and the database are in place, and only the app plane is missing. So this
+# fails with what is missing in HELD_DOWN, and the caller says what to do.
+HELD_DOWN=""
+
 start_held_back() {
 	if [ -z "$RUN_SERVICES" ]; then
 		return 0
 	fi
 	# shellcheck disable=SC2086 # the recorded service list, split on purpose
 	compose up -d $RUN_SERVICES || true
-	_held_down=$(stopped_among "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")")
-	if [ -n "$_held_down" ]; then
-		die "these services did not start: ${_held_down% }. This instance is on $(get_var REMIT_TAG) with its database in place, so nothing is lost — something is holding them down, a port already taken by another process being the usual one. Check '$PROG logs', clear what is in the way, then run '$PROG update --recover' to finish."
-	fi
+	HELD_DOWN=$(stopped_among "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")")
+	[ -z "$HELD_DOWN" ]
+}
+
+# Takes the command that finishes the job.
+held_down_advice() {
+	printf '%s' "These services did not start: ${HELD_DOWN% }. Something is holding them down, usually a port that another program has taken. Check '$PROG logs', clear what is in the way, then run '$PROG $1'."
 }
 
 # The self-replace recreates the updater service, and compose kills the container
@@ -2919,7 +2926,13 @@ verify_updater_handoff() {
 
 commit_run() {
 	phase committing "Starting the rest of the services." "remit logs"
-	start_held_back
+	if ! start_held_back; then
+		# The breadcrumb stays for the recovery to finish. From a shell that reads
+		# the updater's volume, so there a restart is what starts the rest.
+		_finish=restart
+		if state_dir_is_record; then _finish="update --recover"; fi
+		die "This instance is on $RUN_TARGET with its database in place, so nothing is lost. $(held_down_advice "$_finish")"
+	fi
 	recheck_availability
 	_verdict="This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE"
 	# Only an update from a release that still signed in with a password.
@@ -2941,11 +2954,16 @@ roll_back() {
 	_why=$1
 	phase rollingBack "$_why. Restoring $RUN_FROM and the database as it was before the update." "remit logs backend"
 	stop_everything
-	if ! restore_snapshot "$RUN_ID"; then
-		terminate rollbackFailed \
-			"$_why, and the database snapshot could not be restored. The snapshot is at $STATE_DIR/snapshots/$RUN_ID and the previous version is $RUN_FROM." \
-			"remit logs backend"
-		return 1
+	# Once per run. After it, people can store something new.
+	if [ "$RUN_RESTORED" != "yes" ]; then
+		if ! restore_snapshot "$RUN_ID"; then
+			terminate rollbackFailed \
+				"$_why, and the database snapshot could not be restored. The snapshot is at $STATE_DIR/snapshots/$RUN_ID and the previous version is $RUN_FROM." \
+				"remit logs backend"
+			return 1
+		fi
+		RUN_RESTORED=yes
+		breadcrumb_write
 	fi
 	# Before the tag and before the gate: what comes back has to be $RUN_FROM's
 	# services under $RUN_FROM's wrapper, not this release's compose file driving
@@ -2967,11 +2985,18 @@ roll_back() {
 		return 1
 	fi
 	if run_gate "$RUN_MIGRATE_BEFORE"; then
-		start_held_back
-		prune_snapshots "$RUN_ID"
+		# Its own phase: what is left to recover from here is the start of the rest.
+		RUN_PHASE=restored
+		breadcrumb_write
+		RUN_PHASE=rollingBack
 		_verdict="$_why. This instance was restored to $RUN_FROM and is serving again."
+		if ! start_held_back; then
+			_verdict="$_why. This instance was restored to $RUN_FROM. $(held_down_advice restart)"
+		fi
+		prune_snapshots "$RUN_ID"
 		terminate rolledBack "$_verdict" "remit logs backend"
 		replace_updater rolledBack "$_verdict"
+		[ -z "$HELD_DOWN" ] || return 1
 		return 0
 	fi
 	terminate rollbackFailed \
@@ -3007,6 +3032,19 @@ abandon_run() {
 	export REMIT_TAG
 	terminate abandoned "$1" "$2"
 	rm -rf "$STATE_DIR/snapshots/$RUN_ID" "$(host_files_dir "$RUN_ID")"
+}
+
+# A run replaces the record of the one before it, also from a shell when that
+# record is on the updater's volume.
+drop_updater_breadcrumb() {
+	_dub=0
+	state_dir_is_record || _dub=$?
+	case "$_dub" in
+	0) return 0 ;;
+	1) capped_run "$HELPER_RUN_TIMEOUT" docker run --rm -v "$(updater_state_volume):/state" \
+		--entrypoint sh "$HELPER_IMAGE" -c "rm -f /state/breadcrumb" ;;
+	*) return 1 ;;
+	esac
 }
 
 run_update() {
@@ -3090,6 +3128,13 @@ run_update() {
 	if ! snapshot_host_files "$RUN_ID"; then
 		abandon_run \
 			"This deployment's own files could not be copied aside, so nothing was changed and this instance is still running $RUN_FROM. A rollback has to be able to put them back." \
+			"remit status"
+		return 1
+	fi
+
+	if ! drop_updater_breadcrumb; then
+		abandon_run \
+			"The record of an earlier update could not be removed from the updater's volume, so nothing was changed and this instance is still running $RUN_FROM." \
 			"remit status"
 		return 1
 	fi
@@ -3197,7 +3242,17 @@ recover_run() {
 		compose up -d $GATE_SET
 		commit_run
 		;;
-	rollingBack)
+	rollingBack | restored)
+		RUN_RESTORED=$(breadcrumb_get restored)
+		# A record that does not say whether the copy is in place is of a release
+		# whose own updater finishes it. A later version is installed by now.
+		if [ -z "$RUN_RESTORED" ]; then
+			RUN_PHASE=recovering
+			terminate rolledBack \
+				"The update to $RUN_TARGET went back to $RUN_FROM. This instance is now running $(get_var REMIT_TAG)." \
+				"remit status"
+			return 0
+		fi
 		# The only legal outcomes here are rolledBack and rollbackFailed,
 		# whatever the gate says.
 		roll_back "the update to $RUN_TARGET was interrupted while rolling back"

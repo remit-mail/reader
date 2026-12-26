@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "d68daeca-b1aa-4b24-873f-b9cfd8c4eede",
+  "id": "225aee5f-17dc-4a33-bfa2-33ef2751727c",
   "prevIds": [
-    "ab532071-01e1-4b74-b4de-abdaaca3143c"
+    "723b7815-0447-413b-bd63-95e89ad3fe35"
   ],
   "ddl": [
     {
@@ -100,6 +100,10 @@
     },
     {
       "name": "outbox_attachment",
+      "entityType": "tables"
+    },
+    {
+      "name": "outbox_draft_key",
       "entityType": "tables"
     },
     {
@@ -2631,6 +2635,36 @@
       "entityType": "columns"
     },
     {
+      "table": "outbox_draft_key",
+      "name": "outbox_message_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "outbox_draft_key",
+      "name": "account_config_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "outbox_draft_key",
+      "name": "created_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "outbox_message",
       "name": "outbox_message_id",
       "type": "text",
@@ -4872,6 +4906,15 @@
       "name": "outbox_attachment_pk",
       "columns": [
         "outbox_attachment_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "outbox_draft_key",
+      "name": "outbox_draft_key_pk",
+      "columns": [
+        "outbox_message_id"
       ],
       "nameExplicit": false,
       "entityType": "pks"

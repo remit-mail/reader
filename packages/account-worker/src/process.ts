@@ -47,8 +47,8 @@ export type ClientFanoutEvent =
 export interface AccountFanoutContext {
 	client: RemitClient<"messageManagement" | "accountFanout">;
 	/**
-	 * How many subscribed calendars of one person are read side by side, 4 unless
-	 * the host says otherwise.
+	 * How many subscribed calendars of one person are downloaded before their turn
+	 * to be stored, 4 unless the host says otherwise.
 	 */
 	calendarReadsAtOnce?: number;
 	/** The same number as `ApiConfig.calendarFeedMaxBytes`. */
@@ -63,6 +63,8 @@ export type AccountPurgeEvent =
 
 export interface AccountExportContext {
 	client: RemitClient;
+	/** The same number as `ImapWorkerConfig.bodyBatchSize`. */
+	bodyBatchSize: number;
 }
 
 export interface AccountPurgeContext {
@@ -110,6 +112,8 @@ export const processAccountExportEvent = (
 	processAccountExport(event, log, {
 		services: cascadeServicesOf(ctx.client),
 		storageService: ctx.client.storage,
+		bodyQueue: ctx.client.queues.body,
+		bodyBatchSize: ctx.bodyBatchSize,
 	});
 
 export const processAccountPurgeEvent = (

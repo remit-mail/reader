@@ -68,6 +68,9 @@ enum AccountSettingName {
   @doc("Today's classification calls for a single mail account. Stored per-account: the persisted name is composed as `ClassificationUsage#<accountId>`. DailyCount-valued: the UTC date and the calls made on it; an earlier date reads as zero calls.")
   ClassificationUsage,
 
+  @doc("When a read or star change of a single mail account was last undone: `AccountSyncStatusResponse.lastChangeUndoneAt`. Stored per-account: the persisted name is composed as `LastChangeUndoneAt#<accountId>`. Number-valued: Unix milliseconds. Never exported.")
+  LastChangeUndoneAt,
+
   @doc("Whether mail of a single account may go to the classification service at one address. Stored per-account: the persisted name is composed as `OutsideClassification#<accountId>`. Map-valued: the `answer` (`OutsideClassificationAnswer`) and the `baseUrl` it was given for. An answer for another address doesn't count. Never exported.")
   OutsideClassification,
 
