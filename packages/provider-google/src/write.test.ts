@@ -164,11 +164,12 @@ describe("a new event", () => {
 		assert.deepEqual((await read(id)).writtenBy, { me: "write-1" });
 	});
 
-	it("takes the place of a deleted one with its id, and mails nobody", async () => {
+	it("takes the place of a deleted one with its id, and mails nobody", async (t) => {
 		const { google, add, read, create, remove, mails } = await signedIn();
 		const id = await add({
 			...LUNCH,
 			id: newEventId(),
+			sequence: 2,
 			location: "Room 1",
 			attendees: [{ email: GUEST }],
 			attachments: [{ fileUrl: "https://files.example/plan" }],
@@ -179,8 +180,12 @@ describe("a new event", () => {
 		const before = await mails();
 
 		const dinner = { ...LUNCH, summary: "Dinner" };
+		const sent = t.mock.method(globalThis, "fetch");
 		const event = written(await create(dinner, id, "write-9", deleted));
 
+		// The stand-in keeps the number also when the request has none.
+		const [, request] = sent.mock.calls[0]?.arguments ?? [];
+		assert.equal(JSON.parse(String(request?.body)).sequence, 2);
 		assert.deepEqual([event.id, event.status], [id, "confirmed"]);
 		assert.equal(event.summary, "Dinner");
 		assert.deepEqual(

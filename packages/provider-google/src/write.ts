@@ -193,6 +193,8 @@ const bringBack = async (
 		body: {
 			...fields,
 			status: fields.status ?? "confirmed",
+			// A lower one than the cancellation had counts as outdated to a guest.
+			sequence: current.sequence,
 			extendedProperties: {
 				private: { ...marks?.private, ...marksOf(signature) },
 			},

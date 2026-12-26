@@ -759,15 +759,19 @@ describe("a new event that is saved again with its own id", () => {
 		await assertDone(eventId);
 	};
 
-	/** What the first try can come to. The app only knows that it got no answer. */
-	const tries: [string, () => Promise<unknown>][] = [
-		["whose answer got lost", save],
+	/**
+	 * What the first try can come to, and what another text then mails after the
+	 * invitation. The app only knows that it got no answer.
+	 */
+	const tries: [string, () => Promise<unknown>, string[]][] = [
+		["whose answer got lost", save, []],
 		[
 			"that Google already has",
 			async () => {
 				await save();
 				await send();
 			},
+			[`Update ${GUEST}`],
 		],
 		[
 			"that Google already has without its guests",
@@ -776,6 +780,7 @@ describe("a new event that is saved again with its own id", () => {
 				await google.failNext({ method: "PATCH", with: "LoseRequest" });
 				await assert.rejects(send());
 			},
+			[`Update ${GUEST}`],
 		],
 		[
 			"whose answer from Google got lost",
@@ -784,6 +789,7 @@ describe("a new event that is saved again with its own id", () => {
 				await google.failNext({ method: "POST", with: "LoseAnswer" });
 				await assert.rejects(send());
 			},
+			[],
 		],
 		[
 			"that stopped before it was queued",
@@ -792,6 +798,7 @@ describe("a new event that is saved again with its own id", () => {
 				await assert.rejects(save());
 				assert.ok(await changeOf(eventId));
 			},
+			[],
 		],
 		[
 			"that the queue didn't take",
@@ -800,6 +807,7 @@ describe("a new event that is saved again with its own id", () => {
 				await assert.rejects(save());
 				assert.equal(await changeOf(eventId), null);
 			},
+			[],
 		],
 		[
 			"where the queue and then the database failed",
@@ -809,9 +817,10 @@ describe("a new event that is saved again with its own id", () => {
 				await assert.rejects(save());
 				assert.ok(await changeOf(eventId));
 			},
+			[],
 		],
 	];
-	for (const [name, first] of tries) {
+	for (const [name, first, mailsOfDinner] of tries) {
 		for (const summary of ["Lunch", "Dinner"]) {
 			it(`is one event with one invitation after a try ${name}, as ${summary}`, async () => {
 				await first();
@@ -819,9 +828,7 @@ describe("a new event that is saved again with its own id", () => {
 				assert.equal(await save({ summary }), eventId);
 				await send();
 
-				// Where the guests were on their way with the first text, or had it.
-				const isNews = name.includes("already") && summary === "Dinner";
-				await assertOnce(summary, isNews ? [`Update ${GUEST}`] : []);
+				await assertOnce(summary, summary === "Dinner" ? mailsOfDinner : []);
 			});
 		}
 	}
