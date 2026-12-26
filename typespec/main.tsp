@@ -124,7 +124,7 @@ namespace RemitApi {
 
       When there are already accounts, labels, filters or choices about senders, the document is refused (409 `config_not_empty`), unless `onExisting` is `merge`.
 
-      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in.
+      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in. An app password that is here stays when the document has a sign-in that nobody can do here.
 
       An account of a provider that nobody can sign in with here is loaded all the same, with the warning `sign_in_not_offered`. A document that gives another mail server to an account that signs in with a provider is refused.
       """)
@@ -989,6 +989,7 @@ namespace RemitApi {
       | CalendarEventResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 
@@ -1136,6 +1137,22 @@ namespace RemitApi {
       | ValidationError
       | NotFoundError
       | ConflictError
+      | UnauthorizedError;
+  }
+
+  @route("/calendar-notifications/{provider}")
+  namespace CalendarNotificationOperations {
+    // The exact path of a provider goes into `PUBLIC_ROUTES` in
+    // packages/apisix/src/route-table.ts, as for the callback of a sign-in.
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
+    @useAuth(NoAuth)
+    @post
+    op receiveCalendarNotification(@path provider: String64):
+      | CalendarNoContent
+      | NotFoundError
       | UnauthorizedError;
   }
 
@@ -1399,10 +1416,10 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Show how far fetching the mail of an account is, with the progress of each folder, and when a read or star change was last undone. The number of messages fetched so far is an estimate. Changes nothing.")
+    @doc("Show how far fetching the mail of an account is, with the progress of each folder, and when a read or star change, a move or a delete was last undone. The number of messages fetched so far is an estimate. Changes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
-    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change was last undone, because the mail server refused it or it came too late; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone.")
+    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change, a move or a delete was last undone, because the mail server refused it, it came too late, or another program had taken the message; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone or the message is in another folder.")
     @commandName("sync status")
     @get
     @route("/status")
@@ -1547,7 +1564,7 @@ namespace RemitApi {
     // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
     // packages/apisix/src/route-table.ts leaves out. The exact callback path of
     // a provider goes into that list together with its handler.
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.

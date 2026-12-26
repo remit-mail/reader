@@ -1100,16 +1100,14 @@ describe("a host that authenticates the browser itself", () => {
 	it("answers a decision alike for a code nobody opened, somebody else's and none", async () => {
 		const host = hosted();
 		const person = asSubject("host-user");
+		const other = asSubject("host-user-b");
+		other.set("origin", MCP_ORIGIN);
 		await pairDevice(host, async (userCode) => {
 			const answers = new Set<string>();
 			const ask = async (code: string) => {
 				for (const action of ["approve", "deny"] as const) {
-					const response = await rawDecision(
-						host.handle,
-						asSubject("host-user-b"),
-						code,
-						action,
-					);
+					const response = await rawDecision(host.handle, other, code, action);
+					assert.equal(response.status, 400);
 					answers.add(`${response.status} ${await response.text()}`);
 				}
 			};

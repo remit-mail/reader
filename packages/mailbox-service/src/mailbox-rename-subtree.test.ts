@@ -52,7 +52,8 @@ const folder = async (
 const current = (mailbox: MailboxItem) =>
 	store.mailbox.get(account.accountId, mailbox.mailboxId);
 
-const management = () => new MailboxManagementService(store.mailbox);
+const management = () =>
+	new MailboxManagementService(store.mailbox, store.message);
 
 const renameWork = (connection: FakeImapConnection = imap.connection()) =>
 	management().syncRename(

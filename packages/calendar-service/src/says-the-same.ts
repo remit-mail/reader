@@ -1,12 +1,12 @@
 import { RecurrenceScope } from "@remit/domain-enums";
 import type ICAL from "ical.js";
 import { overridesBySlot } from "./expand.js";
-import { type ParsedCalendar, parseCalendar, parseEventPart } from "./parse.js";
+import { type ParsedCalendar, parseReply } from "./parse.js";
 import { APPLIED_REPLY_STAMP } from "./reply.js";
 import { parsedOrThrow } from "./scheduling.js";
 import { applyScopedUpdate } from "./scope.js";
 
-const REVISION = new Set(["method", "dtstamp", "sequence"]);
+const REVISION = new Set(["method", "prodid", "dtstamp", "sequence"]);
 const ANSWER = new Set(["partstat", "rsvp", APPLIED_REPLY_STAMP]);
 
 const sayingOf = (component: ICAL.Component): string =>
@@ -49,9 +49,9 @@ const withDatesOf = async (
 
 /**
  * Whether two resources tell a guest the same about an event. The order of the
- * lines doesn't count, nor when and as which revision they were written, nor
- * what the guests answered. An answer to one date holds that date on its own,
- * which says nothing new either.
+ * lines doesn't count, nor when, by which program and as which revision they
+ * were written, nor what the guests answered. An answer to one date holds that
+ * date on its own, which says nothing new either.
  */
 export const saysTheSame = async (
 	one: string,
@@ -72,8 +72,7 @@ export const saysTheSame = async (
  * answer to one date carries that date alone.
  */
 export const messageSubjectOf = async (icalData: string): Promise<string> => {
-	const whole = await parseCalendar(icalData);
-	const read = whole.ok ? whole : await parseEventPart(icalData);
+	const read = await parseReply(icalData);
 	if (!read.ok) {
 		throw new Error(
 			`a message this server wrote no longer parses: ${read.error.message}`,

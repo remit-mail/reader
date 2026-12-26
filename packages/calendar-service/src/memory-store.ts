@@ -84,6 +84,7 @@ export class MemoryCalendarStore implements ICalendarStore {
 				remoteCalendarId: "",
 				syncCursor: "",
 				readOnly: false,
+				watchedUntil: 0,
 				createdAt: now,
 				updatedAt: now,
 			};

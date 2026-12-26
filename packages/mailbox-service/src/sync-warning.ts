@@ -3,6 +3,7 @@ import type {
 	SyncWarningItem,
 	SyncWarningKey,
 } from "@remit/data-ports";
+import { SyncWarningStage } from "@remit/domain-enums";
 
 export type SyncWarningContext = Omit<SyncWarningKey, "uid" | "stage">;
 
@@ -15,6 +16,12 @@ export interface SyncWarningRound {
 	failedUids: readonly number[];
 	syncedUids: readonly number[];
 	serverUids: ServerUids;
+	/**
+	 * Which of these uids have a row that was given back. Such a row can outlive its
+	 * mail, and its Body warning says that its text was asked for. So the warning
+	 * stays with the row.
+	 */
+	givenBackUids?: (uids: number[]) => Promise<readonly number[]>;
 }
 
 const listedUids = async (
@@ -49,9 +56,18 @@ export class SyncWarningService {
 		const recorded = await this.repository.listByMailboxId(context.mailboxId);
 		const synced = new Set(round.syncedUids);
 		const listed = await listedUids(round.serverUids, recorded.length);
+		const gone = recorded.filter(
+			({ uid }) => listed !== undefined && !listed.has(uid),
+		);
+		const givenBack = new Set(
+			gone.length > 0
+				? await round.givenBackUids?.(gone.map(({ uid }) => uid))
+				: [],
+		);
 		const cleared = recorded.filter(
 			(row) =>
-				(listed !== undefined && !listed.has(row.uid)) ||
+				(gone.includes(row) &&
+					!(row.stage === SyncWarningStage.Body && givenBack.has(row.uid))) ||
 				(row.stage === stage &&
 					(row.uidValidity !== context.uidValidity || synced.has(row.uid))),
 		);

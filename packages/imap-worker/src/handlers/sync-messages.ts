@@ -1,16 +1,7 @@
 import type {
 	AccountItem,
 	IAccountRepository,
-	IAddressRepository,
-	IEnvelopeRepository,
 	IMailboxRepository,
-	IMailboxSpecialUseRepository,
-	IMessageFlagPushRepository,
-	IMessageFlagRepository,
-	IMessageRepository,
-	IQuarantineRepository,
-	ISyncWarningRepository,
-	IThreadMessageRepository,
 	MailboxLease,
 } from "@remit/data-ports";
 import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
@@ -18,20 +9,17 @@ import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
+	type IImapConnection,
 	isMailboxMutationInFlight,
 	MailConnectionError,
-	MessageSyncService,
-	QuarantineService,
+	type MessageSyncService,
 	type SyncedMessage,
-	SyncWarningService,
 } from "@remit/mailbox-service";
-import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
 import {
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
-	stopWhenRemoved,
 } from "../account-check.js";
 import type { BorrowedConnection } from "../connection-pool.js";
 import type {
@@ -41,6 +29,7 @@ import type {
 } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
 import type { SyncMessageBodyEvent, SyncMessagesEvent } from "../events.js";
+import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
@@ -75,17 +64,7 @@ export const syncMessages = async (
 	const {
 		account: accountService,
 		mailbox: mailboxService,
-		message: messageService,
-		envelope: envelopeService,
-		address: addressService,
-		threadMessage: threadMessageService,
 		mailboxLock: mailboxLockService,
-		mailboxSpecialUse: mailboxSpecialUseService,
-		quarantine: quarantineService,
-		syncWarning: syncWarningRepository,
-		flagPush: flagPushMarkerService,
-		messageFlag: messageFlagService,
-		storage,
 		secrets,
 	} = ctx.client;
 
@@ -166,16 +145,8 @@ export const syncMessages = async (
 							{
 								accountService,
 								mailboxService,
-								messageService,
-								envelopeService,
-								addressService,
-								threadMessageService,
-								mailboxSpecialUseService,
-								quarantineService,
-								syncWarningRepository,
-								flagPushMarkerService,
-								messageFlagService,
-								storage,
+								syncServiceFor: (connection) =>
+									messageSyncServiceFor(ctx, account, connection),
 								emit: emitFrom(ctx),
 								metrics,
 								config,
@@ -264,16 +235,7 @@ export const syncMessages = async (
 interface SyncDeps {
 	accountService: IAccountRepository;
 	mailboxService: IMailboxRepository;
-	messageService: IMessageRepository;
-	envelopeService: IEnvelopeRepository;
-	addressService: IAddressRepository;
-	threadMessageService: IThreadMessageRepository;
-	mailboxSpecialUseService: IMailboxSpecialUseRepository;
-	quarantineService: IQuarantineRepository;
-	syncWarningRepository: ISyncWarningRepository;
-	flagPushMarkerService: IMessageFlagPushRepository;
-	messageFlagService: IMessageFlagRepository;
-	storage: StorageService;
+	syncServiceFor: (connection: IImapConnection) => MessageSyncService;
 	emit: EmitEvent;
 	metrics: WorkerMetrics;
 	config: ImapWorkerConfig;
@@ -293,19 +255,10 @@ const syncMailboxMessages = async (
 	const {
 		accountService,
 		mailboxService,
-		messageService,
-		envelopeService,
-		addressService,
-		threadMessageService,
-		mailboxSpecialUseService,
-		quarantineService,
-		syncWarningRepository,
-		flagPushMarkerService,
-		messageFlagService,
 		emit,
 		metrics,
 		config,
-		storage,
+		syncServiceFor,
 	} = deps;
 
 	// Get the mailbox - it must exist (should have been created by mailbox sync)
@@ -345,27 +298,7 @@ const syncMailboxMessages = async (
 
 	const result = await (async () => {
 		const connection = await borrowed.getConnection();
-		const syncService = new MessageSyncService(
-			connection,
-			mailboxService,
-			mailboxSpecialUseService,
-			messageService,
-			envelopeService,
-			addressService,
-			threadMessageService,
-			new SyncWarningService(syncWarningRepository),
-			storage,
-			stopWhenRemoved(accountService, account),
-			log,
-			flagPushMarkerService,
-			messageFlagService,
-			new QuarantineService(
-				quarantineService,
-				mailboxSpecialUseService,
-				config.workerVersion,
-				log,
-			),
-		);
+		const syncService = syncServiceFor(connection);
 		return syncService.syncMessages(
 			mailboxId,
 			account.accountId,

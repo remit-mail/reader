@@ -32,6 +32,7 @@ import {
 	FlagRefusedError,
 	MailConnectionError,
 	MailCutOffError,
+	OtherMailMarkedError,
 } from "./types.js";
 
 /**
@@ -551,14 +552,18 @@ export class ImapFlowConnection {
 	};
 
 	/**
-	 * Close the currently open mailbox
-	 *
-	 * @param _expunge - Whether to permanently remove deleted messages (not used in ImapFlow)
+	 * Close the open mailbox. CLOSE erases every mail marked \Deleted, except in
+	 * a mailbox that is open read-only (RFC 3501 6.4.2).
 	 */
-	closeBox = async (_expunge = false): Promise<void> => {
+	closeBox = async (): Promise<void> => {
 		this.ensureConnected();
 
 		if (this.currentMailbox) {
+			await this.openBox(
+				this.currentMailbox,
+				true,
+				!this.currentMailboxReadOnly,
+			);
 			await this.client?.mailboxClose();
 			this.currentMailbox = null;
 		}
@@ -1147,6 +1152,8 @@ export class ImapFlowConnection {
 			throw new Error("Cannot delete INBOX");
 		}
 
+		// imapflow leaves the folder with a CLOSE where the server has no UNSELECT.
+		if (this.currentMailbox === path) await this.closeBox();
 		const result = await client.mailboxDelete(path);
 		return { path: result.path };
 	};
@@ -1169,6 +1176,8 @@ export class ImapFlowConnection {
 			throw new Error("Not connected to IMAP server");
 		}
 
+		// As in `deleteMailbox`.
+		if (this.currentMailbox === oldPath) await this.closeBox();
 		const result = await client.mailboxRename(oldPath, newPath);
 		// `mailboxRename` resolves `undefined` when the connection is not
 		// AUTHENTICATED or SELECTED — RENAME was never issued. Dereferencing it
@@ -1218,6 +1227,21 @@ export class ImapFlowConnection {
 	};
 
 	/**
+	 * Whether an erase of `uids` takes other mail along. A server without UIDPLUS
+	 * has only the plain EXPUNGE, which erases every mail marked \Deleted in the
+	 * open mailbox, also what another mail program marked since it was opened.
+	 */
+	private erasesOthers = async (
+		client: ImapFlow,
+		uids: readonly number[],
+	): Promise<boolean> => {
+		if (client.capabilities.has("UIDPLUS")) return false;
+		await this.refreshBox(client);
+		const own = new Set(uids);
+		return (await this.search(["DELETED"])).some((uid) => !own.has(uid));
+	};
+
+	/**
 	 * Move messages to another mailbox.
 	 * Uses ImapFlow's messageMove which wraps UID MOVE command.
 	 * Returns mapping of source UIDs to destination UIDs from COPYUID response.
@@ -1246,6 +1270,15 @@ export class ImapFlowConnection {
 		}
 
 		if (uids.length === 0) {
+			return { destination, uidValidity: 0, uidMap: new Map() };
+		}
+
+		// Without MOVE, imapflow copies the mail and erases the original. A move
+		// that did nothing answers like one the server left out: unconfirmed.
+		if (
+			!client.capabilities.has("MOVE") &&
+			(await this.erasesOthers(client, uids))
+		) {
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
 
@@ -1278,7 +1311,15 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
-		await client.messageMove("1:*", destination, { uid: true });
+		if (client.capabilities.has("MOVE")) {
+			await client.messageMove("1:*", destination, { uid: true });
+			return;
+		}
+		// imapflow copies the range and then erases it. With an open end that takes
+		// mail along that arrived after the copy.
+		const last = (await this.search(["ALL"])).at(-1);
+		if (last === undefined) return;
+		await client.messageMove(`1:${last}`, destination, { uid: true });
 	};
 
 	/**
@@ -1333,7 +1374,7 @@ export class ImapFlowConnection {
 	/**
 	 * Permanently delete messages (mark \Deleted + expunge).
 	 * Uses ImapFlow's messageDelete which wraps STORE +FLAGS.SILENT \Deleted
-	 * followed by UID EXPUNGE.
+	 * followed by UID EXPUNGE, or by EXPUNGE without UIDPLUS.
 	 *
 	 * @param uids - Array of message UIDs to delete
 	 * @returns Number of messages deleted
@@ -1356,6 +1397,9 @@ export class ImapFlowConnection {
 
 		const held = await this.search([["UID", uids.join(",")]]);
 		if (held.length === 0) return 0;
+		if (await this.erasesOthers(client, held)) {
+			throw new OtherMailMarkedError(currentMailbox);
+		}
 
 		// What the server still holds decides, not the answer: imapflow answers
 		// `false` for a refusal and for a lost connection alike, and Dovecot
@@ -1381,6 +1425,22 @@ export class ImapFlowConnection {
 	getMailboxStatus = async (mailboxPath: string): Promise<ImapMailboxStatus> =>
 		statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath);
 
+	/**
+	 * Take in what other sessions did to the open mailbox. Until then Dovecot
+	 * answers STATUS and SEARCH with what this session last saw. Not CLOSE, which
+	 * can erase mail marked \Deleted, and not imapflow's noop(), which hides a
+	 * refusal.
+	 */
+	private refreshBox = async (client: ImapFlow): Promise<void> => {
+		const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
+		refreshed.next();
+		if (refreshed.response.command.toUpperCase() !== "OK") {
+			throw new Error(
+				`The mail server refused to refresh ${this.currentMailbox}`,
+			);
+		}
+	};
+
 	private queryStatus = async (mailboxPath: string, query: StatusQuery) => {
 		this.ensureConnected();
 		const { client } = this;
@@ -1389,18 +1449,9 @@ export class ImapFlowConnection {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder.
-		// Dovecot answers it with the counts of its last refresh, and NOOP is a
-		// refresh. Not CLOSE, which can erase mail marked \Deleted, and not
-		// imapflow's noop(), which hides a refusal: an old count of 0 is enough
-		// to delete a folder that holds mail.
-		if (this.currentMailbox === mailboxPath) {
-			const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
-			refreshed.next();
-			if (refreshed.response.command.toUpperCase() !== "OK") {
-				throw new Error(`The mail server refused to refresh ${mailboxPath}`);
-			}
-		}
+		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder, and
+		// an old count of 0 is enough to delete a folder that holds mail.
+		if (this.currentMailbox === mailboxPath) await this.refreshBox(client);
 
 		const status = await client.status(mailboxPath, query);
 		// imapflow answers a server NO and a lost socket alike. Only a

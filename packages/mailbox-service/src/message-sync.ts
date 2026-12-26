@@ -36,6 +36,7 @@ import pMap from "p-map";
 import { addressBytesOf, ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
 import {
 	identifySightings,
+	type MovedRow,
 	type SightingIdentity,
 } from "./identify-sightings.js";
 import {
@@ -50,6 +51,7 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
+import { isGivenBack } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -1034,7 +1036,13 @@ export class MessageSyncService {
 				uidValidity,
 			},
 			SyncWarningStage.Header,
-			round,
+			{
+				...round,
+				givenBackUids: async (uids) =>
+					(await this.messageService.listByUids(mailbox.mailboxId, uids))
+						.filter(isGivenBack)
+						.map(({ uid }) => uid),
+			},
 		);
 	}
 
@@ -1099,6 +1107,35 @@ export class MessageSyncService {
 			{ concurrency: MESSAGE_SAVE_CONCURRENCY },
 		);
 		return { outcomes, bodiesDownloaded };
+	}
+
+	/**
+	 * Point a row at the mail a search proved to be its own, at `uid` of the open
+	 * `mailbox`, as a round that sees a mail moved does. The row has to stand where
+	 * `row` says. Resolves `false` when it changed since, with nothing written.
+	 */
+	async followMove(
+		account: { accountId: string; accountConfigId: string },
+		mailbox: MailboxItem,
+		row: MovedRow,
+		uid: number,
+	): Promise<boolean> {
+		const msg = (await this.connection.fetchMessages([uid])).find(hasEnvelope);
+		if (!msg) {
+			throw new Error(
+				`FETCH returned no envelope for UID ${uid} in ${mailbox.fullPath}`,
+			);
+		}
+		const { accountId, accountConfigId } = account;
+		const roles = await this.folderRolesFor(accountId, accountConfigId);
+		await this.stopWhenRemoved();
+		const outcome = await this.applySighting(
+			{ mailbox, accountId, accountConfigId, roles },
+			msg,
+			{ kind: "Moved", row },
+			"Rewrite",
+		);
+		return outcome.kind === "saved";
 	}
 
 	private async applySighting(

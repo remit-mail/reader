@@ -132,26 +132,49 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			accountConfigId: string,
 			entries: { accountId: string; tag: string }[],
 		) =>
-			repos.configImport.create({
-				accountConfigId,
-				schemaVersion: 1,
-				state: ConfigImportState.Pending,
-				document: {
-					accounts: entries.map(({ accountId, tag }) => ({
+			repos.configImport.create(
+				{
+					accountConfigId,
+					schemaVersion: 1,
+					state: ConfigImportState.Pending,
+					document: {
+						accounts: entries.map(({ accountId, tag }) => ({
+							accountId,
+							email: `${tag}@example.com`,
+							isActive: true,
+							signature: { plainText: tag, html: "" },
+						})),
+						filters: [
+							{ name: "files nowhere", actionFolder: null },
+							...entries.map(({ accountId, tag }, index) => ({
+								name: `rule ${index}`,
+								actionFolder: { accountId, folderPath: tag },
+							})),
+						],
+					},
+					unresolvedRefs: entries.map(({ accountId, tag }) => ({
+						kind: ConfigImportRefKind.FolderRole,
 						accountId,
-						email: `${tag}@example.com`,
-						isActive: true,
-						signature: { plainText: tag, html: "" },
+						folderPath: tag,
+						target: "Sent",
+						mailboxId: "None",
 					})),
 				},
-				unresolvedRefs: entries.map(({ accountId, tag }) => ({
-					kind: ConfigImportRefKind.FolderRole,
-					accountId,
-					folderPath: tag,
-					target: "Sent",
-					mailboxId: "None",
-				})),
-			});
+				[],
+			);
+
+		/** The account of each entry in the copy, and the one each rule files into. */
+		const copyOf = async (importId: string) => {
+			const { document } = await repos.configImport.get(importId);
+			const { accounts, filters } = document as {
+				accounts: { accountId: string }[];
+				filters: { actionFolder: { accountId: string } | null }[];
+			};
+			return {
+				accounts: accounts.map(({ accountId }) => accountId),
+				rules: filters.map(({ actionFolder }) => actionFolder?.accountId),
+			};
+		};
 
 		const contentOf = async (
 			store: SqliteStores["app"],
@@ -241,7 +264,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				"DefaultInvitationSenderAccountId",
 				removed.accountId,
 			);
-			await importOf(accountConfigId, [
+			const { importId } = await importOf(accountConfigId, [
 				{ accountId: kept.accountId, tag: "kept" },
 				{ accountId: removed.accountId, tag: SECRET },
 			]);
@@ -269,6 +292,26 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			assert.ok(!left.includes(SECRET), left);
 			assert.ok(!left.includes(removed.accountId), left);
 			assert.ok(!left.includes(removed.mailboxId), left);
+			assert.deepEqual(await copyOf(importId), {
+				accounts: [kept.accountId],
+				rules: [undefined, kept.accountId, undefined],
+			});
+		});
+
+		test("nothing in the copy of an import that ran while the mailbox was removed", async () => {
+			const accountConfigId = randomId();
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			await repos.account.markRemoved(removed.accountId, 1);
+			const { importId } = await importOf(accountConfigId, [
+				{ accountId: removed.accountId, tag: SECRET },
+			]);
+
+			await purge(removed.accountId, removed.mailboxId);
+
+			assert.deepEqual(await copyOf(importId), {
+				accounts: [],
+				rules: [undefined, undefined],
+			});
 		});
 
 		/** A mail with an invitation, a label and its words in the search index. */
@@ -394,24 +437,36 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			const accountConfigId = randomId();
 			const kept = await seedMailbox(accountConfigId, "same-address");
 			const removed = await seedMailbox(accountConfigId, "same-address");
-			await importOf(accountConfigId, [
+			const { importId } = await importOf(accountConfigId, [
 				{ accountId: kept.accountId, tag: "same-address" },
 				{ accountId: randomId(), tag: "same-address" },
 			]);
-			const { importId } = (
-				await repos.configImport.listByAccountConfig(accountConfigId)
-			)[0] as { importId: string };
 
 			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
 			await purge(removed.accountId, removed.mailboxId);
 
-			const { document } = await repos.configImport.get(importId);
-			assert.deepEqual(
-				(document.accounts as { accountId: string }[]).map(
-					(entry) => entry.accountId,
-				),
-				[kept.accountId],
-			);
+			assert.deepEqual(await copyOf(importId), {
+				accounts: [kept.accountId],
+				rules: [undefined, kept.accountId, undefined],
+			});
+		});
+
+		test("an entry that can belong to another mailbox with the same address stays, with its rule", async () => {
+			const accountConfigId = randomId();
+			await seedMailbox(accountConfigId, "same-address");
+			const removed = await seedMailbox(accountConfigId, "same-address");
+			const accountId = randomId();
+			const { importId } = await importOf(accountConfigId, [
+				{ accountId, tag: "same-address" },
+			]);
+
+			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
+			await purge(removed.accountId, removed.mailboxId);
+
+			assert.deepEqual(await copyOf(importId), {
+				accounts: [accountId],
+				rules: [undefined, accountId],
+			});
 		});
 	});
 };

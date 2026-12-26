@@ -435,6 +435,51 @@ export const listServerSubjects = async (
 	}
 };
 
+/** One mail as a folder shows it, on the server and in Remit alike. */
+export interface FolderMail {
+	subject: string;
+	isRead: boolean;
+	isStarred: boolean;
+}
+
+/** Every folder by its path, with its mail in one fixed order. */
+export type FolderContents = Record<string, FolderMail[]>;
+
+export const inFolderOrder = (mail: FolderMail[]): FolderMail[] =>
+	mail.toSorted((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+
+/** Every folder on the server with the mail in it, read over one connection. */
+export const listServerFolders = async (
+	user: string,
+): Promise<FolderContents> => {
+	const client = await connect(user);
+	try {
+		const folders: FolderContents = {};
+		for (const { path } of await client.list()) {
+			const lock = await client.getMailboxLock(path);
+			try {
+				const exists =
+					typeof client.mailbox === "object" ? client.mailbox.exists : 0;
+				const messages = exists
+					? await client.fetchAll("1:*", { envelope: true, flags: true })
+					: [];
+				folders[path] = inFolderOrder(
+					messages.map(({ envelope, flags }) => ({
+						subject: envelope?.subject ?? "",
+						isRead: flags?.has("\\Seen") ?? false,
+						isStarred: flags?.has("\\Flagged") ?? false,
+					})),
+				);
+			} finally {
+				lock.release();
+			}
+		}
+		return folders;
+	} finally {
+		await client.logout();
+	}
+};
+
 /**
  * Poll Dovecot until a mailbox's contents satisfy `accept`.
  *
@@ -521,6 +566,7 @@ export interface MimePart {
 	filename: string | null;
 	contentId: string | null;
 	disposition: string | null;
+	/** Text as text. Any other part as latin1, so every byte still counts. */
 	content: string;
 }
 
@@ -559,12 +605,12 @@ const leafNodes = (
 	return node.childNodes.flatMap(leafNodes);
 };
 
-const readStream = async (stream: NodeJS.ReadableStream): Promise<string> => {
+const readStream = async (stream: NodeJS.ReadableStream): Promise<Buffer> => {
 	const chunks: Buffer[] = [];
 	for await (const chunk of stream) {
 		chunks.push(Buffer.from(chunk));
 	}
-	return Buffer.concat(chunks).toString("utf8");
+	return Buffer.concat(chunks);
 };
 
 interface StructuredMessage {
@@ -597,7 +643,9 @@ const downloadShape = async (
 			filename: leaf.filename,
 			contentId: leaf.contentId,
 			disposition: leaf.disposition,
-			content: await readStream(download.content),
+			content: (await readStream(download.content)).toString(
+				leaf.type.startsWith("text/") ? "utf8" : "latin1",
+			),
 		});
 	}
 	return { contentType: message.structure.type, parts };

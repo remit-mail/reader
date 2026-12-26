@@ -1,4 +1,3 @@
-import type { IMessageRepository, MessageItem } from "@remit/data-ports";
 import { MessageMutation, MessageSyncStatus } from "@remit/domain-enums";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveLogger } from "./placement-move.js";
@@ -9,15 +8,12 @@ import {
 import type { IImapConnection } from "./types.js";
 
 export interface ResolveExhaustedPlacementMoveDeps {
-	messageService: Pick<IMessageRepository, "deleteIfPlacement"> &
-		RestoreSourcePlacementDeps["messageService"];
+	messageService: RestoreSourcePlacementDeps["messageService"];
 	markerService: { delete(messageId: string): Promise<void> };
 	log: PlacementMoveLogger;
 }
 
 export interface ResolveExhaustedPlacementMoveInput {
-	/** Where the row stood when the caller read it; the delete holds only while it still does. */
-	placement: Pick<MessageItem, "status" | "mailboxId" | "uid">;
 	accountId: string;
 	accountConfigId: string;
 	messageId: string;
@@ -27,7 +23,7 @@ export interface ResolveExhaustedPlacementMoveInput {
 	getConnection: () => Promise<IImapConnection>;
 }
 
-export type PlacementMoveTerminalOutcome = "reconciled" | "broken";
+export type PlacementMoveTerminalOutcome = "departed" | "broken";
 
 export interface ResolveExhaustedPlacementMoveResult {
 	outcome: PlacementMoveTerminalOutcome;
@@ -39,16 +35,10 @@ export interface ResolveExhaustedPlacementMoveResult {
  * mirroring `resolveExhaustedBodySyncFailures` (#1270) for the same failure
  * taxonomy (epic #1281 invariant 3) — no third, softer outcome.
  *
- * 1. RECONCILED (expected) — the message no longer exists at its pending-move
+ * 1. DEPARTED (expected) — the message no longer exists at its pending-move
  *    source on IMAP, confirmed by {@link isMessageGoneFromOpenMailbox} rather
- *    than by a FETCH coming back empty. Per invariant 2, an external delete
- *    supersedes the marker entirely: the marker is dropped and the stale
- *    Message/ThreadMessage rows are deleted via
- *    `deleteIfPlacement`. This is also the
- *    outcome for the (rarer, functionally indistinguishable from here) case
- *    where a foreign client moved the message elsewhere — either way, our
- *    prediction no longer holds, and the marker cannot be honoured. Metric
- *    only, no alarm — routine.
+ *    than by a FETCH coming back empty. Nothing is written: one folder can't
+ *    say whether the message moved or is gone, so the caller asks on.
  * 2. BROKEN — the message still exists at the source, but the move keeps
  *    failing. This indicates broken code or a broken account (issue #1271),
  *    not a transient blip. The row is put back on the source pair the server
@@ -87,27 +77,10 @@ export const resolveExhaustedPlacementMoveFailure = async (
 	} = input;
 
 	const connection = await getConnection();
-	await connection.openBox(sourceMailboxPath);
+	await connection.openBox(sourceMailboxPath, true, true);
 
 	if (await isMessageGoneFromOpenMailbox(connection, uid)) {
-		await deps.markerService.delete(messageId);
-		const reconciled = await deps.messageService.deleteIfPlacement(
-			messageId,
-			input.placement,
-		);
-		deps.log.info(
-			{
-				metric: "placement_move_stale_row_reconciled",
-				accountId,
-				accountConfigId,
-				messageId,
-				uid,
-				sourceMailboxPath,
-				reconciled,
-			},
-			"Message no longer at its pending-move source after retry exhaustion (external delete or move); marker dropped, stale row reconciled",
-		);
-		return { outcome: "reconciled" };
+		return { outcome: "departed" };
 	}
 
 	// The row first, the marker second. The marker is the operator's evidence

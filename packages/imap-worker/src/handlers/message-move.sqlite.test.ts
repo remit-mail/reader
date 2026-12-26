@@ -212,16 +212,16 @@ describe("a message move", () => {
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
 	});
 
-	// Issue #655, RECONCILED: the message is gone from the source, so the stale
-	// row goes and the resync re-projects it wherever it actually is.
-	it("reconciles the row away at the ceiling when the source no longer holds it", async () => {
+	it("gives the row back at the ceiling when neither folder holds the mail", async () => {
 		const a = await arrange();
 		a.w.imap.empty("INBOX");
 		a.w.imap.failNext.MOVE = new Error("Connection reset");
 
 		await run(a, 3);
 
-		assert.equal(await a.w.row(a.messageId), undefined);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
 	});
 
@@ -424,11 +424,17 @@ describe("a message move", () => {
 		a.w.imap.uidplus = false;
 		a.w.imap.ignoreNext.add("MOVE");
 
-		await assert.rejects(run(a), /unconfirmed/);
+		await run(a);
 
 		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.status, MessageStatus.moving);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.abandonedMutation, MessageMutation.move);
+		assert.ok(await a.w.undoneAt());
+		assert.ok(
+			!a.w.queued().some((body) => body.type === "PLACEMENT_MOVE_PUSH"),
+		);
 	});
 
 	// The rebuild gave the mail another UID, and the event still names the one

@@ -35,6 +35,10 @@
       "types": "./src/service/shared-deps.ts",
       "default": "./src/service/shared-deps.ts"
     },
+    "./sign-in": {
+      "types": "./src/service/sign-in.ts",
+      "default": "./src/service/sign-in.ts"
+    },
     "./calendar-sqlite-fixture": {
       "types": "./src/handlers/calendar-sqlite-fixture.ts",
       "default": "./src/handlers/calendar-sqlite-fixture.ts"
@@ -54,6 +58,10 @@
     "./calendar-refresh": {
       "types": "./src/service/calendar-refresh.ts",
       "default": "./src/service/calendar-refresh.ts"
+    },
+    "./calendar-watch": {
+      "types": "./src/service/calendar-watch.ts",
+      "default": "./src/service/calendar-watch.ts"
     },
     "./calendar-change-push": {
       "types": "./src/service/calendar-change-push.ts",
@@ -215,6 +223,10 @@
       "./calendar-refresh": {
         "types": "./dist/src/service/calendar-refresh.d.ts",
         "default": "./dist/src/service/calendar-refresh.js"
+      },
+      "./calendar-watch": {
+        "types": "./dist/src/service/calendar-watch.d.ts",
+        "default": "./dist/src/service/calendar-watch.js"
       },
       "./calendar-change-push": {
         "types": "./dist/src/service/calendar-change-push.d.ts",

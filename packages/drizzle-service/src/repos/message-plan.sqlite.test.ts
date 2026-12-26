@@ -81,6 +81,22 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listWaitingCopies reads only the rows without a UID", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listWaitingCopies("account"),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
+			],
+		);
+	});
+
 	test("listByUids searches the folder by UID", async () => {
 		const plan = queryPlan(
 			sqlite,
@@ -148,6 +164,19 @@ describe("message lookups without sqlite_stat1", () => {
 			plan.filter((detail) => /^SCAN /.test(detail)),
 			["SCAN message USING INDEX message_by_pending_placement"],
 		);
+	});
+
+	test("hasPlacementOnTheWay reads only the pending rows, however big the folder is", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.hasPlacementOnTheWay("folder"),
+			),
+		);
+
+		assert.deepEqual(plan, [
+			"SCAN message USING INDEX message_by_pending_placement",
+		]);
 	});
 
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {

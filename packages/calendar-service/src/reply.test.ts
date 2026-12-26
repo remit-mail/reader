@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { overridesBySlot } from "./expand.js";
 import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
-import { provisionDefaultCalendar } from "./put.js";
+import { deleteCalendarObjectWrite, provisionDefaultCalendar } from "./put.js";
 import { recordCalendarReply, replyOvertakes } from "./reply.js";
+import { buildSchedulingMessage } from "./scheduling.js";
 import { CalendarWork } from "./work.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-reply";
@@ -56,6 +58,10 @@ const seeded = async (icalData: string) => {
 	return { store, object: stored };
 };
 
+const annIn = (event: Parameters<typeof attendeesOf>[0]) =>
+	attendeesOf(event).find((attendee) => attendee.email === "ann@example.com")
+		?.status;
+
 const annOf = async (
 	store: MemoryCalendarStore,
 	calendarId: string,
@@ -64,9 +70,7 @@ const annOf = async (
 	const object = await store.repos.calendarObject.get(calendarId, id);
 	const parsed = await parseCalendar(object.icalData);
 	assert.ok(parsed.ok);
-	return attendeesOf(parsed.value.master).find(
-		(attendee) => attendee.email === "ann@example.com",
-	)?.status;
+	return annIn(parsed.value.master);
 };
 
 const record = (
@@ -221,6 +225,57 @@ describe("recordCalendarReply", () => {
 		}
 	});
 
+	it("records an answer that holds only the dates it is about, on those dates alone", async () => {
+		const { store, object } = await seeded(
+			organized().replace(
+				"END:VEVENT",
+				"RRULE:FREQ=DAILY;COUNT=4\r\nEND:VEVENT",
+			),
+		);
+		const answerTo = (day: string, partstat: string) => [
+			`RECURRENCE-ID:${day}T090000Z`,
+			`DTSTART:${day}T090000Z`,
+			"DTSTAMP:20260902T100000Z",
+			"SEQUENCE:1",
+			`ORGANIZER:mailto:${ME}`,
+			`ATTENDEE;PARTSTAT=${partstat}:mailto:ann@example.com`,
+		];
+		const one = vcalendar("REPLY", ...answerTo("20260908", "DECLINED"));
+		const two = vcalendar(
+			"REPLY",
+			...answerTo("20260909", "ACCEPTED"),
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			"UID:meeting@test",
+			...answerTo("20260910", "TENTATIVE"),
+		);
+
+		assert.equal(await record(store, one), "Recorded");
+		assert.equal(await record(store, two), "Recorded");
+
+		const { icalData } = await store.repos.calendarObject.get(
+			object.calendarId,
+			object.calendarObjectId,
+		);
+		const parsed = await parseCalendar(icalData);
+		assert.ok(parsed.ok);
+		assert.equal(annIn(parsed.value.master), "NeedsAction");
+		assert.deepEqual(
+			[...overridesBySlot(parsed.value, "UTC")].map(([slot, date]) => [
+				slot,
+				annIn(date),
+			]),
+			[
+				["2026-09-08T09:00:00Z", "Declined"],
+				["2026-09-09T09:00:00Z", "Accepted"],
+				["2026-09-10T09:00:00Z", "Tentative"],
+			],
+		);
+		await assert.rejects(seeded(one.replace("METHOD:REPLY\r\n", "")), {
+			message: /every VEVENT carries a RECURRENCE-ID/,
+		});
+	});
+
 	it("pays for storing the answer from the budget of the message", async () => {
 		const { store, object } = await seeded(
 			organized().replace("END:VEVENT", "RRULE:FREQ=DAILY\r\nEND:VEVENT"),
@@ -298,6 +353,33 @@ describe("recordCalendarReply", () => {
 		assert.equal(
 			await record(store, elsewhere.replace("METHOD:REQUEST", "METHOD:CANCEL")),
 			"OwnInvitation",
+		);
+	});
+
+	it("knows an invitation this program sent after its event is deleted", async () => {
+		const { store, object } = await seeded(organized());
+		const { icalData } = await buildSchedulingMessage(object.icalData, {
+			method: "Request",
+			now: new Date("2026-09-01T12:00:00Z"),
+			attendee: { email: "ann@example.com", displayName: "" },
+			recurrenceId: "",
+			collectionTimezone: "UTC",
+		});
+		await store.commit([
+			deleteCalendarObjectWrite({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				calendarId: object.calendarId,
+				calendarObjectId: object.calendarObjectId,
+			}),
+		]);
+
+		assert.equal(await record(store, icalData), "OwnInvitation");
+		assert.equal(
+			await record(
+				store,
+				icalData.replace(/^PRODID:.*$/m, "PRODID:-//Example Corp//EN"),
+			),
+			"NotAReply",
 		);
 	});
 });

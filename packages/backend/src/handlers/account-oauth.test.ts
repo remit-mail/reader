@@ -101,7 +101,7 @@ describe("HMAC state signing", () => {
 	it("rejects a state that has no dot separator", async () => {
 		await assert.rejects(
 			() => verifyState("nodotanywhere", SECRET),
-			/Malformed state/,
+			/State signature verification failed/,
 		);
 	});
 

@@ -90,7 +90,12 @@ const syncBody = (messageId: string, source: FakeImapConnection) =>
 			createdAt: inbox.createdAt,
 		},
 		async () => source,
-		{ force: false, concurrency: 1, bytesInFlight: 1024 * 1024 },
+		{
+			force: false,
+			concurrency: 1,
+			bytesInFlight: 1024 * 1024,
+			isLastAttempt: true,
+		},
 	);
 
 const warnings = async () =>
