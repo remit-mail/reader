@@ -89,10 +89,13 @@ export const applyMailboxPatch = async (
 	body: RenameMailboxInput,
 ): Promise<MailboxItem> => {
 	const { fullPath } = body;
-	const account = await client.account.get(accountId);
+	const changes = pickMailboxOverrideChanges(body);
+	const account =
+		Object.keys(changes).length === 0
+			? undefined
+			: await client.account.get(accountId);
 	const applyOverrides = async (): Promise<void> => {
-		const changes = pickMailboxOverrideChanges(body);
-		if (Object.keys(changes).length === 0) return;
+		if (!account) return;
 		await applyMailboxOverrideChanges(
 			client.accountSetting,
 			accountConfigId,
