@@ -248,6 +248,7 @@ const findStoredMail = async (
 	const named = isValidMessageId(row.messageIdHeader);
 	const searchable = isSearchable(row);
 	const wasRead = read.isWholeFolder && !!row.dateRaw;
+	if (wasRead && read.mails.length === 0) return { kind: "Absent" };
 	if (!wasRead && !named && (await storedHashOf(deps, row)) === undefined) {
 		return { kind: "Unsearchable" };
 	}

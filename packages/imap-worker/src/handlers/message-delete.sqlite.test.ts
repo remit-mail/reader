@@ -729,8 +729,9 @@ describe("a permanent delete", () => {
 			);
 		});
 
-		// Without a Message-ID no search proves that the mail is gone.
-		it("gives the mail back with its category when no folder holds it", async () => {
+		// Without a Message-ID only reading the folders proves that the mail is gone,
+		// and that is no work for the account's line.
+		it("gives the mail back with its category, and has every folder read", async () => {
 			const a = await arrange({ permanent: true, unnamed: true });
 			await client().message.update(a.messageId, {
 				category: MessageCategory.newsletter,
@@ -744,6 +745,9 @@ describe("a permanent delete", () => {
 			assert.equal(
 				(await a.w.row(a.messageId))?.category,
 				MessageCategory.newsletter,
+			);
+			assert.ok(
+				a.w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"),
 			);
 		});
 	});

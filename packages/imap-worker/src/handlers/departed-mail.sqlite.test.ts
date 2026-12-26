@@ -327,8 +327,20 @@ describe("the search for a departed mail", () => {
 		await assertFollowed(both, both.projects, inFolder);
 	});
 
-	it("drops the row of a mail that is nowhere, but not in the first attempt", async () => {
+	// Where folders are labels, only the server's search knows a mail that sync has
+	// passed, and that search can run behind.
+	it("drops the row of a mail that is nowhere, and looks twice where folders are labels", async () => {
+		const plain = await arrange();
+		await giveBack(plain);
+		await search(plain);
+		assert.equal(await plain.w.row(plain.message.messageId), undefined);
+
 		const a = await arrange();
+		const allMail = await a.w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		a.w.imap.deliver("[Gmail]/All Mail", mail("<other@example.com>"));
+		await a.w.sync(allMail.mailboxId);
 		await giveBack(a);
 
 		await assert.rejects(search(a), /asking once more/);
@@ -355,6 +367,7 @@ describe("the search for a departed mail", () => {
 		refused.w.imap.ignoreNext.add("MOVE");
 		await handleMessageMove(event, refused.w.ctx(), 1);
 		await giveBack(refused, await refused.w.message(refused.inbox));
+		await search(refused);
 		refused.w.imap.log.length = 0;
 		await search(refused, 2, refused.message.messageId);
 		await assertGivenBack(refused);
@@ -405,24 +418,15 @@ describe("the search for a departed mail", () => {
 			assert.ok(await a.w.undoneAt());
 		});
 
-		it("when a mail arrives during the search", async () => {
-			const a = await arrange();
-			await giveBack(a);
-			a.w.imap.justBefore.set("EXAMINE Projects", () => {
-				a.w.imap.deliver("INBOX", mail(a.message.messageIdHeader));
-			});
-
-			await search(a, 2);
-
-			await assertGivenBack(a);
-		});
-
-		it("when the mail has no Message-ID", async () => {
+		it("when the mail has no Message-ID, and one with its Date has other content", async () => {
 			const a = await arrange((w, inbox) => w.unnamedMessage(inbox));
 			await giveBack(a);
+			a.w.imap.deliver("Projects", unnamedMail("another"));
 			await searchedTwice(a);
 
-			const movedTo = a.w.imap.deliver("Projects", unnamedMail());
+			const movedTo = a.w.imap.deliver("Projects", unnamedMail(), {
+				internalDate: new Date("2026-01-01"),
+			});
 			await search(a, 3);
 			await assertFollowed(a, a.projects, movedTo);
 		});
@@ -510,6 +514,19 @@ describe("the search for a departed mail", () => {
 			).catch(() => undefined);
 			await assertGivenBack(a);
 		});
+	});
+
+	it("finds a mail that moves into a folder that has already answered", async () => {
+		const a = await arrange();
+		await giveBack(a);
+		let movedTo = 0;
+		a.w.imap.justBefore.set("EXAMINE Projects", () => {
+			movedTo = a.w.imap.deliver("INBOX", mail(a.message.messageIdHeader));
+		});
+
+		await search(a);
+
+		await assertFollowed(a, a.inbox, movedTo);
 	});
 
 	it("tries again when the mail is in a folder that Remit does not know yet", async () => {
