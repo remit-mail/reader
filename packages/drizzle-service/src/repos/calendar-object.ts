@@ -194,6 +194,24 @@ export class CalendarObjectRepo implements ICalendarObjectRepository {
 		return rows.map(rowToCalendarObject);
 	}
 
+	async listInIdOrder(
+		calendarId: string,
+		{ after = "", limit }: { after?: string; limit: number },
+	): Promise<CalendarObjectItem[]> {
+		const rows = await this.db
+			.select()
+			.from(calendarObjectTable)
+			.where(
+				and(
+					eq(calendarObjectTable.calendarId, calendarId),
+					gt(calendarObjectTable.calendarObjectId, after),
+				),
+			)
+			.orderBy(asc(calendarObjectTable.calendarObjectId))
+			.limit(limit);
+		return rows.map(rowToCalendarObject);
+	}
+
 	async listVersions(calendarId: string): Promise<CalendarObjectVersion[]> {
 		const { resourceName, etag, icalData } = calendarObjectTable;
 		const lineEnd = sql`char(13, 10)`;
