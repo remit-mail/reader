@@ -21,13 +21,14 @@ import {
 	type FilterMessage,
 	FilterPipeline,
 	moveDestination,
+	outcomesOf,
 	ownedAccount,
 	PlacementMoveService,
 	type PreparedFilters,
 	type RuleNarrowing,
 	ruleNarrowing,
 	sentDateRange,
-	sideBySide,
+	settleSideBySide,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import type { RemitClient } from "./data-client.js";
@@ -549,32 +550,40 @@ export const applyOrganize = async (
 		return { mailboxId, accountId };
 	};
 
-	const applyToMessage = async (messageId: string): Promise<MessageOutcome> => {
-		const source = applyMove ? await sourceOf(messageId) : undefined;
+	const applyLabelTo = async (messageId: string): Promise<MessageOutcome> => {
 		if (applyLabel) {
-			// The label goes first. A job that is cut off runs again, and by then it
-			// no longer finds a mail that has left the folder it looks in.
-			if (source && source.accountId !== folderAccountId) {
-				return { kind: "skipped" };
-			}
 			await client.messageLabel.apply({
 				messageId,
 				labelId: predicate.actionLabelId,
 				accountConfigId,
 			});
 		}
-		if (source) {
-			const outcome = await moveService.moveMessage(
-				accountConfigId,
-				messageId,
-				predicate.actionMailboxId,
-				source.accountId,
-				source.mailboxId,
-			);
-			if (outcome === "refused") return { kind: "skipped" };
-		}
 		return { kind: "applied" };
 	};
+
+	const applyWithMoves = () =>
+		moveService.moveSideBySide(
+			accountConfigId,
+			messageIds,
+			async (messageId, move): Promise<MessageOutcome> => {
+				const source = await sourceOf(messageId);
+				if (applyLabel && source.accountId !== folderAccountId) {
+					return { kind: "skipped" };
+				}
+				// The label goes first. A job that is cut off runs again, and by then it
+				// no longer finds a mail that has left the folder it looks in.
+				await applyLabelTo(messageId);
+				const outcome = await move(
+					messageId,
+					predicate.actionMailboxId,
+					source.accountId,
+					source.mailboxId,
+				);
+				return outcome === "refused"
+					? { kind: "skipped" }
+					: { kind: "applied" };
+			},
+		);
 
 	const result: ApplyOrganizeResult = {
 		applied: 0,
@@ -583,22 +592,22 @@ export const applyOrganize = async (
 	};
 	// Per-message isolation: one poisoned message is counted, its reason kept
 	// for the job, and the pass continues.
-	const outcomes = await sideBySide(messageIds, (messageId) =>
-		applyToMessage(messageId).catch((error: unknown) => {
-			const reason = error instanceof Error ? error.message : String(error);
-			logger.warn(
-				{ accountConfigId, messageId, reason },
-				"Organize could not apply its action to a message",
-			);
-			return { kind: "failed" as const, reason };
-		}),
-	);
-	for (const outcome of outcomes) {
-		if (outcome.kind === "applied") result.applied += 1;
-		if (outcome.kind === "failed") {
-			result.failed += 1;
-			result.failures.push(outcome.reason);
+	const ended = applyMove
+		? await applyWithMoves()
+		: await settleSideBySide(messageIds, applyLabelTo);
+	for (const [index, end] of ended.entries()) {
+		if (end.status === "fulfilled") {
+			if (end.value.kind === "applied") result.applied += 1;
+			continue;
 		}
+		const reason =
+			end.reason instanceof Error ? end.reason.message : String(end.reason);
+		logger.warn(
+			{ accountConfigId, messageId: messageIds[index], reason },
+			"Organize could not apply its action to a message",
+		);
+		result.failed += 1;
+		result.failures.push(reason);
 	}
 	return result;
 };
@@ -792,9 +801,8 @@ export const backApplyFilter = async (
 		preparedByAccount.set(accountId, prepared);
 		return prepared;
 	};
-	const applyFilterTo = async (
-		messageId: string,
-	): Promise<ApplyOrganizeResult | undefined> => {
+	/** The folder the filter moves this mail to, or undefined when it does nothing. */
+	const folderFor = async (messageId: string): Promise<string | undefined> => {
 		const stored = await client.message
 			.get(messageId)
 			.catch((error: unknown) => {
@@ -815,22 +823,29 @@ export const backApplyFilter = async (
 		const decision = pipeline.decide(prepared, message);
 		const move = (decision.move?.filterId ?? filterId) === filterId;
 		if (!move && filter.actionLabelId === FILTER_NO_ACTION) return;
-		return applyOrganize(
+		return move ? destination : FILTER_NO_ACTION;
+	};
+	const folders = await settleSideBySide(match.messageIds, folderFor);
+	const mailsByFolder = new Map<string, string[]>();
+	for (const [index, messageId] of match.messageIds.entries()) {
+		const folder = folders[index];
+		if (folder?.status !== "fulfilled" || folder.value === undefined) continue;
+		const mails = mailsByFolder.get(folder.value) ?? [];
+		mailsByFolder.set(folder.value, [...mails, messageId]);
+	}
+	for (const [actionMailboxId, messageIds] of mailsByFolder) {
+		const outcome = await applyOrganize(
 			{ client, moveService },
 			accountConfigId,
-			[messageId],
-			{
-				...predicate,
-				actionMailboxId: move ? destination : FILTER_NO_ACTION,
-			},
+			messageIds,
+			{ ...predicate, actionMailboxId },
 		);
-	};
-	for (const outcome of await sideBySide(match.messageIds, applyFilterTo)) {
-		if (!outcome) continue;
 		result.applied += outcome.applied;
 		result.failed += outcome.failed;
 		result.failures.push(...outcome.failures);
 	}
+	// A mail that could not be looked at fails the job once the others are done.
+	outcomesOf(folders);
 	return result;
 };
 
