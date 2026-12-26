@@ -527,8 +527,9 @@ space for three more copies of the databases.
 
 If `fromVersion` is `latest`, find out which release that was. It is the first
 [release](https://github.com/remit-mail/reader/releases) published after the time
-that the first command shows. The last command must show the same id twice. If it
-doesn't, or the image is gone, stay on the version you have.
+that the first command shows, which is in UTC. It must be older than the version
+that runs now, and the last command must show the same id twice. If not, or if
+the image is gone, stay on the version you have.
 
 ```bash
 docker image inspect --format '{{.Created}}' ghcr.io/remit-mail/reader/backend:latest
@@ -539,8 +540,8 @@ docker image inspect --format '{{.Id}}' ghcr.io/remit-mail/reader/backend:latest
 Before you start, run `remit doctor` and repair what it reports, above all an
 account that can't sign in or whose mail server doesn't answer. Pick a quiet
 moment too: from the first step on, nobody can use Remit until the older version
-runs. As long as you haven't put the copies back, `remit restart --hard` brings
-back the version you have. Without `--hard`, Remit can keep answering with a 502.
+runs. Until you start step 3 of "Then go back", `remit restart --hard` brings back
+the version you have. Without `--hard`, Remit can keep answering with a 502.
 
 Let the waiting mail jobs finish first, on the version that runs now:
 
@@ -628,10 +629,11 @@ Then go back:
    docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps --entrypoint rm volume-init -r /data/sqlite/replaced-<number>
    ```
 
-If the older version doesn't start, you can return to the newer one with
-everything in it. Run `remit down`, and then step 3 with
-`from=/data/sqlite/replaced-<number>` in place of `from=/copy`. Then run
-`cp -R newer/. .` and `remit restart`. Once that works, clean up as in step 6.
+If you can't finish step 3, or the older version doesn't start, you can return to
+the newer one with everything in it. Run `remit down`, and then step 3 with
+`from=/data/sqlite/replaced-<number>` in place of `from=/copy`, with the number
+that step 3 showed first. Then run `cp -R newer/. .` if you had started step 4,
+and `remit restart`. Once that works, clean up as in step 6.
 
 Don't go back with `remit update --tag <previous tag>`. It installs the older
 version on the updated database, which that version may not be able to read, and
@@ -646,9 +648,11 @@ never locks its own recovery out.
 
 `rollbackFailed` is the one outcome that needs you. The copies are still there, and
 the previous release's images are still pulled. Follow the steps under "Then go
-back" above, with the `runId` and `fromVersion` from `run.json`, and see above when
-that is `latest`. The server is down then, so skip the part about the queue. There is no newer version to return to: if
-the older one doesn't start either, look at `remit logs migrate backend`.
+back" above, with the `runId` and `fromVersion` from `run.json`. If that is
+`latest`, use `latest` in step 5: the previous images still have that tag, unless
+somebody pulled it again. The server is down then, so skip the part about the
+queue. There is no newer version to return to: if the older one doesn't start
+either, look at `remit logs migrate backend`.
 
 ### When the queue doesn't get empty
 
