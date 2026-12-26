@@ -751,8 +751,12 @@ export class FakeImapConnection implements IImapConnection {
 		return { erased, unmarked };
 	};
 
-	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> =>
-		statusOrThrow(await this.readMailboxStatus(path), path);
+	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> => ({
+		...statusOrThrow(await this.readMailboxStatus(path), path),
+		deletedCount: [...this.server.folder(path).messages.values()].filter(
+			({ flags }) => flags.has("\\Deleted"),
+		).length,
+	});
 
 	readFolderIdentity = async (path: string): Promise<FolderIdentityRead> => {
 		this.server.run("STATUS", path);
@@ -779,9 +783,6 @@ export class FakeImapConnection implements IImapConnection {
 				highestModseq: this.server.condstore
 					? folder.highestModseq.toString()
 					: "0",
-				deletedCount: messages.filter((message) =>
-					message.flags.has("\\Deleted"),
-				).length,
 			},
 		};
 	};

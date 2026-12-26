@@ -20,8 +20,10 @@ import {
 	eq,
 	exists,
 	gt,
+	gte,
 	inArray,
 	isNull,
+	lt,
 	not,
 	notInArray,
 	or,
@@ -312,6 +314,28 @@ export class MailboxRepo implements IMailboxRepository {
 					eq(mailboxTable.fullPath, seen.fullPath),
 					eq(mailboxTable.cursorState, seen.cursorState),
 					eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
+				),
+			);
+	}
+
+	async stampCounted(
+		accountId: string,
+		mailboxIds: readonly string[],
+		at: number,
+	): Promise<void> {
+		await this.db
+			.update(mailboxTable)
+			.set({ initialSyncCompletedAt: at })
+			.where(
+				and(
+					eq(mailboxTable.accountId, accountId),
+					inList(mailboxTable.mailboxId, mailboxIds),
+					gt(mailboxTable.initialSyncCompletedAt, 0),
+					gte(
+						mailboxTable.initialSyncCompletedAt,
+						mailboxTable.lastMessageSyncAt,
+					),
+					lt(mailboxTable.initialSyncCompletedAt, at),
 				),
 			);
 	}
