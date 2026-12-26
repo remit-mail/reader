@@ -332,7 +332,7 @@ describe("a mark given back while another job erases", () => {
 				a.w.ctx({ pool: a.w.connectVia(a.w.scope) }),
 			);
 			copy = await copyOut(a);
-			await press(a);
+			await eraseOne(a);
 		});
 
 		await handleEmptyTrash(event, a.w.ctx());
