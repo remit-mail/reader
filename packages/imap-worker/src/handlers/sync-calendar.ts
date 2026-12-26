@@ -5,6 +5,7 @@ import {
 	connectedTo,
 	requestCalendarSync,
 } from "@remit/backend/calendar-refresh";
+import { watchRequestFor } from "@remit/backend/calendar-watch";
 import type { CalendarCollectionItem } from "@remit/data-ports";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
 import {
@@ -24,8 +25,7 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
 const NAME_MAX_LENGTH = 140;
 const COLORS = Object.values(CalendarColor);
-
-type CalendarProvider = CalendarSignIn["calendar"];
+const ASK_AGAIN_MS = 3 * 24 * 60 * 60 * 1000;
 
 const connectedCalendarsOf = async (
 	{ calendarCollection }: ProcessContext["client"],
@@ -119,7 +119,7 @@ const storeCalendarList = async (
 const syncCalendarList = async (
 	event: SyncCalendarEvent,
 	{ client }: ProcessContext,
-	provider: CalendarProvider,
+	{ calendar: provider }: CalendarSignIn,
 	token: () => Promise<string>,
 ): Promise<void> => {
 	const { accountConfigId, accountId, timestamp: requestedAt } = event;
@@ -150,10 +150,48 @@ const queuePendingChanges = async (
 	}
 };
 
+/**
+ * Asks the provider to report the changes in a calendar, unless it does so for
+ * some days to come. Somebody who looks at the calendar gets them without
+ * reports too, so a refusal stops no read. The next read asks again.
+ */
+const askForReports = async (
+	calendar: CalendarCollectionItem,
+	{ client, log }: ProcessContext,
+	signIn: CalendarSignIn,
+	token: () => Promise<string>,
+): Promise<void> => {
+	const { accountConfigId, calendarId, remoteCalendarId } = calendar;
+	const now = Date.now();
+	if (calendar.watchedUntil - now >= ASK_AGAIN_MS) return;
+	const request = watchRequestFor(calendar, signIn, now);
+	if (!request) return;
+	const watched = await token()
+		.then((given) => signIn.calendar.watch(given, remoteCalendarId, request))
+		.catch((error: unknown) => {
+			log.warn(
+				{ calendarId, error },
+				"The provider doesn't report changes in this calendar",
+			);
+			return null;
+		});
+	if (!watched) return;
+	const { refreshTokenHash } = signIn;
+	await client.calendarStore.commit([
+		{ kind: "RequireConnectedCalendar", calendar, refreshTokenHash },
+		{
+			kind: "UpdateCollection",
+			accountConfigId,
+			calendarId,
+			patch: { watchedUntil: watched.until },
+		},
+	]);
+};
+
 const syncOneCalendar = async (
 	event: SyncCalendarEvent,
 	ctx: ProcessContext,
-	provider: CalendarProvider,
+	signIn: CalendarSignIn,
 	token: () => Promise<string>,
 ): Promise<void> => {
 	const findEnabled = async (): Promise<CalendarCollectionItem | undefined> =>
@@ -164,14 +202,22 @@ const syncOneCalendar = async (
 		);
 
 	let calendar = await findEnabled();
-	if (calendar) await queuePendingChanges(event, ctx);
+	if (calendar) {
+		await queuePendingChanges(event, ctx);
+		// Before the read, so no change falls between the two.
+		await askForReports(calendar, ctx, signIn, token);
+	}
 	while (calendar) {
 		const { remoteCalendarId } = calendar;
 		const outcome = await readConnectedCalendar(
 			{
 				store: ctx.client.calendarStore,
 				async *changesSince(cursor) {
-					yield* provider.readChanges(await token(), remoteCalendarId, cursor);
+					yield* signIn.calendar.readChanges(
+						await token(),
+						remoteCalendarId,
+						cursor,
+					);
 				},
 				log: ctx.log,
 				// Whoever asked waits for a read at or past that moment, which came
@@ -213,7 +259,7 @@ export const syncCalendar = async (
 			buildLifecycleDeps(client.secrets, client.account, oauth),
 		);
 	const sync = calendarId ? syncOneCalendar : syncCalendarList;
-	await sync(event, ctx, signIn.calendar, token).catch((error: unknown) => {
+	await sync(event, ctx, signIn, token).catch((error: unknown) => {
 		if (!hasSignInEnded(error)) throw error;
 		// Only the person can sign in again, so another try gives the same.
 		ctx.log.warn(
