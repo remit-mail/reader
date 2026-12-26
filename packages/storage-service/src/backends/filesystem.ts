@@ -26,7 +26,6 @@ import {
 import { signStoragePath } from "../signed-path.js";
 import type {
 	OutboxAttachmentListItem,
-	ParsedBody,
 	StorageReference,
 	StorageService,
 	StoredContent,
@@ -38,7 +37,6 @@ import {
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
-	buildParsedBodyKey,
 	ContentMeter,
 	computeChecksum,
 	isStorageNotFoundError,
@@ -462,35 +460,6 @@ export const createFilesystemStorageService = (
 		});
 	};
 
-	const storeParsedBody: StorageService["storeParsedBody"] = (params) => {
-		const { accountConfigId, accountId, messageId, parsed } = params;
-		const content = Buffer.from(JSON.stringify(parsed), "utf8");
-		return storeInternal({
-			key: buildParsedBodyKey(accountConfigId, accountId, messageId),
-			content,
-		});
-	};
-
-	const retrieveParsedBody: StorageService["retrieveParsedBody"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-	) => {
-		const key = buildParsedBodyKey(accountConfigId, accountId, messageId);
-		const fullPath = join(basePath, key);
-
-		const buffer = await readFile(fullPath).catch((error: unknown) => {
-			if (isStorageNotFoundError(error)) return null;
-			throw error;
-		});
-
-		if (!buffer) return null;
-
-		const decoded =
-			buffer[0] === 0x1f && buffer[1] === 0x8b ? gunzipSync(buffer) : buffer;
-		return JSON.parse(decoded.toString("utf8")) as ParsedBody;
-	};
-
 	// Resolve path from URI, handling both absolute and relative paths
 	// Note: URIs like file://.remit/storage/... parse incorrectly - '.remit' becomes hostname
 	// We reconstruct the original path by combining hostname + pathname
@@ -555,8 +524,6 @@ export const createFilesystemStorageService = (
 		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
-		storeParsedBody,
-		retrieveParsedBody,
 		retrieveMessageBody: async (accountConfigId, accountId, messageId) => {
 			const key = buildMessageBodyKey(accountConfigId, accountId, messageId);
 			const fullPath = join(basePath, key);

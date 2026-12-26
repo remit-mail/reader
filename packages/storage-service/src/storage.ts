@@ -105,30 +105,6 @@ export interface StoreDeduplicatedParams {
 	contentType?: string;
 }
 
-/** Metadata for a single attachment in a parsed message body. No binary content. */
-export interface ParsedAttachmentMeta {
-	filename: string | null;
-	contentType: string;
-	contentDisposition: string | null;
-	contentId: string | null;
-	size: number;
-}
-
-/** Pre-parsed message body cached as parsed.json.gz to skip mailparser on warm reads */
-export interface ParsedBody {
-	text: string | null;
-	html: string | null;
-	attachments: ParsedAttachmentMeta[];
-}
-
-/** Parameters for storing a pre-parsed message body */
-export interface StoreParsedBodyParams {
-	accountConfigId: string;
-	accountId: string;
-	messageId: string;
-	parsed: ParsedBody;
-}
-
 /** A body part read with a limit on how many bytes the caller takes. */
 export type BodyPartWithin =
 	| { state: "Stored"; content: Buffer }
@@ -286,16 +262,6 @@ export interface StorageService {
 	/** Store deduplicated content (content-addressable, for attachments) */
 	storeDeduplicated(params: StoreDeduplicatedParams): Promise<StorageReference>;
 
-	/** Store a pre-parsed message body as gzipped JSON (parsed-body cache) */
-	storeParsedBody(params: StoreParsedBodyParams): Promise<StorageReference>;
-
-	/** Retrieve a pre-parsed message body by account/message id; returns null on NoSuchKey */
-	retrieveParsedBody(
-		accountConfigId: string,
-		accountId: string,
-		messageId: string,
-	): Promise<ParsedBody | null>;
-
 	/** Retrieve a raw message body (RFC822 .eml) by account/message id; returns null on NoSuchKey */
 	retrieveMessageBody(
 		accountConfigId: string,
@@ -383,6 +349,7 @@ export interface StorageService {
 // loading any database record. The inner `accountId` distinguishes between
 // multiple IMAP-account records owned by the same tenant.
 const MESSAGE_BODY_OBJECT = "body.eml";
+/** Nothing writes this file any more; each goes when its message goes. */
 const PARSED_BODY_OBJECT = "parsed.json.gz";
 const BODY_PARTS_PREFIX = "parts/";
 
@@ -392,13 +359,6 @@ export const buildMessageBodyKey = (
 	messageId: string,
 ): string =>
 	`accounts/${accountConfigId}/${accountId}/messages/${messageId}/${MESSAGE_BODY_OBJECT}`;
-
-export const buildParsedBodyKey = (
-	accountConfigId: string,
-	accountId: string,
-	messageId: string,
-): string =>
-	`accounts/${accountConfigId}/${accountId}/messages/${messageId}/${PARSED_BODY_OBJECT}`;
 
 export const buildBodyPartKey = (
 	accountConfigId: string,
@@ -472,8 +432,8 @@ export interface ParsedContentStorageKey {
 /**
  * Parse the account/message ids out of a `/content/*` storage key such as
  * `accounts/{accountConfigId}/{accountId}/messages/{messageId}/parts/1.2`
- * (the inverse of `buildMessageBodyKey`/`buildParsedBodyKey`/`buildBodyPartKey`
- * above). Returns null when the shape doesn't match.
+ * (the inverse of `buildMessageBodyKey`/`buildBodyPartKey` above). Returns null
+ * when the shape doesn't match.
  */
 export const parseContentStorageKey = (
 	storageKey: string,
@@ -799,26 +759,6 @@ export const createMockStorageService = (): StorageService => {
 		);
 	};
 
-	const storeParsedBody: StorageService["storeParsedBody"] = async (params) => {
-		const { accountConfigId, accountId, messageId, parsed } = params;
-		const content = Buffer.from(JSON.stringify(parsed), "utf8");
-		return storeInternal(
-			buildParsedBodyKey(accountConfigId, accountId, messageId),
-			content,
-		);
-	};
-
-	const retrieveParsedBody: StorageService["retrieveParsedBody"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-	) => {
-		const uri = `${MOCK_ROOT}${buildParsedBodyKey(accountConfigId, accountId, messageId)}`;
-		const content = storage.get(uri);
-		if (!content) return null;
-		return JSON.parse(content.toString("utf8")) as ParsedBody;
-	};
-
 	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
 		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
 			const uri = `${MOCK_ROOT}${buildBodyPartKey(accountConfigId, accountId, messageId, partPath)}`;
@@ -891,8 +831,6 @@ export const createMockStorageService = (): StorageService => {
 		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
-		storeParsedBody,
-		retrieveParsedBody,
 		retrieveMessageBody,
 		retrieveMessageBodyStream,
 		retrieve,

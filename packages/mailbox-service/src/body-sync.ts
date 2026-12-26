@@ -47,7 +47,6 @@ import {
 } from "@remit/mail-oauth-service";
 import {
 	isStorageNotFoundError,
-	type ParsedBody,
 	type StorageReference,
 	type StorageService,
 	type StoredContent,
@@ -138,9 +137,9 @@ type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 /**
  * Whether the body-sync hot path defers per-part S3 objects. Each MIME leaf is
  * its own PutObject, so during bulk sync these per-part writes dominate S3 write
- * count and cost. With deferral ON a synced message writes only `body.eml` +
- * `parsed.json.gz` (2 writes); the per-part objects are materialized lazily on
- * the first `contentUrl` read via {@link BodySyncService.ensureBodyPartsStored}.
+ * count and cost. With deferral ON a synced message writes only `body.eml`; the
+ * per-part objects are materialized lazily on the first `contentUrl` read via
+ * {@link BodySyncService.ensureBodyPartsStored}.
  *
  * Default ON (cost savings). Set `DEFER_BODY_PARTS=false`/`0`/`off` to restore
  * the original eager per-part writes — a safe, reversible escape hatch.
@@ -214,18 +213,6 @@ export const extractSnippet = (parsed: ParsedMail): string =>
  */
 const hasStoredBody = (bodyStorageKey: string | undefined): boolean =>
 	Boolean(bodyStorageKey);
-
-export const toParsedBody = (parsed: ParsedMail): ParsedBody => ({
-	text: parsed.text ?? null,
-	html: typeof parsed.html === "string" ? parsed.html : null,
-	attachments: (parsed.attachments ?? []).map((a) => ({
-		filename: a.filename ?? null,
-		contentType: a.contentType,
-		contentDisposition: a.contentDisposition ?? null,
-		contentId: a.contentId ?? null,
-		size: a.size,
-	})),
-});
 
 export interface BodySyncLogger {
 	info(obj: Record<string, unknown>, msg: string): void;
@@ -947,16 +934,13 @@ export class BodySyncService {
 	 * `fetchAndGetBody` skipped classification/placement entirely — a message
 	 * materialized by a read got different treatment than one synced in bulk.
 	 *
-	 * Order matters for two independent reasons, both load-bearing:
-	 * 1. The parsed-body cache must be durable before `bodyStorageKey` (the
-	 *    skip-guard signal) — see the comment on the write below.
-	 * 2. A placement move — local mailboxId change, pending marker, IMAP-push
-	 *    enqueue (`PlacementMoveService.moveMessage`, issue #1271) — must
-	 *    complete, or fully fail, BEFORE `bodyStorageKey` is written. That
-	 *    failure is never swallowed: if it throws, `bodyStorageKey` is not yet
-	 *    durable, so a retry reprocesses the message from scratch (marker
-	 *    included) instead of the skip-guard stranding a `movedByRemit` flag
-	 *    with no marker behind it — the defect this issue fixes.
+	 * Order matters: a placement move — local mailboxId change, pending marker,
+	 * IMAP-push enqueue (`PlacementMoveService.moveMessage`, issue #1271) — must
+	 * complete, or fully fail, BEFORE `bodyStorageKey` (the skip-guard signal) is
+	 * written. That failure is never swallowed: if it throws, `bodyStorageKey` is
+	 * not yet durable, so a retry reprocesses the message from scratch (marker
+	 * included) instead of the skip-guard stranding a `movedByRemit` flag with no
+	 * marker behind it — the defect this issue fixes.
 	 *
 	 * Returns the parsed mail so callers that already need it (both do) don't
 	 * pay for mailparser twice.
@@ -982,11 +966,11 @@ export class BodySyncService {
 	): Promise<ParsedMail> {
 		// The one operation on this path that can fail because of how the message
 		// is built. Its own try block lives in `parseMessageBody`, so this frame —
-		// which also wraps the S3 body write, the parsed-body cache, the placement
-		// move, the label writes and the counter update — can tell the two apart
-		// and quarantine only this one (issue #72). The ThreadMessage write these
-		// feed happens later, alongside the Message write (see below), once the
-		// write-once category is decided.
+		// which also wraps the S3 body write, the placement move, the label writes
+		// and the counter update — can tell the two apart and quarantine only this
+		// one (issue #72). The ThreadMessage write these feed happens later,
+		// alongside the Message write (see below), once the write-once category is
+		// decided.
 		const parsed = await parseMessageBody(open);
 		const contentHash = await contentHashOfStream(await open());
 		const bodyOrigin = {
@@ -1001,23 +985,13 @@ export class BodySyncService {
 
 		// Body-only re-fetch (issue #1011): the decision pass already ran when
 		// this message's body first landed, so a re-store re-materializes only
-		// the body-derived artifacts — parsed cache, body parts, the storage
-		// key — and re-decides nothing: no classification, placement, filters,
-		// labels, read state, and no second engagement-counter increment.
-		// Skipping the decisions here is what lets the write-once fields stay
-		// safe without per-derivation re-entrancy guards.
+		// the body-derived artifacts — body parts, the storage key — and
+		// re-decides nothing: no classification, placement, filters, labels, read
+		// state, and no second engagement-counter increment. Skipping the
+		// decisions here is what lets the write-once fields stay safe without
+		// per-derivation re-entrancy guards.
 		if (isReStore) {
 			await this.messageService.syncSearch([messageId]);
-			// Same ordering rule as the first-store path below: the parsed-body
-			// cache must be durable before `bodyStorageKey` — the skip-guard
-			// signal — is written, so a failure here requeues the message and
-			// the retry genuinely re-attempts the artifact writes.
-			await this.storeParsedBodyCache(
-				accountConfigId,
-				accountId,
-				messageId,
-				parsed,
-			);
 			if (!isBodyPartDeferralEnabled()) {
 				await this.storeBodyPartContents(
 					accountConfigId,
@@ -1099,24 +1073,10 @@ export class BodySyncService {
 			? spamPlacementOf(spamVerdict, await lookups.spamSettings())
 			: NO_SPAM_PLACEMENT;
 
-		// Store the parsed-body cache BEFORE persisting bodyStorageKey. The skip
-		// guard in syncBodies treats a stored bodyStorageKey as "fully synced",
-		// so if we wrote it first and the parsed-cache write then failed, the
-		// requeued retry would skip the message — leaving parsedBody null forever.
-		// A parsed-cache failure here throws and propagates before bodyStorageKey
-		// is written, so the requeued message genuinely re-attempts the parsed
-		// write.
-		await this.storeParsedBodyCache(
-			accountConfigId,
-			accountId,
-			messageId,
-			parsed,
-		);
-
 		// Per-part S3 objects dominate S3 writes during bulk sync. When deferral
 		// is enabled we skip them here; they are materialized lazily on the first
-		// `contentUrl` read (see ensureBodyPartsStored), keeping bulk sync at 2
-		// writes/message (body.eml + parsed.json.gz).
+		// `contentUrl` read (see ensureBodyPartsStored), keeping bulk sync at one
+		// write per message (body.eml).
 		if (!isBodyPartDeferralEnabled()) {
 			await this.storeBodyPartContents(
 				accountConfigId,
@@ -1257,7 +1217,7 @@ export class BodySyncService {
 		// The flag is folded in only when a move WAS applied (by the classifier or
 		// a filter); the verdict is folded in whenever Remit decided to act.
 		// Written LAST so bodyStorageKey — the skip-guard signal — is only durable
-		// once the parsed cache AND the move (when any) are.
+		// once the move (when any) is.
 
 		// Thread-list denormalization, using the same write-once category as the
 		// Message update below — the two rows must never disagree on category.
@@ -1999,7 +1959,7 @@ export class BodySyncService {
 	 * surface to the SPA as a hard "body-missing" failure. Generating the parts
 	 * here — re-parsing the stored `body.eml` with the same `storeMessageParts`
 	 * body-sync uses — guarantees every `contentUrl` resolves, while bulk
-	 * sync stays at 2 writes/message.
+	 * sync stays at one write per message.
 	 *
 	 * Idempotent: skips any leaf already on S3, so repeat reads cost only HEAD
 	 * checks, and a re-read after a partial failure fills the gaps. Requires the
@@ -2054,19 +2014,5 @@ export class BodySyncService {
 		});
 
 		return result;
-	}
-
-	private async storeParsedBodyCache(
-		accountConfigId: string,
-		accountId: string,
-		messageId: string,
-		parsed: ParsedMail,
-	): Promise<void> {
-		await this.storageService.storeParsedBody({
-			accountConfigId,
-			accountId,
-			messageId,
-			parsed: toParsedBody(parsed),
-		});
 	}
 }
