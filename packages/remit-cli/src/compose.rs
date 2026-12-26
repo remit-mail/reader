@@ -140,6 +140,15 @@ fn address(text: String) -> Result<String, Failure> {
     }
 }
 
+/// The account that a person chose with `--account`.
+pub async fn account(reader: &Reader<'_>, matches: &ArgMatches) -> Result<Option<Uuid>, Failure> {
+    let Some(name) = matches.get_one::<String>("account") else {
+        return Ok(None);
+    };
+    let names = Names::of_accounts(reader.session, &reader.client).await?;
+    Ok(Some(names.account(name)?.account_id.clone()))
+}
+
 /// The files to send along, checked before the person writes anything.
 pub fn attached(matches: &ArgMatches) -> Result<Vec<&Path>, Failure> {
     let attached = matches.get_many::<PathBuf>("attach").into_iter().flatten();
@@ -283,13 +292,7 @@ async fn answer(
     let message_id = mail(matches)?;
     let cc_addresses = addresses(matches, "cc-addresses")?;
     let bcc_addresses = addresses(matches, "bcc-addresses")?;
-    let account_id = match matches.get_one::<String>("account") {
-        Some(name) => {
-            let names = Names::read(reader.session, &reader.client).await?;
-            Some(names.account(name)?.account_id.clone())
-        }
-        None => None,
-    };
+    let account_id = account(reader, matches).await?;
     let mut to_addresses = addresses(matches, "to-addresses")?;
     if is_forward && to_addresses.is_none() {
         to_addresses = Some(ask_recipients()?);

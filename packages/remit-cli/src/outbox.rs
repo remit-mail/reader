@@ -105,8 +105,9 @@ pub async fn go_on(
             // It can also be a draft of another server, or of somebody else on this one.
             let folder = writing.set_aside(&id)?;
             eprintln!(
-                "It isn't in this outbox: it was sent, somebody deleted it, or you made it with \
-                 another sign-in. Look in Sent, or in `remit outbox` with that sign-in.\n\
+                "It isn't in this outbox under that id: it was sent, it got another account and \
+                 with it a new id, somebody deleted it, or you made it with another sign-in. Look \
+                 in Sent and in `remit outbox`, also with that sign-in.\n\
                  Your text is still on this computer, in {}. Delete that folder if you don't need \
                  it any more.\n\
                  To write another mail, run the command again.",
@@ -169,10 +170,18 @@ pub fn kept((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
     match mail.status {
         _ if is_json => tell(&json_text(text)),
         OutboxMessageStatus::Unfiled => tell("Nothing was sent.\n"),
-        _ => tell(&format!(
-            "It is kept as a draft, and not sent. Send it with: remit send {}\n",
-            mail.outbox_message_id
-        )),
+        _ => {
+            let id = &mail.outbox_message_id;
+            // A server from before the link was in its answer doesn't send one.
+            let link = mail.link.iter();
+            let link: String = link
+                .map(|link| format!("Link:  {}\n", visible(link)))
+                .collect();
+            tell(&format!(
+                "It is kept as a draft, and not sent. Send it with: remit send {id}\n\
+                 Id:    {id}\n{link}"
+            ))
+        }
     }
 }
 
@@ -202,8 +211,9 @@ fn told((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
 pub fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) -> Failure {
     let advice = match &error {
         Error::Refused { reply, .. } if reply.status == 404 => {
-            "It isn't in the outbox any more: it was sent, or somebody deleted it. \
-             Look in Sent before you write it again."
+            "It isn't in the outbox under this id any more: it was sent, it got another account \
+             and with it a new id, or somebody deleted it. Look in `remit outbox` and in Sent \
+             before you write it again."
                 .to_owned()
         }
         Error::Refused { reply, .. } if code(reply) == "forward_original_missing" => {

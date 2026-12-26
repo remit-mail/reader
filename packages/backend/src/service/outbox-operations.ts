@@ -24,6 +24,7 @@ import { outboxAttachmentContentId } from "@remit/mailbox-service/outbox-attachm
 import { buildStorageContentUrl } from "@remit/storage-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { getContentSigner } from "../derive/contentSignature.js";
+import { outboxLink } from "../derive/messageLink.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
 import { unwrap } from "./refusal.js";
@@ -52,6 +53,7 @@ export const toOutboxMessageResponse = (
 ): OutboxMessageResponse => ({
 	attachments: attachments.map(toOutboxAttachmentResponse(config)),
 	outboxMessageId: item.outboxMessageId,
+	link: outboxLink(config.publicOrigin, item.outboxMessageId),
 	accountId: item.accountId,
 	fromAddress: item.fromAddress,
 	fromName: item.fromName,

@@ -53,6 +53,7 @@ import { handleAppendSentMessage } from "./append-sent-message.js";
 
 const FILE = Buffer.from("q1,q2\n1,2\n");
 const API_CONFIG = {
+	publicOrigin: "https://reader.test",
 	contentDeliveryDomain: "https://content.test",
 	auth: { mode: "GatewayAuthorizer" },
 } as never;
@@ -334,6 +335,10 @@ describe("a saved message whose From is changed", () => {
 		const { outboxMessageId } = await savedDraft();
 		const saved = await saveFrom(outboxMessageId, second.account.accountId);
 
+		assert.equal(
+			saved.link,
+			`https://reader.test/mail/outbox/draft/${saved.outboxMessageId}`,
+		);
 		await assert.rejects(saveFrom(outboxMessageId, undefined), {
 			statusCode: 404,
 		});
