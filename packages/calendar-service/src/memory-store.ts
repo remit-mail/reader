@@ -178,6 +178,12 @@ export class MemoryCalendarStore implements ICalendarStore {
 				(object) =>
 					object.calendarId === calendarId && object.icalUid === icalUid,
 			) ?? null,
+		listNamesByUid: async (calendarIds, icalUids) =>
+			[...this.objects.values()].filter(
+				(object) =>
+					calendarIds.includes(object.calendarId) &&
+					icalUids.includes(object.icalUid),
+			),
 		listByUidPrefix: async (calendarId: string, prefix: string) =>
 			[...this.objects.values()].filter(
 				(object) =>

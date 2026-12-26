@@ -2,6 +2,7 @@ import type { CalendarInviteAnswer as CalendarInviteAnswerValue } from "@remit/a
 import type {
 	CalendarObjectItem,
 	CalendarSuggestionItem,
+	CalendarWrite,
 	ICalendarStore,
 } from "@remit/data-ports";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
@@ -11,9 +12,10 @@ import {
 	CalendarSuggestionState,
 } from "@remit/domain-enums";
 import ICAL from "ical.js";
+import { isConnected } from "./connected.js";
 import type { CalendarResult } from "./errors.js";
 import { parseCalendar, serializeCalendar } from "./parse.js";
-import { PARTSTAT_OF_ANSWER } from "./participation.js";
+import { attendeeLineOf, PARTSTAT_OF_ANSWER } from "./participation.js";
 import { prepareCalendarObject, readWrittenObject } from "./put.js";
 import { mailAddressOf } from "./suggest.js";
 
@@ -102,6 +104,33 @@ export const buildAcceptedCalendar = async (
 	return { ok: true, value: serializeCalendar(component) };
 };
 
+/**
+ * An invitation with the person's answer, as an event of the calendar with this
+ * address. A provider knows the person by that address, whatever other address
+ * of theirs the invitation went to.
+ */
+export const answeredInvitation = async (
+	suggestion: Pick<CalendarSuggestionItem, "icalData" | "method">,
+	invited: string,
+	calendarAddress: string,
+	answer: CalendarInviteAnswerValue,
+): Promise<CalendarResult<string>> => {
+	const parsed = await parseCalendar(suggestion.icalData);
+	if (!parsed.ok) return parsed;
+	const { component, master, overrides } = parsed.value;
+	for (const event of [master, ...overrides]) {
+		if (attendeeLineOf(event, calendarAddress)) continue;
+		attendeeLineOf(event, invited.toLowerCase())?.setValue(
+			`mailto:${calendarAddress}`,
+		);
+	}
+	return buildAcceptedCalendar(
+		{ ...suggestion, icalData: serializeCalendar(component) },
+		calendarAddress,
+		answer,
+	);
+};
+
 export interface AcceptCalendarSuggestionInput {
 	accountConfigId: string;
 	calendarId: string;
@@ -109,6 +138,8 @@ export interface AcceptCalendarSuggestionInput {
 	/** Mail address of the person accepting — the account the message arrived on. */
 	attendee: string;
 	answer: CalendarInviteAnswerValue;
+	/** What goes in the same commit, before the event. */
+	before?: readonly CalendarWrite[];
 }
 
 /**
@@ -146,7 +177,8 @@ export interface AcceptedCalendarSuggestion {
  * path, but only onto a resource that is already there. Nothing withdraws an
  * event on its own — a cancellation reaches the calendar only because a person
  * pressed the button, and only when the calendar holds the meeting being
- * withdrawn.
+ * withdrawn. In a connected calendar the provider does that itself, so there a
+ * cancellation only clears the card.
  *
  * No mail is sent. There is no iMIP reply here and none anywhere on this path;
  * the organizer learns nothing from the user accepting.
@@ -167,10 +199,16 @@ export const acceptCalendarSuggestion = async (
 	);
 	if (!icalData.ok) return icalData;
 
-	const existing = await store.repos.calendarObject.findByUid(
+	const collection = await store.repos.calendarCollection.get(
+		input.accountConfigId,
 		input.calendarId,
-		input.suggestion.icalUid,
 	);
+	const existing = isConnected(collection)
+		? null
+		: await store.repos.calendarObject.findByUid(
+				input.calendarId,
+				input.suggestion.icalUid,
+			);
 
 	// A cancellation cancels something. With no resource carrying this UID
 	// there is nothing in the calendar to withdraw, and writing one would
@@ -204,10 +242,6 @@ export const acceptCalendarSuggestion = async (
 		};
 	}
 
-	const collection = await store.repos.calendarCollection.get(
-		input.accountConfigId,
-		input.calendarId,
-	);
 	const write = await prepareCalendarObject(collection, {
 		accountConfigId: input.accountConfigId,
 		calendarId: input.calendarId,
@@ -222,6 +256,7 @@ export const acceptCalendarSuggestion = async (
 		write.value.object.resourceName,
 	);
 	await store.commit([
+		...(input.before ?? []),
 		write.value,
 		{
 			kind: "SettleSuggestion",

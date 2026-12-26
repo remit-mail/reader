@@ -2,6 +2,7 @@ export {
 	type AcceptCalendarSuggestionInput,
 	type AcceptedCalendarSuggestion,
 	acceptCalendarSuggestion,
+	answeredInvitation,
 	buildAcceptedCalendar,
 	SUGGESTION_STATE_OF_ANSWER,
 } from "./accept.js";
@@ -99,6 +100,7 @@ export {
 } from "./participation.js";
 export {
 	type CalendarObjectProjection,
+	hasRecurrence,
 	projectCalendar,
 } from "./project.js";
 export {
@@ -122,6 +124,7 @@ export {
 } from "./put.js";
 export {
 	answersOvertakenBy,
+	planReopen,
 	type ReopenCalendarSuggestionInput,
 	reopenCalendarSuggestion,
 } from "./reopen.js";
@@ -206,6 +209,10 @@ export {
 	toOffsetIso,
 	toUtcIso,
 } from "./time.js";
+export {
+	isWaitingInvitation,
+	waitingInvitationName,
+} from "./waiting-invitation.js";
 export {
 	type BusySpan,
 	CALENDAR_WINDOW_LOOKBACK_DAYS,

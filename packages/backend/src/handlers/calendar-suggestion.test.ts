@@ -383,7 +383,7 @@ const contextOf = (request: {
 
 const anAccount = (): {
 	accountConfigId: string;
-	caller: HandlerContext;
+	caller: HandlerContext<"calendar">;
 } => {
 	mintedSubs += 1;
 	const sub = `calendar-suggestion-sub-${mintedSubs}`;
@@ -1217,7 +1217,7 @@ describe("GET /calendar-suggestions leaves out events that are over", () => {
 	};
 
 	const listState = async (
-		caller: HandlerContext,
+		caller: HandlerContext<"calendar">,
 		state: CalendarSuggestionItem["state"],
 	): Promise<Card[]> =>
 		(

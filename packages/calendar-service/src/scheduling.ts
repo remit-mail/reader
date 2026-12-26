@@ -194,14 +194,15 @@ export const bumpSequence = async (icalData: string): Promise<string> => {
 
 /**
  * Writes the reader's PARTSTAT. `recurrenceId` names the one occurrence
- * answered, or `""` for the series. Answered DTSTAMP is the organizer's
- * ordering key when two replies cross, so the reply is stamped, not the event.
+ * answered, or `""` for the series. A null answer is one that was taken back.
+ * Answered DTSTAMP is the organizer's ordering key when two replies cross, so
+ * the reply is stamped, not the event.
  */
 export const applyAnswer = async (
 	icalData: string,
 	collectionTimezone: string,
 	attendee: string,
-	answer: CalendarInviteAnswerValue,
+	answer: CalendarInviteAnswerValue | null,
 	recurrenceId: string,
 ): Promise<CalendarResult<string>> => {
 	const calendar = await parsedOrThrow(icalData);
@@ -217,7 +218,10 @@ export const applyAnswer = async (
 		);
 	}
 	for (const line of lines) {
-		line.setParameter("partstat", PARTSTAT_OF_ANSWER[answer]);
+		line.setParameter(
+			"partstat",
+			answer === null ? "NEEDS-ACTION" : PARTSTAT_OF_ANSWER[answer],
+		);
 		line.removeParameter("rsvp");
 	}
 	return { ok: true, value: serializeCalendar(calendar.component) };

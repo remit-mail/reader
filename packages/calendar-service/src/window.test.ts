@@ -110,6 +110,13 @@ const repositories = (
 						object.calendarId === calendarId &&
 						object.calendarObjectId === calendarObjectId,
 				) ?? null,
+		listNamesByUid: async (calendarIds, icalUids) =>
+			resources
+				.map((resource) => resource.object)
+				.filter(
+					({ calendarId, icalUid }) =>
+						calendarIds.includes(calendarId) && icalUids.includes(icalUid),
+				),
 		listIncompleteExpansions: async (calendarId, instant) =>
 			resources
 				.map((resource) => resource.object)

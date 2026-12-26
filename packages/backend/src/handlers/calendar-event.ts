@@ -244,7 +244,7 @@ const selfOf = (accounts: readonly AccountItem[]): ReadonlySet<string> =>
 	selfAddressSet(accounts.map((account) => account.email));
 
 /** An open change as the API returns it, without what the person's version holds. */
-const toChangeResponse = (
+export const toChangeResponse = (
 	change: CalendarChangeItem,
 ): Omit<CalendarEventChange, "icalData"> => ({
 	changeId: change.changeId,
@@ -461,7 +461,7 @@ export const readScope = (
 };
 
 /** One write of an edit, prepared and not yet committed. */
-type EventWrite = PutCalendarObjectWrite | DeleteCalendarObjectWrite;
+export type EventWrite = PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 
 /**
  * Turns what a scoped edit resolved to into the store writes it is, in order.
@@ -520,13 +520,18 @@ const partOf = (
 		scope === RecurrenceScope.This ? toUtcIso(Date.parse(recurrenceId)) : "",
 });
 
+type ConnectedEditDeps = Pick<
+	CalendarEventDeps,
+	"calendarStore" | "newId" | "pushChange"
+>;
+
 /**
  * Puts an event and its open change back as they were before an edit whose job
  * couldn't be queued. False when somebody had the edit before that: a job that
  * is there after all, or a newer edit with a job of its own. It then stays.
  */
 const takeBack = async (
-	deps: CalendarEventDeps,
+	deps: ConnectedEditDeps,
 	edit: Omit<ConnectedUndo, "stored">,
 ): Promise<boolean> => {
 	const writes = await planConnectedUndo({
@@ -557,12 +562,13 @@ const takeBack = async (
  * When the job can't be queued, the edit is taken back and the request fails, so
  * the same request can be sent again.
  */
-const commitConnected = async (
-	deps: CalendarEventDeps,
+export const commitConnected = async (
+	deps: ConnectedEditDeps,
 	collection: CalendarCollectionItem,
 	object: CalendarObjectItem | null,
 	write: EventWrite,
 	part: EditedPart,
+	startsFrom?: string,
 ): Promise<CalendarOutcome<null>> => {
 	const { accountConfigId, accountId } = collection;
 	const open =
@@ -574,6 +580,7 @@ const commitConnected = async (
 	const planned = await planConnectedEdit({
 		collection,
 		object,
+		startsFrom,
 		open,
 		write,
 		...part,
@@ -655,7 +662,7 @@ const commitEdit = async (
  * Runs an edit once more when what it had read was overtaken before it landed.
  * Nothing was written then, so it reads again and decides again.
  */
-const decidingAgain = <T>(edit: () => Promise<T>): Promise<T> =>
+export const decidingAgain = <T>(edit: () => Promise<T>): Promise<T> =>
 	edit().catch((error: unknown) => {
 		if (error instanceof CalendarOvertakenError) return edit();
 		throw error;

@@ -37,6 +37,11 @@ export interface ICalendarObjectRepository {
 		calendarId: string,
 		icalUid: string,
 	): Promise<CalendarObjectItem | null>;
+	/** Which of these UIDs the collections hold, and under which names. */
+	listNamesByUid(
+		calendarIds: readonly string[],
+		icalUids: readonly string[],
+	): Promise<Pick<CalendarObjectItem, "icalUid" | "resourceName">[]>;
 	listByUidPrefix(
 		calendarId: string,
 		prefix: string,

@@ -170,6 +170,32 @@ export function calendarObjectRepositoryConformance(
 			);
 		});
 
+		test("listNamesByUid finds the names of these UIDs in these collections alone", async () => {
+			const [one, two, other] = [
+				harness.makeId(),
+				harness.makeId(),
+				harness.makeId(),
+			];
+			const put = (calendarId: string, resourceName: string, icalUid: string) =>
+				repo.put(objectInput(calendarId, { resourceName, icalUid }));
+			await put(one, "a.ics", "a@example.com");
+			await put(two, "a-2.ics", "a@example.com");
+			await put(two, "b.ics", "b@example.com");
+			await put(other, "a-3.ics", "a@example.com");
+
+			const found = await repo.listNamesByUid(
+				[one, two],
+				["a@example.com", "absent@example.com"],
+			);
+
+			assert.deepEqual(
+				found
+					.map(({ icalUid, resourceName }) => `${icalUid} ${resourceName}`)
+					.sort(),
+				["a@example.com a-2.ics", "a@example.com a.ics"],
+			);
+		});
+
 		test("listByUidPrefix finds the resources whose UID starts with the prefix, in one collection", async () => {
 			const calendarId = harness.makeId();
 			const other = harness.makeId();
