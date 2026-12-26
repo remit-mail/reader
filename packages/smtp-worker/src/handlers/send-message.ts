@@ -5,7 +5,7 @@ import type {
 	QueueProducer,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
-import { sentResult } from "@remit/data-ports";
+import { holdsClaim, sentResult } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
@@ -214,6 +214,9 @@ const settle = async (
 		`Outbox message ${read.outboxMessageId} changed while its job was handled`,
 	);
 };
+
+/** Another write ended the claim of a send before its mail was whole. */
+class ClaimLostError extends Error {}
 
 /**
  * Settle a message that another delivery has claimed. That one was cut off, or it
@@ -502,14 +505,32 @@ export const handleSendMessage = async (
 			status: OutboxMessageStatus.queued,
 		})) !== null;
 
+	// Once the end of the mail is out it can't be taken back. So a send whose claim
+	// is over by then stops, and what the person did meanwhile counts.
+	const keepsClaim = async (): Promise<void> => {
+		const row = await ports.outboxMessage
+			.get(accountConfigId, outboxMessageId)
+			.catch(nullIfNotFound);
+		if (!row || !holdsClaim(row, claimedAt)) throw new ClaimLostError();
+	};
+
 	log.info(
 		{ outboxMessageId, to: outbox.toAddresses, subject: outbox.subject },
 		"Sending message via SMTP",
 	);
 	let result: SendResult;
 	try {
-		result = await sendMail(smtpConfig, message, content?.add);
+		result = await sendMail(smtpConfig, message, content?.add, keepsClaim);
 	} catch (err) {
+		// The write that ended the claim says how the message stands, so this
+		// delivery has nothing to add and nothing to do again.
+		if (err instanceof ClaimLostError) {
+			log.warn(
+				{ outboxMessageId },
+				"The claim ended before the whole message was sent; stopped",
+			);
+			return;
+		}
 		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
 		// connect time) flips the account to reauth_required and ACKs.
 		// Only OAuth accounts have a re-auth recovery path.
@@ -556,7 +577,17 @@ export const handleSendMessage = async (
 			);
 			return; // ACK — settled terminal, no more retries
 		}
-		throw err;
+		// The claim could not be read, so the end of the message never went out.
+		if (await giveBack()) throw err;
+		await settleClaim({
+			status: OutboxMessageStatus.failed,
+			lastError: FAILED_BEFORE_SENDING,
+		});
+		log.error(
+			{ outboxMessageId, receiveCount, error: String(err) },
+			"The claim could not be read before the end of the message; settling as failed",
+		);
+		return;
 	}
 
 	if (result.success) {

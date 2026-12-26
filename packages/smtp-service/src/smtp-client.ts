@@ -191,7 +191,9 @@ const withWireLineEnds = async function* (
 
 /**
  * Send email via SMTP using Nodemailer. `onContent` gets the message piece by
- * piece, as the server gets it.
+ * piece, as the server gets it. Right before the end of the message goes out it
+ * waits for `beforeEnd`. When that rejects, the message can't arrive, and this
+ * rejects with the same error.
  *
  * Once this settles without `afterData`, the message can no longer arrive:
  * nodemailer takes the message off the socket before it reports a failure, and
@@ -201,15 +203,21 @@ export const sendMail = async (
 	config: SmtpConfig,
 	message: MailMessage,
 	onContent: (piece: Buffer) => void = () => {},
+	beforeEnd: () => Promise<void> = async () => {},
 ): Promise<SendResult> => {
 	const transporter = transporterFor(config, 300_000);
 	// Set before the end of the message goes out: from here the server may hold a copy.
 	let afterData = false;
+	let stopped: { error: unknown } | undefined;
 	const markEnd = async function* (content: AsyncIterable<Buffer>) {
 		for await (const piece of withWireLineEnds(content)) {
 			onContent(piece);
 			yield piece;
 		}
+		await beforeEnd().catch((error: unknown) => {
+			stopped = { error };
+			throw error;
+		});
 		afterData = true;
 	};
 	transporter.use("stream", (mail, done) => {
@@ -228,6 +236,7 @@ export const sendMail = async (
 			isTransient: false,
 		}))
 		.catch((error: SmtpFailure) => {
+			if (stopped) throw stopped.error;
 			const classified = classifySmtpError(error, afterData);
 			if (classified) {
 				throw classified;

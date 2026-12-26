@@ -124,6 +124,7 @@ export {
 	APPENDED_UID_BY_SERVER,
 	APPENDED_UID_NONE,
 	APPENDED_UID_UNREPORTED,
+	holdsClaim,
 	isSentCopyFiled,
 	sentResult,
 } from "./interfaces/outbox-message.js";

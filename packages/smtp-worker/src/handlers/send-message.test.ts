@@ -197,8 +197,7 @@ const outboxRow = (w: World, a: Arranged) =>
 	w.repos.outboxMessage.get(a.accountConfigId, a.outboxMessageId);
 
 /** The messages the server took in whole. */
-const mailsTaken = (w: World): number =>
-	w.smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length;
+const mailsTaken = (w: World): number => w.smtp.mails.length;
 
 /** Several slices long, and no slice looks like another. */
 const LARGE_FILE = Buffer.from(
@@ -753,26 +752,115 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
-	it("does not overwrite a row that the person took back during its send", async () => {
+	for (const status of [
+		OutboxMessageStatus.draft,
+		OutboxMessageStatus.queued,
+		OutboxMessageStatus.sending,
+	]) {
+		it(`stops a send that lost its claim, and leaves the row at \`${status}\``, async () => {
+			const a = await arrange(w);
+
+			await handleSendMessage(
+				a.event,
+				{
+					...w.ctx,
+					getSocket: async (request, callback) => {
+						await w.repos.outboxMessage.update(
+							a.accountConfigId,
+							a.outboxMessageId,
+							{ status },
+						);
+						w.ctx.getSocket(request, callback);
+					},
+				},
+				1,
+			);
+
+			assert.equal(w.requests.length, 1);
+			assert.equal(mailsTaken(w), 0);
+			assert.equal((await outboxRow(w, a)).status, status);
+			assert.deepEqual(w.queue.sent, []);
+		});
+	}
+
+	it("stops a send whose message was discarded meanwhile", async () => {
 		const a = await arrange(w);
 
 		await handleSendMessage(
 			a.event,
 			{
 				...w.ctx,
-				getSocket: (request, callback) => {
-					w.repos.outboxMessage
-						.update(a.accountConfigId, a.outboxMessageId, {
-							status: OutboxMessageStatus.draft,
-						})
-						.then(() => w.ctx.getSocket(request, callback));
+				getSocket: async (request, callback) => {
+					await w.repos.outboxMessage.delete(
+						a.accountConfigId,
+						a.outboxMessageId,
+					);
+					w.ctx.getSocket(request, callback);
 				},
 			},
 			1,
 		);
 
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.draft);
+		assert.equal(mailsTaken(w), 0);
+		assert.deepEqual(w.queue.sent, []);
+	});
+
+	describe("when the claim can't be read before the end of the message", () => {
+		/** The storage answers until the message is on its way. */
+		const unreadable = (
+			more: Parameters<typeof withOutbox>[0] = {},
+		): SendMessageContext =>
+			withOutbox({
+				get: (async (accountConfigId: string, outboxMessageId: string) => {
+					if (w.requests.length > 0) throw new Error("database is locked");
+					return w.repos.outboxMessage.get(accountConfigId, outboxMessageId);
+				}) as SendMessageContext["ports"]["outboxMessage"]["get"],
+				...more,
+			});
+
+		it("sends on the next delivery", async () => {
+			const a = await arrange(w);
+
+			await assert.rejects(
+				() => handleSendMessage(a.event, unreadable(), 1),
+				/database is locked/,
+			);
+
+			assert.equal(mailsTaken(w), 0);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+			await handleSendMessage(a.event, w.ctx, 2);
+			assert.equal(mailsTaken(w), 1);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		});
+
+		it("says that it was not sent when no delivery is left", async () => {
+			const a = await arrange(w);
+
+			await handleSendMessage(a.event, unreadable(), MAX_ATTEMPTS);
+
+			assert.equal(mailsTaken(w), 0);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, OutboxMessageStatus.failed);
+			assert.match(String(row.lastError), /was not sent/);
+		});
+
+		it("says that it may have been sent when the storage took no write either", async () => {
+			const a = await arrange(w);
+			const down = unreadable({
+				updateIfUnchanged: async (...args) => {
+					if (w.requests.length > 0) throw new Error("database is locked");
+					return w.repos.outboxMessage.updateIfUnchanged(...args);
+				},
+			});
+
+			await assert.rejects(() => handleSendMessage(a.event, down, 1));
+			await handleSendMessage(a.event, w.ctx, 2);
+
+			assert.equal(mailsTaken(w), 0);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, OutboxMessageStatus.unfiled);
+			assert.match(String(row.lastError), /may already have been delivered/);
+		});
 	});
 
 	it("does not send a message that was edited after it was read", async () => {

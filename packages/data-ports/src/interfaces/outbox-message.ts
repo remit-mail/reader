@@ -40,6 +40,19 @@ export const isSentCopyFiled = (
 ): boolean =>
 	message.appendedUid > 0 || message.appendedUid === APPENDED_UID_UNREPORTED;
 
+/**
+ * Whether a row still waits for the result of one claim: nothing ended the claim,
+ * and no result is stored. `updateIfClaimed` has the same rule in its write.
+ */
+export const holdsClaim = (
+	{ claimedAt, sentAt, status, updatedAt }: OutboxMessageItem,
+	claim: number,
+): boolean =>
+	claimedAt === claim &&
+	sentAt === undefined &&
+	(status === OutboxMessageStatus.unfiled ||
+		(status === OutboxMessageStatus.sending && updatedAt === claim));
+
 /** What the mail server's yes to one send says, for the row of that send. */
 export interface AcceptedSend {
 	/** The claim of that send, as `claimedAt` on the row. */

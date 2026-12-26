@@ -12,6 +12,8 @@ export interface FakeSmtp {
 	port: number;
 	authCommands: string[];
 	received: string[];
+	/** The mails that came in whole. */
+	mails: string[];
 	close: () => void;
 }
 
@@ -19,19 +21,27 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 	new Promise((resolve) => {
 		const authCommands: string[] = [];
 		const received: string[] = [];
+		const mails: string[] = [];
+		const sockets = new Set<net.Socket>();
 		const server = net.createServer((socket) => {
+			sockets.add(socket);
+			socket.on("close", () => sockets.delete(socket));
 			if (opts.dropBeforeGreeting) {
 				socket.destroy();
 				return;
 			}
 			socket.write("220 fake ESMTP\r\n");
 			let inData = false;
+			let mail = "";
 			socket.on("data", (buffer) => {
 				const line = buffer.toString();
 				if (inData) {
 					received.push(line);
+					mail += line;
 					// The end can come in two pieces.
-					if (received.join("").endsWith("\r\n.\r\n")) {
+					if (mail.endsWith("\r\n.\r\n")) {
+						mails.push(mail.slice(0, -5));
+						mail = "";
 						inData = false;
 						if (opts.dropAfterData) {
 							socket.destroy();
@@ -79,7 +89,11 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 				port,
 				authCommands,
 				received,
-				close: () => server.close(),
+				mails,
+				close: () => {
+					server.close();
+					for (const socket of sockets) socket.destroy();
+				},
 			});
 		});
 	});

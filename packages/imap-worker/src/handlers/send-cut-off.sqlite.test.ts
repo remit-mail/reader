@@ -93,7 +93,7 @@ const steppingAll = <T extends object>(targets: T, around: Around): T =>
 const straight: Around = (call) => call();
 
 const startSend = async (filedBy: FiledBy) => {
-	smtp.received.length = 0;
+	smtp.mails.length = 0;
 	const w: World = await store.world(
 		undefined,
 		filedBy === "Remit"
@@ -135,10 +135,7 @@ const startSend = async (filedBy: FiledBy) => {
 	assert.ok(order);
 	const filing = recordingQueue();
 
-	const mails = (): string[] =>
-		answers.dataFinalResponse
-			? []
-			: smtp.received.join("").split("\r\n.\r\n").slice(0, -1);
+	const mails = (): string[] => (answers.dataFinalResponse ? [] : smtp.mails);
 	let atTheServer = 0;
 	const file = async (
 		around: Around,

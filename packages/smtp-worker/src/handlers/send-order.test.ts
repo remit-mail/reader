@@ -151,8 +151,7 @@ const openWorld = async () => {
 		row: async (): Promise<OutboxMessageItem | undefined> =>
 			(await repos.outboxMessage.listByAccount(account.accountId)).items[0],
 		/** The messages the server took in whole. */
-		mails: (): number =>
-			smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length,
+		mails: (): number => smtp.mails.length,
 		close: () => {
 			smtp.close();
 			store.close();
