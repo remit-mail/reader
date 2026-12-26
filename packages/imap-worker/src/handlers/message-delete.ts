@@ -48,7 +48,7 @@ import {
 	type PausedPlacement,
 	probePausedPlacement,
 } from "./message-move.js";
-import { gatherRows } from "./second-row.js";
+import { gatherRows, ownUidOf } from "./second-row.js";
 
 interface Folders {
 	source: MailboxItem;
@@ -134,7 +134,7 @@ export const handleMessageDelete = async (
 	// uid, and the checks below then give the mail back at that one. One queued by
 	// the release before this mark existed carries no UIDVALIDITY, and its mark
 	// reads as Empty Trash's.
-	const { uid } = message;
+	let { uid } = message;
 	const isRenumbered =
 		event.uidValidity !== undefined &&
 		source.kind === "present" &&
@@ -647,6 +647,14 @@ export const handleMessageDelete = async (
 						mailbox,
 					);
 					const box = await connection.openBox(mailboxPath, false, true);
+					if (operation === "move_to_trash") {
+						uid = await ownUidOf(
+							{ ctx, account, mailbox, connection },
+							message,
+							"Move",
+						);
+						outstanding = { ...outstanding, uid };
+					}
 
 					if (
 						operation !== "move_to_trash" &&

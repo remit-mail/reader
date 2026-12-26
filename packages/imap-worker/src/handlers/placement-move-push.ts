@@ -26,6 +26,7 @@ import {
 	emitMoveResync,
 } from "./message-move.js";
 import { searchDepartedMail } from "./search-departed-mail.js";
+import { ownUidOf } from "./second-row.js";
 
 interface MoveOutcome {
 	kind: "moved" | "departed" | "trycreate" | "unproven";
@@ -191,7 +192,7 @@ export const handlePlacementMovePush = async (
 		findMailboxRow(mailboxService, accountId, marker.destinationMailboxId),
 	]);
 	const message = await messageService.get(messageId);
-	const { uid } = message;
+	let { uid } = message;
 	const placementRead = {
 		status: message.status,
 		mailboxId: message.mailboxId,
@@ -443,6 +444,17 @@ export const handlePlacementMovePush = async (
 						{ mailboxService },
 						accountId,
 						destinationMailbox,
+					);
+
+					uid = await ownUidOf(
+						{
+							ctx,
+							account,
+							mailbox: sourceMailbox,
+							connection: sourceConnection,
+						},
+						message,
+						"Move",
 					);
 
 					// A row that a cursor rebuild left without a UID has no command to send,

@@ -17,7 +17,10 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { ExpungeRefusedError } from "@remit/mailbox-service";
+import {
+	ExpungeRefusedError,
+	PlacementMoveService,
+} from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { ProcessContext } from "../context.js";
@@ -363,15 +366,15 @@ describe("a mark given back while another job erases", () => {
 });
 
 /** A second row for the mail, as an older version could leave one. */
-const addTwin = async (a: Arranged): Promise<SeededMessage> => {
-	const { messageIdHeader } = a.message;
-	const twin = await a.w.message(a.inbox, { messageIdHeader });
-	a.w.imap.expunge("INBOX", twin.uid);
-	await a.w.client.message.updateUid(
-		twin.messageId,
-		a.message.uid,
-		a.trash.mailboxId,
-	);
+const addTwin = async (
+	{ w, inbox, trash, message }: Arranged,
+	{ uid, messageIdHeader } = message,
+	folder = trash,
+): Promise<SeededMessage> => {
+	const elsewhere = folder === trash ? inbox : trash;
+	const twin = await w.message(elsewhere, { messageIdHeader });
+	w.imap.expunge(elsewhere.fullPath, twin.uid);
+	await w.client.message.updateUid(twin.messageId, uid, folder.mailboxId);
 	return twin;
 };
 
@@ -666,6 +669,62 @@ describe("a mail whose second row has another number", () => {
 
 				assert.equal(move, undefined);
 				assert.equal(inTrash(a), false);
+			});
+		}
+	}
+
+	const takers: Record<
+		string,
+		(a: Arranged, row: SeededMessage) => Promise<void>
+	> = {
+		"is deleted": async (a, { messageId }) => {
+			const { accountConfigId, accountId } = a.w.account;
+			await a.w.client.messageMove.deleteMessage(
+				accountConfigId,
+				messageId,
+				accountId,
+			);
+			await handleMessageDelete(lastQueued(a), a.w.ctx(), 1);
+		},
+		"is filed there": async (a, { messageId }) => {
+			const { accountConfigId, accountId } = a.w.account;
+			await new PlacementMoveService({
+				messageService: a.w.client.message,
+				markerService: a.w.client.placementMove,
+				addressService: a.w.client.address,
+				mailboxSpecialUseService: a.w.client.mailboxSpecialUse,
+				mailboxService: a.w.client.mailbox,
+				queue: a.w.client.queues.messageManagement,
+			}).moveMessage(
+				accountConfigId,
+				messageId,
+				a.trash.mailboxId,
+				accountId,
+				a.inbox.mailboxId,
+			);
+			await handlePlacementMovePush(lastQueued(a), a.w.ctx(), 1);
+		},
+	};
+	for (const [name, take] of Object.entries(takers)) {
+		for (const [numbered, number] of Object.entries(numbers)) {
+			it(`arrives in Trash when that row ${name} (${numbered})`, async () => {
+				const a = await arrange();
+				const message = await a.w.message(a.inbox);
+				const other = await a.w.message(a.inbox);
+				const twin = await addTwin(a, message, a.inbox);
+				await a.w.client.message.renumberUids(a.inbox.mailboxId, [
+					{
+						messageId: twin.messageId,
+						uid: message.uid,
+						newUid: number({ ...a, other }),
+					},
+				]);
+
+				await take(a, twin);
+
+				assert.equal(inTrash(a, message), true);
+				assert.equal(arrivals(a, message), 0);
+				assert.equal(arrivals(a, other), 1);
 			});
 		}
 	}
