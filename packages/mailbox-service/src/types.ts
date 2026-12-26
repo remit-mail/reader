@@ -275,9 +275,6 @@ export interface ImapChanges {
 	complete: boolean;
 }
 
-/**
- * Common interface for IMAP connections
- */
 /** The UIDs that an erase took out of a mailbox. */
 export interface ErasedMail {
 	erased: number[];
@@ -289,6 +286,9 @@ export interface ErasedMail {
 	unmarked: number[];
 }
 
+/**
+ * Common interface for IMAP connections
+ */
 export interface IImapConnection {
 	/** The server this connection was opened to, as its account names it. */
 	readonly host: string;

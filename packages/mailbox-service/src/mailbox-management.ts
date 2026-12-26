@@ -820,6 +820,7 @@ export class MailboxManagementService {
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		let found = await this.findFolder(connection, standing, folder);
 		let listed: FolderMail = { count: 0, unmarked: [] };
+		let leavesForGood = false;
 		if (found.outcome === "Present" && found.messages > 0) {
 			if (moveMailTo) {
 				const moveFailure = await this.moveAllMail(
@@ -833,6 +834,10 @@ export class MailboxManagementService {
 				);
 				if (moveFailure !== undefined) return kept(moveFailure);
 			}
+			leavesForGood = isGoneOnceErasedFrom(
+				standing,
+				await this.mailboxService.listAllByAccount(standing.accountId),
+			);
 			listed = await this.listMail(connection, path);
 			found = await this.findFolder(connection, standing, folder);
 		}
@@ -856,14 +861,9 @@ export class MailboxManagementService {
 			);
 		}
 
-		// Another count means that mail came or went since the list was made.
-		const isGone =
-			listed.count === messages &&
-			isGoneOnceErasedFrom(
-				standing,
-				await this.mailboxService.listAllByAccount(standing.accountId),
-			);
 		await connection.deleteMailbox(path);
+		// Another count means that mail came or went since the list was made.
+		const isGone = leavesForGood && listed.count === messages;
 		return { outcome: "Gone", erasedUids: isGone ? listed.unmarked : [] };
 	};
 
