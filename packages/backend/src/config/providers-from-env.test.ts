@@ -50,12 +50,14 @@ describe("the client an operator made at Google", () => {
 	});
 
 	it("offers the services that the operator chose", async () => {
-		const client = await clientOf({
+		const listed = await providersFromEnv({
 			...GOOGLE,
 			GOOGLE_OAUTH_SERVICES: "Calendar, Mail",
-		});
+		})();
 
-		assert.deepEqual(client?.services, ["Calendar", "Mail"]);
+		assert.deepEqual(signInProvidersOf(listed), [
+			{ key: "google", name: "Google", services: ["Mail", "Calendar"] },
+		]);
 	});
 
 	it("isn't there with only an id or only a secret", async () => {
