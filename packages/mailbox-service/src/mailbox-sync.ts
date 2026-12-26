@@ -11,7 +11,6 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import {
-	MailboxCursorState,
 	type MailboxSpecialUse,
 	MailboxSyncStatus,
 	NamespaceType,
@@ -553,18 +552,19 @@ export class MailboxSyncService {
 			parsed.specialUse,
 		);
 
-		// UIDVALIDITY detection (#1272): this STATUS-based sweep persists a fresh
-		// uidValidity below regardless (harmless — it never touches a stored UID),
-		// but if the server's value disagrees with what's stored and the mailbox
-		// was still `normal`, the axis just changed. Trip the cursor here so the
+		// UIDVALIDITY detection (#1272): when the server's value disagrees with the
+		// stored one, the axis changed. Trip the cursor here so the
 		// message-sync/flag-push/move/body-fetch paths pause outbound IMAP until
-		// the rebuild resolves it, instead of silently overwriting the old value
-		// and erasing the only evidence a bump happened.
+		// the rebuild resolves it and stores the new value. The row was read at the
+		// start of the sweep, so a rebuild that finished since then stands.
 		const uidValidityChanged = existing.uidValidity !== status.uidValidity;
-		const cursorTrip =
-			uidValidityChanged && !isCursorRebuildNeeded(existing.cursorState)
-				? { cursorState: MailboxCursorState.cursor_invalid }
-				: {};
+		if (uidValidityChanged && !isCursorRebuildNeeded(existing.cursorState)) {
+			await this.mailboxService.markCursorInvalid(
+				accountId,
+				existing.mailboxId,
+				existing.uidValidity,
+			);
+		}
 
 		// Check if anything actually changed
 		const hasChanges =
@@ -616,7 +616,9 @@ export class MailboxSyncService {
 		// pass undefined when no flags are present rather than [].
 		await this.mailboxService.update(accountId, existing.mailboxId, {
 			hierarchyDelimiter: mailboxInfo.delimiter,
-			uidValidity: status.uidValidity,
+			// Only a folder that was never identified (0) gets its value here. The
+			// rebuild stores any other new one.
+			uidValidity: existing.uidValidity === 0 ? status.uidValidity : undefined,
 			// `uidNext` and `highestModseq` are deliberately absent: they are
 			// message sync's cursors over this mailbox's own applied changes, and
 			// overwriting them with the server's current values here would step
@@ -626,7 +628,6 @@ export class MailboxSyncService {
 			unseenCount: status.unseen,
 			specialUse: parsed.specialUse.length > 0 ? parsed.specialUse : undefined,
 			statusRefused: false,
-			...cursorTrip,
 		});
 		return { updated: true, unsynced: true };
 	};

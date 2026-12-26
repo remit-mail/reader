@@ -3,6 +3,7 @@ import { describe, it, type TestContext } from "node:test";
 import {
 	AccountAuthType,
 	ConnectionState,
+	MailboxCursorState,
 	SyncPhase,
 } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
@@ -639,6 +640,46 @@ describe("a folder that is already being synced when a round begins", () => {
 			syncPhase: SyncPhase.complete,
 			outstanding: 0,
 		});
+	});
+});
+
+describe("a folder that is rebuilt while a round runs", () => {
+	it("is not rebuilt a second time", async (t) => {
+		const world = await settledWorld(t);
+		const inbox = await folderAt(world, "INBOX");
+		const envelopeReads = () =>
+			world.imap.commands("FETCH").filter((line) => line.endsWith(" ENVELOPE"))
+				.length;
+		const cursor = async () => {
+			const { cursorState, uidValidity } = await folderAt(world, "INBOX");
+			return { cursorState, uidValidity };
+		};
+		const rebuilt = { cursorState: MailboxCursorState.normal, uidValidity: 2 };
+		world.imap.log.length = 0;
+		const pool = world.connectVia(() => {
+			const connection = world.imap.connection();
+			const { listMailboxes } = connection;
+			connection.listMailboxes = async (...prefix) => {
+				world.imap.renumber("INBOX", 2);
+				await world.sync(inbox.mailboxId);
+				await world.sync(inbox.mailboxId);
+				assert.deepEqual(await cursor(), rebuilt);
+				return listMailboxes(...prefix);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+
+		await syncMailboxes(
+			discoveryEvent(world.account.accountId),
+			world.ctx({ pool }),
+		);
+
+		assert.deepEqual(await cursor(), rebuilt);
+		await runQueuedFolderJobs(world);
+		assert.equal(envelopeReads(), 1);
 	});
 });
 
