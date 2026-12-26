@@ -48,6 +48,7 @@ import {
 	type SoughtInvitation,
 	seekInvitation,
 } from "./calendar-invitation.js";
+import type { CalendarTokenOf } from "./calendar-token.js";
 
 /** An event that keeps changing goes back to the queue, so other jobs get their turn. */
 const MAX_PASSES = 10;
@@ -491,8 +492,7 @@ const writeOf = async (
 
 export interface CalendarChangeSender {
 	client: CalendarChangeClient;
-	/** An access token for the calendar of this sign-in. */
-	tokenOf: (signIn: CalendarSignIn) => Promise<string>;
+	tokenOf: CalendarTokenOf;
 	log: Logger;
 }
 

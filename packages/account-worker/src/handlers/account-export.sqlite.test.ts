@@ -613,7 +613,16 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 
 	const leftAlone: [string, UpdateAccountInput][] = [
 		["no longer syncs mail", { syncedServices: ["Calendar"] }],
-		["needs a new sign-in", { connectionState: "reauth_required" }],
+		[
+			"needs a new sign-in",
+			{
+				authType: "oauth",
+				provider: "example",
+				oauthRefreshTokenHash: "token",
+				connectionState: "reauth_required",
+			},
+		],
+		["has no sign-in any more", { authType: "oauth", provider: "example" }],
 		[
 			"could not be read by its last sync",
 			{ syncPhase: "error", lastError: "The mail server refused the password" },
