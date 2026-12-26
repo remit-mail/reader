@@ -140,6 +140,44 @@ describe("a body sync", () => {
 			[],
 		);
 	});
+
+	it("leaves a folder that was rebuilt while it ran as it is, and fetches on its next run", async () => {
+		const a = await arrange();
+		const { accountId } = a.w.account;
+		const cursor = async () => {
+			const { cursorState, uidValidity } = await a.w.client.mailbox.get(
+				accountId,
+				a.inbox.mailboxId,
+			);
+			return { cursorState, uidValidity };
+		};
+		const rebuilt = {
+			cursorState: MailboxCursorState.normal,
+			uidValidity: 2,
+		};
+		const pool = a.w.connectVia(() => {
+			const scope = a.w.scope();
+			return {
+				...scope,
+				getConnection: async () => {
+					a.w.imap.renumber("INBOX", 2);
+					await a.w.sync(a.inbox.mailboxId);
+					await a.w.sync(a.inbox.mailboxId);
+					assert.deepEqual(await cursor(), rebuilt);
+					return scope.getConnection();
+				},
+			};
+		});
+
+		await syncMessageBody(a.event, a.w.ctx({ pool }), 1);
+
+		assert.deepEqual(await cursor(), rebuilt);
+		assert.deepEqual(bodyFetches(a), []);
+
+		await run(a);
+
+		assert.equal(bodyFetches(a).length, 1);
+	});
 });
 
 const batchOf = (

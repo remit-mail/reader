@@ -50,6 +50,16 @@ export interface IMailboxRepository {
 		at: number,
 	): Promise<void>;
 	/**
+	 * Mark a folder for a cursor rebuild, as one conditional write. It writes
+	 * nothing once the row has another UIDVALIDITY than `comparedUidValidity`, or
+	 * is not `normal`: a rebuild that finished or began meanwhile stands.
+	 */
+	markCursorInvalid(
+		accountId: string,
+		mailboxId: string,
+		comparedUidValidity: number,
+	): Promise<void>;
+	/**
 	 * Move one folder's mutation state from the state the caller read to the
 	 * state it decided on, as one conditional write
 	 * (docs/architecture/folder-rename-and-delete.md D3). The only writer of
