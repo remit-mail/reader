@@ -71,7 +71,6 @@ describe("account delete on a host that runs the finalize step from its own queu
 	it("signs out, queues the finalize step, and the finalize step erases the tenant", async () => {
 		const accountConfig = await repositories.accountConfig.create({
 			userId: "user000000000000000000001",
-			deletedAt: Date.now(),
 		});
 		const { accountConfigId } = accountConfig;
 		await repositories.accountExportRequest.create({
@@ -80,6 +79,9 @@ describe("account delete on a host that runs the finalize step from its own queu
 			state: "Ready",
 		});
 		await repositories.label.create({ accountConfigId, name: "Receipts" });
+		await repositories.accountConfig.update(accountConfigId, {
+			deletedAt: Date.now(),
+		});
 		const storage = process.env.STORAGE_LOCAL_PATH ?? "";
 		const stored = [
 			await writeUnder(storage, `accounts/${accountConfigId}/a/body.eml`),
