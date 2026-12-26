@@ -559,7 +559,7 @@ describe("a send that waits while the first account is removed", () => {
 	it("goes out once from the second, however often its job is delivered", async () => {
 		const outboxMessageId = await waitingOnSecond();
 
-		await Promise.all([deliver(), deliver()]);
+		await Promise.allSettled([deliver(), deliver()]);
 		await deliver();
 		await file();
 		await deliver();
@@ -570,16 +570,9 @@ describe("a send that waits while the first account is removed", () => {
 	it("is not sent again when the worker stopped before it stored the result", async (t) => {
 		const outboxMessageId = await waitingOnSecond();
 		const { outboxMessage } = worker.ports;
-		const update = outboxMessage.updateIfUnchanged.bind(outboxMessage);
-		t.mock.method(outboxMessage, "updateIfUnchanged", (async (
-			accountConfigId,
-			read,
-			input,
-		) => {
-			if (input.status === OutboxMessageStatus.sent)
-				throw new Error("the worker stopped");
-			return update(accountConfigId, read, input);
-		}) satisfies typeof update);
+		t.mock.method(outboxMessage, "updateIfClaimed", () =>
+			Promise.reject(new Error("the worker stopped")),
+		);
 		await assert.rejects(deliver(), /the worker stopped/);
 		t.mock.restoreAll();
 

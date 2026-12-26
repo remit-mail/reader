@@ -1,8 +1,11 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
+import type { UpdateOutboxMessageInput } from "@remit/data-ports";
+import { eq } from "drizzle-orm";
 import { syncBatch } from "../batch.js";
 import type { Db } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
+import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
@@ -141,6 +144,68 @@ describe("OutboxMessageRepo", () => {
 		assert.equal(still.status, "queued");
 
 		await repo.delete(accountConfigId, msg.outboxMessageId);
+	});
+
+	describe("the claim of a send", () => {
+		const claimed = async () => {
+			const accountConfigId = randomId();
+			const { outboxMessageId } = await repo.create({
+				...makeOutboxInput(randomId(), accountConfigId),
+				sentAt: 1,
+			});
+			const write = (input: UpdateOutboxMessageInput) =>
+				repo.update(accountConfigId, outboxMessageId, input);
+			const claim = await write({ status: "sending" });
+			assert.ok(claim.claimedAt);
+			return {
+				claim,
+				claimedAt: claim.claimedAt,
+				write,
+				result: (claimedAt = claim.claimedAt ?? 0) =>
+					repo.updateIfClaimed(accountConfigId, outboxMessageId, claimedAt, {
+						status: "sent",
+						sentAt: 2,
+					}),
+			};
+		};
+
+		test("is the write that says `sending`, and a new one each time", async () => {
+			const { claim, claimedAt, write } = await claimed();
+			assert.equal(claimedAt, claim.updatedAt);
+			assert.equal(claim.sentAt, undefined);
+
+			assert.equal((await write({ status: "queued" })).claimedAt, undefined);
+			const again = await write({ status: "sending" });
+
+			assert.ok(again.claimedAt && again.claimedAt > claimedAt);
+		});
+
+		test("takes one result, also after the mail may have been sent", async () => {
+			const { claimedAt, write, result } = await claimed();
+			await write({ status: "unfiled" });
+
+			assert.equal((await result())?.claimedAt, claimedAt);
+			assert.equal(await result(), null);
+		});
+
+		for (const status of ["draft", "queued", "failed", "blocked"] as const) {
+			test(`ends with \`${status}\``, async () => {
+				const { write, result } = await claimed();
+				await write({ status });
+
+				assert.equal(await result(), null);
+			});
+		}
+
+		test("of an older version doesn't take the result of an earlier send", async () => {
+			const { claim, claimedAt, result } = await claimed();
+			await db
+				.update(outboxMessageTable)
+				.set({ updatedAt: claimedAt + 1 })
+				.where(eq(outboxMessageTable.outboxMessageId, claim.outboxMessageId));
+
+			assert.equal(await result(), null);
+		});
 	});
 
 	test("updateIfUnchanged tells every write apart while the clock stands still", async (t) => {
