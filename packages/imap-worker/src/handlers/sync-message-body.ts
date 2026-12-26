@@ -9,7 +9,6 @@ import {
 	QuarantineService,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
-	ServiceFaultError,
 	SyncWarningService,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
@@ -47,10 +46,6 @@ export const resolveBatch = (event: SyncMessageBodyEvent): ResolvedBatch => {
 
 type Storage = ProcessContext["client"]["storage"];
 
-const failService = (cause: unknown): never => {
-	throw new ServiceFaultError(cause);
-};
-
 /** The files of a mail, each stored only while the account is still there. */
 const storageUntilRemoved = (
 	storage: Storage,
@@ -58,12 +53,10 @@ const storageUntilRemoved = (
 ): Storage => ({
 	...storage,
 	storeMessageBody: (params) =>
-		stop().then(() => storage.storeMessageBody(params).catch(failService)),
+		stop().then(() => storage.storeMessageBody(params)),
 	storeParsedBody: (params) =>
-		stop().then(() => storage.storeParsedBody(params).catch(failService)),
-	storeBodyPart: (params) =>
-		stop().then(() => storage.storeBodyPart(params).catch(failService)),
-	retrieveStream: (uri) => storage.retrieveStream(uri).catch(failService),
+		stop().then(() => storage.storeParsedBody(params)),
+	storeBodyPart: (params) => stop().then(() => storage.storeBodyPart(params)),
 });
 
 /**
@@ -159,18 +152,7 @@ export const syncMessageBody = async (
 		addressService,
 		mailboxSpecialUseService,
 		mailboxService,
-		queue: {
-			...queues.messageManagement,
-			sendBatch: async (messages) => {
-				const result = await queues.messageManagement
-					.sendBatch(messages)
-					.catch(failService);
-				if (result.refused.size > 0) {
-					failService(new Error("The queue refused the push of a filing"));
-				}
-				return result;
-			},
-		},
+		queue: queues.messageManagement,
 	});
 
 	await withOAuthLifecycle(
@@ -325,7 +307,9 @@ export const syncMessageBody = async (
 					},
 				);
 
+				const [fault] = result.faults;
 				if (result.failedMessageIds.length === 0) {
+					if (fault) throw fault;
 					return;
 				}
 
@@ -336,10 +320,13 @@ export const syncMessageBody = async (
 					// already-stored guard on the next attempt, so only the failed
 					// ones actually redo work. This — not a manual re-enqueue — is
 					// what lets a genuine processing failure ever reach the body-dlq.
-					throw buildRetryableFailureError(
-						result.failedMessageIds,
-						receiveCount,
-						config.attempts.body,
+					throw (
+						fault ??
+						buildRetryableFailureError(
+							result.failedMessageIds,
+							receiveCount,
+							config.attempts.body,
+						)
 					);
 				}
 
@@ -372,6 +359,10 @@ export const syncMessageBody = async (
 						brokenMessageIds.length,
 					);
 				}
+
+				// The mails that did come and failed: a replay of the dead letter
+				// tries them again.
+				if (fault) throw fault;
 			})()
 				.catch((error: unknown) => {
 					// Expected pause (epic #1281 invariant 3), not a fault: ack and

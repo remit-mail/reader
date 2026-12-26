@@ -1,5 +1,5 @@
 import type { IMessageRepository } from "@remit/data-ports";
-import type { StorageService } from "@remit/storage-service";
+import { buildBodyPartKey, type StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
@@ -56,6 +56,26 @@ export const isMessageBodySyncBroken = (
 		messageId,
 		BODY_SYNC_FAILED_MARKER_PATH,
 	);
+
+/** Forget that these mails were given up on, now that they have their text. */
+export const clearMessageBodySyncBroken = async (
+	storageService: Pick<StorageService, "deleteKeys">,
+	accountConfigId: string,
+	accountId: string,
+	messageIds: readonly string[],
+): Promise<void> => {
+	if (messageIds.length === 0) return;
+	await storageService.deleteKeys(
+		messageIds.map((messageId) =>
+			buildBodyPartKey(
+				accountConfigId,
+				accountId,
+				messageId,
+				BODY_SYNC_FAILED_MARKER_PATH,
+			),
+		),
+	);
+};
 
 const markMessageBodySyncFailed = async (
 	storageService: Pick<StorageService, "storeBodyPart">,

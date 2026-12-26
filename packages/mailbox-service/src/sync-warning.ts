@@ -31,19 +31,12 @@ const listedUids = async (
 export class SyncWarningService {
 	constructor(private readonly repository: ISyncWarningRepository) {}
 
-	async record(
-		context: SyncWarningContext,
-		stage: SyncWarningItem["stage"],
-		uid: number,
-	): Promise<void> {
-		await this.repository.recordFailures([{ ...context, uid, stage }]);
-	}
-
+	/** Answers with the uids whose warning went away. */
 	async settle(
 		context: SyncWarningContext,
 		stage: SyncWarningItem["stage"],
 		round: SyncWarningRound,
-	): Promise<void> {
+	): Promise<number[]> {
 		await this.repository.recordFailures(
 			[...new Set(round.failedUids)].map((uid) => ({ ...context, uid, stage })),
 		);
@@ -51,14 +44,13 @@ export class SyncWarningService {
 		const recorded = await this.repository.listByMailboxId(context.mailboxId);
 		const synced = new Set(round.syncedUids);
 		const listed = await listedUids(round.serverUids, recorded.length);
-		const cleared = recorded
-			.filter(
-				(row) =>
-					(listed !== undefined && !listed.has(row.uid)) ||
-					(row.stage === stage &&
-						(row.uidValidity !== context.uidValidity || synced.has(row.uid))),
-			)
-			.map((row) => row.syncWarningId);
-		await this.repository.deleteMany(cleared);
+		const cleared = recorded.filter(
+			(row) =>
+				(listed !== undefined && !listed.has(row.uid)) ||
+				(row.stage === stage &&
+					(row.uidValidity !== context.uidValidity || synced.has(row.uid))),
+		);
+		await this.repository.deleteMany(cleared.map((row) => row.syncWarningId));
+		return cleared.map((row) => row.uid);
 	}
 }

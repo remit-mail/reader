@@ -34,7 +34,6 @@ export {
 	type FetchBodyResult,
 	type PlacementConfig,
 	type QuarantineConfig,
-	ServiceFaultError,
 	type SyncBodiesResult,
 	toParsedBody,
 } from "./body-sync.js";

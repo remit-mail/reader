@@ -239,6 +239,14 @@ const giveUpOn = (messageId: string) =>
 		content: Buffer.from("{}"),
 	});
 
+const isGivenUp = (messageId: string) =>
+	client.storage.bodyPartExists(
+		accountConfigId,
+		account.accountId,
+		messageId,
+		".sync-failed",
+	);
+
 const drafts = async () =>
 	(await store.outboxMessage.listByAccounts([account.accountId], {})).items;
 
@@ -506,6 +514,7 @@ describe("a draft that cannot be made", () => {
 
 		assert.equal((await describeMail(messageId)).status, 200);
 		assert.deepEqual(await failures(), []);
+		assert.equal(await isGivenUp(messageId), false);
 	});
 
 	it("is refused only for a text whose quote needs more memory than the server has", async () => {

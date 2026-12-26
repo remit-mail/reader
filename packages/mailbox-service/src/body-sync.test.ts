@@ -296,21 +296,24 @@ const sync = (
 		bytesInFlight?: number;
 	} = {},
 ) =>
-	service.syncBodies(
-		messageIds,
-		world.account.accountId,
-		world.account.accountConfigId,
-		{
-			...placementOf(options.mailbox ?? world.inbox),
-			uidValidity: (options.mailbox ?? world.inbox).uidValidity,
-		},
-		async () => world.imap.connection(),
-		{
-			force: options.force ?? false,
-			concurrency: options.concurrency ?? 1,
-			bytesInFlight: options.bytesInFlight ?? 64 * 1024 * 1024,
-		},
-	);
+	service
+		.syncBodies(
+			messageIds,
+			world.account.accountId,
+			world.account.accountConfigId,
+			placementOf(options.mailbox ?? world.inbox),
+			async () => world.imap.connection(),
+			{
+				force: options.force ?? false,
+				concurrency: options.concurrency ?? 1,
+				bytesInFlight: options.bytesInFlight ?? 64 * 1024 * 1024,
+			},
+		)
+		.then((result) => {
+			// The job throws what failed, once every mail had its turn.
+			if (result.faults.length > 0) throw result.faults[0];
+			return result;
+		});
 
 const flagSender = async (email: string, flags: AddressFlags) => {
 	const [localPart, domain] = email.split("@");
