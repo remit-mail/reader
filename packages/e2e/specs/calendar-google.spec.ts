@@ -15,6 +15,7 @@ import {
 	addGoogleAccount,
 	eventWrites,
 	google,
+	leaveGoogle,
 	signInAtGoogle,
 	titlesAtGoogle,
 } from "../src/google.js";
@@ -29,7 +30,7 @@ const SOON = { intervalMs: 200 };
 
 test.describe("A calendar at Google", () => {
 	googleOnly("a connected calendar");
-	test.afterEach(() => google.slowDown(0));
+	test.afterEach(({ api }) => leaveGoogle(api));
 
 	test("takes changes from both sides, and gives Google only what the person did", async ({
 		api,

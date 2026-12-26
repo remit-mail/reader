@@ -53,6 +53,17 @@ export const signInAtGoogle = async (
 	return new URL(finished.headers.get("location") ?? "").searchParams;
 };
 
+/**
+ * Lets Google answer at once again, and removes the accounts that signed in
+ * there. The user is the one that the other specs share.
+ */
+export const leaveGoogle = async (api: ApiClient): Promise<void> => {
+	await google.slowDown(0);
+	for (const { accountId, signIn } of (await api.getConfig()).accounts) {
+		if (signIn?.provider === "google") await api.deleteAccount(accountId);
+	}
+};
+
 const eventsPath = (email: string) =>
 	`/calendar/v3/calendars/${encodeURIComponent(email)}/events`;
 

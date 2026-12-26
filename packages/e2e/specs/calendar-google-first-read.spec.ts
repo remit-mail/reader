@@ -1,8 +1,7 @@
 /**
  * The first read of a large calendar at Google holds up nobody's mail (#1817).
  * It runs against the stand-in of `packages/fake-google`, which takes its time
- * for each answer. The two numbers that it prints are what a person waits for a
- * new mail, without and beside that read.
+ * for each answer.
  */
 import { type Calendar, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
@@ -10,6 +9,7 @@ import {
 	addGoogleAccount,
 	eventRequests,
 	google,
+	leaveGoogle,
 	signInAtGoogle,
 } from "../src/google.js";
 import { appendMessages } from "../src/imap.js";
@@ -22,22 +22,10 @@ const SOON = { intervalMs: 100 };
 
 test.describe("The first read of a large calendar at Google", () => {
 	googleOnly("a large calendar with slow answers");
-	test.afterEach(() => google.slowDown(0));
+	test.afterEach(({ api }) => leaveGoogle(api));
 
 	test("holds up no mail of another account", async ({ api, run }) => {
 		test.setTimeout(120_000);
-
-		/** How long a mail that is on the server takes to show in the app. */
-		const newMailTakes = async (subject: string): Promise<number> => {
-			await appendMessages(run.imapUser, [{ subject }]);
-			const asked = Date.now();
-			await api.triggerSync(run.accountId);
-			await api.messageIdForSubject(run.inboxId, subject, {
-				...SOON,
-				timeoutMs: 90_000,
-			});
-			return Date.now() - asked;
-		};
 
 		const email = await addGoogleAccount("large");
 		for (let made = 0; made < EVENTS; made += 1) {
@@ -58,8 +46,6 @@ test.describe("The first read of a large calendar at Google", () => {
 		const readIsDone = async () =>
 			((await calendar())?.subscriptionCheckedAt ?? 0) > 0;
 
-		const alone = await newMailTakes(`No read under way ${email}`);
-
 		await google.slowDown(ANSWER_TAKES_MS);
 		await signInAtGoogle(api, email);
 		await waitFor(
@@ -67,10 +53,13 @@ test.describe("The first read of a large calendar at Google", () => {
 			(requests) => requests.length > 0,
 			{ ...SOON, what: "the first page of events" },
 		);
-		const during = await newMailTakes(`Beside a first read ${email}`);
-		console.log(
-			`a new mail takes ${alone} ms, and ${during} ms beside the first read of ${EVENTS} events`,
-		);
+		const subject = `Beside a first read ${email}`;
+		await appendMessages(run.imapUser, [{ subject }]);
+		await api.triggerSync(run.accountId);
+		await api.messageIdForSubject(run.inboxId, subject, {
+			...SOON,
+			timeoutMs: 90_000,
+		});
 		expect(await readIsDone(), "the mail waited for the calendar").toBe(false);
 
 		await google.slowDown(0);
