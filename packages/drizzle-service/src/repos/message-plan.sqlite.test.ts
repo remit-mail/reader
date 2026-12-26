@@ -43,7 +43,11 @@ describe("message lookups without sqlite_stat1", () => {
 		const deletes = (
 			await statementsIssuedDuring(async () => {
 				await repos.message.deleteMany(["message"], "Gone");
-				await repos.message.deleteIfPlacement("message", { uid: 1 });
+				await repos.message.deleteIfPlacement(
+					"message",
+					{ uid: 1 },
+					"MayReturn",
+				);
 			})
 		).filter((source) =>
 			/^delete from "(calendar_suggestion|message_label)"/.test(source),

@@ -297,9 +297,7 @@ export const handleEmptyTrash = async (
 					const swept = held.filter(({ uid }) => !spared.has(uid));
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
 
-					const erased = new Set(
-						uids.length > 0 ? await connection.deleteMessages(uids) : [],
-					);
+					const { unmarked } = await connection.deleteMessages(uids);
 					if (uids.length > 0) {
 						log.info(
 							{ count: uids.length, spared: onServer.size - uids.length },
@@ -307,10 +305,11 @@ export const handleEmptyTrash = async (
 						);
 					}
 
-					// Another program can take a mail out of Trash after the SEARCH, and
-					// sync then lists it where it went.
-					const isGone = ({ uid }: MessageItem): boolean =>
-						leavesForGood && erased.has(uid);
+					// Another program can take a mail out of Trash after the SEARCH, or
+					// have left only a marked original here. Sync then lists the mail
+					// where it went.
+					const gone = new Set(leavesForGood ? unmarked : []);
+					const isGone = ({ uid }: MessageItem): boolean => gone.has(uid);
 					const idsOf = (rows: MessageItem[]): string[] =>
 						rows.map(({ messageId }) => messageId);
 					const deletedCount = swept.length;

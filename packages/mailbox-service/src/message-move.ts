@@ -1170,11 +1170,15 @@ export class MessageMoveService {
 					},
 				]);
 				if (!copyRow.created) return;
-				await this.messageService.deleteIfPlacement(newMessageId, {
-					status: MessageStatus.moving,
-					mailboxId: destinationMailboxId,
-					uid: 0,
-				});
+				await this.messageService.deleteIfPlacement(
+					newMessageId,
+					{
+						status: MessageStatus.moving,
+						mailboxId: destinationMailboxId,
+						uid: 0,
+					},
+					"MayReturn",
+				);
 			}),
 		);
 

@@ -606,7 +606,7 @@ export class MailboxRepo implements IMailboxRepository {
 	async deleteMailboxWithMail(
 		accountId: string,
 		mailboxId: string,
-		erasedUids: readonly number[] = [],
+		erasedUids: readonly number[],
 	): Promise<void> {
 		// Tenant scope, and the re-entry guard in the same read: a redelivery that
 		// arrives after the final commit finds no row and has nothing left to do,
@@ -641,7 +641,7 @@ export class MailboxRepo implements IMailboxRepository {
 			(ownsItsUid && erased.has(uid) ? gone : mayReturn).push(messageId);
 		}
 		await this.messages.deleteMany(gone, "Gone");
-		await this.messages.deleteMany(mayReturn);
+		await this.messages.deleteMany(mayReturn, "MayReturn");
 
 		await this.db
 			.delete(mailboxSpecialUseTable)

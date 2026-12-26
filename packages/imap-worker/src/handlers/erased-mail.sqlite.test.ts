@@ -307,6 +307,20 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		await assertReturns(a, a.folders.Archive);
 	});
 
+	for (const [what, path, remove] of [
+		["Trash is emptied", "Trash", emptyTrash],
+		["the original is deleted permanently", "INBOX", deletePermanently],
+		["its old folder is deleted", "Old", deleteFolder],
+	] as const) {
+		it(`when another program copied it and marked the original, and ${what}`, async () => {
+			const a = await arrange(path);
+			a.w.imap.deliver("Archive", INVITATION);
+			a.w.imap.store(path, [a.uid], ["\\Deleted"]);
+			await remove(a);
+			await assertReturns(a, a.folders.Archive);
+		});
+	}
+
 	it("when mail comes and goes in the folder while it is deleted", async () => {
 		const a = await arrange("Old");
 		const connection: IImapConnection = a.w.imap.connection();

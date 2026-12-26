@@ -46,19 +46,18 @@ export interface IMessageRepository {
 		after: string,
 		limit: number,
 	): Promise<Array<{ messageId: string; bodyStorageKey: string }>>;
-	delete(messageId: string): Promise<void>;
-	/** `mail` is `MayReturn` unless the caller says otherwise. */
-	deleteMany(messageIds: string[], mail?: RemovedMail): Promise<void>;
+	delete(messageId: string, mail: RemovedMail): Promise<void>;
+	deleteMany(messageIds: string[], mail: RemovedMail): Promise<void>;
 	/**
 	 * Delete the row, its per-message subtree and its thread listings, only
 	 * while its placement still matches what the caller read (imap-mutations
 	 * R3). Resolves `false` when the predicate did not match and nothing was
-	 * deleted. `mail` is `MayReturn` unless the caller says otherwise.
+	 * deleted.
 	 */
 	deleteIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
-		mail?: RemovedMail,
+		mail: RemovedMail,
 	): Promise<boolean>;
 	/**
 	 * {@link deleteIfPlacement} for many rows of one folder, each still at its

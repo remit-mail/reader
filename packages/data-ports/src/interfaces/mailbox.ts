@@ -98,13 +98,12 @@ export interface IMailboxRepository {
 	 * refuses the delete while any binding stands, so there is nothing to unbind
 	 * and deleting a user's filters is not a folder delete's decision.
 	 *
-	 * `erasedUids` are the mails that the server erased with the folder: they are
-	 * `Gone`. Every other mail of the folder `MayReturn` from another one.
+	 * `erasedUids` are the mails that are gone for good with the folder: `Gone`. Every other mail of the folder `MayReturn` from another one.
 	 */
 	deleteMailboxWithMail(
 		accountId: string,
 		mailboxId: string,
-		erasedUids?: readonly number[],
+		erasedUids: readonly number[],
 	): Promise<void>;
 	listByAccount(
 		accountId: string,

@@ -668,9 +668,10 @@ export const handleMessageDelete = async (
 							return;
 						}
 
-						const isErased =
-							isConfirmedMail &&
-							(await connection.deleteMessages([uid])).length > 0;
+						const { erased, unmarked } = await connection.deleteMessages(
+							isConfirmedMail ? [uid] : [],
+						);
+						const isErased = erased.length > 0;
 						if (
 							!isErased &&
 							(await mayStillExist(
@@ -685,8 +686,9 @@ export const handleMessageDelete = async (
 							return;
 						}
 
-						// Not erased here means that every folder said it is gone.
-						const isGone = !isErased || leavesForGood;
+						// Not erased here means that every folder said it is gone. A mail
+						// that was marked can be in the folder a client copied it to.
+						const isGone = !isErased || (leavesForGood && unmarked.length > 0);
 						const localRowsRemoved = await messageService.deleteIfPlacement(
 							messageId,
 							ownErase,

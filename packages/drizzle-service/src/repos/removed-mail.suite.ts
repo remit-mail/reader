@@ -123,7 +123,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				Superseded,
 			]);
 
-			await repos.message.deleteMany([messageId]);
+			await repos.message.deleteMany([messageId], "MayReturn");
 
 			assert.deepEqual(await repos.message.get([messageId]), []);
 			assert.deepEqual(await leftOf(messageId), {

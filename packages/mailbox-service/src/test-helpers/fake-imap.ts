@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
+	ErasedMail,
 	FlatMailboxInfo,
 	FolderIdentityRead,
 	IImapConnection,
@@ -726,16 +727,19 @@ export class FakeImapConnection implements IImapConnection {
 	copyMessages = async (uids: number[], destination: string) =>
 		this.transfer("COPY", uids, destination);
 
-	deleteMessages = async (uids: number[]): Promise<number[]> => {
+	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
+		if (uids.length === 0) return { erased: [], unmarked: [] };
 		this.server.run("EXPUNGE", `${this.selected} ${this.uidList(uids)}`);
 		const folder = this.writable();
-		const deleted: number[] = [];
-		for (const uid of uids) {
-			if (!folder.messages.delete(uid)) continue;
+		const erased = uids.filter((uid) => folder.messages.has(uid));
+		const unmarked = erased.filter(
+			(uid) => !folder.messages.get(uid)?.flags.has("\\Deleted"),
+		);
+		for (const uid of erased) {
+			folder.messages.delete(uid);
 			this.server.bumpModseq(folder);
-			deleted.push(uid);
 		}
-		return deleted;
+		return { erased, unmarked };
 	};
 
 	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> =>

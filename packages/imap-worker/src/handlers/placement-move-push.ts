@@ -260,6 +260,7 @@ export const handlePlacementMovePush = async (
 			const reconciled = await messageService.deleteIfPlacement(
 				messageId,
 				placementRead,
+				"MayReturn",
 			);
 			await markerService.delete(messageId);
 			log.error(
@@ -458,7 +459,11 @@ export const handlePlacementMovePush = async (
 							return;
 						}
 						await markerService.delete(messageId);
-						await messageService.deleteIfPlacement(messageId, placementRead);
+						await messageService.deleteIfPlacement(
+							messageId,
+							placementRead,
+							"MayReturn",
+						);
 						await resync();
 						return;
 					}

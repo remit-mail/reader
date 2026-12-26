@@ -756,19 +756,25 @@ describe("ImapFlowConnection.deleteMessages", () => {
 		return { connection, erased };
 	};
 
-	it("answers the mail that the mailbox still held", async () => {
-		const { connection, erased } = deleting([7], []);
+	it("answers the mail that the mailbox still held, and which of it was not marked", async () => {
+		const { connection, erased } = deleting([7, 8], [8], []);
 
-		assert.deepEqual(await connection.deleteMessages([5, 7]), [7]);
-		assert.deepEqual(erased, ["7"]);
-		assert.deepEqual(await deleting([]).connection.deleteMessages([5]), []);
+		assert.deepEqual(await connection.deleteMessages([5, 7, 8]), {
+			erased: [7, 8],
+			unmarked: [8],
+		});
+		assert.deepEqual(erased, ["7,8"]);
+		assert.deepEqual(await deleting([]).connection.deleteMessages([5]), {
+			erased: [],
+			unmarked: [],
+		});
 	});
 
 	it("takes an erase as done only when the server no longer holds the mail", async () => {
-		const refused = deleting([5], [5]).connection;
+		const refused = deleting([5], [5], [5]).connection;
 		await assert.rejects(refused.deleteMessages([5]), ExpungeRefusedError);
 
-		const unknown = deleting([5], false).connection;
+		const unknown = deleting([5], [5], false).connection;
 		await assert.rejects(unknown.deleteMessages([5]), /SEARCH failed/);
 	});
 });

@@ -983,8 +983,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
-	async delete(messageId: string): Promise<void> {
-		await this.deleteMany([messageId]);
+	async delete(messageId: string, mail: RemovedMail): Promise<void> {
+		await this.deleteMany([messageId], mail);
 	}
 
 	private isPlaced(messageId: string, expected: PlacementPredicate): SQL {
@@ -1004,7 +1004,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	async deleteIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
-		mail: RemovedMail = "MayReturn",
+		mail: RemovedMail,
 	): Promise<boolean> {
 		const placed = this.isPlaced(messageId, expected);
 		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
@@ -1035,10 +1035,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
-	async deleteMany(
-		messageIds: string[],
-		mail: RemovedMail = "MayReturn",
-	): Promise<void> {
+	async deleteMany(messageIds: string[], mail: RemovedMail): Promise<void> {
 		await this.removeMessages(messageIds, mail);
 	}
 

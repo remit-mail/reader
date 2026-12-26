@@ -11,6 +11,7 @@ import type { ImapFlow, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
+	ErasedMail,
 	FlatMailboxInfo,
 	FolderIdentityRead,
 	ImapAddress,
@@ -1336,9 +1337,9 @@ export class ImapFlowConnection {
 	 * followed by UID EXPUNGE.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns The UIDs that were deleted
+	 * @returns The UIDs that were deleted, and which of them were not marked before
 	 */
-	deleteMessages = async (uids: number[]): Promise<number[]> => {
+	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1351,11 +1352,12 @@ export class ImapFlowConnection {
 		}
 
 		if (uids.length === 0) {
-			return [];
+			return { erased: [], unmarked: [] };
 		}
 
 		const held = await this.search([["UID", uids.join(",")]]);
-		if (held.length === 0) return [];
+		if (held.length === 0) return { erased: [], unmarked: [] };
+		const unmarked = await this.search(["UNDELETED", ["UID", held.join(",")]]);
 
 		// What the server still holds decides, not the answer: imapflow answers
 		// `false` for a refusal and for a lost connection alike, and Dovecot
@@ -1363,7 +1365,7 @@ export class ImapFlowConnection {
 		await client.messageDelete(held.join(","), { uid: true });
 		const left = await this.search([["UID", held.join(",")]]);
 		if (left.length > 0) throw new ExpungeRefusedError(currentMailbox);
-		return held;
+		return { erased: held, unmarked };
 	};
 
 	/**

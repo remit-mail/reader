@@ -145,12 +145,16 @@ export const resolveExhaustedBodySyncFailures = async (
 			const removed =
 				!isPlacementUnsettled(message) &&
 				!isGivenBack(message) &&
-				(await deps.messageService.deleteIfPlacement(messageId, {
-					status: message.status,
-					syncStatus: message.syncStatus,
-					mailboxId: message.mailboxId,
-					uid: message.uid,
-				}));
+				(await deps.messageService.deleteIfPlacement(
+					messageId,
+					{
+						status: message.status,
+						syncStatus: message.syncStatus,
+						mailboxId: message.mailboxId,
+						uid: message.uid,
+					},
+					"MayReturn",
+				));
 			if (!removed) {
 				deps.log.info(
 					{ accountId, mailboxId, messageId, uid: message.uid },
