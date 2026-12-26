@@ -61,6 +61,7 @@ import {
 	materializedSentinelOf,
 	storeMessageParts,
 } from "./body-part-mapper.js";
+import { clearMessageBodySyncBroken } from "./body-sync-terminal.js";
 import { calendarParts } from "./calendar-parts.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
 import {
@@ -93,6 +94,7 @@ import {
 import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
 import { type OpenMail, openBuffer } from "./mail-source.js";
+import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveService } from "./placement-move.js";
@@ -239,8 +241,11 @@ export interface SyncBodiesResult {
 	syncedCount: number;
 	syncedMessageIds: string[];
 	skippedCount: number;
-	failedCount: number;
 	failedMessageIds: string[];
+	/** What went wrong with single mails, for the job to throw once it is done. */
+	faults: unknown[];
+	/** Nothing is known then about the mails that did not come. */
+	connectionLost: boolean;
 }
 
 export interface FetchBodyResult {
@@ -259,11 +264,8 @@ export interface BodySyncFolder
 	extends Pick<MailboxItem, "initialSyncCompletedAt" | "createdAt"> {
 	mailboxId: string;
 	fullPath: string;
-	placement: FolderPlacement;
-}
-
-export interface BodySyncRoundFolder extends BodySyncFolder {
 	uidValidity: number;
+	placement: FolderPlacement;
 }
 
 export interface PlacementConfig {
@@ -396,7 +398,16 @@ type StoreOutcome =
 	/** The mail did not come whole, so nothing of it is stored. */
 	| { kind: "CutOff"; error: unknown }
 	| { kind: "Quarantined" }
-	| { kind: "Failed"; error: unknown };
+	| { kind: "Failed"; error: unknown }
+	/** A person removed the account, so the batch ends. */
+	| { kind: "Removed"; error: AccountRemovedError };
+
+interface MailLocation {
+	accountId: string;
+	accountConfigId: string;
+	mailboxId: string;
+	uidValidity: number;
+}
 
 export class BodySyncService {
 	private log: BodySyncLogger;
@@ -429,7 +440,7 @@ export class BodySyncService {
 		messageIds: string[],
 		accountId: string,
 		accountConfigId: string,
-		folder: BodySyncRoundFolder,
+		folder: BodySyncFolder,
 		getConnection: ConnectionGetter,
 		{ force, concurrency, bytesInFlight }: SyncBodiesOptions,
 	): Promise<SyncBodiesResult> {
@@ -437,8 +448,11 @@ export class BodySyncService {
 		const location = {
 			accountId,
 			accountConfigId,
+			mailboxId: folder.mailboxId,
 			mailboxPath: folder.fullPath,
+			uidValidity: folder.uidValidity,
 		};
+		const synced = new Map<number, string>();
 
 		// Resolve every message up front so we can issue ONE ranged FETCH for the
 		// whole batch (the desktop-client pattern) instead of a SELECT + download
@@ -508,6 +522,8 @@ export class BodySyncService {
 			if (hasStoredBody(message.bodyStorageKey) && !force) {
 				this.log.debug?.({ messageId }, "Body already stored, skipping");
 				skippedCount++;
+				// A round that ended early may have left its warning.
+				synced.set(message.uid, messageId);
 				continue;
 			}
 			if (message.bodyStorageKey) reStoredMessageIds.add(messageId);
@@ -517,13 +533,24 @@ export class BodySyncService {
 		}
 
 		if (pending.size === 0) {
-			return this.buildResult([], skippedCount, []);
+			await this.settleWarnings(location, [], synced);
+			return this.buildResult([], skippedCount, [], [], false);
 		}
 
-		const connection = await getConnection();
 		// Single SELECT for the whole batch. openBox is idempotent, so a warm
 		// connection already on this mailbox skips the SELECT entirely.
-		await connection.openBox(folder.fullPath);
+		const connection = await getConnection()
+			.then(async (opened) => {
+				await opened.openBox(folder.fullPath);
+				return opened;
+			})
+			.catch(async (error: unknown) => {
+				// A paused folder is no failure of its mails.
+				if (!(error instanceof MailboxCursorPausedError)) {
+					await this.settleWarnings(location, [...pending.keys()], synced);
+				}
+				throw error;
+			});
 
 		const lookups = this.batchLookups(
 			accountConfigId,
@@ -533,37 +560,28 @@ export class BodySyncService {
 		const log = this.log;
 		const stream: {
 			lost: boolean;
-			fault: { error: unknown } | null;
-			failed: boolean;
-		} = { lost: false, fault: null, failed: false };
+			refused: boolean;
+			removed: AccountRemovedError | null;
+		} = { lost: false, refused: false, removed: null };
 		const budgetUnits = Math.max(
 			1,
 			Math.floor(bytesInFlight / BUDGET_UNIT_BYTES),
 		);
 		const budget = new Semaphore(budgetUnits);
 
-		const endStream = (error: unknown): null => {
+		// A dropped connection leaves every not-yet-yielded UID in `pending`; they
+		// fall through to failedMessageIds and re-enqueue.
+		const loseConnection = (error: unknown): null => {
+			stream.lost = true;
 			log.error?.(
-				{ error: (error as Error).message },
-				"Body fetch stream failed",
+				{ error: (error as Error).message, remainingCount: pending.size },
+				"Connection lost, aborting batch",
 			);
-			// A dropped connection leaves every not-yet-yielded UID in `pending`;
-			// they fall through to failedMessageIds and re-enqueue. Any other error
-			// is a real fault, raised once the stores already running have finished.
-			if (isConnectionDrop(error)) {
-				stream.lost = true;
-				log.info?.(
-					{ remainingCount: pending.size },
-					"Connection lost, aborting batch",
-				);
-				return null;
-			}
-			stream.fault = { error };
 			return null;
 		};
 
 		// The FETCH stays one command on the one connection, read in order; no
-		// row is pulled after a store has failed.
+		// row is pulled after the account is gone.
 		async function* fetchedBodies(): AsyncGenerator<{
 			uid: number;
 			messageId: string;
@@ -573,12 +591,20 @@ export class BodySyncService {
 				[...pending.keys()].filter((uid) => !large.has(uid)),
 			);
 			for (;;) {
-				const step = await rows.next().catch(endStream);
+				const step = await rows.next().catch((error: unknown) => {
+					if (isConnectionDrop(error)) return loseConnection(error);
+					log.warn?.(
+						{ error: (error as Error).message },
+						"Mail server refused the batch; asking for each mail that is left by itself",
+					);
+					stream.refused = true;
+					return null;
+				});
 				if (!step || step.done) return;
 				const { uid, source } = step.value;
 				const messageId = pending.get(uid);
 				if (!messageId) continue;
-				if (stream.failed) {
+				if (stream.removed) {
 					await rows.return(undefined);
 					return;
 				}
@@ -606,7 +632,7 @@ export class BodySyncService {
 				lookups,
 				location,
 			);
-			if (outcome.kind === "Failed") stream.failed = true;
+			if (outcome.kind === "Removed") stream.removed = outcome.error;
 			return { uid, messageId, outcome };
 		};
 
@@ -624,10 +650,24 @@ export class BodySyncService {
 			{ concurrency },
 		);
 
-		for (const [uid, messageId] of [...pending]) {
-			if (!large.has(uid)) continue;
-			if (stream.failed || stream.lost || stream.fault) break;
-			const body = await connection.openMessageBody(uid).catch(endStream);
+		const faults: unknown[] = [];
+
+		// The large mails, and those that a refused FETCH left out.
+		const asked = new Set(stored.map(({ uid }) => uid));
+		for (const [uid, messageId] of pending) {
+			if (asked.has(uid) || !(large.has(uid) || stream.refused)) continue;
+			if (stream.removed || stream.lost) break;
+			const body = await connection
+				.openMessageBody(uid)
+				.catch((error: unknown) => {
+					if (isConnectionDrop(error)) return loseConnection(error);
+					log.error?.(
+						{ messageId, accountId, error: inspect(error) },
+						"Mail server refused the mail",
+					);
+					faults.push(error);
+					return null;
+				});
 			if (!body) continue;
 			const result = await store(uid, messageId, body);
 			stored.push(result);
@@ -636,63 +676,80 @@ export class BodySyncService {
 				result.outcome.kind === "CutOff" &&
 				isConnectionDrop(result.outcome.error)
 			) {
-				endStream(result.outcome.error);
+				loseConnection(result.outcome.error);
 			}
 		}
+
+		if (stream.removed) throw stream.removed;
 
 		const syncedMessageIds: string[] = [];
-		const syncedUids: number[] = [];
-		const faults: unknown[] = [];
+		const failedUids: number[] = [];
 		for (const { uid, messageId, outcome } of stored) {
+			if (outcome.kind === "CutOff") continue;
+			pending.delete(uid);
 			if (outcome.kind === "Stored") {
-				pending.delete(uid);
 				syncedMessageIds.push(messageId);
-				syncedUids.push(uid);
+				synced.set(uid, messageId);
 			}
-			if (outcome.kind === "Quarantined") {
-				pending.delete(uid);
-				skippedCount++;
+			if (outcome.kind === "Quarantined") skippedCount++;
+			if (outcome.kind === "Failed") {
+				failedUids.push(uid);
+				faults.push(outcome.error);
 			}
-			if (outcome.kind === "Failed") faults.push(outcome.error);
 		}
 
-		// A store failing on our own storage, database or queue fails the batch,
-		// which redelivers whole; what stored skips on the redelivery.
-		if (faults.length > 0) throw faults[0];
-		if (stream.fault) throw stream.fault.error;
-
-		// Anything still pending did not come whole (mid-stream drop or a UID the
-		// server silently omitted) — re-enqueue it.
+		// Anything still pending did not come whole: a mid-stream drop, or a UID
+		// that the server refused or left out.
 		const failedMessageIds = [...pending.values()];
-		const connectionLost = stream.lost;
+		failedUids.push(...pending.keys());
 
-		await this.syncWarningService.settle(
-			{
-				accountConfigId,
-				accountId,
-				mailboxId: folder.mailboxId,
-				uidValidity: folder.uidValidity,
-			},
-			SyncWarningStage.Body,
-			{
-				failedUids: [...pending.keys()],
-				syncedUids,
-				serverUids: { kind: "Unlisted" },
-			},
-		);
+		await this.settleWarnings(location, failedUids, synced);
 
 		this.log.info(
 			{
 				synced: syncedMessageIds.length,
 				skipped: skippedCount,
-				failed: failedMessageIds.length,
+				failed: failedUids.length,
 				total: messageIds.length,
-				aborted: connectionLost,
+				aborted: stream.lost,
 			},
 			"Body sync complete",
 		);
 
-		return this.buildResult(syncedMessageIds, skippedCount, failedMessageIds);
+		return this.buildResult(
+			syncedMessageIds,
+			skippedCount,
+			failedMessageIds,
+			faults,
+			stream.lost,
+		);
+	}
+
+	/**
+	 * Count a failed round against every mail that is still without its text,
+	 * whatever kept it away, and clear what is held against those that have it.
+	 */
+	private async settleWarnings(
+		{ accountConfigId, accountId, mailboxId, uidValidity }: MailLocation,
+		failedUids: readonly number[],
+		synced: ReadonlyMap<number, string>,
+	): Promise<void> {
+		await this.syncWarningService.settle(
+			{ accountConfigId, accountId, mailboxId, uidValidity },
+			SyncWarningStage.Body,
+			{
+				failedUids,
+				syncedUids: [...synced.keys()],
+				serverUids: { kind: "Unlisted" },
+			},
+			(uids) =>
+				clearMessageBodySyncBroken(
+					this.storageService,
+					accountConfigId,
+					accountId,
+					uids.flatMap((uid) => synced.get(uid) ?? []),
+				),
+		);
 	}
 
 	/**
@@ -703,11 +760,7 @@ export class BodySyncService {
 	private async recordQuarantine(
 		config: QuarantineConfig,
 		messageId: string,
-		location: {
-			accountId: string;
-			accountConfigId: string;
-			mailboxPath: string;
-		},
+		location: MailLocation & { mailboxPath: string },
 		error: BodyParseError,
 	): Promise<void> {
 		const message = await this.messageService.get(messageId);
@@ -744,13 +797,16 @@ export class BodySyncService {
 		syncedMessageIds: string[],
 		skippedCount: number,
 		failedMessageIds: string[],
+		faults: unknown[],
+		connectionLost: boolean,
 	): SyncBodiesResult {
 		return {
 			syncedCount: syncedMessageIds.length,
 			syncedMessageIds,
 			skippedCount,
-			failedCount: failedMessageIds.length,
 			failedMessageIds,
+			faults,
+			connectionLost,
 		};
 	}
 
@@ -762,11 +818,7 @@ export class BodySyncService {
 		arrival: Arrival,
 		isReStore: boolean,
 		lookups: BatchLookups,
-		location: {
-			accountId: string;
-			accountConfigId: string;
-			mailboxPath: string;
-		},
+		location: MailLocation & { mailboxPath: string },
 	): Promise<StoreOutcome> {
 		const stored = await this.storeMail(
 			accountConfigId,
@@ -793,8 +845,7 @@ export class BodySyncService {
 		if (stored.kind !== "Failed") return stored;
 
 		const { error } = stored;
-		// A person removed the account, which is no fault to report.
-		if (error instanceof AccountRemovedError) return stored;
+		if (error instanceof AccountRemovedError) return { kind: "Removed", error };
 		if (error instanceof MailCutOffError || isConnectionDrop(error)) {
 			this.log.info(
 				{ messageId, accountId, error: (error as Error).message },
@@ -1038,6 +1089,17 @@ export class BodySyncService {
 		}
 
 		const decidedRow = await this.messageService.get(messageId);
+
+		// Before anything moves the mail: a job asks for a mail in the folder it was
+		// listed in, so one that failed after its move would never be tried again.
+		await this.deriveCalendarSuggestions(
+			lookups,
+			messageId,
+			accountConfigId,
+			parsed,
+			decidedRow.bodyStorageKey,
+		);
+
 		let filterMove: MessageFilterMove | undefined;
 		let filterMoved = false;
 		if (filterDecision.move) {
@@ -1142,14 +1204,6 @@ export class BodySyncService {
 		await this.applyUnsubscribedAutoRead(
 			messageId,
 			accountId,
-			accountConfigId,
-			parsed,
-			existingMessage.bodyStorageKey,
-		);
-
-		await this.deriveCalendarSuggestions(
-			lookups,
-			messageId,
 			accountConfigId,
 			parsed,
 			existingMessage.bodyStorageKey,
@@ -1293,6 +1347,16 @@ export class BodySyncService {
 				},
 				message.bodyStorageKey != null,
 				this.batchLookups(accountConfigId, accountId, imapHost),
+			);
+			await this.settleWarnings(
+				{
+					accountConfigId,
+					accountId,
+					mailboxId: folder.mailboxId,
+					uidValidity: folder.uidValidity,
+				},
+				[],
+				new Map([[message.uid, messageId]]),
 			);
 		}
 
