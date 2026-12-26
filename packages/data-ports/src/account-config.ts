@@ -14,6 +14,24 @@ const keptConfig = (config: AccountConfigItem): AccountConfigItem => {
 	);
 };
 
+const findAccountConfig = (
+	accountConfig: Pick<AccountConfigCreator, "get">,
+	accountConfigId: string,
+): Promise<AccountConfigItem | undefined> =>
+	accountConfig.get(accountConfigId).catch((err: unknown) => {
+		if (err instanceof NotFoundError) return undefined;
+		throw err;
+	});
+
+/** The AccountConfig row, or nothing when there is none or it is being deleted. */
+export const findKeptAccountConfig = async (
+	accountConfig: Pick<AccountConfigCreator, "get">,
+	accountConfigId: string,
+): Promise<AccountConfigItem | undefined> => {
+	const existing = await findAccountConfig(accountConfig, accountConfigId);
+	return existing?.deletedAt === undefined ? existing : undefined;
+};
+
 /**
  * Makes the AccountConfig row when there is none. Its id is derived from the
  * caller's identity, so the row is its own owner: `userId` is the id itself,
@@ -27,12 +45,7 @@ export const ensureAccountConfig = async (
 	accountConfig: AccountConfigCreator,
 	accountConfigId: string,
 ): Promise<AccountConfigItem> => {
-	const existing = await accountConfig
-		.get(accountConfigId)
-		.catch((err: unknown) => {
-			if (err instanceof NotFoundError) return undefined;
-			throw err;
-		});
+	const existing = await findAccountConfig(accountConfig, accountConfigId);
 	if (existing) return keptConfig(existing);
 
 	return accountConfig

@@ -48,7 +48,10 @@ export interface ConfigImportRepositories {
 	 */
 	address: Pick<
 		IAddressRepository,
-		"listAllByAccountConfigPage" | "upsertAddress" | "mergeFlags"
+		| "listAllByAccountConfigPage"
+		| "upsertAddress"
+		| "mergeFlags"
+		| "deleteManyAddresses"
 	>;
 	configImport: Pick<IConfigImportRepository, "create" | "addRefs">;
 }

@@ -22,7 +22,10 @@ import {
 	smtpLoginOf,
 	type UpdateAccountInput,
 } from "@remit/data-ports";
-import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import {
+	ensureAccountConfig,
+	findKeptAccountConfig,
+} from "@remit/data-ports/account-config";
 import {
 	type AccountSettingNameValue,
 	composeSettingName,
@@ -32,6 +35,7 @@ import {
 	signInFieldsFor,
 	signInProviderOf,
 } from "@remit/data-ports/account-sign-in";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { deriveAddressId, deriveNextAccountId } from "@remit/data-ports/id";
 import {
@@ -961,11 +965,11 @@ const applyDocument = async (
 		});
 
 	// ---- the configuration row ------------------------------------------
-	// First: everything below hangs off it, and on a fresh instance there is no
-	// row for an account to reference until this has run.
-	await write(ConfigImportSection.Settings, "accountConfig", () =>
-		nameAccountConfig(deps, input, document),
-	);
+	const { name } = document.accountConfig;
+	if (name !== "")
+		await write(ConfigImportSection.Settings, "accountConfig", () =>
+			repositories.accountConfig.update(accountConfigId, { name }),
+		);
 
 	const heldFor = heldAccounts(document, existing, listed);
 	/** The id in the file → the id this instance actually holds it under. */
@@ -1191,6 +1195,20 @@ const applyDocument = async (
 		);
 	}
 
+	// The address book is in another database than the configuration row, so a
+	// write to it can't look for that row itself.
+	if (
+		!(await findKeptAccountConfig(repositories.accountConfig, accountConfigId))
+	) {
+		await repositories.address.deleteManyAddresses(
+			accountConfigId,
+			document.addressFlags.map((entry) =>
+				deriveAddressId(accountConfigId, normalize(entry.normalizedEmail)),
+			),
+		);
+		throw new AccountRemovedError(accountConfigId);
+	}
+
 	// ---- settings -------------------------------------------------------
 	const settings = new SettingWriter(deps, accountConfigId);
 
@@ -1280,25 +1298,6 @@ const writeAddressFlags = async (
 		addressId,
 		entry.flags,
 	);
-};
-
-/**
- * The configuration row itself. A fresh instance holds none — `GET /config`
- * synthesizes an empty answer rather than writing one — so an import into a
- * dropped database has to materialize it, the same way every other first write
- * does, before anything can hang off it.
- */
-const nameAccountConfig = async (
-	deps: ConfigImportDeps,
-	input: ImportConfigInput,
-	document: ReaderConfigDocument,
-): Promise<void> => {
-	const { accountConfig } = deps.repositories;
-	const held = await ensureAccountConfig(accountConfig, input.accountConfigId);
-	const name = document.accountConfig.name;
-	if (name !== "" && name !== held.name) {
-		await accountConfig.update(input.accountConfigId, { name });
-	}
 };
 
 /** Every per-account setting an import writes, keyed the way the registry spells it. */
@@ -1448,6 +1447,12 @@ export const importConfig = async (
 			problem(error.code, error.message),
 		]);
 	}
+
+	if (input.mode === "apply")
+		await ensureAccountConfig(
+			deps.repositories.accountConfig,
+			input.accountConfigId,
+		);
 
 	const existing = await readExisting(deps, input.accountConfigId);
 	const held =
