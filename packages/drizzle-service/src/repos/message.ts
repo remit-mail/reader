@@ -1474,10 +1474,14 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				.where(sql`${messageTable.messageId} = wanted.value`),
 		).as("found");
 		const rows = await this.db
-			.select({ message: messageTable, facts: mailFacts })
+			.select({
+				message: messageTable,
+				facts: mailFacts,
+				accountId: mailboxTable.accountId,
+			})
 			.from(found)
 			.crossJoin(messageTable)
-			.innerJoin(
+			.leftJoin(
 				mailboxTable,
 				eq(mailboxTable.mailboxId, messageTable.mailboxId),
 			)
@@ -1492,13 +1496,24 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.where(
 				and(
 					eq(messageTable.messageId, found.messageId),
-					eq(mailboxTable.accountId, accountId),
+					or(
+						eq(mailboxTable.accountId, accountId),
+						// Without its folder only the id says whose mail it is.
+						and(
+							isNull(mailboxTable.mailboxId),
+							inList(messageTable.messageId, messageIds),
+						),
+					),
 				),
 			);
 		const byId = new Map(
-			rows.map(({ message, facts }) => [
+			rows.map(({ message, facts, accountId: owner }) => [
 				message.messageId,
-				{ ...toMessageItem(message), ...toMailFacts(facts) },
+				{
+					...toMessageItem(message),
+					...toMailFacts(facts),
+					folderIsGone: owner === null,
+				},
 			]),
 		);
 		return [...byId.values()];

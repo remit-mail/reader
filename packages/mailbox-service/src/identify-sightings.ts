@@ -292,8 +292,11 @@ export const identifySightings = async (
 	);
 
 	let departures: Departures = { departed: new Set(), held: new Set() };
-	if (open.size > 0 && !folder.holdsEverything) {
-		departures = await confirmDepartures(deps, accountId, mailbox, [...open]);
+	const asked = [...open].filter(
+		(row) => !folder.holdsEverything || row.folderIsGone,
+	);
+	if (asked.length > 0) {
+		departures = await confirmDepartures(deps, accountId, mailbox, asked);
 	}
 	if (open.size > 0) {
 		const contested = stillUnlisted
@@ -313,7 +316,7 @@ export const identifySightings = async (
 	};
 
 	// A row is one mail: once a sighting took it, no other one can. A view of
-	// everything takes no row, it only shows it.
+	// everything only shows a row that stands in another folder.
 	const settle = async (
 		mail: SightedMail,
 	): Promise<SightingIdentity | null> => {

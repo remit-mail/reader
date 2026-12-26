@@ -250,7 +250,7 @@ describe("message lookups without sqlite_stat1", () => {
 				"SEARCH thread_message USING INDEX thread_message_by_date (account_config_id=? AND sent_date=?)",
 				"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
 				"SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)",
-				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?) LEFT-JOIN",
 				"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?) LEFT-JOIN",
 				"SEARCH envelope USING INDEX envelope_by_message_id (message_id=?) LEFT-JOIN",
 			],

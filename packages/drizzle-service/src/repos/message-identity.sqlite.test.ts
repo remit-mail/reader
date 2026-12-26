@@ -62,6 +62,8 @@ describe("finding the row of a sighted mail", () => {
 			["inbox", "account-1"],
 			["archive", "account-1"],
 			["other", "account-2"],
+			["renamed", "account-1"],
+			["other-renamed", "account-2"],
 		]) {
 			const created = await repos.mailbox.create({
 				accountId: await savedAccount(db, accountId),
@@ -159,5 +161,26 @@ describe("finding the row of a sighted mail", () => {
 
 		assert.equal(found.messageIdHeader, "<unlisted@example.com>");
 		assert.equal(found.sentDate, SENT + 20);
+	});
+
+	test("listIdentityCandidates finds a mail of a folder that another program renamed by id only", async () => {
+		await store("mine", "renamed", 30, SENT + 30);
+		await store("theirs", "other-renamed", 30, SENT + 30);
+		await repos.mailbox.delete("account-1", folders.renamed);
+		await repos.mailbox.delete("account-2", folders["other-renamed"]);
+		const find = (sentDates: number[], messageIds: string[]) =>
+			repos.message.listIdentityCandidates(
+				CONFIG,
+				"account-1",
+				sentDates,
+				messageIds,
+			);
+
+		assert.deepEqual(await find([SENT + 30], []), []);
+		const found = await find([SENT + 30], ["mine"]);
+		assert.deepEqual(
+			found.map(({ messageId, folderIsGone }) => ({ messageId, folderIsGone })),
+			[{ messageId: "mine", folderIsGone: true }],
+		);
 	});
 });
