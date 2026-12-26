@@ -215,6 +215,7 @@ const invitation = ({ start = NOON.start, end = NOON.end, rule = "" } = {}) => {
 const mailed = async (
 	icalData = invitation(),
 	sequence = 0,
+	method: CalendarSuggestionItem["method"] = CalendarInviteMethod.Request,
 ): Promise<string> => {
 	const inbox = await w.folder(`INBOX-${sequence}`);
 	const { messageId } = await w.message(inbox);
@@ -224,7 +225,7 @@ const mailed = async (
 		bodyPartId: "part-1",
 		icalUid: UID,
 		sequence,
-		method: CalendarInviteMethod.Request,
+		method,
 		source: CalendarSuggestionSource.IcalendarPart,
 		summary: "Planning",
 		dtStart: NOON.start.dateTime,
@@ -571,6 +572,7 @@ describe("an answer that is there before its event", () => {
 		await read();
 		await onEvent("update", event, { answer: "Declined" });
 		await deliver(job);
+		assert.equal((await cardOf(card)).state, Declined);
 		await send();
 
 		assert.equal(await answerAtGoogle(event), "confirmed declined");
@@ -629,6 +631,25 @@ describe("an answer that is there before its event", () => {
 		assert.equal(await answerAtGoogle(event), "confirmed needsAction");
 		assert.deepEqual(await changes(), []);
 		assert.deepEqual(await drawn(), []);
+	});
+
+	it("leaves the calendar when the person accepts the cancellation", async () => {
+		await accept(await mailed());
+		const cancelled = (sequence: number) =>
+			mailed(
+				invitation().replace("METHOD:REQUEST", "METHOD:CANCEL"),
+				sequence,
+				CalendarInviteMethod.Cancel,
+			);
+		await decline(await cancelled(1));
+		assert.deepEqual(await drawn(), ["09-01 Planning"]);
+
+		await accept(await cancelled(2));
+
+		assert.deepEqual(await drawn(), []);
+		assert.deepEqual(await changes(), []);
+		await send();
+		assert.deepEqual(await writes(), []);
 	});
 
 	it("isn't lost when the job can't be queued", async () => {

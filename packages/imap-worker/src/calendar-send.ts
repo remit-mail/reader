@@ -265,6 +265,7 @@ const answerWrites = async (
 			accountConfigId,
 			calendarObjectId,
 			event.calendarObjectId,
+			event.answer,
 		)),
 	];
 };

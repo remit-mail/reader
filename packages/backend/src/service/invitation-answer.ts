@@ -18,6 +18,7 @@ import type {
 	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarObjectItem,
+	CalendarObjectName,
 	CalendarSuggestionItem,
 	CalendarWrite,
 } from "@remit/data-ports";
@@ -122,12 +123,27 @@ const firstOf = async <T>(
 	return null;
 };
 
-const accountOfMail = async (
+/** The account that each of these mails came in on. */
+const accountsOfMail = async (
 	{ message, mailbox }: PlaceClient,
-	messageId: string,
-): Promise<string | null> => {
-	const [mail] = await message.get([messageId]);
-	return mail ? mailbox.resolveAccountId(mail.mailboxId) : null;
+	messageIds: string[],
+): Promise<Map<string, string | null>> => {
+	const mails = await message.get(messageIds);
+	const folders = [...new Set(mails.map(({ mailboxId }) => mailboxId))];
+	const accountOf = new Map(
+		await Promise.all(
+			folders.map(
+				async (folder) =>
+					[folder, await mailbox.resolveAccountId(folder)] as const,
+			),
+		),
+	);
+	return new Map(
+		mails.map(({ messageId, mailboxId }) => [
+			messageId,
+			accountOf.get(mailboxId) ?? null,
+		]),
+	);
 };
 
 const uidOf = async ({
@@ -138,8 +154,8 @@ const uidOf = async ({
 };
 
 /**
- * Says of each invitation where an answer to it goes. Accept, maybe, decline and
- * taking an answer back all ask this before they write anything.
+ * Says of each of these invitations where an answer to it goes. Accept, maybe,
+ * decline and taking an answer back all ask this before they write anything.
  *
  * - The event is in the person's calendar at a provider: it is a change there.
  * - An earlier answer put it in one of remit's own calendars: it stays there.
@@ -148,30 +164,67 @@ const uidOf = async ({
  *   event until the person answers.
  * - Every other answer stays in remit's own calendars.
  *
- * It is one function for a whole list, so what all of them need is read once,
- * and nothing more for somebody without a connected calendar.
+ * What all of them need is read once, so each one reads only the events that are
+ * there. Somebody without a connected calendar needs nothing more.
  */
 export const answerPlaces = async (
 	client: PlaceClient,
 	accountConfigId: string,
+	suggestions: readonly CalendarSuggestionItem[],
 ): Promise<(suggestion: CalendarSuggestionItem) => Promise<AnswerPlace>> => {
 	const { calendarObject } = client;
-	const { calendarChange } = client.calendarStore.repos;
 	const collections =
 		await client.calendarCollection.listByAccountConfig(accountConfigId);
 	const connected = collections.filter(isConnected);
-	if (connected.length === 0) return async () => NOWHERE;
+	if (connected.length === 0 || suggestions.length === 0) {
+		return async () => NOWHERE;
+	}
 	const answering = await answeringCalendars(
 		client.providers,
 		await client.account.listAllByAccountConfig(accountConfigId),
 		connected,
 	);
 	if (answering.length === 0) return async () => NOWHERE;
-	const changes = await calendarChange.list(accountConfigId);
-	const changeOf = (object: CalendarObjectItem) =>
-		changes.find(
-			({ calendarObjectId }) => calendarObjectId === object.calendarObjectId,
-		) ?? null;
+	const own = collections.filter(
+		(collection) =>
+			!isConnected(collection) &&
+			collection.source !== CalendarSource.Subscribed,
+	);
+	const accountOf = await accountsOfMail(
+		client,
+		suggestions.map(({ messageId }) => messageId),
+	);
+	const names = await calendarObject.listNamesByUid(
+		[...answering, ...own].map(({ calendarId }) => calendarId),
+		suggestions.map(({ icalUid }) => icalUid),
+	);
+	// After the names, so an event that is deleted in between has its change here.
+	const changes = await Promise.all(
+		(await client.calendarStore.repos.calendarChange.list(accountConfigId)).map(
+			async (change) => ({ change, icalUid: await uidOf(change) }),
+		),
+	);
+	const namesIn = (
+		{ calendarId }: CalendarCollectionItem,
+		icalUid: string,
+	): CalendarObjectName[] =>
+		names.filter(
+			(name) => name.calendarId === calendarId && name.icalUid === icalUid,
+		);
+	const readEvent = async (
+		collection: CalendarCollectionItem,
+		resourceName: string,
+	) => {
+		const object = await calendarObject.findByResourceName(
+			collection.calendarId,
+			resourceName,
+		);
+		if (!object) return null;
+		const open = changes.find(
+			({ change }) => change.calendarObjectId === object.calendarObjectId,
+		);
+		return { collection, object, change: open?.change ?? null };
+	};
 
 	const findIn = async (
 		collection: CalendarCollectionItem,
@@ -179,71 +232,57 @@ export const answerPlaces = async (
 		recurs: boolean,
 	): Promise<ConnectedEvent | null> => {
 		const { calendarId } = collection;
-		const held = (
-			await calendarObject.listByUidPrefix(calendarId, icalUid)
-		).filter(
-			(object) =>
-				object.icalUid === icalUid && !isWaitingInvitation(object.resourceName),
+		const held = namesIn(collection, icalUid).filter(
+			({ resourceName }) => !isWaitingInvitation(resourceName),
 		);
-		for (const object of held) {
+		for (const { resourceName, hasRecurrence } of held) {
 			// One date of a series that the person was asked for by itself has its UID.
-			if (object.hasRecurrence !== recurs) continue;
-			const parsed = await parseCalendar(object.icalData);
-			if (!parsed.ok) continue;
+			if (hasRecurrence !== recurs) continue;
+			const event = await readEvent(collection, resourceName);
+			const parsed = event && (await parseCalendar(event.object.icalData));
+			if (!parsed?.ok) continue;
 			const stands = participationOf(
 				parsed.value.master,
 				selfIn(collection, new Set()),
 			);
-			if (!HAS_ANSWER_LINE.has(stands)) continue;
-			return { collection, object, change: changeOf(object) };
+			if (HAS_ANSWER_LINE.has(stands)) return event;
 		}
 		// Such as a delete that the provider doesn't have yet.
-		for (const change of changes) {
-			if (change.calendarId !== calendarId) continue;
-			if (isWaitingInvitation(change.resourceName)) continue;
-			const isHeld = held.some(
-				({ calendarObjectId }) => calendarObjectId === change.calendarObjectId,
-			);
-			if (isHeld || (await uidOf(change)) === icalUid) {
-				return { collection, object: null, change };
-			}
-		}
-		return null;
-	};
-
-	const isInOwnCalendar = async (icalUid: string): Promise<boolean> => {
-		const own = collections.filter(
-			(collection) =>
-				!isConnected(collection) &&
-				collection.source !== CalendarSource.Subscribed,
+		const other = changes.find(
+			({ change, icalUid: changed }) =>
+				change.calendarId === calendarId &&
+				!isWaitingInvitation(change.resourceName) &&
+				(changed === icalUid ||
+					held.some(
+						({ resourceName }) => resourceName === change.resourceName,
+					)),
 		);
-		for (const { calendarId } of own) {
-			if (await calendarObject.findByUid(calendarId, icalUid)) return true;
-		}
-		return false;
+		return other ? { collection, object: null, change: other.change } : null;
 	};
 
-	return async (suggestion) => {
-		const { icalUid, method, messageId } = suggestion;
-		// The provider takes a cancelled event out by itself.
-		if (method === CalendarInviteMethod.Cancel) return NOWHERE;
-		const invitation = await parseCalendar(suggestion.icalData);
-		if (!invitation.ok) return NOWHERE;
-
-		const accountId = await accountOfMail(client, messageId);
+	return async ({ icalUid, method, messageId, icalData }) => {
+		const accountId = accountOf.get(messageId);
 		const isAsked = (one: CalendarCollectionItem) =>
 			one.accountId === accountId;
 		const calendars = [
 			...answering.filter(isAsked),
 			...answering.filter((one) => !isAsked(one)),
 		];
-		const waiting = await firstOf(calendars, async (collection) => {
-			const object = await calendarObject.findByResourceName(
-				collection.calendarId,
-				waitingInvitationName(icalUid),
-			);
-			return object && { collection, object, change: changeOf(object) };
-		});
+		const standIn = waitingInvitationName(icalUid);
+		const waiting = await firstOf(calendars, async (collection) =>
+			namesIn(collection, icalUid).some(
+				({ resourceName }) => resourceName === standIn,
+			)
+				? readEvent(collection, standIn)
+				: null,
+		);
+		// The provider takes a cancelled event out by itself, but never had this one.
+		if (method === CalendarInviteMethod.Cancel) {
+			return { ...NOWHERE, replaced: waiting };
+		}
+		const invitation = await parseCalendar(icalData);
+		if (!invitation.ok) return NOWHERE;
+
 		const isRefused = waiting?.change?.state === CalendarChangeState.Refused;
 		const recurs = hasRecurrence(invitation.value);
 		const found = await firstOf(calendars, (collection) =>
@@ -264,7 +303,7 @@ export const answerPlaces = async (
 		if (
 			!collection ||
 			method !== CalendarInviteMethod.Request ||
-			(await isInOwnCalendar(icalUid))
+			own.some((one) => namesIn(one, icalUid).length > 0)
 		) {
 			return NOWHERE;
 		}

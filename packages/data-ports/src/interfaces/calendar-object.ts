@@ -7,6 +7,12 @@ export interface CalendarObjectVersion
 	exportStamp: string;
 }
 
+/** What says that a collection holds an event, without its text. */
+export type CalendarObjectName = Pick<
+	CalendarObjectItem,
+	"calendarId" | "icalUid" | "resourceName" | "hasRecurrence"
+>;
+
 export interface ICalendarObjectRepository {
 	put(input: PutCalendarObjectInput): Promise<CalendarObjectItem>;
 	get(
@@ -37,13 +43,11 @@ export interface ICalendarObjectRepository {
 		calendarId: string,
 		icalUid: string,
 	): Promise<CalendarObjectItem | null>;
-	/** Which of these UIDs the collections hold, under which names, and whether each repeats. */
+	/** Which of these UIDs the collections hold, without their text. */
 	listNamesByUid(
 		calendarIds: readonly string[],
 		icalUids: readonly string[],
-	): Promise<
-		Pick<CalendarObjectItem, "icalUid" | "resourceName" | "hasRecurrence">[]
-	>;
+	): Promise<CalendarObjectName[]>;
 	listByUidPrefix(
 		calendarId: string,
 		prefix: string,

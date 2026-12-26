@@ -107,7 +107,7 @@ const respond = async (
 		accountConfigId,
 		items,
 	);
-	const placeOf = await answerPlaces(client, accountConfigId);
+	const placeOf = await answerPlaces(client, accountConfigId, items);
 	return Promise.all(
 		responses.map(async (response, index) => {
 			const { connected, change } = await placeOf(items[index]);
@@ -392,7 +392,7 @@ const acceptFor = async (
 		calendarId,
 	);
 	const { connected, replaced } = await (
-		await answerPlaces(client, accountConfigId)
+		await answerPlaces(client, accountConfigId, [suggestion])
 	)(suggestion);
 	if (connected) {
 		const { collection: answering } = connected;
@@ -458,7 +458,7 @@ const declineFor = async (
 	);
 	assertSettleable(suggestion, CalendarSuggestionState.Declined);
 	const { connected, replaced } = await (
-		await answerPlaces(client, accountConfigId)
+		await answerPlaces(client, accountConfigId, [suggestion])
 	)(suggestion);
 	if (connected) {
 		return answerInConnected(
@@ -469,7 +469,10 @@ const declineFor = async (
 			CalendarInviteAnswer.Declined,
 		);
 	}
-	if (replaced) await client.calendarStore.commit(removeWaiting(replaced));
+	// Turning a cancellation down leaves the event as it is.
+	if (replaced && suggestion.method !== CalendarInviteMethod.Cancel) {
+		await client.calendarStore.commit(removeWaiting(replaced));
+	}
 	await settleSuggestion(
 		client.calendarSuggestion,
 		accountConfigId,
@@ -496,7 +499,9 @@ const reopenFor = async (
 	const isAnswered = suggestion.state !== CalendarSuggestionState.Dismissed;
 	const place =
 		planned.value.length > 0 && isAnswered
-			? await (await answerPlaces(client, accountConfigId))(suggestion)
+			? await (await answerPlaces(client, accountConfigId, [suggestion]))(
+					suggestion,
+				)
 			: null;
 	if (place?.connected) {
 		const takenBack = await answerConnected(

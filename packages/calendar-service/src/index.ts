@@ -126,7 +126,6 @@ export {
 	answersOvertakenBy,
 	planReopen,
 	type ReopenCalendarSuggestionInput,
-	reopenCalendarSuggestion,
 } from "./reopen.js";
 export {
 	type RecordCalendarReplyInput,

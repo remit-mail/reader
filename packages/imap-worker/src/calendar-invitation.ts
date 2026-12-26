@@ -3,6 +3,7 @@ import {
 	calendarAddressOf,
 	parseCalendar,
 	participationOf,
+	SUGGESTION_STATE_OF_ANSWER,
 } from "@remit/calendar-service";
 import type {
 	CalendarChangeItem,
@@ -12,14 +13,11 @@ import type {
 	ICalendarStore,
 } from "@remit/data-ports";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
-import {
-	CalendarChangeState,
-	CalendarInviteAnswer,
-	CalendarParticipation,
-} from "@remit/domain-enums";
+import { CalendarChangeState, CalendarInviteAnswer } from "@remit/domain-enums";
 import type { RemotePart, UnreadablePart } from "@remit/mail-oauth-service";
 
 const ANSWERS = Object.values(CalendarInviteAnswer);
+type Answer = (typeof ANSWERS)[number];
 
 /** The event at the provider that an answer was waiting for, as remit has it. */
 interface FoundEvent {
@@ -29,6 +27,8 @@ interface FoundEvent {
 	calendarObjectId: string;
 	/** The answer as a change of this event. */
 	change: CalendarChangeItem;
+	/** The answer that goes out, or null when that isn't one on the event. */
+	answer: Answer | null;
 }
 
 /**
@@ -47,12 +47,15 @@ export const invitationUidOf = async ({
 	throw new Error(`a stored answer can't be read: ${parsed.error.code}`);
 };
 
-/** Where the person stands on an event of their calendar. */
-const standsOn = async (icalData: string, address: string) => {
+/** The person's answer on an event of their calendar. */
+const answerOn = async (
+	icalData: string,
+	address: string,
+): Promise<Answer | null> => {
 	const parsed = await parseCalendar(icalData);
-	return parsed.ok
-		? participationOf(parsed.value.master, new Set([address]))
-		: CalendarParticipation.Unscheduled;
+	if (!parsed.ok) return null;
+	const stands = participationOf(parsed.value.master, new Set([address]));
+	return ANSWERS.find((one) => one === stands) ?? null;
 };
 
 /**
@@ -87,8 +90,7 @@ export const seekInvitation = async (
 		throw new Error("The provider found the invitation in another calendar");
 	}
 	const address = calendarAddressOf(remoteCalendarId);
-	const given = await standsOn(change.icalData, address);
-	const answer = ANSWERS.find((one) => one === given) ?? null;
+	const answer = await answerOn(change.icalData, address);
 	const [base, mine] = await Promise.all(
 		[null, answer].map((one) =>
 			applyAnswer(part.icalData, timezone, address, one, ""),
@@ -117,6 +119,7 @@ export const seekInvitation = async (
 		calendarObjectId,
 		object: await repos.calendarObject.find(calendarId, calendarObjectId),
 		open,
+		answer: open ? await answerOn(open.icalData, address) : answer,
 		change: {
 			...change,
 			calendarObjectId,
@@ -128,12 +131,13 @@ export const seekInvitation = async (
 	return { kind: open ? "Overtaken" : "Move", event, part };
 };
 
-/** Lets the cards that point to one event point to another. */
+/** Lets the cards that point to one event point to another, with its answer. */
 export const movedCards = async (
 	{ repos }: Pick<ICalendarStore, "repos">,
 	accountConfigId: string,
 	from: string,
 	to: string,
+	answer: Answer | null = null,
 ): Promise<CalendarWrite[]> =>
 	(
 		await repos.calendarSuggestion.listByAcceptedCalendarObjects(
@@ -144,5 +148,8 @@ export const movedCards = async (
 		kind: "SettleSuggestion",
 		accountConfigId,
 		suggestionId,
-		settle: { state, acceptedCalendarObjectId: to },
+		settle: {
+			state: answer ? SUGGESTION_STATE_OF_ANSWER[answer] : state,
+			acceptedCalendarObjectId: to,
+		},
 	}));

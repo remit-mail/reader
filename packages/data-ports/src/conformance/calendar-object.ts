@@ -190,9 +190,12 @@ export function calendarObjectRepositoryConformance(
 
 			assert.deepEqual(
 				found
-					.map(({ icalUid, resourceName }) => `${icalUid} ${resourceName}`)
+					.map((name) => [name.resourceName, name.calendarId, name.icalUid])
 					.sort(),
-				["a@example.com a-2.ics", "a@example.com a.ics"],
+				[
+					["a-2.ics", two, "a@example.com"],
+					["a.ics", one, "a@example.com"],
+				],
 			);
 		});
 

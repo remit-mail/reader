@@ -200,19 +200,3 @@ export const planReopen = async (
 		],
 	};
 };
-
-export const reopenCalendarSuggestion = async (
-	store: ICalendarStore,
-	input: ReopenCalendarSuggestionInput,
-): Promise<CalendarResult<CalendarSuggestionItem>> => {
-	const planned = await planReopen(store, input);
-	if (!planned.ok) return planned;
-	await store.commit(planned.value);
-	return {
-		ok: true,
-		value: await store.repos.calendarSuggestion.get(
-			input.accountConfigId,
-			input.suggestion.suggestionId,
-		),
-	};
-};

@@ -219,6 +219,7 @@ export const acceptCalendarSuggestion = async (
 		existing === null
 	) {
 		await store.commit([
+			...(input.before ?? []),
 			{
 				kind: "SettleSuggestion",
 				accountConfigId: input.accountConfigId,
