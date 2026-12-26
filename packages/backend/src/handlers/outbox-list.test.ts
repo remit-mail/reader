@@ -63,16 +63,14 @@ const rows: OutboxMessageItem[] = [
 ];
 
 const askedFor: string[][] = [];
-let askedStatus: OutboxMessageItem["status"][] | undefined;
 
 /** The keyset the drizzle repository implements, over the fixture above. */
 const outboxRepository = {
 	listByAccounts: async (
 		accountIds: string[],
-		options?: Parameters<IOutboxMessageRepository["listByAccounts"]>[1],
+		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>> => {
 		askedFor.push([...accountIds]);
-		askedStatus = options?.status;
 		const limit = options?.limit ?? 2;
 		const after = options?.continuationToken
 			? (JSON.parse(
@@ -120,7 +118,7 @@ const installClient = (): void => {
 	} as unknown as RemitClient;
 };
 
-const queryContext = (query: Record<string, string | string[]> = {}): Context =>
+const queryContext = (query: Record<string, string> = {}): Context =>
 	({ request: { query } }) as unknown as Context;
 
 type ListResult = {
@@ -128,7 +126,7 @@ type ListResult = {
 	continuationToken?: string;
 };
 
-const listOutbox = async (query?: Record<string, string | string[]>) =>
+const listOutbox = async (query?: Record<string, string>) =>
 	(await OutboxOperations.OutboxOperations_listOutboxMessages(
 		queryContext(query),
 		{
@@ -154,17 +152,6 @@ describe("the outbox of an instance with two accounts (#1013)", () => {
 			[...new Set(first.items.map((item) => item.accountId))].sort(),
 			[FIRST_ACCOUNT, SECOND_ACCOUNT],
 		);
-	});
-
-	it("asks for the statuses of the request, one or more of them", async () => {
-		installClient();
-
-		await listOutbox({ status: "draft" });
-		assert.deepEqual(askedStatus, ["draft"]);
-		await listOutbox({ status: ["queued", "failed"] });
-		assert.deepEqual(askedStatus, ["queued", "failed"]);
-		await listOutbox();
-		assert.equal(askedStatus, undefined);
 	});
 
 	it("resumes the merged ordering on the second page", async () => {

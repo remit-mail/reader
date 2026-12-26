@@ -371,44 +371,33 @@ describe("OutboxMessageRepo", () => {
 		const accountConfigId = randomId();
 		const accountIds = [randomId(), randomId()];
 
-		test("has a mail that got one of them after its place was read", async (t) => {
-			t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
-			const make = async (
-				status: "draft" | "failed" | "sent",
-				place: number,
-			) => {
-				t.mock.timers.tick(1000);
-				const { outboxMessageId } = await repo.create({
-					...makeOutboxInput(accountIds[place % 2], accountConfigId),
-					status,
-				});
-				return outboxMessageId;
-			};
-			const oldest = await make("draft", 0);
-			const taken = await make("draft", 1);
-			await make("sent", 0);
-			const newest = await make("draft", 1);
-			const givenBack = await make("failed", 0);
-			const page = async (continuationToken?: string) => {
-				const { items, ...rest } = await repo.listByAccounts(accountIds, {
-					limit: 1,
-					status: ["draft"],
+		test("pages through exactly its own mail", async () => {
+			const make = async (status: "draft" | "failed" | "sent", place: number) =>
+				(
+					await repo.create({
+						...makeOutboxInput(accountIds[place % 2], accountConfigId),
+						status,
+					})
+				).outboxMessageId;
+			const own: string[] = [];
+			for (let place = 0; place < 5; place++) {
+				own.push(await make(place % 2 ? "failed" : "draft", place));
+				await make("sent", place);
+			}
+
+			const seen: string[] = [];
+			let continuationToken: string | undefined;
+			do {
+				const page = await repo.listByAccounts(accountIds, {
+					limit: 2,
+					status: ["draft", "failed"],
 					continuationToken,
 				});
-				return { ids: items.map((item) => item.outboxMessageId), ...rest };
-			};
-
-			t.mock.timers.tick(600_000);
-			const first = await page();
-			assert.deepEqual(first.ids, [newest]);
-
-			t.mock.timers.tick(1000);
-			await repo.update(accountConfigId, givenBack, { status: "draft" });
-			await repo.update(accountConfigId, taken, { status: "queued" });
-			assert.deepEqual(await page(first.continuationToken), {
-				ids: [oldest, givenBack],
-				continuationToken: undefined,
-			});
+				seen.push(...page.items.map((item) => item.outboxMessageId));
+				continuationToken = page.continuationToken;
+				assert.ok(seen.length <= own.length, "paging ends");
+			} while (continuationToken);
+			assert.deepEqual(seen.sort(), own.sort());
 		});
 
 		test("reads no mail of another status", async () => {

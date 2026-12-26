@@ -205,11 +205,7 @@ export interface IOutboxMessageRepository {
 	 * ordering rather than one position per account, so a second page stays
 	 * coherent however the accounts' rows interleave.
 	 *
-	 * With `status` only the mail with one of those. A mail can get one of them
-	 * after its place in the order was read, so the last page also holds every
-	 * mail that changed since the first page and has its place on an earlier one.
-	 * That page can be longer than `limit`, and a mail on it can have been on an
-	 * earlier page too: the later one counts.
+	 * With `status` only the mail that has one of those when its page is read.
 	 */
 	listByAccounts(
 		accountIds: string[],

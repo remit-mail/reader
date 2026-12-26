@@ -27,7 +27,7 @@ import {
 	mintOutboxAttachment,
 	renewOutboxAttachment,
 } from "./outbox-attachment.js";
-import { toArray } from "./thread.js";
+import { toArray } from "./unified-threads.js";
 
 const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
 	(context.request.query as { mayHaveArrived?: boolean }).mayHaveArrived ===

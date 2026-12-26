@@ -16,7 +16,6 @@ import {
 	eq,
 	exists,
 	isNull,
-	lt,
 	not,
 	notExists,
 	or,
@@ -34,13 +33,6 @@ import { outboxDraftKeyTable, outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
-
-/**
- * A write takes its `updatedAt` before it is stored, and another host's clock can
- * be behind. A list looks this much further back for what changed while it was
- * read. Too far back only lists a mail twice.
- */
-const LONGEST_WRITE_UNDER_WAY_MS = 60_000;
 
 function rowToOutboxMessage(
 	row: typeof outboxMessageTable.$inferSelect,
@@ -449,7 +441,6 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 	): Promise<ResultList<OutboxMessageItem>> {
 		const limit = options?.limit ?? 100;
 		if (accountIds.length === 0) return resultList([], limit);
-		const readAt = Date.now();
 
 		const cursor = options?.continuationToken
 			? decodeToken(options.continuationToken)
@@ -458,43 +449,26 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		const isAfter =
 			cursor &&
 			sql`(${outboxMessageTable.createdAt}, ${outboxMessageTable.outboxMessageId}) < (${cursor.createdAt}, ${cursor.outboxMessageId})`;
-		const listed = (place: SQL | undefined) =>
-			this.db
-				.select()
-				.from(outboxMessageTable)
-				.where(
-					and(
-						inList(outboxMessageTable.accountId, accountIds),
-						options?.status &&
-							inList(outboxMessageTable.status, options.status),
-						place,
-					),
-				)
-				.orderBy(
-					desc(outboxMessageTable.createdAt),
-					desc(outboxMessageTable.outboxMessageId),
-				);
 
-		const rows = await listed(isAfter).limit(limit + 1);
+		const rows = await this.db
+			.select()
+			.from(outboxMessageTable)
+			.where(
+				and(
+					inList(outboxMessageTable.accountId, accountIds),
+					options?.status && inList(outboxMessageTable.status, options.status),
+					isAfter,
+				),
+			)
+			.orderBy(
+				desc(outboxMessageTable.createdAt),
+				desc(outboxMessageTable.outboxMessageId),
+			)
+			.limit(limit + 1);
 
 		const hasMore = rows.length > limit;
 		const items = rows.slice(0, limit).map(rowToOutboxMessage);
 		const lastItem = items[items.length - 1];
-		const firstReadAt = (cursor?.firstReadAt as number | undefined) ?? readAt;
-		if (options?.status && isAfter && !hasMore) {
-			const changed = await listed(
-				and(
-					not(isAfter),
-					not(
-						lt(
-							outboxMessageTable.updatedAt,
-							firstReadAt - LONGEST_WRITE_UNDER_WAY_MS,
-						),
-					),
-				),
-			);
-			return resultList([...items, ...changed.map(rowToOutboxMessage)], limit);
-		}
 		return resultList(
 			items,
 			limit,
@@ -502,7 +476,6 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				? {
 						createdAt: lastItem.createdAt,
 						outboxMessageId: lastItem.outboxMessageId,
-						...(options?.status && { firstReadAt }),
 					}
 				: undefined,
 		);

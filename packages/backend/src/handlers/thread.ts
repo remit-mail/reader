@@ -17,7 +17,7 @@ import type {
 	ThreadDetailOperationIds,
 	ThreadOperationIds,
 } from "../types.js";
-import { countOf } from "./unified-threads.js";
+import { countOf, toArray } from "./unified-threads.js";
 
 const DEFAULT_THREADS_PAGE_SIZE = 50;
 
@@ -84,11 +84,6 @@ export const buildSearchThreadsOptions = (query: {
 	attributes: [...THREAD_LIST_ATTRIBUTES],
 	excludeDeleted: true,
 });
-
-export const toArray = <T>(value: T | T[] | undefined): T[] | undefined => {
-	if (value === undefined) return undefined;
-	return Array.isArray(value) ? value : [value];
-};
 
 type WindowOptions = {
 	order?: "asc" | "desc";
