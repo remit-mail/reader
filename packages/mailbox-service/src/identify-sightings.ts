@@ -251,29 +251,29 @@ export const identifySightings = async (
 
 	// Newest first, so of two equal mails the one a move just brought is taken
 	// for it.
-	const unread = batch
+	const unlisted = batch
 		.filter((mail) => !known.has(mail.uid))
 		.sort((a, b) => b.uid - a.uid);
-	if (unread.length === 0) return { identities, bodiesDownloaded: 0 };
+	if (unlisted.length === 0) return { identities, bodiesDownloaded: 0 };
 
 	const candidates = await deps.messageService.listIdentityCandidates(
 		accountConfigId,
 		accountId,
-		unread.map((mail) => mail.sentDate),
-		unread.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
+		unlisted.map((mail) => mail.sentDate),
+		unlisted.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
 	);
 	// A move that ended after the first read gave its row the folder and UID of
 	// one of these mails. That row is the mail, not another copy of it.
-	const unreadUids = new Set(unread.map((mail) => mail.uid));
+	const unlistedUids = new Set(unlisted.map((mail) => mail.uid));
 	const arrived = groupByUid(
 		candidates.filter(
-			(row) => unreadUids.has(row.uid) && isListedIn(mailboxId, row),
+			(row) => unlistedUids.has(row.uid) && isListedIn(mailboxId, row),
 		),
 	);
 	for (const [uid, rows] of arrived) {
 		identities.set(uid, { kind: "Known", rows });
 	}
-	const unlisted = unread.filter((mail) => !arrived.has(mail.uid));
+	const stillUnlisted = unlisted.filter((mail) => !arrived.has(mail.uid));
 
 	const knownIds = new Set(
 		[...known.values(), ...arrived.values()].flat().map((row) => row.messageId),
@@ -287,7 +287,7 @@ export const identifySightings = async (
 		candidates.filter(
 			(row) =>
 				!knownIds.has(row.messageId) &&
-				unlisted.some((mail) => couldBeSameMail(mail, row)),
+				stillUnlisted.some((mail) => couldBeSameMail(mail, row)),
 		),
 	);
 
@@ -296,7 +296,7 @@ export const identifySightings = async (
 		departures = await confirmDepartures(deps, accountId, mailbox, [...open]);
 	}
 	if (open.size > 0) {
-		const contested = unlisted
+		const contested = stillUnlisted
 			.filter((mail) => [...open].some((row) => couldBeSameMail(mail, row)))
 			.map((mail) => mail.uid);
 		const held = await stillHeld(deps.connection, mailbox, contested);
@@ -304,7 +304,7 @@ export const identifySightings = async (
 			if (!held.has(uid)) identities.set(uid, { kind: "Left" });
 		}
 	}
-	const unknown = unlisted.filter((mail) => !identities.has(mail.uid));
+	const unknown = stillUnlisted.filter((mail) => !identities.has(mail.uid));
 
 	let bodiesDownloaded = 0;
 	const download = (uid: number) => async () => {
