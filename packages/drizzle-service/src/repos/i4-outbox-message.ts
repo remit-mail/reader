@@ -15,8 +15,8 @@ import {
 	desc,
 	eq,
 	exists,
-	gte,
 	isNull,
+	lt,
 	not,
 	notExists,
 	or,
@@ -485,9 +485,11 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 			const changed = await listed(
 				and(
 					not(isAfter),
-					gte(
-						outboxMessageTable.updatedAt,
-						firstReadAt - LONGEST_WRITE_UNDER_WAY_MS,
+					not(
+						lt(
+							outboxMessageTable.updatedAt,
+							firstReadAt - LONGEST_WRITE_UNDER_WAY_MS,
+						),
 					),
 				),
 			);
