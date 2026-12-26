@@ -286,7 +286,7 @@ describe("a folder sync finishes a rename that already happened on the server", 
 });
 
 describe("a folder sync finishes a delete that already happened on the server", () => {
-	it("removes the folder and its mail", async () => {
+	it("removes the folder and its mail when the delete still waits", async () => {
 		const w = await world();
 		const work = await w.folder("Work");
 		const { messageId } = await w.message(work);
@@ -297,5 +297,33 @@ describe("a folder sync finishes a delete that already happened on the server", 
 
 		assert.equal(await folder(w, work.mailboxId), undefined);
 		assert.equal(await w.row(messageId), undefined);
+	});
+
+	it("lists the mail in the folder it was moved to when the delete failed", async () => {
+		const w = await world();
+		const { accountId } = w.account;
+		const archive = await w.folder("Archive");
+		const work = await w.folder("Work");
+		await w.message(work);
+		await w.client.mailboxQueue.deleteMailbox(work.mailboxId, accountId, {
+			requireEmpty: true,
+			moveMailTo: "Archive",
+		});
+		const connection = w.imap.connection();
+		await connection.openBox("Work", false);
+		await connection.moveAllMessages("Archive");
+		w.imap.removeFolder("Work");
+		const event = w.queued().at(-1) as unknown as Change;
+		await recordGivenUpChange(w.client, event);
+
+		await sync(w);
+		await w.sync(archive.mailboxId);
+
+		assert.equal(await folder(w, work.mailboxId), undefined);
+		const [listed] = await w.client.message.listAllByMailbox(archive.mailboxId);
+		assert.deepEqual(
+			(await w.threadRows(listed.messageId)).map(({ mailboxId }) => mailboxId),
+			[archive.mailboxId],
+		);
 	});
 });

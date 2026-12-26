@@ -393,7 +393,9 @@ export class MailboxSyncService {
 	 *
 	 * A rename whose folder is gone from its old path and stands at the new one has
 	 * happened, whatever its row says: the row follows, so its mail and all that
-	 * is bound to it stay (D14). A change that no job is left for ends here (D7).
+	 * is bound to it stay (D14). A delete whose folder is gone has happened too, and
+	 * takes the folder's rows along (D8). Any other change that no job is left for
+	 * ends here as failed (D7).
 	 */
 	private settleRecordedChanges = async (
 		accountId: string,
@@ -455,15 +457,20 @@ export class MailboxSyncService {
 
 		for (const row of stored) {
 			const { mailboxId, fullPath, pendingPath, syncStatus, updatedAt } = row;
-			if (done.has(mailboxId) || updatedAt >= changesEndedBefore) continue;
-			const isDelete = syncStatus === MailboxSyncStatus.deleting;
-			const isRename =
-				syncStatus === MailboxSyncStatus.pending && pendingPath !== undefined;
-			if (!isDelete && !isRename) continue;
-			done.add(mailboxId);
+			if (done.has(mailboxId)) continue;
+			const isFailedDelete =
+				syncStatus === MailboxSyncStatus.failed &&
+				pendingPath === undefined &&
+				row.uidValidity !== 0;
+			const isGivenUp =
+				updatedAt < changesEndedBefore &&
+				(syncStatus === MailboxSyncStatus.deleting ||
+					(syncStatus === MailboxSyncStatus.pending &&
+						pendingPath !== undefined));
+			if (!isFailedDelete && !isGivenUp) continue;
 			// A name that is still listed and can't be opened is a deleted folder (D9).
 			const isDeleted =
-				isDelete &&
+				pendingPath === undefined &&
 				!folders.has(fullPath) &&
 				(listed.has(fullPath) ||
 					!(await this.isOnServer(connection, fullPath)));
@@ -473,7 +480,7 @@ export class MailboxSyncService {
 					mailboxId,
 					[],
 				);
-			} else {
+			} else if (isGivenUp) {
 				await this.mailboxService.transition(accountId, mailboxId, {
 					from: [syncStatus],
 					wherePendingPath: pendingPath ?? null,
@@ -481,16 +488,19 @@ export class MailboxSyncService {
 					to: MailboxSyncStatus.failed,
 					set: { syncFailureReason: CUT_OFF },
 				});
+			} else {
+				continue;
 			}
+			done.add(mailboxId);
 			this.log.info(
 				{
 					accountId,
 					mailboxId,
-					intent: isDelete ? "delete" : "rename",
+					intent: pendingPath === undefined ? "delete" : "rename",
 					from: syncStatus,
 					outcome: isDeleted ? "settled" : "refused",
 				},
-				"Ended a folder change that no job is left for",
+				"Ended a recorded folder change",
 			);
 		}
 
