@@ -136,13 +136,7 @@ export const whereaboutsOf = async (
 		}
 	};
 	const first = await ask((connection) => foldersToAsk(connection, known));
-	let isAllShown = first.isAllShown;
-	const dayBefore = new Date(
-		mails.reduce(
-			(oldest, { internalDate }) => Math.min(oldest, internalDate),
-			Date.now(),
-		) - DAY_MS,
-	);
+	const outOfView = new Set<SoughtMail>();
 
 	const byReading = mails.filter(({ sentDate }) => sentDate !== undefined);
 	const askFolder = async (fullPath: string, before?: Asked): Promise<void> => {
@@ -160,13 +154,10 @@ export const whereaboutsOf = async (
 					: (await connection.search([["UID", `${uid}:*`]])).filter(
 							(arrived) => arrived >= uid,
 						);
-			// An All Mail that shows nothing older than these mails may be cut off above them.
 			if (fullPath === first.allMail && messages.total >= MIN_CUT_OFF) {
-				const older = await connection.search([
-					["SINCE", new Date(0)],
-					["BEFORE", dayBefore],
-				]);
-				if (older.length === 0) isAllShown = false;
+				for (const mail of await olderThanShown(connection, wanted)) {
+					outOfView.add(mail);
+				}
 			}
 			const opened = { uidvalidity, uidnext };
 			if (before) {
@@ -273,7 +264,7 @@ export const whereaboutsOf = async (
 				answers.set(mail.messageId, {
 					kind: "Nowhere",
 					isCertain: !uncertain.has(mail),
-					isAllShown,
+					isAllShown: first.isAllShown && !outOfView.has(mail),
 				});
 			}
 			return answers;
@@ -282,6 +273,29 @@ export const whereaboutsOf = async (
 			await askFolder(fullPath, asked.get(fullPath));
 		}
 	}
+};
+
+/**
+ * The mails that the open folder shows nothing older than, so that it may be cut
+ * off above them. A folder that shows older mail than one of them does so for each
+ * newer one as well, so a few questions are enough for many mails.
+ */
+const olderThanShown = async (
+	connection: IImapConnection,
+	mails: readonly SoughtMail[],
+): Promise<SoughtMail[]> => {
+	const oldestFirst = mails.toSorted((a, b) => a.internalDate - b.internalDate);
+	let from = 0;
+	let to = oldestFirst.length;
+	for (let at = 0; from < to; at = Math.floor((from + to) / 2)) {
+		const older = await connection.search([
+			["SINCE", new Date(0)],
+			["BEFORE", new Date(oldestFirst[at].internalDate - DAY_MS)],
+		]);
+		if (older.length > 0) to = at;
+		else from = at + 1;
+	}
+	return oldestFirst.slice(0, from);
 };
 
 interface FoldersToAsk {

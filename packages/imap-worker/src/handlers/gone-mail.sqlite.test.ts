@@ -292,6 +292,30 @@ describe("a mail that left its folder without Remit", () => {
 		assert.ok(await w.row(archived.messageId));
 	});
 
+	it("is judged by its own date, when All Mail doesn't reach back to an older one", async () => {
+		const { w, inbox } = await arrange();
+		const allMail = await w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		await crowd(w, allMail);
+		const erasedFrom = (day: string) =>
+			w.message(inbox, { internalDate: new Date(day) });
+		const old = await erasedFrom("2010-01-01");
+		const older = await erasedFrom("2005-01-01");
+		const recent = await erasedFrom("2024-01-01");
+		const newest = await erasedFrom("2025-01-01");
+		w.imap.empty("INBOX");
+		await secondRound(w, inbox);
+
+		await push(w, 1);
+		await push(w, 2);
+
+		assert.ok(await w.row(older.messageId));
+		assert.ok(await w.row(old.messageId));
+		assert.equal(await w.row(recent.messageId), undefined);
+		assert.equal(await w.row(newest.messageId), undefined);
+	});
+
 	it("is found in a folder that the server leaves out of its list", async () => {
 		const { w, inbox, archive, drain } = await arrange();
 		const moved = await w.message(inbox);
