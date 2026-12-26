@@ -16,7 +16,8 @@ export const MIN_CUT_OFF = 500;
  *
  * A row that a move or delete of our own is taking out of the folder is left to
  * that. A list of UIDs can miss a mail that the server still serves, so the UIDs
- * it doesn't have are asked for once more.
+ * it doesn't have are asked for once more, after their rows were read: a row that
+ * is written later can be of a mail that arrived after the server answered.
  *
  * In a large folder a mail below all that is shown may only be out of view, so it
  * is left out, unless it is `asked`, the mail that a person moved or deleted.
@@ -37,12 +38,12 @@ export const departedRowsOf = async (
 		(uid) => !listed.has(uid) && (uid > shownFrom || uid === asked?.uid),
 	);
 	if (unlisted.length === 0) return [];
+	const rows = (await messageService.listByUids(mailboxId, unlisted)).filter(
+		({ status }) => status === MessageStatus.active,
+	);
+	const uids = rows.map(({ uid }) => uid);
 	const served = new Set(
-		(await readMails(connection, unlisted)).map(({ uid }) => uid),
+		(await readMails(connection, uids)).map(({ uid }) => uid),
 	);
-	const rows = await messageService.listByUids(
-		mailboxId,
-		unlisted.filter((uid) => !served.has(uid)),
-	);
-	return rows.filter(({ status }) => status === MessageStatus.active);
+	return rows.filter(({ uid }) => !served.has(uid));
 };

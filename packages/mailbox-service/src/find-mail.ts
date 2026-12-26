@@ -123,28 +123,36 @@ export const ENVELOPES_PER_FETCH = 500;
 
 /**
  * The envelopes of these mails of the open folder. A mail that was removed since
- * it was listed is left out. One that is still there and wasn't served fails the
- * read, because it could be the mail that is looked for.
+ * it was listed is left out. One that has just arrived may show only from the next
+ * command on, so what wasn't served is asked for once more. One that is still there
+ * and wasn't served then fails the read, because it could be the mail that is
+ * looked for.
  */
 export const readMails = async (
 	connection: Pick<IImapConnection, "fetchEnvelopeSnapshots" | "search">,
 	uids: readonly number[],
 ): Promise<SightedMail[]> => {
 	const read: SightedMail[] = [];
-	for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
-		const asked = uids.slice(start, start + ENVELOPES_PER_FETCH);
+	const unservedOf = async (asked: number[]): Promise<number[]> => {
+		if (asked.length === 0) return [];
 		const served = (await connection.fetchEnvelopeSnapshots(asked)).filter(
 			({ envelope }) => envelope,
 		);
+		read.push(...served.map(sightedMailOf));
 		const servedUids = new Set(served.map(({ uid }) => uid));
-		const unserved = asked.filter((uid) => !servedUids.has(uid));
+		return asked.filter((uid) => !servedUids.has(uid));
+	};
+	for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
+		const late = await unservedOf(
+			uids.slice(start, start + ENVELOPES_PER_FETCH),
+		);
+		const unserved = await unservedOf(late);
 		if (
 			unserved.length > 0 &&
 			(await connection.search([["UID", unserved.join(",")]])).length > 0
 		) {
 			throw new Error("FETCH returned no envelope for some mail of a folder");
 		}
-		read.push(...served.map(sightedMailOf));
 	}
 	return read;
 };
