@@ -729,6 +729,32 @@ describe("a mail whose second row has another number", () => {
 		}
 	}
 
+	it("is copied once when the first try loses its connection", async () => {
+		for (const isLanded of [true, false]) {
+			const a = await arrange();
+			const copy = await copyOut(
+				a,
+				await addStray(a, (arranged) => arranged.other.uid),
+			);
+			const connection = a.w.imap.connection();
+			const { copyMessages } = connection;
+			connection.copyMessages = async (...asked) => {
+				if (isLanded) await copyMessages(...asked);
+				throw new Error("connection lost");
+			};
+			const pool = a.w.connectVia(() => ({
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			}));
+
+			await assert.rejects(handleMessageCopy(copy, a.w.ctx({ pool }), 1));
+			await handleMessageCopy(copy, a.w.ctx(), 2);
+
+			assert.equal(arrivals(a), 1);
+			assert.equal(arrivals(a, a.other), 0);
+		}
+	});
+
 	it("lists the other mail again", async () => {
 		const a = await arrange();
 		const { messageId } = a.other;

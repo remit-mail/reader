@@ -130,7 +130,8 @@ const giveOwnUids = async (
  * with. The second row of a mail can have none, one that its folder never gave
  * out, or that of another mail. When its mail may have left, a move leaves the other
  * copy alone, and the search for the mail decides (imap-mutations R2). A copy is made
- * from the other one: they are the same.
+ * from the other one: they are the same. It leaves the mail where it is and writes
+ * nothing on this row, so a retry finds the same answer.
  */
 export const ownUidOf = async (
 	folder: OpenFolder,
@@ -147,7 +148,8 @@ export const ownUidOf = async (
 	);
 	const own = stray.find((row) => row.messageId === messageId);
 	if (!own) return uid;
-	if (own.mayHaveLeft) return forA === "Copy" ? own.ownUid : uid;
+	if (forA === "Copy") return own.ownUid;
+	if (own.mayHaveLeft) return uid;
 	await giveOwnUids(folder, [own]);
 	return own.ownUid;
 };
