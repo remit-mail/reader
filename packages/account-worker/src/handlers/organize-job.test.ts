@@ -309,17 +309,13 @@ const recordingMoves = (moves: Move[]) =>
 		moveSideBySide: (
 			_cfg: string,
 			mails: readonly string[],
-			handle: (
-				mail: string,
-				move: (messageId: string, destination: string) => Promise<void>,
-			) => Promise<unknown>,
+			filingOf: (mail: string) => Promise<[string, string]>,
 		) =>
 			Promise.allSettled(
-				mails.map((mail) =>
-					handle(mail, async (messageId, destinationMailboxId) => {
-						moves.push({ messageId, destinationMailboxId });
-					}),
-				),
+				mails.map(async (mail) => {
+					const [messageId, destinationMailboxId] = await filingOf(mail);
+					moves.push({ messageId, destinationMailboxId });
+				}),
 			),
 	}) as unknown as NonNullable<ProcessOrganizeJobDeps["moveService"]>;
 

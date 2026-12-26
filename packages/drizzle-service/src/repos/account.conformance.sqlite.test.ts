@@ -2,7 +2,7 @@ import { accountRepositoryConformance } from "@remit/data-ports/conformance";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
-import { accountTable } from "../schema.js";
+import { accountTable, calendarTable } from "../schema.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { sharedDatabases } from "../test-sqlite.js";
@@ -18,6 +18,7 @@ accountRepositoryConformance({
 			close: closeDb,
 		} = await createSqliteTestDb({
 			accounts: accountTable,
+			calendars: calendarTable,
 		});
 		close = closeDb;
 		return createSqliteRepositories(

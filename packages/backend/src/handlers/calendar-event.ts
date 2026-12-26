@@ -62,6 +62,7 @@ import type {
 	CalendarObjectItem,
 	DeleteCalendarObjectWrite,
 	PutCalendarObjectWrite,
+	RequireEventWrite,
 } from "@remit/data-ports";
 import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { base36uuid, deriveCalendarObjectId } from "@remit/data-ports/id";
@@ -573,6 +574,7 @@ export const commitConnected = async (
 	object: CalendarObjectItem | null,
 	write: EventWrite,
 	part: EditedPart,
+	elsewhere: readonly RequireEventWrite[],
 ): Promise<CalendarOutcome<null>> => {
 	const { accountConfigId, accountId } = collection;
 	const open =
@@ -591,7 +593,7 @@ export const commitConnected = async (
 	});
 	if (!planned.ok) return planned;
 	const { writes, change } = planned.value;
-	await deps.calendarStore.commit(writes);
+	await deps.calendarStore.commit([...writes, ...elsewhere]);
 	if (change) {
 		await deps.pushChange({ ...change, accountId }).catch(async (error) => {
 			if (await takeBack(deps, { collection, object, open, write, change }))
@@ -647,6 +649,7 @@ const commitEdit = async (
 	{ accountConfigId }: CalendarCollectionItem,
 	object: CalendarObjectItem | null,
 	writes: EventWrite[],
+	elsewhere: readonly RequireEventWrite[],
 ): Promise<CalendarObjectItem[]> => {
 	await deps.calendarStore.commit([
 		{
@@ -656,6 +659,7 @@ const commitEdit = async (
 			object,
 			change: null,
 		},
+		...elsewhere,
 		...writes,
 	]);
 	return readWritten(deps, writes);
@@ -689,6 +693,8 @@ const saveEdit = async (
 	writes: EventWrite[],
 	part: EditedPart,
 	sends: SchedulingSends<Organizer> | null,
+	/** The other places that a new event must not be in. */
+	elsewhere: readonly RequireEventWrite[] = [],
 ): Promise<
 	CalendarOutcome<{
 		written: CalendarObjectItem[];
@@ -700,12 +706,19 @@ const saveEdit = async (
 		if (!write || others.length > 0) {
 			throw new Error("an edit in a connected calendar is one write");
 		}
-		const stored = await commitConnected(deps, collection, object, write, part);
+		const stored = await commitConnected(
+			deps,
+			collection,
+			object,
+			write,
+			part,
+			elsewhere,
+		);
 		if (!stored.ok) return stored;
 		const written = await readWritten(deps, writes);
 		return { ok: true, value: { written, sends: [] } };
 	}
-	const commit = () => commitEdit(deps, collection, object, writes);
+	const commit = () => commitEdit(deps, collection, object, writes, elsewhere);
 	if (!sends) {
 		return { ok: true, value: { written: await commit(), sends: [] } };
 	}
@@ -726,27 +739,59 @@ const saveEdit = async (
 	return { ok: true, value: { written: saved, sends: queued } };
 };
 
-/** The person's own event that an earlier try at `eventId` made, if there is one. */
-const findMadeBefore = async (
+/** What a new event with this id is called in a calendar. */
+const resourceNameOf = (
+	collection: CalendarCollectionItem,
+	eventId: string,
+): string => (isConnected(collection) ? eventId : `${eventId}.ics`);
+
+/** Each calendar of the person that can hold their event with this id. */
+const placesOf = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 	eventId: string,
-): Promise<ResolvedResource | null> => {
-	const held =
-		await deps.calendarCollection.listByAccountConfig(accountConfigId);
-	for (const collection of held) {
-		if (
-			isConnected(collection) ||
-			collection.source === CalendarSource.Subscribed
-		)
-			continue;
+): Promise<
+	{ collection: CalendarCollectionItem; calendarObjectId: string }[]
+> =>
+	(await deps.calendarCollection.listByAccountConfig(accountConfigId))
+		.filter(({ source }) => source !== CalendarSource.Subscribed)
+		.map((collection) => ({
+			collection,
+			calendarObjectId: deriveCalendarObjectId(
+				collection.calendarId,
+				resourceNameOf(collection, eventId),
+			),
+		}));
+
+/**
+ * The person's own event that an earlier try at `eventId` made, if there is one.
+ * While its delete still has to reach the provider, the id can't be used again.
+ */
+const findMadeBefore = async (
+	deps: CalendarDeps,
+	places: Awaited<ReturnType<typeof placesOf>>,
+): Promise<CalendarOutcome<ResolvedResource | null>> => {
+	for (const { collection, calendarObjectId } of places) {
+		// Read before the event, or a try that saves both in between looks like a delete.
+		const change = isConnected(collection)
+			? await deps.calendarStore.repos.calendarChange.find(
+					collection.accountConfigId,
+					calendarObjectId,
+				)
+			: null;
 		const object = await deps.calendarObject.find(
 			collection.calendarId,
-			deriveCalendarObjectId(collection.calendarId, `${eventId}.ics`),
+			calendarObjectId,
 		);
-		if (object) return { collection, object };
+		if (object) return { ok: true, value: { collection, object } };
+		if (change) {
+			return refuseCalendar(
+				"ChangeOpen",
+				"The delete of this event comes first.",
+			);
+		}
 	}
-	return null;
+	return { ok: true, value: null };
 };
 
 /**
@@ -765,11 +810,13 @@ export const createCalendarEventFor = async (
 	);
 	if (!collection.ok) return collection;
 
-	const before =
+	const places =
 		input.eventId === undefined
-			? null
-			: await findMadeBefore(deps, accountConfigId, input.eventId);
-	if (before) return makeAgain(deps, before, input);
+			? []
+			: await placesOf(deps, accountConfigId, input.eventId);
+	const before = await findMadeBefore(deps, places);
+	if (!before.ok) return before;
+	if (before.value) return makeAgain(deps, before.value, input);
 
 	const connected = isConnected(collection.value);
 	const { accounts, chosenSender } = await organizersIn(
@@ -806,7 +853,7 @@ export const createCalendarEventFor = async (
 	const write = await prepareCalendarObject(collection.value, {
 		accountConfigId,
 		calendarId: collection.value.calendarId,
-		resourceName: connected ? id : `${input.eventId ?? id}.ics`,
+		resourceName: resourceNameOf(collection.value, input.eventId ?? id),
 		icalData,
 	});
 	if (!write.ok) return write;
@@ -822,6 +869,19 @@ export const createCalendarEventFor = async (
 				resourcesOf([write.value])[0],
 				collection.value.timezone,
 			),
+		// Of two tries at once for two calendars, one makes the event.
+		places
+			.filter(
+				({ collection: { calendarId } }) =>
+					calendarId !== collection.value.calendarId,
+			)
+			.map(({ calendarObjectId }) => ({
+				kind: "RequireEvent",
+				accountConfigId,
+				calendarObjectId,
+				object: null,
+				change: null,
+			})),
 	);
 	if (!saved.ok) return saved;
 	const { written, sends } = saved.value;

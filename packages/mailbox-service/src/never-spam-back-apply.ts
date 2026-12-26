@@ -127,14 +127,13 @@ export const backApplyNeverSpam = async (
 		await deps.placementMoveService.moveSideBySide(
 			event.accountConfigId,
 			mails,
-			(mail, move) =>
-				move(
-					mail.messageId,
-					mail.inboxMailboxId,
-					mail.accountId,
-					mail.junkMailboxId,
-					verdict,
-				),
+			async (mail) => [
+				mail.messageId,
+				mail.inboxMailboxId,
+				mail.accountId,
+				mail.junkMailboxId,
+				verdict,
+			],
 		),
 	);
 	result.moved = outcomes.filter((outcome) => outcome === "filed").length;

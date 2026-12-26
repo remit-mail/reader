@@ -46,6 +46,7 @@ const collection = (
 	remoteCalendarId: "",
 	syncCursor: "",
 	readOnly: false,
+	watchedUntil: 0,
 	createdAt: 0,
 	updatedAt: 0,
 	...overrides,

@@ -3,6 +3,7 @@
  * coordinates: a day column and a minute past midnight.
  */
 import type { Locator, Page } from "@playwright/test";
+import { type Point, touchEvent } from "./touch.js";
 
 /** Height of one hour at the comfortable density, which is the default. */
 export const HOUR = 64;
@@ -18,11 +19,6 @@ export const eventBlock = (page: Page, title: string): Locator =>
 
 export const draftBlock = (page: Page): Locator =>
 	blocks(page).filter({ has: page.locator("[data-draft-block]") });
-
-export interface Point {
-	x: number;
-	y: number;
-}
 
 /** Scrolls the time grid so the minute shows, and returns the point on the given day there. */
 export const slotPoint = async (
@@ -97,21 +93,15 @@ export const holdAndDrag = async (
 	holdMs: number,
 ): Promise<void> => {
 	const cdp = await page.context().newCDPSession(page);
-	const touch = (type: "touchStart" | "touchMove" | "touchEnd", point: Point) =>
-		cdp.send("Input.dispatchTouchEvent", {
-			type,
-			touchPoints:
-				type === "touchEnd" ? [] : [{ x: point.x, y: point.y, id: 0 }],
-		});
-	await touch("touchStart", from);
+	await touchEvent(cdp, "touchStart", from);
 	await page.waitForTimeout(holdMs);
 	const steps = 6;
 	for (let step = 1; step <= steps; step += 1) {
-		await touch("touchMove", {
+		await touchEvent(cdp, "touchMove", {
 			x: from.x + ((to.x - from.x) * step) / steps,
 			y: from.y + ((to.y - from.y) * step) / steps,
 		});
 	}
-	await touch("touchEnd", to);
+	await touchEvent(cdp, "touchEnd");
 	await cdp.detach();
 };

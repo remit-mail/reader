@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import {
+	after,
+	afterEach,
+	before,
+	beforeEach,
+	describe,
+	it,
+	mock,
+} from "node:test";
 import { handlers } from "@remit/backend/handlers";
 import { prepareCalendarObject } from "@remit/calendar-service";
 import type {
@@ -694,6 +702,347 @@ describe("an answer that gets lost", () => {
 		assert.equal((await atGoogle(id)).status, "cancelled");
 		assert.deepEqual(await mails(), []);
 		await assertDone(id);
+	});
+});
+
+describe("a new event that is saved again with its own id", () => {
+	const HOUR = 3600;
+	const FIRST = guests(GUEST);
+	let eventId: string;
+	let isBroken: { queue: boolean; undo: boolean; answer: boolean };
+	let hold: () => Promise<unknown>;
+
+	beforeEach(() => {
+		eventId = crypto.randomUUID().replaceAll("-", "");
+		isBroken = { queue: false, undo: false, answer: false };
+		hold = nothing;
+		const { calendarStore, queues } = w.client;
+		let commits = 0;
+		w.client.calendarStore = {
+			repos: calendarStore.repos,
+			commit: async (writes) => {
+				commits += 1;
+				if (isBroken.undo && commits > 1) throw new Error("no database");
+				const report = await calendarStore.commit(writes);
+				await hold();
+				if (isBroken.answer) throw new Error("stopped");
+				return report;
+			},
+		};
+		w.client.queues = {
+			...queues,
+			calendar: {
+				send: async (message) => {
+					if (isBroken.queue) throw new Error("no queue");
+					await queues.calendar.send(message);
+				},
+			},
+		};
+	});
+	afterEach(() => mock.timers.reset());
+
+	const save = (input: object = {}) => create({ eventId, ...FIRST, ...input });
+	const works = () => {
+		isBroken = { queue: false, undo: false, answer: false };
+	};
+
+	const assertOnce = async (summary: string, others: string[] = []) => {
+		const event = await atGoogle(eventId);
+		assert.deepEqual([event.status, event.summary], ["confirmed", summary]);
+		const made = (await writes()).filter((write) =>
+			/^POST (200|LoseAnswer)/.test(String(write)),
+		);
+		assert.equal(made.length, 1);
+		assert.deepEqual(await mails(), [`Invitation ${GUEST}`, ...others]);
+		await read();
+		assert.deepEqual(await shown(), [`09-01T09:00 ${summary}`]);
+		await assertDone(eventId);
+	};
+
+	/**
+	 * What the first try can come to, and what another text then mails after the
+	 * invitation. The app only knows that it got no answer.
+	 */
+	const tries: [string, () => Promise<unknown>, string[]][] = [
+		["whose answer got lost", save, []],
+		[
+			"that Google already has",
+			async () => {
+				await save();
+				await send();
+			},
+			[`Update ${GUEST}`],
+		],
+		[
+			"that Google already has without its guests",
+			async () => {
+				await save();
+				await google.failNext({ method: "PATCH", with: "LoseRequest" });
+				await assert.rejects(send());
+			},
+			[`Update ${GUEST}`],
+		],
+		[
+			"whose answer from Google got lost",
+			async () => {
+				await save();
+				await google.failNext({ method: "POST", with: "LoseAnswer" });
+				await assert.rejects(send());
+			},
+			[],
+		],
+		[
+			"that stopped before it was queued",
+			async () => {
+				isBroken.answer = true;
+				await assert.rejects(save());
+				assert.ok(await changeOf(eventId));
+			},
+			[],
+		],
+		[
+			"that the queue didn't take",
+			async () => {
+				isBroken.queue = true;
+				await assert.rejects(save());
+				assert.equal(await changeOf(eventId), null);
+			},
+			[],
+		],
+		[
+			"where the queue and then the database failed",
+			async () => {
+				isBroken.queue = true;
+				isBroken.undo = true;
+				await assert.rejects(save());
+				assert.ok(await changeOf(eventId));
+			},
+			[],
+		],
+	];
+	for (const [name, first, mailsOfDinner] of tries) {
+		for (const summary of ["Lunch", "Dinner"]) {
+			it(`is one event with one invitation after a try ${name}, as ${summary}`, async () => {
+				await first();
+				works();
+				assert.equal(await save({ summary }), eventId);
+				await send();
+
+				await assertOnce(summary, summary === "Dinner" ? mailsOfDinner : []);
+			});
+		}
+	}
+
+	it("is one event when the second try comes while the first one still runs", async () => {
+		for (const summary of ["Lunch", "Dinner"]) {
+			eventId = crypto.randomUUID().replaceAll("-", "");
+			hold = async () => {
+				hold = nothing;
+				await save({ summary });
+				await send();
+			};
+			await save();
+			await send();
+
+			assert.equal((await atGoogle(eventId)).summary, summary);
+			await assertDone(eventId);
+		}
+		assert.equal((await writes()).length, 4);
+		assert.equal((await mails()).length, 2);
+	});
+
+	it("keeps an answer of a guest, and mails nobody for the same text", async () => {
+		await save();
+		await send();
+		await google.changeEvent(HOME, eventId, {
+			attendees: [{ email: GUEST, responseStatus: "accepted" }],
+		});
+		for (const input of [{}, { attendees: undefined }]) {
+			await save(input);
+			await send();
+		}
+
+		await assertOnce("Lunch");
+		const { attendees } = await atGoogle(eventId);
+		assert.deepEqual(
+			attendees?.map(({ responseStatus }) => responseStatus),
+			["accepted"],
+		);
+		await save({ attendees: [] });
+		await send();
+		assert.deepEqual((await mails()).slice(1), [`Cancellation ${GUEST}`]);
+	});
+
+	it("is known at Google when remit lost it, and waits for the person with another text", async () => {
+		await save();
+		await send();
+		for (const summary of ["Lunch", "Dinner"]) {
+			await commit({
+				kind: "DeleteObject",
+				accountConfigId: w.account.accountConfigId,
+				calendarId: calendar.calendarId,
+				calendarObjectId: idOf(eventId),
+			});
+			const before = await writes();
+			await save({ summary });
+			await send();
+			assert.deepEqual(await writes(), before);
+			if (summary === "Lunch") await assertDone(eventId);
+		}
+
+		const { icalData } = await assertAsked(
+			eventId,
+			CalendarChangeState.Conflict,
+			/can't tell/,
+		);
+		assert.match(icalData, /SUMMARY:Dinner/);
+		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+	});
+
+	describe("after it was deleted", () => {
+		/** Both clocks go on, as when the person comes back later. */
+		const pass = async (seconds: number) => {
+			const now = Date.now() + seconds * 1000;
+			mock.timers.reset();
+			mock.timers.enable({ apis: ["Date"], now });
+			accessToken = await google.accessToken(OWN);
+		};
+		const deleted = async (byThem = false) => {
+			await save();
+			await send();
+			if (byThem) {
+				await google.deleteEvent(HOME, eventId);
+				await read();
+			} else {
+				await remove(eventId);
+				await send();
+			}
+			assert.equal(await inRemit(eventId), null);
+		};
+		const assertBack = async (summary: string) => {
+			const event = await atGoogle(eventId);
+			assert.deepEqual([event.status, event.summary], ["confirmed", summary]);
+			assert.deepEqual(
+				event.attendees?.map(({ email }) => email),
+				[GUEST],
+			);
+			const invited = (await mails()).filter((mail) =>
+				mail.startsWith("Invitation"),
+			);
+			assert.equal(invited.length, 2);
+			await read();
+			assert.deepEqual(await shown(), [`09-01T09:00 ${summary}`]);
+			await assertDone(eventId);
+		};
+
+		for (const byThem of [false, true]) {
+			it(`is made again when ${byThem ? "somebody at Google" : "the person"} did that`, async () => {
+				await deleted(byThem);
+				await pass(HOUR);
+				await save({ summary: "Dinner" });
+				await send();
+				await assertBack("Dinner");
+			});
+		}
+
+		for (const lost of ["LoseAnswer", "LoseRequest"] as const) {
+			it(`is made again once after a ${lost}, with the last text`, async () => {
+				await deleted();
+				await pass(HOUR);
+				await save();
+				await google.failNext({ method: "PUT", with: lost });
+				await assert.rejects(send());
+				await save({ summary: "Dinner" });
+				await send();
+				await assertBack("Dinner");
+			});
+		}
+
+		for (const at of [1, 2]) {
+			it(`is made again once when another job runs before write ${at}`, async () => {
+				await deleted();
+				await pass(HOUR);
+				await save();
+				let left = 0;
+				beforeWrite = async () => {
+					left += 1;
+					if (left === at) await send();
+					return undefined;
+				};
+				await send();
+				await assertBack("Lunch");
+			});
+		}
+
+		it("stays deleted when the person deletes it while its answer is lost", async () => {
+			for (const lost of ["LoseAnswer", "LoseRequest"] as const) {
+				eventId = crypto.randomUUID().replaceAll("-", "");
+				await deleted();
+				const before = await mails();
+				await pass(HOUR);
+				await save();
+				await google.failNext({ method: "PUT", with: lost });
+				await assert.rejects(send());
+				await remove(eventId);
+				await send();
+
+				assert.equal((await atGoogle(eventId)).status, "cancelled");
+				// The lost one goes out again first, or a late copy could still land.
+				assert.deepEqual((await writes()).slice(-2), [
+					lost === "LoseAnswer" ? "PUT LoseAnswer" : "PUT 200",
+					"PATCH 200",
+				]);
+				assert.deepEqual(await mails(), before);
+				await assertDone(eventId);
+			}
+		});
+
+		const asks = async () => {
+			const before = [await writes(), await mails()];
+			await send();
+			const { icalData } = await assertAsked(
+				eventId,
+				CalendarChangeState.Conflict,
+				/You had changed it here/,
+			);
+			assert.match(icalData, /SUMMARY:Lunch/);
+			assert.equal((await inRemit(eventId))?.summary, "Lunch");
+			assert.deepEqual([await writes(), await mails()], before);
+		};
+
+		it("waits for the person when the two are only minutes apart", async () => {
+			await deleted();
+			await pass(60);
+			await save();
+			await asks();
+		});
+
+		it("waits for the person when it is a series", async () => {
+			await deleted();
+			await pass(HOUR);
+			await save({ recurrenceRule: "FREQ=DAILY;COUNT=3" });
+			await asks();
+		});
+
+		it("isn't made again from a database that was put back to before the delete", async () => {
+			await save();
+			const object = await inRemit(eventId);
+			const change = await openChange(eventId);
+			assert.ok(object);
+			await send();
+			await update(eventId, { location: "Room 2" });
+			await send();
+			await remove(eventId);
+			await send();
+			// The change comes back with the time that it was made at.
+			await pass((change.createdAt - Date.now()) / 1000);
+			await commit(
+				await eventWrite(change, object.icalData),
+				putChange(change),
+			);
+			await pass(HOUR);
+			await asks();
+		});
 	});
 });
 
