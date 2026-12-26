@@ -698,7 +698,8 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 	const [, id = "", link] =
 		/^Id: +(\w+)\nLink: +(\S+)\n/m.exec(moved.stdout) ?? [];
 	assert.notEqual(id, old.outboxMessageId);
-	assert.equal(link, `${origin}/mail/outbox/draft/${id}`);
+	const app = process.env.PUBLIC_ORIGIN;
+	assert.equal(link, `${app}/mail/outbox/draft/${id}`);
 	assert.match((await run(`outbox ${id}`)).stdout, /From: +second@remit\.test/);
 	const late = await run(`send ${old.outboxMessageId}`);
 	assert.equal(late.code, 1);
@@ -710,10 +711,7 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 	const draft = JSON.parse(back.stdout);
 	assert.equal(draft.accountId, old.accountId);
 	assert.notEqual(draft.outboxMessageId, id);
-	assert.equal(
-		draft.link,
-		`${origin}/mail/outbox/draft/${draft.outboxMessageId}`,
-	);
+	assert.equal(draft.link, `${app}/mail/outbox/draft/${draft.outboxMessageId}`);
 
 	const saved = join(home, "remit.json");
 	const exported = await run("config export");
