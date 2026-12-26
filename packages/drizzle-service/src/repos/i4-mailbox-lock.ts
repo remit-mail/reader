@@ -9,6 +9,8 @@ import { and, eq, lt } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { randomId } from "../id.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
+import { folderExists } from "./folder-exists.js";
+import { insertWhere } from "./sighted-mail.js";
 
 type DB = RepositoryDb;
 
@@ -43,17 +45,22 @@ export class MailboxLockRepo implements IMailboxLockRepository {
 		const nowSeconds = Math.floor(now / 1000);
 		const ttl = nowSeconds + ttlSeconds;
 
-		const rows = await this.db
-			.insert(mailboxLockTable)
-			.values({
-				mailboxId,
-				eventName,
-				accountId,
-				lockId,
-				acquiredAt: now,
-				lockedBy: eventName,
-				ttl,
-			})
+		const rows = await insertWhere(
+			this.db,
+			mailboxLockTable,
+			[
+				{
+					mailboxId,
+					eventName,
+					accountId,
+					lockId,
+					acquiredAt: now,
+					lockedBy: eventName,
+					ttl,
+				},
+			],
+			folderExists(this.db, mailboxId),
+		)
 			.onConflictDoUpdate({
 				target: [mailboxLockTable.mailboxId, mailboxLockTable.eventName],
 				set: { accountId, lockId, acquiredAt: now, lockedBy: eventName, ttl },

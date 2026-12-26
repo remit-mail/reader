@@ -73,6 +73,7 @@ import { quarantineTable } from "../schema/quarantine.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
+import { folderExists } from "./folder-exists.js";
 import { inList, pairInList } from "./in-list.js";
 import {
 	toBodyPartItems,
@@ -1622,14 +1623,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const standsHere = exists(row);
-		// A folder goes with its mail when a person removes it or its account, and
-		// nothing would find a mail that a running sync put in it after that.
-		const folderIsHere = exists(
-			this.db
-				.select({ mailboxId: mailboxTable.mailboxId })
-				.from(mailboxTable)
-				.where(eq(mailboxTable.mailboxId, mailboxId)),
-		);
+		const folderIsHere = folderExists(this.db, mailboxId);
 		const listings =
 			claim.kind === "Move"
 				? await this.db

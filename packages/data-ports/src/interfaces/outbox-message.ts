@@ -54,6 +54,10 @@ export interface ScheduledOutboxMessageInput {
 	part: CreateOutboxSchedulingPartInput;
 }
 
+/**
+ * A method that makes messages for an account throws `AccountRemovedError`, and
+ * leaves none of them, when the person removed that account meanwhile.
+ */
 export interface IOutboxMessageRepository {
 	create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem>;
 	/**
@@ -160,10 +164,13 @@ export interface IOutboxMessageRepository {
 	 * or ever, or has a file that is not in `move.files`. Whatever ends a send
 	 * without delivering leaves `lastError`, and an edit does not clear it, so a
 	 * draft without one never had a send job.
+	 *
+	 * Throws `AccountRemovedError` when the person removed that account meanwhile,
+	 * and the draft is still with the account that it was read from.
 	 */
 	moveToAccount(
 		accountConfigId: string,
-		read: Pick<OutboxMessageItem, "outboxMessageId" | "updatedAt">,
+		read: OutboxMessageItem,
 		move: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
