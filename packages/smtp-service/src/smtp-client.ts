@@ -79,11 +79,31 @@ export interface SendResult {
  * What nodemailer logs in with.
  * IMPORTANT: never include accessToken values in error messages.
  */
-const loginOf = ({ user, credentials }: SmtpConfig) =>
+const loginOf = (
+	{ user, credentials }: SmtpConfig,
+	connection: SMTPConnection,
+) =>
 	credentials.kind === "password"
 		? { credentials: { user, pass: credentials.password } }
 		: {
-				oauth2: new XOAuth2({ user, accessToken: credentials.accessToken }),
+				oauth2: new XOAuth2({
+					user,
+					accessToken: credentials.accessToken,
+					// Asked for another token when the server didn't take this one. There is
+					// none, so a refusal stands, in the server's own words.
+					provisionCallback: (_user, _renew, done) => {
+						const response = connection.lastServerResponse || "";
+						const refusal = Object.assign(new Error("Invalid login"), {
+							response,
+							responseCode: Number.parseInt(response, 10),
+						});
+						done(
+							refusal.responseCode >= 500 ? refusal : null,
+							credentials.accessToken,
+							0,
+						);
+					},
+				}),
 			};
 
 type SmtpFailure = Error & {
@@ -185,7 +205,9 @@ const withLogin = async <T>(
 	const run = async (): Promise<T> => {
 		await step(connection, (done) => connection.connect(done));
 		if (connection.allowsAuth) {
-			await step(connection, (done) => connection.login(loginOf(config), done));
+			await step(connection, (done) =>
+				connection.login(loginOf(config, connection), done),
+			);
 		}
 		return work(connection, allow);
 	};

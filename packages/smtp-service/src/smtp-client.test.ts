@@ -325,12 +325,47 @@ describe("sendMail", () => {
 		);
 	});
 
+	it("reads a token that is refused after a challenge as refused, with the server's words", async () => {
+		const answers = ["334 e30=\r\n", "535 5.7.8 Not accepted\r\n"];
+		const server = await spawn({
+			onCommand: (line, socket) => {
+				if (line.startsWith("EHLO")) return false;
+				const answer = answers.shift() ?? "";
+				answers.length > 0 ? socket.write(answer) : socket.end(answer);
+				return true;
+			},
+		});
+
+		await assert.rejects(
+			() =>
+				sendMail(
+					configFor(server.port, {
+						kind: "accessToken",
+						accessToken: "token-abc",
+					}),
+					testMessage,
+				),
+			(error: unknown) =>
+				error instanceof SmtpConnectionError &&
+				error.kind === "auth" &&
+				error.message.includes("535 5.7.8 Not accepted"),
+		);
+	});
+
 	describe("with a clock of its own", () => {
 		// One for all of these: a socket of an earlier test still clears its timer.
 		const { timers } = mock;
-		before(() => timers.enable({ apis: ["setTimeout"] }));
-		after(() => timers.reset());
-		const minutes = (count: number) => timers.tick(count * 60_000);
+		let now = 0;
+		before(() => {
+			timers.enable({ apis: ["setTimeout"] });
+			mock.method(performance, "now", () => now);
+		});
+		after(() => mock.reset());
+		const pass = (ms: number) => {
+			now += ms;
+			timers.tick(ms);
+		};
+		const minutes = (count: number) => pass(count * 60_000);
 
 		for (const [what, command, limit] of [
 			["a login", "AUTH", 2],
@@ -371,7 +406,7 @@ describe("sendMail", () => {
 					text: "A line of a long letter.\n".repeat(80_000),
 				},
 				// Half an hour in all: a second for each KB.
-				(piece) => timers.tick(piece.length),
+				(piece) => pass(piece.length),
 			);
 
 			assert.equal(result.success, true);

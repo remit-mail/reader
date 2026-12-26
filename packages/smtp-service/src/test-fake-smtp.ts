@@ -22,7 +22,7 @@ const LOGIN_ANSWERS = [
 ];
 
 export interface BrokenLogin {
-	/** The server's first answer is a no. */
+	/** The server says no to the login itself. */
 	refused: boolean;
 	options: FakeSmtpOptions;
 }
@@ -36,7 +36,7 @@ export const loginsThatBreakOff = (): BrokenLogin[] =>
 		LOGIN_ANSWERS.map((second) => {
 			let started = false;
 			return {
-				refused: /^[45]/.test(first),
+				refused: /^([45]|334.*\r\n5)/.test(first + second),
 				options: {
 					onCommand: (line, socket) => {
 						if (started) {

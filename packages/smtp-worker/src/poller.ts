@@ -22,10 +22,10 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_SMTP,
 			handler,
 			functionName: "smtp-worker",
-			// A mail doesn't wait for another one that takes long. The queue offers a
-			// mail three times, also while it is still being sent, so one mail can hold
-			// three loops and there is a fourth.
-			loops: 4,
+			// A mail doesn't wait for another one that hangs at the login. No more than
+			// two, because Microsoft refuses a fourth connection from one mailbox, and
+			// one that just ended can still count.
+			loops: 2,
 		},
 		{
 			queueUrl: `${env.SQS_QUEUE_URL_SMTP}-dlq`,
