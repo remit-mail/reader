@@ -1,6 +1,7 @@
 import type { ConfigImportUnresolvedRefItem } from "@remit/data-ports";
 import { ConfigImportRefKind, ConfigImportState } from "@remit/domain-enums";
 import { type SQL, sql } from "drizzle-orm";
+import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 
 const refs = sql`json_each(${configImportTable.unresolvedRefs}) as ref`;
@@ -26,14 +27,15 @@ export const holdsRef = (match: SQL): SQL =>
 /**
  * The columns that take the matching references out of an import and put `added`
  * in, computed from the list as stored when the write runs. An import is
- * Complete exactly when it holds none.
+ * Complete exactly when it holds none. A reference to an account whose row is gone
+ * is left out: nothing would take it out again.
  */
 export const swapRefs = (
 	match: SQL | null,
 	added: readonly ConfigImportUnresolvedRefItem[],
 ) => {
 	const now = Date.now();
-	const next = sql`(select json_group_array(json(value)) from (select ref.value as value from ${refs} where not (${match ?? sql`false`}) union all select value from json_each(${JSON.stringify(added)})))`;
+	const next = sql`(select json_group_array(json(value)) from (select ref.value as value from ${refs} where not (${match ?? sql`false`}) union all select value from json_each(${JSON.stringify(added)}) where value->>'accountId' in (select ${accountTable.accountId} from ${accountTable})))`;
 	const isEmpty = sql`json_array_length(${next}) = 0`;
 	return {
 		unresolvedRefs: next,

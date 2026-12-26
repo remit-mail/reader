@@ -16,5 +16,15 @@ export interface ISyncWarningRepository {
 
 	recordFailures(keys: SyncWarningKey[]): Promise<void>;
 
+	/**
+	 * Marks the mails as asked for again, at zero failed rounds, and returns those it
+	 * marked. It leaves out a mail whose warning is still being retried: an earlier
+	 * job for it is on its way. A warning from before `lostBefore` has lost its job.
+	 */
+	claimRetry(
+		keys: SyncWarningKey[],
+		lostBefore: number,
+	): Promise<SyncWarningItem[]>;
+
 	deleteMany(syncWarningIds: string[]): Promise<void>;
 }

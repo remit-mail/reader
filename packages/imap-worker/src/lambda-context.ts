@@ -33,7 +33,7 @@ const buildContext = async (log: Logger): Promise<ProcessContext> => {
 		metrics: lambdaMetrics,
 		config: imapWorkerConfigFromEnv(process.env),
 		log,
-		oauth: createAccessTokenService(client.providers),
+		oauth: createAccessTokenService(client.providers, log),
 		accountObjects: s3AccountObjects(() => env.S3_BUCKET_NAME),
 	};
 };

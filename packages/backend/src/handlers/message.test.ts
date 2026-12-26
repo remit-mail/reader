@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
+import {
+	MailboxNotSettledError,
+	MessagePlacementUnsettledError,
+} from "@remit/data-ports/errors";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { NoJunkMailboxError } from "@remit/mailbox-service";
@@ -108,6 +111,15 @@ describe("settleSpamReportBulk", () => {
 			assert.doesNotMatch(reason ?? "", /folder and uid/);
 			assert.doesNotMatch(reason ?? "", /acc-1/);
 		}
+	});
+
+	it("says that the folder is being deleted, not that the message is moving", async () => {
+		const reason = "“Old” is being deleted.";
+		const { failures } = await settleSpamReportBulk(["msg-1"], async () => {
+			throw new MailboxNotSettledError(reason, "mailbox-1", "deleting");
+		});
+
+		assert.deepEqual(failures, [{ messageId: "msg-1", reason }]);
 	});
 
 	it("omits failures entirely when every message succeeds", async () => {

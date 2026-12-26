@@ -205,7 +205,12 @@ describe("rescan_messages", () => {
 				initialSyncCompletedAt: 1,
 			},
 			async () => mine.imap.connection(),
-			{ force: false, concurrency: 1, bytesInFlight: 64 * 1024 * 1024 },
+			{
+				force: false,
+				concurrency: 1,
+				bytesInFlight: 64 * 1024 * 1024,
+				isLastAttempt: true,
+			},
 		);
 		const missing = "m".repeat(25);
 

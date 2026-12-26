@@ -187,6 +187,7 @@ describe("a flag push that exhausted its retries", () => {
 			{
 				placement: {
 					status: read.status,
+					syncStatus: read.syncStatus,
 					mailboxId: read.mailboxId,
 					uid: read.uid,
 				},

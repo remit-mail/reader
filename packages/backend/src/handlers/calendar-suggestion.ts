@@ -1,13 +1,15 @@
 import type {
+	AcceptCalendarSuggestionInput,
 	CalendarInviteAnswer as CalendarInviteAnswerValue,
 	CalendarSuggestionResponse,
-	UpdateCalendarEventInput,
 } from "@remit/api-openapi-types";
 import {
 	acceptCalendarSuggestion,
 	answersOvertakenBy,
 	correctCalendarSuggestion,
-	reopenCalendarSuggestion,
+	isConnected,
+	planReopen,
+	SUGGESTION_STATE_OF_ANSWER,
 } from "@remit/calendar-service";
 import {
 	type CalendarSuggestionItem,
@@ -19,6 +21,7 @@ import {
 	isSenderMuted,
 } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
+import { base36uuid } from "@remit/data-ports/id";
 import {
 	CalendarInviteAnswer,
 	CalendarInviteMethod,
@@ -29,7 +32,14 @@ import {
 	FilterScope,
 	FilterState,
 } from "@remit/domain-enums";
+import { pushCalendarChange } from "../service/calendar-change-push.js";
 import type { RemitClient } from "../service/data-client.js";
+import {
+	answerConnected,
+	answerPlaces,
+	type ConnectedEvent,
+	removeWaiting,
+} from "../service/invitation-answer.js";
 import type {
 	CalendarSuggestionActionOperationIds,
 	CalendarSuggestionOperationIds,
@@ -37,7 +47,13 @@ import type {
 	MessageCalendarSuggestionOperationIds,
 	OperationHandler,
 } from "../types.js";
-import { pickEventUpdate } from "./calendar-event.js";
+import { type CalendarOutcome, refuseCalendar } from "./calendar.js";
+import {
+	answerRefusal,
+	decidingAgain,
+	pickEventUpdate,
+	toChangeResponse,
+} from "./calendar-event.js";
 
 /**
  * The raw invitation bytes stay on the server. A client renders the projected
@@ -80,16 +96,36 @@ export const toCalendarSuggestionResponses = async (
 		}),
 	);
 
+/** The cards with where their answer goes, and what the provider still has to get. */
+const respond = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	items: CalendarSuggestionItem[],
+): Promise<CalendarSuggestionResponse[]> => {
+	const responses = await toCalendarSuggestionResponses(
+		client,
+		accountConfigId,
+		items,
+	);
+	const places = await decidingAgain(async () =>
+		Promise.all(items.map(await answerPlaces(client, accountConfigId, items))),
+	);
+	return responses.map((response, index) => {
+		const { connected, change } = places[index];
+		return {
+			...response,
+			...(connected && { answersIn: connected.collection.calendarId }),
+			...(change && { change: toChangeResponse(change) }),
+		};
+	});
+};
+
 const respondOne = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	item: CalendarSuggestionItem,
 ): Promise<CalendarSuggestionResponse> => {
-	const [response] = await toCalendarSuggestionResponses(
-		client,
-		accountConfigId,
-		[item],
-	);
+	const [response] = await respond(client, accountConfigId, [item]);
 	if (!response) throw new Error("unreachable: one item in, one response out");
 	return response;
 };
@@ -230,11 +266,7 @@ export const CalendarSuggestionOperations: Record<
 		);
 
 		return {
-			items: await toCalendarSuggestionResponses(
-				client,
-				accountConfigId,
-				page.items,
-			),
+			items: await respond(client, accountConfigId, page.items),
 			continuationToken: page.continuationToken,
 		};
 	},
@@ -258,120 +290,273 @@ export const MessageCalendarSuggestionOperations: Record<
 		);
 
 		return {
-			items: await toCalendarSuggestionResponses(
-				client,
-				accountConfigId,
-				items,
-			),
+			items: await respond(client, accountConfigId, items),
 			continuationToken: undefined,
 		};
 	},
 };
 
+type AnswerCaller = HandlerContext<"calendar">;
+
+/**
+ * Answers in the connected calendar, or takes the answer back, and then settles
+ * the card. When that second step fails, the same request again finishes it.
+ */
+const answerInConnected = async (
+	{ client, identity: { accountConfigId } }: AnswerCaller,
+	suggestion: CalendarSuggestionItem,
+	connected: ConnectedEvent,
+	replaced: ConnectedEvent | null,
+	answer: CalendarInviteAnswerValue,
+): Promise<CalendarOutcome<null>> => {
+	const { calendarStore } = client;
+	const answered = await answerConnected(
+		connectedDepsOf(client),
+		connected,
+		suggestion,
+		await accountEmailForMessage(client, suggestion.messageId),
+		answer,
+	);
+	if (!answered.ok) return answered;
+	const { value: calendarObjectId } = answered;
+	// Every card about this event follows, as after an answer on the event itself.
+	const others =
+		await calendarStore.repos.calendarSuggestion.listByAcceptedCalendarObjects(
+			accountConfigId,
+			[calendarObjectId],
+		);
+	const cards = new Set([
+		suggestion.suggestionId,
+		...others.map(({ suggestionId }) => suggestionId),
+	]);
+	await calendarStore.commit([
+		...removeWaiting(replaced),
+		...[...cards].map((suggestionId) => ({
+			kind: "SettleSuggestion" as const,
+			accountConfigId,
+			suggestionId,
+			settle: {
+				state: SUGGESTION_STATE_OF_ANSWER[answer],
+				acceptedCalendarObjectId: calendarObjectId,
+			},
+		})),
+	]);
+	return { ok: true, value: null };
+};
+
+const connectedDepsOf = ({
+	calendarStore,
+	queues,
+}: AnswerCaller["client"]) => ({
+	calendarStore,
+	newId: base36uuid,
+	pushChange: pushCalendarChange(queues.calendar),
+});
+
+const acceptFor = async (
+	caller: AnswerCaller,
+	suggestionId: string,
+	input: AcceptCalendarSuggestionInput,
+): Promise<CalendarOutcome<null>> => {
+	const { client } = caller;
+	const { accountConfigId } = caller.identity;
+	const {
+		calendarId,
+		answer = CalendarInviteAnswer.Accepted,
+		event: corrections,
+	} = input;
+	const suggestion = await client.calendarSuggestion.get(
+		accountConfigId,
+		suggestionId,
+	);
+	if (answer === CalendarInviteAnswer.Declined) {
+		throw new BadRequestError(
+			"Accepting cannot decline an invitation. Decline it with decline instead.",
+		);
+	}
+	if (
+		answer === CalendarInviteAnswer.Tentative &&
+		suggestion.method === CalendarInviteMethod.Cancel
+	) {
+		throw new BadRequestError(
+			"This is a cancellation, so there is nothing to answer maybe to.",
+		);
+	}
+	assertSettleable(suggestion, SUGGESTION_STATE_OF_ANSWER[answer]);
+
+	// Reads the collection through the caller's own account config, so a
+	// calendarId naming somebody else's collection is a 404 before anything
+	// is written into it.
+	const collection = await client.calendarCollection.get(
+		accountConfigId,
+		calendarId,
+	);
+	const { connected, replaced } = await (
+		await answerPlaces(client, accountConfigId, [suggestion])
+	)(suggestion);
+	if (connected) {
+		const { collection: answering } = connected;
+		if (answering.calendarId !== calendarId) {
+			return refuseCalendar(
+				"AnswerInConnectedCalendar",
+				`The answer to this invitation goes to the calendar "${answering.displayName}" (${answering.calendarId}), so accept it there.`,
+			);
+		}
+		if (corrections && Object.keys(corrections).length > 0) {
+			return refuseCalendar(
+				"NotOrganizer",
+				"somebody else organizes this event, so you can only answer it",
+			);
+		}
+		return answerInConnected(caller, suggestion, connected, replaced, answer);
+	}
+	if (collection.source === CalendarSource.Subscribed) {
+		throw new BadRequestError(
+			`"${collection.displayName}" is subscribed to a feed and is read-only — accept the invitation into another calendar`,
+		);
+	}
+	if (
+		isConnected(collection) &&
+		suggestion.method !== CalendarInviteMethod.Cancel
+	) {
+		return refuseCalendar(
+			"ConnectedCalendar",
+			`This event can't be added to "${collection.displayName}" from a mail. Add it to one of Remit's own calendars.`,
+		);
+	}
+
+	const corrected =
+		corrections === undefined
+			? { ok: true as const, value: suggestion }
+			: await correctCalendarSuggestion(
+					suggestion,
+					pickEventUpdate(corrections),
+					collection.timezone,
+				);
+	if (!corrected.ok) throw new BadRequestError(corrected.error.message);
+	const accepted = await acceptCalendarSuggestion(client.calendarStore, {
+		accountConfigId,
+		calendarId,
+		suggestion: corrected.value,
+		attendee: await accountEmailForMessage(client, suggestion.messageId),
+		answer,
+		before: removeWaiting(replaced),
+	});
+	if (!accepted.ok) throw new BadRequestError(accepted.error.message);
+	return { ok: true, value: null };
+};
+
+const declineFor = async (
+	caller: AnswerCaller,
+	suggestionId: string,
+): Promise<CalendarOutcome<null>> => {
+	const { client } = caller;
+	const { accountConfigId } = caller.identity;
+	const suggestion = await client.calendarSuggestion.get(
+		accountConfigId,
+		suggestionId,
+	);
+	assertSettleable(suggestion, CalendarSuggestionState.Declined);
+	const { connected, replaced } = await (
+		await answerPlaces(client, accountConfigId, [suggestion])
+	)(suggestion);
+	if (connected) {
+		return answerInConnected(
+			caller,
+			suggestion,
+			connected,
+			replaced,
+			CalendarInviteAnswer.Declined,
+		);
+	}
+	// Turning a cancellation down leaves the event as it is.
+	if (replaced && suggestion.method !== CalendarInviteMethod.Cancel) {
+		await client.calendarStore.commit(removeWaiting(replaced));
+	}
+	await settleSuggestion(
+		client.calendarSuggestion,
+		accountConfigId,
+		suggestionId,
+		CalendarSuggestionState.Declined,
+	);
+	return { ok: true, value: null };
+};
+
+const reopenFor = async (
+	{ client, identity: { accountConfigId } }: AnswerCaller,
+	suggestionId: string,
+): Promise<CalendarOutcome<null>> => {
+	const { calendarStore } = client;
+	const suggestion = await client.calendarSuggestion.get(
+		accountConfigId,
+		suggestionId,
+	);
+	const planned = await planReopen(calendarStore, {
+		accountConfigId,
+		suggestion,
+	});
+	if (!planned.ok) throw new BadRequestError(planned.error.message);
+	const isAnswered = suggestion.state !== CalendarSuggestionState.Dismissed;
+	const place =
+		planned.value.length > 0 && isAnswered
+			? await (await answerPlaces(client, accountConfigId, [suggestion]))(
+					suggestion,
+				)
+			: null;
+	if (place?.connected) {
+		const takenBack = await answerConnected(
+			connectedDepsOf(client),
+			place.connected,
+			suggestion,
+			"",
+			null,
+		);
+		if (!takenBack.ok) return takenBack;
+	}
+	await calendarStore.commit([
+		...removeWaiting(place?.replaced ?? null),
+		...planned.value,
+	]);
+	return { ok: true, value: null };
+};
+
+/** Runs an answer, and gives the card as it is after it. */
+const answering =
+	(
+		run: (
+			caller: AnswerCaller,
+			suggestionId: string,
+			body: unknown,
+		) => Promise<CalendarOutcome<null>>,
+	): OperationHandler<CalendarSuggestionActionOperationIds, "calendar"> =>
+	async (context, caller) => {
+		const { suggestionId } = context.request.params as {
+			suggestionId: string;
+		};
+		const { client } = caller;
+		const { accountConfigId } = caller.identity;
+		const answered = await decidingAgain(() =>
+			run(caller, suggestionId, context.request.requestBody),
+		);
+		if (!answered.ok) return answerRefusal(answered.error);
+		return respondOne(
+			client,
+			accountConfigId,
+			await client.calendarSuggestion.get(accountConfigId, suggestionId),
+		);
+	};
+
 export const CalendarSuggestionActionOperations: Record<
 	CalendarSuggestionActionOperationIds,
-	OperationHandler<CalendarSuggestionActionOperationIds>
+	OperationHandler<CalendarSuggestionActionOperationIds, "calendar">
 > = {
-	CalendarSuggestionActionOperations_acceptCalendarSuggestion: async (
-		context,
-		ctx: HandlerContext,
-	) => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const { suggestionId } = context.request.params as {
-			suggestionId: string;
-		};
-		const { calendarId, answer = CalendarInviteAnswer.Accepted } = context
-			.request.requestBody as {
-			calendarId: string;
-			answer?: CalendarInviteAnswerValue;
-		};
+	CalendarSuggestionActionOperations_acceptCalendarSuggestion: answering(
+		(caller, suggestionId, body) =>
+			acceptFor(caller, suggestionId, body as AcceptCalendarSuggestionInput),
+	),
 
-		const client = ctx.client;
-		const suggestion = await client.calendarSuggestion.get(
-			accountConfigId,
-			suggestionId,
-		);
-		if (answer === CalendarInviteAnswer.Declined) {
-			throw new BadRequestError(
-				"Accepting cannot decline an invitation. Decline it with decline instead.",
-			);
-		}
-		if (
-			answer === CalendarInviteAnswer.Tentative &&
-			suggestion.method === CalendarInviteMethod.Cancel
-		) {
-			throw new BadRequestError(
-				"This is a cancellation, so there is nothing to answer maybe to.",
-			);
-		}
-		assertSettleable(
-			suggestion,
-			answer === CalendarInviteAnswer.Tentative
-				? CalendarSuggestionState.Tentative
-				: CalendarSuggestionState.Accepted,
-		);
-
-		// Reads the collection through the caller's own account config, so a
-		// calendarId naming somebody else's collection is a 404 before anything
-		// is written into it.
-		const collection = await client.calendarCollection.get(
-			accountConfigId,
-			calendarId,
-		);
-		if (collection.source === CalendarSource.Subscribed) {
-			throw new BadRequestError(
-				`"${collection.displayName}" is subscribed to a feed and is read-only — accept the invitation into another calendar`,
-			);
-		}
-
-		const { event: corrections } = context.request.requestBody as {
-			event?: UpdateCalendarEventInput;
-		};
-		const corrected =
-			corrections === undefined
-				? { ok: true as const, value: suggestion }
-				: await correctCalendarSuggestion(
-						suggestion,
-						pickEventUpdate(corrections),
-						collection.timezone,
-					);
-		if (!corrected.ok) {
-			throw new BadRequestError(corrected.error.message);
-		}
-
-		const accepted = await acceptCalendarSuggestion(client.calendarStore, {
-			accountConfigId,
-			calendarId,
-			suggestion: corrected.value,
-			attendee: await accountEmailForMessage(client, suggestion.messageId),
-			answer,
-		});
-		if (!accepted.ok) {
-			throw new BadRequestError(accepted.error.message);
-		}
-
-		return respondOne(client, accountConfigId, accepted.value.suggestion);
-	},
-
-	CalendarSuggestionActionOperations_declineCalendarSuggestion: async (
-		context,
-		ctx: HandlerContext,
-	) => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const { suggestionId } = context.request.params as {
-			suggestionId: string;
-		};
-
-		const client = ctx.client;
-		const declined = await settleSuggestion(
-			client.calendarSuggestion,
-			accountConfigId,
-			suggestionId,
-			CalendarSuggestionState.Declined,
-		);
-
-		return respondOne(client, accountConfigId, declined);
-	},
+	CalendarSuggestionActionOperations_declineCalendarSuggestion:
+		answering(declineFor),
 
 	CalendarSuggestionActionOperations_dismissCalendarSuggestion: async (
 		context,
@@ -399,28 +584,6 @@ export const CalendarSuggestionActionOperations: Record<
 		return respondOne(client, accountConfigId, dismissed);
 	},
 
-	CalendarSuggestionActionOperations_reopenCalendarSuggestion: async (
-		context,
-		ctx: HandlerContext,
-	) => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const { suggestionId } = context.request.params as {
-			suggestionId: string;
-		};
-
-		const client = ctx.client;
-		const suggestion = await client.calendarSuggestion.get(
-			accountConfigId,
-			suggestionId,
-		);
-		const reopened = await reopenCalendarSuggestion(client.calendarStore, {
-			accountConfigId,
-			suggestion,
-		});
-		if (!reopened.ok) {
-			throw new BadRequestError(reopened.error.message);
-		}
-
-		return respondOne(client, accountConfigId, reopened.value);
-	},
+	CalendarSuggestionActionOperations_reopenCalendarSuggestion:
+		answering(reopenFor),
 };

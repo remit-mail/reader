@@ -6,6 +6,7 @@ import type {
 	MessageItem,
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
+import { MessageStatus } from "@remit/domain-enums";
 import {
 	isStorageNotFoundError,
 	type StorageService,
@@ -27,6 +28,7 @@ import {
 	resolveSighting,
 	type SightedMail,
 } from "./mail-identity.js";
+import { uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /** A stored mail whose content can be held against that of a mail on the server. */
@@ -144,6 +146,14 @@ export const matchContent = async <T extends StoredMail>(
 	return { kind: "Different" };
 };
 
+/** The row of a mail that moved, and where it stood when that was found out. */
+export type MovedRow = Pick<
+	IdentityCandidate,
+	"messageId" | "status" | "mailboxId" | "uid"
+>;
+
+type KnownRow = Pick<MessageItem, "messageId" | "status" | "bodyStorageKey">;
+
 /**
  * What each sighted UID of a batch is.
  *
@@ -156,9 +166,9 @@ export const matchContent = async <T extends StoredMail>(
  * - `NotYet`: the UID waits for the next round.
  */
 export type SightingIdentity =
-	| { kind: "Known"; rows: MessageItem[] }
+	| { kind: "Known"; rows: KnownRow[] }
 	| { kind: "ListedElsewhere"; messageId: string }
-	| { kind: "Moved"; row: IdentityCandidate }
+	| { kind: "Moved"; row: MovedRow }
 	| { kind: "NewMail"; messageId: string }
 	| { kind: "Left" }
 	| { kind: "NotYet" };
@@ -189,13 +199,21 @@ export interface IdentifiedSightings {
 	bodiesDownloaded: number;
 }
 
-const groupByUid = (rows: MessageItem[]): Map<number, MessageItem[]> => {
-	const byUid = new Map<number, MessageItem[]>();
+const groupByUid = <T extends { uid: number }>(
+	rows: readonly T[],
+): Map<number, T[]> => {
+	const byUid = new Map<number, T[]>();
 	for (const row of rows) {
 		byUid.set(row.uid, [...(byUid.get(row.uid) ?? []), row]);
 	}
 	return byUid;
 };
+
+/** Whether `listByUids` of this folder gives the row, for the UID it has. */
+const isListedIn = (mailboxId: string, row: IdentityCandidate): boolean =>
+	row.status !== MessageStatus.deleted &&
+	row.mailboxId === mailboxId &&
+	uidMailboxIdOf(row) === mailboxId;
 
 /**
  * Tell which stored mail each fetched one is, for a whole batch at once: two
@@ -244,8 +262,21 @@ export const identifySightings = async (
 		unlisted.map((mail) => mail.sentDate),
 		unlisted.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
 	);
+	// A move that ended after the first read gave its row the folder and UID of
+	// one of these mails. That row is the mail, not another copy of it.
+	const unlistedUids = new Set(unlisted.map((mail) => mail.uid));
+	const arrived = groupByUid(
+		candidates.filter(
+			(row) => unlistedUids.has(row.uid) && isListedIn(mailboxId, row),
+		),
+	);
+	for (const [uid, rows] of arrived) {
+		identities.set(uid, { kind: "Known", rows });
+	}
+	const stillUnlisted = unlisted.filter((mail) => !arrived.has(mail.uid));
+
 	const knownIds = new Set(
-		[...known.values()].flat().map((row) => row.messageId),
+		[...known.values(), ...arrived.values()].flat().map((row) => row.messageId),
 	);
 	const folder = {
 		mailboxId,
@@ -256,7 +287,7 @@ export const identifySightings = async (
 		candidates.filter(
 			(row) =>
 				!knownIds.has(row.messageId) &&
-				unlisted.some((mail) => couldBeSameMail(mail, row)),
+				stillUnlisted.some((mail) => couldBeSameMail(mail, row)),
 		),
 	);
 
@@ -265,7 +296,7 @@ export const identifySightings = async (
 		departures = await confirmDepartures(deps, accountId, mailbox, [...open]);
 	}
 	if (open.size > 0) {
-		const contested = unlisted
+		const contested = stillUnlisted
 			.filter((mail) => [...open].some((row) => couldBeSameMail(mail, row)))
 			.map((mail) => mail.uid);
 		const held = await stillHeld(deps.connection, mailbox, contested);
@@ -273,7 +304,7 @@ export const identifySightings = async (
 			if (!held.has(uid)) identities.set(uid, { kind: "Left" });
 		}
 	}
-	const unknown = unlisted.filter((mail) => !identities.has(mail.uid));
+	const unknown = stillUnlisted.filter((mail) => !identities.has(mail.uid));
 
 	let bodiesDownloaded = 0;
 	const download = (uid: number) => async () => {

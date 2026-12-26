@@ -143,6 +143,9 @@ const pushMove = (
 	receiveCount = 1,
 ) => handlePlacementMovePush(event, a.w.ctx(), receiveCount);
 
+const pushesOf = (a: Arranged): number =>
+	a.w.queued().filter((body) => body.type === "PLACEMENT_MOVE_PUSH").length;
+
 const seenOnServer = (a: Arranged, path: string): boolean[] =>
 	a.w.imap
 		.messages(path)
@@ -181,15 +184,7 @@ const shown = async (a: Arranged) => {
 	};
 };
 
-/** `lastChangeUndoneAt` in the sync status. */
-const undoneAt = async ({ w }: Arranged): Promise<number | undefined> => {
-	const { accountConfigId, accountId } = w.account;
-	const status = (await handlers.SyncOperations_getSyncStatus(
-		{ request: { params: { accountId } } } as never,
-		{ client: w.client, identity: { accountConfigId } } as never,
-	)) as { lastChangeUndoneAt?: number };
-	return status.lastChangeUndoneAt;
-};
+const undoneAt = ({ w }: Arranged): Promise<number | undefined> => w.undoneAt();
 
 describe("a flag push", () => {
 	it("stores the flag on the server and clears its marker", async () => {
@@ -1131,7 +1126,7 @@ describe("a placement move push", () => {
 		);
 	});
 
-	it("reconciles the row away once neither folder holds the message", async () => {
+	it("gives the row back once neither folder holds the message, and asks for a search", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);
 		a.w.imap.uidplus = false;
@@ -1139,14 +1134,74 @@ describe("a placement move push", () => {
 
 		await pushMove(a, event);
 
-		assert.equal(await a.w.row(a.message.messageId), undefined);
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, a.inbox.mailboxId);
+		assert.equal(row?.uid, a.message.uid);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.none);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
+		assert.equal(pushesOf(a), 2);
+	});
+
+	it("gives the row back when the last attempt breaks and neither folder holds the message", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.empty("INBOX");
+		a.w.imap.failNext.MOVE = new Error("Connection reset");
+
+		await pushMove(a, event, 3);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, a.inbox.mailboxId);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(pushesOf(a), 2);
+	});
+
+	it("settles at the destination when the last attempt breaks after the message landed", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.empty("INBOX");
+		const landed = a.w.imap.deliver("Junk", mail(a.message.messageIdHeader));
+		a.w.imap.failNext.MOVE = new Error("Connection reset");
+
+		await pushMove(a, event, 3);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, a.junk.mailboxId);
+		assert.equal(row?.uid, landed);
+		assert.equal(row?.status, MessageStatus.active);
+	});
+
+	it("still searches when the worker stopped before it dropped the marker", async () => {
+		const a = await arrange();
+		const projects = await a.w.folder("Projects");
+		const event = await moveToJunk(a);
+		a.w.imap.empty("INBOX");
+		const movedTo = a.w.imap.deliver(
+			"Projects",
+			mail(a.message.messageIdHeader),
+		);
+		beforeNext(a.w.client.placementMove, "delete", async () => {
+			throw new Error("stopped");
+		});
+		await assert.rejects(pushMove(a, event), /stopped/);
+		assert.ok(await a.w.client.placementMove.find(a.message.messageId));
+
+		await pushMove(a, event, 2);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, projects.mailboxId);
+		assert.equal(row?.uid, movedTo);
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
 		);
 	});
 
-	it("asks the source alone about a mail with nothing to search by", async () => {
+	it("keeps a mail with nothing to search by", async () => {
 		const held = await arrange({ messageIdHeader: "" });
 		const heldEvent = await moveToJunk(held);
 		held.w.imap.uidplus = false;
@@ -1158,7 +1213,11 @@ describe("a placement move push", () => {
 		gone.w.imap.uidplus = false;
 		gone.w.imap.empty("INBOX");
 		await pushMove(gone, goneEvent);
-		assert.equal(await gone.w.row(gone.message.messageId), undefined);
+		await pushMove(gone, goneEvent, 2);
+		assert.equal(
+			(await gone.w.row(gone.message.messageId))?.mailboxId,
+			gone.inbox.mailboxId,
+		);
 	});
 
 	it("gives the move up when the destination holds the mail with other content", async () => {

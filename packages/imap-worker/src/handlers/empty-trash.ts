@@ -1,4 +1,4 @@
-import type { MessageItem } from "@remit/data-ports";
+import type { MessageItem, PlacementTransitionInput } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
 import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
@@ -14,14 +14,21 @@ import {
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
+import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+
+type HandedBackAs = Pick<
+	PlacementTransitionInput,
+	"syncStatus" | "abandonedMutation"
+>;
 
 /**
  * Handle EMPTY_TRASH events.
@@ -69,6 +76,7 @@ export const handleEmptyTrash = async (
 	// intact, and saying otherwise about a whole folder is a lie.
 	const handBackMarkedRows = async (
 		rows: readonly MessageItem[],
+		handedBackAs: HandedBackAs = { syncStatus: MessageSyncStatus.synced },
 	): Promise<number> => {
 		let revertedCount = 0;
 		for (const message of rows) {
@@ -98,7 +106,7 @@ export const handleEmptyTrash = async (
 				},
 				{
 					status: MessageStatus.active,
-					syncStatus: MessageSyncStatus.synced,
+					...handedBackAs,
 					listedAt: { mailboxId: message.mailboxId, uid: message.uid },
 				},
 			);
@@ -152,10 +160,12 @@ export const handleEmptyTrash = async (
 		reason: string,
 		alert: string,
 		context: Record<string, unknown> = {},
+		handedBackAs?: HandedBackAs,
 	): Promise<void> => {
 		log.error({ alert, accountId, trashMailboxId, ...context }, reason);
 		await handBackMarkedRows(
 			await messageService.listAllByMailbox(trashMailboxId),
+			handedBackAs,
 		);
 	};
 
@@ -268,6 +278,11 @@ export const handleEmptyTrash = async (
 					// Reconciles, never waits (imap-mutations R2). A uid is erased only
 					// when this sweep holds every row that names it: an older split left
 					// some mails two rows, and the user can take one of them out.
+					const awaited = await sourcesOfWaitingCopies(
+						messageService,
+						accountId,
+						rows.map(({ messageId }) => messageId),
+					);
 					const held: MessageItem[] = [];
 					const spared = new Set<number>();
 					const notOnServer: MessageItem[] = [];
@@ -283,9 +298,21 @@ export const handleEmptyTrash = async (
 							}
 							continue;
 						}
-						const holding = await hold(message);
+						const holding = awaited.has(message.messageId)
+							? undefined
+							: await hold(message);
 						if (holding) held.push(holding);
 						else spared.add(message.uid);
+					}
+					// Asked again now that every row is marked: from here on a copy of
+					// one is refused.
+					const copied = await sourcesOfWaitingCopies(
+						messageService,
+						accountId,
+						held.map(({ messageId }) => messageId),
+					);
+					for (const { messageId, uid } of held) {
+						if (copied.has(messageId)) spared.add(uid);
 					}
 					const swept = held.filter(({ uid }) => !spared.has(uid));
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
@@ -323,9 +350,15 @@ export const handleEmptyTrash = async (
 					}
 					if (error instanceof ExpungeRefusedError) {
 						await abandonEmptyTrash(
-							"Abandoned empty trash: the mail server refused to erase the mail",
+							"Abandoned empty trash: the mail server would not erase the mail",
 							"empty_trash_refused",
+							{ error: error.message },
+							{
+								syncStatus: MessageSyncStatus.abandoned,
+								abandonedMutation: MessageMutation.delete,
+							},
 						);
+						await tellChangeUndone(ctx.client, account);
 						return;
 					}
 					throw error;

@@ -12,7 +12,7 @@ import { acceptCalendarSuggestion } from "./accept.js";
 import { ical } from "./fixtures.js";
 import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { deleteCalendarObjectWrite, provisionDefaultCalendar } from "./put.js";
-import { answersOvertakenBy, reopenCalendarSuggestion } from "./reopen.js";
+import { answersOvertakenBy, planReopen } from "./reopen.js";
 import { followingUidOf, followingUidPrefix } from "./scope.js";
 import { recordCalendarSuggestion } from "./suggest.js";
 
@@ -92,11 +92,7 @@ const answered = async (
 const reopen = (
 	store: MemoryCalendarStore,
 	suggestion: CalendarSuggestionItem,
-) =>
-	reopenCalendarSuggestion(store, {
-		accountConfigId: ACCOUNT_CONFIG_ID,
-		suggestion,
-	});
+) => planReopen(store, { accountConfigId: ACCOUNT_CONFIG_ID, suggestion });
 
 const reopened = async (
 	store: MemoryCalendarStore,
@@ -104,7 +100,11 @@ const reopened = async (
 ): Promise<CalendarSuggestionItem> => {
 	const result = await reopen(store, suggestion);
 	assert.ok(result.ok, JSON.stringify(result));
-	return result.value;
+	await store.commit(result.value);
+	return store.calendarSuggestion.get(
+		ACCOUNT_CONFIG_ID,
+		suggestion.suggestionId,
+	);
 };
 
 const answerOf = async (
@@ -126,7 +126,7 @@ const secondCalendar = (store: MemoryCalendarStore) =>
 		displayName: "Personal",
 	});
 
-describe("reopenCalendarSuggestion", () => {
+describe("planReopen", () => {
 	for (const answer of [
 		CalendarInviteAnswer.Accepted,
 		CalendarInviteAnswer.Tentative,

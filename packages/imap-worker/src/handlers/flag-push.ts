@@ -1,7 +1,6 @@
 import type { MessageFlagPushItem } from "@remit/data-ports";
-import { composeSettingName } from "@remit/data-ports/account-settings";
 import { isNotFoundError } from "@remit/data-ports/errors";
-import { AccountSettingName, MessageSystemFlag } from "@remit/domain-enums";
+import { MessageSystemFlag } from "@remit/domain-enums";
 import {
 	FlagRefusedError,
 	guardConnectionCursor,
@@ -13,6 +12,7 @@ import {
 	resolveExhaustedFlagPushFailure,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
+import { tellChangeUndone } from "../change-undone.js";
 import type { BorrowedConnection } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import type { FlagPushEvent } from "../events.js";
@@ -83,7 +83,6 @@ export const handleFlagPush = async (
 	const { log, pool, metrics, config } = ctx;
 	const {
 		account: accountService,
-		accountSetting: accountSettingService,
 		mailbox: mailboxService,
 		message: messageService,
 		flagPush: markerService,
@@ -97,19 +96,11 @@ export const handleFlagPush = async (
 		flagName === MessageSystemFlag.Flagged;
 
 	/**
-	 * Tells the app to read again, through the sync status. The unread count follows
-	 * the marker, so this comes after the marker is gone.
+	 * The unread count follows the marker, so this comes after the marker is gone.
 	 */
 	const tellUndone = async (): Promise<void> => {
 		if (!isReadOrStar) return;
-		await accountSettingService.upsert({
-			accountConfigId,
-			name: composeSettingName(
-				AccountSettingName.LastChangeUndoneAt,
-				accountId,
-			),
-			value: { kind: "Number", value: Date.now() },
-		});
+		await tellChangeUndone(ctx.client, { accountId, accountConfigId });
 	};
 
 	const marker = await markerService.find(messageId, flagName);
@@ -358,6 +349,7 @@ export const handleFlagPush = async (
 					{
 						placement: {
 							status: message.status,
+							syncStatus: message.syncStatus,
 							mailboxId: message.mailboxId,
 							uid: message.uid,
 						},

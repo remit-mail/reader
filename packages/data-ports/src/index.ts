@@ -53,6 +53,7 @@ export type { ICalendarCollectionRepository } from "./interfaces/calendar-collec
 export type { ICalendarEventIndexRepository } from "./interfaces/calendar-event-index.js";
 export type { ICalendarFeedTokenRepository } from "./interfaces/calendar-feed-token.js";
 export type {
+	CalendarObjectName,
 	CalendarObjectVersion,
 	ICalendarObjectRepository,
 } from "./interfaces/calendar-object.js";

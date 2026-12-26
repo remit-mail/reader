@@ -8,6 +8,7 @@ import {
 	compareEventVersions,
 	deleteCalendarObjectWrite,
 	type EventPart,
+	isWaitingInvitation,
 	mergeEventParts,
 	prepareCalendarObject,
 } from "@remit/calendar-service";
@@ -38,6 +39,13 @@ import {
 	putChange,
 	withoutGuestsOf,
 } from "./calendar-change.js";
+import {
+	invitationUidOf,
+	movedCards,
+	type SoughtInvitation,
+	seekInvitation,
+} from "./calendar-invitation.js";
+import type { CalendarTokenOf } from "./calendar-token.js";
 
 const REASON_MAX_LENGTH = 512;
 
@@ -57,7 +65,7 @@ export type CalendarChangeClient = Pick<
 
 export type ChangeAddress = Pick<
 	PushCalendarChangeEvent,
-	"accountId" | "accountConfigId" | "calendarObjectId"
+	"accountId" | "accountConfigId" | "calendarObjectId" | "changeId"
 >;
 
 /** A pending change with everything it is decided on, as it was read. */
@@ -67,6 +75,22 @@ interface OpenChange {
 	object: CalendarObjectItem | null;
 	signIn: CalendarSignIn;
 }
+
+/**
+ * The open change of the event of a job. An answer to an invitation moves to the
+ * event once that is found, with the same `changeId`, and its job still names
+ * the invitation.
+ */
+export const findChangeOf = async (
+	{ repos }: Pick<CalendarChangeClient["calendarStore"], "repos">,
+	{ accountId, accountConfigId, calendarObjectId, changeId }: ChangeAddress,
+): Promise<CalendarChangeItem | null> => {
+	const { calendarChange } = repos;
+	const change = await calendarChange.find(accountConfigId, calendarObjectId);
+	if (change) return change;
+	const changes = await calendarChange.list(accountConfigId, accountId);
+	return changes.find((one) => one.changeId === changeId) ?? null;
+};
 
 /**
  * Null when there is nothing to do now: the change is settled, it waits for the
@@ -80,10 +104,10 @@ const findOpenChange = async (
 		calendarStore,
 		providers,
 	}: CalendarChangeClient,
-	{ accountId, accountConfigId, calendarObjectId }: ChangeAddress,
+	address: ChangeAddress,
 ): Promise<OpenChange | null> => {
-	const { calendarChange, calendarObject } = calendarStore.repos;
-	const change = await calendarChange.find(accountConfigId, calendarObjectId);
+	const { accountId, accountConfigId } = address;
+	const change = await findChangeOf(calendarStore, address);
 	if (change?.state !== CalendarChangeState.Pending) return null;
 	const [owner] = await account.get([accountId]);
 	const signIn = owner && (await calendarSignInOf(owner, providers));
@@ -91,9 +115,9 @@ const findOpenChange = async (
 		await calendarCollection.listByAccountConfig(accountConfigId)
 	).find(({ calendarId }) => calendarId === change.calendarId);
 	if (!signIn || !calendar?.subscriptionEnabled) return null;
-	const object = await calendarObject.find(
+	const object = await calendarStore.repos.calendarObject.find(
 		calendar.calendarId,
-		calendarObjectId,
+		change.calendarObjectId,
 	);
 	return { change, calendar, object, signIn };
 };
@@ -203,6 +227,50 @@ const leaveUnread = async (
 		)),
 		// Only a full read takes out a date that the provider keeps no part for.
 		...(recurrenceId === "" ? [] : [readInFull(open)]),
+	];
+};
+
+/** What an answer to an invitation becomes, once its event was looked up. */
+const answerWrites = async (
+	client: CalendarChangeClient,
+	waiting: OpenChange,
+	sought: SoughtInvitation,
+	log: Logger,
+): Promise<CalendarWrite[]> => {
+	const { change } = waiting;
+	if (sought.kind === "Ask") {
+		const { state, reason } = sought;
+		return [putChange({ ...change, state, reason })];
+	}
+	const { accountConfigId, calendarId, calendarObjectId } = change;
+	const { event, part } = sought;
+	const { object, open } = event;
+	const removed = { accountConfigId, calendarObjectId };
+	const moved = { ...waiting, object, change: event.change };
+	const { icalData } = event.change;
+	return [
+		{
+			kind: "RequireEvent",
+			accountConfigId,
+			calendarObjectId: event.calendarObjectId,
+			object,
+			change: open,
+		},
+		deleteCalendarObjectWrite({ ...removed, calendarId }),
+		{ kind: "DeleteChange", ...removed },
+		...(sought.kind === "Move"
+			? [
+					putChange(event.change),
+					...(await storeParts(moved, [{ ...part, icalData }], log)),
+				]
+			: []),
+		...(await movedCards(
+			client.calendarStore,
+			accountConfigId,
+			calendarObjectId,
+			event.calendarObjectId,
+			event.answer,
+		)),
 	];
 };
 
@@ -407,14 +475,16 @@ const writeOf = async (
 
 export interface CalendarChangeSender {
 	client: CalendarChangeClient;
-	/** An access token for the calendar of this sign-in. */
-	tokenOf: (signIn: CalendarSignIn) => Promise<string>;
+	tokenOf: CalendarTokenOf;
 	log: Logger;
 }
 
 /**
  * Sends the open change of an event to its provider, until nothing of it is left
  * or it waits for the person. True when the calendar has to be read after it.
+ *
+ * An answer to an invitation that remit had no event for goes to that event
+ * first. The provider also finds one that it hides until the person answers.
  *
  * Each write is stored before it leaves, in a commit that holds only while the
  * change, the event, the calendar and the account are as they were read. So an
@@ -444,6 +514,24 @@ export const sendOpenChange = async (
 			recurrenceId: before.recurrenceId,
 		};
 		const token = await tokenOf(signIn);
+		if (isWaitingInvitation(before.resourceName)) {
+			const sought = await seekInvitation(
+				client.calendarStore,
+				calendar,
+				before,
+				await signIn.calendar.findInvitation(
+					token,
+					await invitationUidOf(before),
+					"",
+				),
+				signIn.name,
+			);
+			const writes = await answerWrites(client, open, sought, log);
+			if (!(await commitAsRead(client, open, writes))) continue;
+			if (sought.kind !== "Move") return false;
+			known = sought.part;
+			continue;
+		}
 		const part = known ?? (await signIn.calendar.readPart(token, at));
 		known = null;
 		if (part?.state === "Unreadable") {
@@ -541,12 +629,12 @@ export const sendOpenChange = async (
  */
 export const leaveChangeUnconfirmed = async (
 	client: CalendarChangeClient,
-	{ changeId, ...address }: ChangeAddress & { changeId: string },
+	address: ChangeAddress,
 	log: Logger,
 ): Promise<void> => {
 	for (let pass = 0; pass < MAX_PASSES; pass += 1) {
 		const open = await findOpenChange(client, address);
-		if (open?.change.changeId !== changeId) return;
+		if (open?.change.changeId !== address.changeId) return;
 		const writes = await leaveUnread(
 			open,
 			CalendarChangeState.Unconfirmed,

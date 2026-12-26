@@ -1,5 +1,6 @@
 import type {
 	CalendarObjectItem,
+	CalendarObjectName,
 	CalendarObjectVersion,
 	ICalendarObjectRepository,
 	PutCalendarObjectInput,
@@ -145,6 +146,26 @@ export class CalendarObjectRepo implements ICalendarObjectRepository {
 				),
 			);
 		return row ? rowToCalendarObject(row) : null;
+	}
+
+	/** The lists go in as one parameter each, because a statement takes few. */
+	async listNamesByUid(
+		calendarIds: readonly string[],
+		icalUids: readonly string[],
+	): Promise<CalendarObjectName[]> {
+		const { calendarId, icalUid, resourceName, hasRecurrence } =
+			calendarObjectTable;
+		const among = (values: readonly string[]) =>
+			sql`(select value from json_each(${JSON.stringify(values)}))`;
+		return this.db
+			.select({ calendarId, icalUid, resourceName, hasRecurrence })
+			.from(calendarObjectTable)
+			.where(
+				and(
+					sql`${calendarId} in ${among(calendarIds)}`,
+					sql`${icalUid} in ${among(icalUids)}`,
+				),
+			);
 	}
 
 	async listByUidPrefix(

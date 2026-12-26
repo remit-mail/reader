@@ -9,6 +9,7 @@ export {
 	type ConnectionStateValue,
 	type CredentialResolution,
 	encryptRefreshToken,
+	hasSignInEnded,
 	hasStoredCredential,
 	type MissingCredential,
 	resolveConnectionCredentials,
@@ -35,6 +36,7 @@ export {
 	type PlacementConfig,
 	type QuarantineConfig,
 	type SyncBodiesResult,
+	TEXT_IS_LATE_AFTER_MS,
 	toParsedBody,
 } from "./body-sync.js";
 export {
@@ -254,6 +256,7 @@ export {
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
+	isFolderClosedUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	upstreamFailureReason,
@@ -383,10 +386,12 @@ export {
 	awaitsMoveBetween,
 	awaitsOwnErase,
 	carriesForeignUid,
+	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {
@@ -484,4 +489,5 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	OtherMailMarkedError,
 } from "./types.js";

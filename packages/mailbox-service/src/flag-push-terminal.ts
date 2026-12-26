@@ -2,6 +2,7 @@ import type { IMessageRepository, MessageItem } from "@remit/data-ports";
 import type { FlagPushLogger } from "./flag-push.js";
 import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
+import { isGivenBack } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 export interface ResolveExhaustedFlagPushDeps {
@@ -11,7 +12,7 @@ export interface ResolveExhaustedFlagPushDeps {
 
 export interface ResolveExhaustedFlagPushInput {
 	/** Where the row stood when the caller read it; the delete holds only while it still does. */
-	placement: Pick<MessageItem, "status" | "mailboxId" | "uid">;
+	placement: Pick<MessageItem, "status" | "syncStatus" | "mailboxId" | "uid">;
 	accountId: string;
 	accountConfigId: string;
 	messageId: string;
@@ -40,7 +41,8 @@ export interface ResolveExhaustedFlagPushResult {
  *    the marker entirely: `deleteIfPlacement` deletes the stale
  *    Message/ThreadMessage rows and the marker with them. When it deletes
  *    nothing, something else changed the row's place first. The marker stays,
- *    and the next sync round pushes it from there.
+ *    and the next sync round pushes it from there. A row whose move or delete
+ *    was given up stays as well: the search for its mail settles that one.
  *    Metric only, no alarm — routine.
  * 2. BROKEN — the server answers and the message still exists, or its folder
  *    does not open, but the flag push keeps failing. The caller undoes the
@@ -86,10 +88,9 @@ export const resolveExhaustedFlagPushFailure = async (
 		});
 
 	if (isGone) {
-		const reconciled = await deps.messageService.deleteIfPlacement(
-			messageId,
-			input.placement,
-		);
+		const reconciled =
+			!isGivenBack(input.placement) &&
+			(await deps.messageService.deleteIfPlacement(messageId, input.placement));
 		deps.log.info(
 			{
 				metric: "flag_push_stale_row_reconciled",

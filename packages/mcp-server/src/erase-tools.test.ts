@@ -23,6 +23,7 @@ import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
+	MCP_CALENDAR_SCOPE,
 	MCP_RULES_SCOPE,
 } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
@@ -104,25 +105,23 @@ const runWorker = async (): Promise<void> => {
 	}
 };
 
-const call = (name: string, args: Record<string, unknown>) =>
-	callTool(
-		createMcpHandler(
-			{
-				userId,
-				scopes: [MCP_RULES_SCOPE, MCP_ACTIONS_SCOPE, MCP_ACCOUNT_SCOPE],
-			},
-			deps,
-			false,
-		),
-		name,
-		args,
-	);
+const SCOPES = [
+	MCP_RULES_SCOPE,
+	MCP_ACTIONS_SCOPE,
+	MCP_ACCOUNT_SCOPE,
+	MCP_CALENDAR_SCOPE,
+];
+const WITHOUT_CALENDARS = [MCP_ACCOUNT_SCOPE];
+
+const call = (name: string, args: Record<string, unknown>, scopes = SCOPES) =>
+	callTool(createMcpHandler({ userId, scopes }, deps, false), name, args);
 
 const answer = async (
 	name: string,
 	args: Record<string, unknown>,
+	scopes = SCOPES,
 ): Promise<Answer> => {
-	const result = await call(name, args);
+	const result = await call(name, args, scopes);
 	assert.notEqual(result.isError, true, result.content[0]?.text);
 	return JSON.parse(result.content[0].text) as Answer;
 };
@@ -276,6 +275,102 @@ describe("erase_messages", () => {
 	});
 });
 
+/** Connects a calendar, and makes an open change of one of its events. */
+const connect = async () => {
+	const { calendarStore, account } = mine.client;
+	const { accountConfigId, accountId } = mine.account;
+	await account.update(accountId, {
+		syncedServices: [AccountService.Mail, AccountService.Calendar],
+	});
+	await calendarStore.commit([
+		{
+			kind: "ConnectCalendar",
+			calendar: {
+				accountConfigId,
+				accountId,
+				remoteCalendarId: "harbour",
+				displayName: "Harbour",
+				color: CalendarColor.Cal2,
+				timezone: "Europe/Amsterdam",
+				readOnly: false,
+				subscriptionEnabled: true,
+			},
+		},
+	]);
+	const calendars = () =>
+		calendarStore.repos.calendarCollection.listByAccountConfig(accountConfigId);
+	const [{ calendarId }] = await calendars();
+	const changeOne = (title: string, calendarObjectId: string = randomUUID()) =>
+		calendarStore.commit([
+			{
+				kind: "PutChange",
+				change: {
+					calendarObjectId,
+					calendarId,
+					resourceName: "event",
+					accountConfigId,
+					recurrenceId: "",
+					changeId: randomUUID(),
+					kind: CalendarChangeKind.Put,
+					state: CalendarChangeState.Pending,
+					baseIcalData: "",
+					icalData: [
+						"BEGIN:VCALENDAR",
+						"VERSION:2.0",
+						"PRODID:-//Example//Test//EN",
+						"BEGIN:VEVENT",
+						`UID:${calendarObjectId}`,
+						"DTSTAMP:20260801T090000Z",
+						"DTSTART:20260901T090000Z",
+						`SUMMARY:${title}`,
+						"END:VEVENT",
+						"END:VCALENDAR",
+						"",
+					].join("\r\n"),
+					reason: "",
+				},
+			},
+		]);
+	const settle = (calendarObjectId: string) =>
+		calendarStore.commit([
+			{ kind: "DeleteChange", accountConfigId, calendarObjectId },
+		]);
+	return { calendars, changeOne, settle };
+};
+
+const titlesIn = ({ calendarChanges }: Answer): string[] =>
+	(calendarChanges as { title: string }[]).map(({ title }) => title).sort();
+
+const FOR_OTHERS = /was for other calendar changes than the ones open now/;
+
+for (const tool of ["delete_account", "disconnect_sign_in"]) {
+	it(`${tool} removes nothing without the calendar permission while changes are open`, async () => {
+		const { accountId } = mine.account;
+		const { calendars, changeOne, settle } = await connect();
+		const event = randomUUID();
+		await changeOne("Dentist", event);
+		const { confirmation } = await answer(tool, { accountId });
+
+		for (const agreed of [{}, { confirmation }]) {
+			const args = { accountId, ...agreed };
+			const result = await call(tool, args, WITHOUT_CALENDARS);
+			assert.equal(result.isError, true);
+			assert.match(result.content[0].text, /lacks the permission calendar/);
+			assert.doesNotMatch(result.content[0].text, /Dentist/);
+		}
+		assert.equal((await calendars()).length, 1);
+
+		await settle(event);
+		const asked = await answer(tool, { accountId }, WITHOUT_CALENDARS);
+		await answer(
+			tool,
+			{ accountId, confirmation: asked.confirmation },
+			WITHOUT_CALENDARS,
+		);
+		assert.deepEqual(await calendars(), []);
+	});
+}
+
 describe("delete_account", () => {
 	it("removes nothing until the user agreed, also when the address is given at once", async () => {
 		const { accountId, email } = mine.account;
@@ -285,12 +380,41 @@ describe("delete_account", () => {
 		for (const guess of [{}, { confirmation: email }]) {
 			const asked = await answer("delete_account", { accountId, ...guess });
 			assert.match(String(asked.question), new RegExp(`Remove ${email} `));
+			assert.doesNotMatch(JSON.stringify(asked), /calendar change/);
 			assert.equal(await isRemoved(), false);
 		}
 
 		const { confirmation } = await answer("delete_account", { accountId });
 		await answer("delete_account", { accountId, confirmation });
 		assert.equal(await isRemoved(), true);
+	});
+
+	it("asks again when one open change was sent and another was made since", async () => {
+		const { accountId } = mine.account;
+		const { calendars, changeOne, settle } = await connect();
+		const event = randomUUID();
+		await changeOne("Dentist", event);
+		const asked = await answer("delete_account", { accountId });
+		assert.match(String(asked.question), / 1 calendar change of it /);
+		assert.deepEqual(asked.calendarChanges, [
+			{ title: "Dentist", start: "2026-09-01T09:00:00+00:00" },
+		]);
+		await settle(event);
+		await changeOne("Boat trip");
+
+		const { confirmation } = asked;
+		const again = await answer("delete_account", { accountId, confirmation });
+		assert.match(String(again.question), / 1 calendar change of it /);
+		assert.deepEqual(titlesIn(again), ["Boat trip"]);
+		assert.match(String(again.message), FOR_OTHERS);
+		assert.notEqual(again.confirmation, confirmation);
+		assert.equal((await calendars()).length, 1);
+
+		await answer("delete_account", {
+			accountId,
+			confirmation: again.confirmation,
+		});
+		assert.deepEqual(await calendars(), []);
 	});
 
 	it("refuses the account of somebody else, and doesn't say its address", async () => {
@@ -307,68 +431,29 @@ describe("delete_account", () => {
 
 describe("disconnect_sign_in", () => {
 	it("removes nothing until the user agreed to losing the changes there are", async () => {
-		const { calendarStore, account } = mine.client;
-		const { accountConfigId, accountId } = mine.account;
-		await account.update(accountId, {
-			syncedServices: [AccountService.Mail, AccountService.Calendar],
-		});
-		await calendarStore.commit([
-			{
-				kind: "ConnectCalendar",
-				calendar: {
-					accountConfigId,
-					accountId,
-					remoteCalendarId: "harbour",
-					displayName: "Harbour",
-					color: CalendarColor.Cal2,
-					timezone: "Europe/Amsterdam",
-					readOnly: false,
-					subscriptionEnabled: true,
-				},
-			},
-		]);
-		const calendars = () =>
-			calendarStore.repos.calendarCollection.listByAccountConfig(
-				accountConfigId,
-			);
-		const [{ calendarId }] = await calendars();
-		const change = (calendarObjectId: string = randomUUID()) =>
-			calendarStore.commit([
-				{
-					kind: "PutChange",
-					change: {
-						calendarObjectId,
-						calendarId,
-						resourceName: "event",
-						accountConfigId,
-						recurrenceId: "",
-						changeId: randomUUID(),
-						kind: CalendarChangeKind.Put,
-						state: CalendarChangeState.Pending,
-						baseIcalData: "",
-						icalData: "",
-						reason: "",
-					},
-				},
-			]);
+		const { accountId } = mine.account;
+		const { changeOne, calendars } = await connect();
 
-		await change();
+		await changeOne("Dentist");
 		const asked = await answer("disconnect_sign_in", { accountId });
-		assert.match(String(asked.question), / 1 change in them /);
+		assert.match(String(asked.question), / 1 calendar change of it /);
+		assert.deepEqual(titlesIn(asked), ["Dentist"]);
 		const event = randomUUID();
-		await change(event);
+		await changeOne("Boat trip", event);
 		const { confirmation } = asked;
 		const again = await answer("disconnect_sign_in", {
 			accountId,
 			confirmation,
 		});
-		assert.match(String(again.question), / 2 changes in them /);
-		await change(event);
+		assert.match(String(again.question), / 2 calendar changes of it /);
+		assert.match(String(again.message), FOR_OTHERS);
+		await changeOne("Long boat trip", event);
 		const edited = await answer("disconnect_sign_in", {
 			accountId,
 			confirmation: again.confirmation,
 		});
-		assert.match(String(edited.question), / 2 changes in them /);
+		assert.match(String(edited.question), / 2 calendar changes of it /);
+		assert.deepEqual(titlesIn(edited), ["Dentist", "Long boat trip"]);
 		assert.equal((await calendars()).length, 1);
 
 		await answer("disconnect_sign_in", {

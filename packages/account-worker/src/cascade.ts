@@ -9,7 +9,6 @@ import type {
 	IMailboxRepository,
 	IMessageFlagRepository,
 	IMessageRepository,
-	IOutboxMessageRepository,
 	ISyncWarningRepository,
 	IThreadMessageRepository,
 	MessageDescription,
@@ -28,7 +27,6 @@ export interface CascadeServices {
 	messageService: IMessageRepository;
 	messageFlagService: IMessageFlagRepository;
 	envelopeService: IEnvelopeRepository;
-	outboxMessageService: IOutboxMessageRepository;
 	threadMessageService: IThreadMessageRepository;
 	mailboxLockService: IMailboxLockRepository;
 	accountExportRequestService: IAccountExportRequestRepository;
@@ -44,7 +42,6 @@ export type CascadeRepositories = Pick<
 	| "message"
 	| "messageFlag"
 	| "envelope"
-	| "outboxMessage"
 	| "threadMessage"
 	| "mailboxLock"
 	| "accountExportRequest"
@@ -61,7 +58,6 @@ export const cascadeServicesOf = (
 	messageService: client.message,
 	messageFlagService: client.messageFlag,
 	envelopeService: client.envelope,
-	outboxMessageService: client.outboxMessage,
 	threadMessageService: client.threadMessage,
 	mailboxLockService: client.mailboxLock,
 	accountExportRequestService: client.accountExportRequest,

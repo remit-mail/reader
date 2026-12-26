@@ -10,7 +10,7 @@ import {
 import { parseMessageBody } from "./body-parse.js";
 import { contentHashOf } from "./content-hash.js";
 import type { JunkExit } from "./heuristics/classifyPlacement.js";
-import { placeMessage } from "./place-message.js";
+import { type PlaceMessageResult, placeMessage } from "./place-message.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { eml } from "./test-helpers/fake-imap.js";
 import {
@@ -42,15 +42,16 @@ afterEach(async () => {
 	await store.close();
 });
 
-/** A cleared message shows up in Junk as a new row; returns its folder after placement. */
-const arriveInJunk = async (
+/** A cleared message shows up in Junk as a new row; returns its folder after placement, and the result. */
+const placeFromJunk = async (
 	uid: number,
 	messageIdHeader: string,
-	cleared: JunkExit["cleared"] = PlacementReason.SenderWellknown,
-): Promise<string> => {
+	cleared: JunkExit["cleared"],
+	textIsLate: boolean,
+): Promise<{ mailboxId: string; result: PlaceMessageResult }> => {
 	const raw = eml({ "Message-ID": messageIdHeader });
 	const { message } = await seedMessage(store, account, junk, uid);
-	await placeMessage(
+	const result = await placeMessage(
 		{
 			mailboxSpecialUseService: store.mailboxSpecialUse,
 			placementMoveService: new PlacementMoveService({
@@ -80,13 +81,22 @@ const arriveInJunk = async (
 			},
 			junk: false,
 			move: true,
+			textIsLate,
 			junkExit: { state: "Arrival", cleared },
 			spamCheckKeepsOutOf: async () => [],
 			now: 1,
 		},
 	);
-	return (await store.message.get(message.messageId)).mailboxId;
+	const { mailboxId } = await store.message.get(message.messageId);
+	return { mailboxId, result };
 };
+
+const arriveInJunk = async (
+	uid: number,
+	messageIdHeader: string,
+	cleared: JunkExit["cleared"] = PlacementReason.SenderWellknown,
+): Promise<string> =>
+	(await placeFromJunk(uid, messageIdHeader, cleared, false)).mailboxId;
 
 describe("placeMessage", () => {
 	it("moves a message out of Junk once and leaves it when it is put back", async () => {
@@ -102,6 +112,22 @@ describe("placeMessage", () => {
 		await store.junkRescue.record(account.accountId, header);
 
 		assert.equal(await arriveInJunk(1, header), junk.mailboxId);
+	});
+
+	it("leaves a message whose text came late in Junk, and gives no reason to move it", async () => {
+		const { mailboxId, result } = await placeFromJunk(
+			1,
+			"<newsletter@example.com>",
+			PlacementReason.SenderWellknown,
+			true,
+		);
+
+		assert.equal(mailboxId, junk.mailboxId);
+		assert.deepEqual(result, {
+			state: "Decided",
+			update: { placementDecidedAt: 1 },
+		});
+		assert.equal(queue.sent.length, 0);
 	});
 
 	it("moves a recorded message out of Junk again under a Never in Spam rule", async () => {

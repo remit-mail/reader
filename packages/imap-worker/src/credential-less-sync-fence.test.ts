@@ -100,9 +100,11 @@ describe("a credential-less sync trigger (issue #1120)", () => {
 				encrypt: async () => ({}) as never,
 			},
 			tokenService: { getAccessToken: async () => ({}) as never },
-			persistRotatedToken: async () => {},
-			updateConnectionState: async (_accountId, state) => {
-				stateUpdates.push(state);
+			accounts: {
+				updateSignIn: async (_accountId, _refreshTokenHash, input) => {
+					stateUpdates.push(String(input.connectionState));
+					return importedAccount;
+				},
 			},
 		};
 

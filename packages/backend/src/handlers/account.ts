@@ -1,4 +1,5 @@
 import type {
+	AccountOpenChangesResponse,
 	AccountResponse,
 	CreateAccountInput,
 	DeleteAccountResponse,
@@ -14,9 +15,11 @@ import {
 	triggerAccountSyncSafe,
 	updateAccountFor,
 } from "../service/account-operations.js";
+import { listOpenChangesFor } from "../service/open-changes.js";
 import type { QueueName } from "../service/queues.js";
 import type {
 	AccountDetailOperationIds,
+	AccountOpenChangeOperationIds,
 	AccountOperationIds,
 	HandlerContext,
 	OperationHandler,
@@ -67,17 +70,36 @@ export const AccountDetailOperations = {
 		ctx: HandlerContext<"accountFanout">,
 	): Promise<DeleteAccountResponse> => {
 		const { accountId } = context.request.params as { accountId: string };
-		const { confirmation } = context.request.query as {
+		const { confirmation, changesConfirmation } = context.request.query as {
 			confirmation?: string;
+			changesConfirmation?: string;
 		};
 		return deleteAccountFor(
 			ctx.client,
 			ctx.identity.accountConfigId,
 			accountId,
 			confirmation,
+			changesConfirmation,
 		);
 	},
 } satisfies Record<
 	AccountDetailOperationIds,
 	OperationHandler<AccountDetailOperationIds, QueueName>
+>;
+
+export const AccountOpenChangeOperations = {
+	AccountOpenChangeOperations_listAccountOpenChanges: async (
+		context: Context,
+		ctx: HandlerContext,
+	): Promise<AccountOpenChangesResponse> => {
+		const { accountId } = context.request.params as { accountId: string };
+		return listOpenChangesFor(
+			ctx.client,
+			ctx.identity.accountConfigId,
+			accountId,
+		);
+	},
+} satisfies Record<
+	AccountOpenChangeOperationIds,
+	OperationHandler<AccountOpenChangeOperationIds, QueueName>
 >;

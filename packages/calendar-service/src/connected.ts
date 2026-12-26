@@ -16,10 +16,12 @@ import {
 	CalendarSource,
 } from "@remit/domain-enums";
 import { type CalendarResult, calendarFailure } from "./errors.js";
-import type { ParsedCalendar } from "./parse.js";
+import { type ParsedCalendar, parseEventPart } from "./parse.js";
 import { calendarAddressOf, organizerOf } from "./participation.js";
+import { projectCalendar } from "./project.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
+import { isWaitingInvitation } from "./waiting-invitation.js";
 
 export const isConnected = ({
 	source,
@@ -72,10 +74,32 @@ export const calendarAsAccount = ({
 	syncedServices: [AccountService.Mail],
 });
 
+/**
+ * The title and the start of what a change is about. Both are empty for an event
+ * that only remit had and that is deleted again.
+ */
+export const describeChange = async (
+	{ changeId, kind, baseIcalData, icalData }: CalendarChangeItem,
+	timezone: string,
+): Promise<{ summary: string; start: string }> => {
+	const part = kind === CalendarChangeKind.Delete ? baseIcalData : icalData;
+	if (part === "") return { summary: "", start: "" };
+	const parsed = await parseEventPart(part);
+	const read = parsed.ok ? projectCalendar(parsed.value, timezone) : parsed;
+	if (!read.ok) {
+		throw new Error(
+			`stored change ${changeId} no longer parses: ${read.error.message}`,
+		);
+	}
+	return { summary: read.value.summary, start: read.value.dtStart };
+};
+
 export interface ConnectedEdit {
 	collection: CalendarCollectionItem;
 	/** The event as it was read. Null for a new one. */
 	object: CalendarObjectItem | null;
+	/** What the edit starts from, when that isn't the text of `object`. */
+	startsFrom?: string | undefined;
 	/** The open change of the event as it was read. */
 	open: CalendarChangeItem | null;
 	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
@@ -99,11 +123,13 @@ export interface PlannedConnectedEdit {
  * One event has one open change. A second edit of the same part goes into it,
  * from the same starting point and with a write that is on its way. An edit of
  * another part waits for it, and so does every edit while the change waits for
- * the person. Only the delete of the whole event takes its place at once.
+ * the person. Only the delete of the whole event takes its place at once, and an
+ * answer to an invitation that Remit still looks for: nothing of that one left.
  */
 export const planConnectedEdit = async ({
 	collection,
 	object,
+	startsFrom,
 	open,
 	write,
 	kind,
@@ -117,7 +143,8 @@ export const planConnectedEdit = async ({
 	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
 	const samePart = open?.recurrenceId === recurrenceId;
 	const isPending = open?.state === CalendarChangeState.Pending;
-	if (open && write.kind === "PutObject" && !(samePart && isPending)) {
+	const isReplaceable = isPending || isWaitingInvitation(resourceName);
+	if (open && write.kind === "PutObject" && !(samePart && isReplaceable)) {
 		return calendarFailure(
 			"ChangeOpen",
 			"Another change of this event comes first.",
@@ -127,7 +154,7 @@ export const planConnectedEdit = async ({
 	const partOf = (icalData: string) =>
 		eventPartOf(icalData, collection.timezone, recurrenceId);
 	const seen = object
-		? await partOf(object.icalData)
+		? await partOf(startsFrom ?? object.icalData)
 		: { ok: true as const, value: "" };
 	if (!seen.ok) return seen;
 	// A change that waits for the person shows the provider's version, so that is

@@ -119,6 +119,22 @@ model OpenCalendarChangeList {
   items: OpenCalendarChange[];
 }
 
+@doc("A calendar change that is lost when its account goes, or the sign-in of that account.")
+model AccountOpenChange {
+  ...OmitProperties<OpenCalendarChange, "start">;
+
+  @doc("When the changed part starts, as an ISO 8601 date-time with zone offset. For a whole series its first date. It is empty, and so is `summary`, for an event that the provider doesn't have and that is deleted again.")
+  start: String64;
+}
+
+@doc("Every calendar change of one account that may not have reached the provider, oldest first.")
+model AccountOpenChangesResponse {
+  items: AccountOpenChange[];
+
+  @doc("Stands for exactly these changes. Opaque: hand it back as it is.")
+  confirmation: string;
+}
+
 @doc("The person's answer to a change that waits for the person.")
 model ResolveCalendarChangeInput {
   @doc("The change the person answers, as `CalendarEventChange.changeId`.")

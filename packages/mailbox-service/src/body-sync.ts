@@ -98,7 +98,11 @@ import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveService } from "./placement-move.js";
-import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
+import {
+	isGivenBack,
+	isPlacementUnsettled,
+	uidMailboxIdOf,
+} from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
 	readMailSenderPlacement,
@@ -125,6 +129,13 @@ import {
  * over all of its free units, so one unit per byte would block the worker.
  */
 const BUDGET_UNIT_BYTES = 64 * 1024;
+
+/**
+ * How long after a mail came in its text still counts as coming with it. An account
+ * sync asks again for a text that is missing after this. The person can have seen the
+ * mail by then, so it stays in the folder where it is and keeps its read state.
+ */
+export const TEXT_IS_LATE_AFTER_MS = 24 * 60 * 60 * 1000;
 
 type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 
@@ -235,6 +246,8 @@ export interface SyncBodiesOptions {
 	force: boolean;
 	concurrency: number;
 	bytesInFlight: number;
+	/** No try comes after this one, so a mail whose rules can't be read is stored without them. */
+	isLastAttempt: boolean;
 }
 
 export interface SyncBodiesResult {
@@ -330,6 +343,7 @@ interface Arrival {
 	internalDate: number;
 	folderSynced: boolean;
 	folderCreatedAt: number;
+	textIsLate: boolean;
 }
 
 /**
@@ -343,15 +357,26 @@ const hasUidIn = (message: MessageItem, mailboxId: string): boolean =>
 const folderSynced = (folder: BodySyncFolder): boolean =>
 	(folder.initialSyncCompletedAt ?? 0) > 0;
 
-const internalDateOf = (
-	internalDates: ReadonlyMap<string, number>,
+const arrivalOf = (
+	message: Pick<MessageItem, "internalDate" | "createdAt">,
+	folder: BodySyncFolder,
+): Arrival => ({
+	placement: folder.placement,
+	internalDate: message.internalDate,
+	folderSynced: folderSynced(folder),
+	folderCreatedAt: folder.createdAt,
+	textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
+});
+
+const arrivalIn = (
+	arrivals: ReadonlyMap<string, Arrival>,
 	messageId: string,
-): number => {
-	const internalDate = internalDates.get(messageId);
-	if (internalDate === undefined) {
+): Arrival => {
+	const arrival = arrivals.get(messageId);
+	if (!arrival) {
 		throw new Error(`${messageId} was fetched but never read from the batch`);
 	}
-	return internalDate;
+	return arrival;
 };
 
 interface ClassifierDecision {
@@ -370,6 +395,8 @@ interface BatchLookups {
 	roleMailboxes: () => Promise<FolderRoleMailboxes>;
 	activeFilters: () => Promise<FilterItem[]>;
 	usableFilters: () => Promise<PreparedFilters>;
+	/** A mail whose rules can't be read fails, and a later try applies them. */
+	rulesAreRetried: boolean;
 	classifierGate: () => Promise<ClassifierGate>;
 	ownAddresses: () => Promise<string[]>;
 	/** Of the connection that fetched the mail: the mail's own provider. */
@@ -442,7 +469,7 @@ export class BodySyncService {
 		accountConfigId: string,
 		folder: BodySyncFolder,
 		getConnection: ConnectionGetter,
-		{ force, concurrency, bytesInFlight }: SyncBodiesOptions,
+		{ force, concurrency, bytesInFlight, isLastAttempt }: SyncBodiesOptions,
 	): Promise<SyncBodiesResult> {
 		let skippedCount = 0;
 		const location = {
@@ -457,9 +484,8 @@ export class BodySyncService {
 		// Resolve every message up front so we can issue ONE ranged FETCH for the
 		// whole batch (the desktop-client pattern) instead of a SELECT + download
 		// per message. Messages whose body is already stored are skipped here and
-		// never hit the wire — UNLESS `force` is set, in which case every message
-		// is re-fetched regardless of `bodyStorageKey` (the read-miss cue already
-		// confirmed the stored object is gone). `pending` maps each UID to its
+		// never hit the wire. `force` says that a stored object went missing, so
+		// there the storage is asked and not the row. `pending` maps each UID to its
 		// messageId so we can match FETCH rows back and re-enqueue any UID the
 		// server never returns.
 		const pending = new Map<number, string>();
@@ -470,7 +496,7 @@ export class BodySyncService {
 		// decision re-run. A message with no stored body inside a forced batch
 		// is still a first store and takes the full decision pass.
 		const reStoredMessageIds = new Set<string>();
-		const internalDates = new Map<string, number>();
+		const arrivals = new Map<string, Arrival>();
 
 		// One read per round, not per message (issue #72). The list is small by
 		// design and almost always empty, so a lookup per message would put a
@@ -519,7 +545,10 @@ export class BodySyncService {
 			// classifier did is now recorded as `classificationState`, so a sync
 			// pass never has to guess it from the row, and the cohort it has not
 			// reached is selectable by a backfill instead of re-derived here.
-			if (hasStoredBody(message.bodyStorageKey) && !force) {
+			if (
+				message.bodyStorageKey &&
+				(!force || (await this.storageService.exists(message.bodyStorageKey)))
+			) {
 				this.log.debug?.({ messageId }, "Body already stored, skipping");
 				skippedCount++;
 				// A round that ended early may have left its warning.
@@ -529,7 +558,7 @@ export class BodySyncService {
 			if (message.bodyStorageKey) reStoredMessageIds.add(messageId);
 			pending.set(message.uid, messageId);
 			if (message.rfc822Size > FETCHED_PIECE_BYTES) large.add(message.uid);
-			internalDates.set(messageId, message.internalDate);
+			arrivals.set(messageId, arrivalOf(message, folder));
 		}
 
 		if (pending.size === 0) {
@@ -552,10 +581,21 @@ export class BodySyncService {
 				throw error;
 			});
 
+		// A late text is asked for by itself until a round of it is counted. So its
+		// round counts before the mail is read: a job that dies on it counts too. It
+		// counts for all late mail in the job, also for mail that the job did not get to.
+		const lateUids = [...pending]
+			.filter(([, messageId]) => arrivalIn(arrivals, messageId).textIsLate)
+			.map(([uid]) => uid);
+		if (lateUids.length > 0) {
+			await this.settleWarnings(location, lateUids, synced);
+		}
+
 		const lookups = this.batchLookups(
 			accountConfigId,
 			accountId,
 			connection.host,
+			!isLastAttempt,
 		);
 		const log = this.log;
 		const stream: {
@@ -622,12 +662,7 @@ export class BodySyncService {
 				accountId,
 				accountConfigId,
 				body,
-				{
-					placement: folder.placement,
-					folderSynced: folderSynced(folder),
-					folderCreatedAt: folder.createdAt,
-					internalDate: internalDateOf(internalDates, messageId),
-				},
+				arrivalIn(arrivals, messageId),
 				reStoredMessageIds.has(messageId),
 				lookups,
 				location,
@@ -691,7 +726,11 @@ export class BodySyncService {
 				syncedMessageIds.push(messageId);
 				synced.set(uid, messageId);
 			}
-			if (outcome.kind === "Quarantined") skippedCount++;
+			if (outcome.kind === "Quarantined") {
+				skippedCount++;
+				// The quarantine shows it from here on, so its warning goes.
+				synced.set(uid, messageId);
+			}
 			if (outcome.kind === "Failed") {
 				failedUids.push(uid);
 				faults.push(outcome.error);
@@ -703,7 +742,11 @@ export class BodySyncService {
 		const failedMessageIds = [...pending.values()];
 		failedUids.push(...pending.keys());
 
-		await this.settleWarnings(location, failedUids, synced);
+		await this.settleWarnings(
+			location,
+			failedUids.filter((uid) => !lateUids.includes(uid)),
+			synced,
+		);
 
 		this.log.info(
 			{
@@ -1102,7 +1145,7 @@ export class BodySyncService {
 
 		let filterMove: MessageFilterMove | undefined;
 		let filterMoved = false;
-		if (filterDecision.move) {
+		if (filterDecision.move && !arrival.textIsLate) {
 			const destinationMailboxId = filterDecision.move.destinationMailboxId;
 			// Capture the source mailbox BEFORE the move rewrites mailboxId, so the
 			// auto-moved badge can name where the filter took the message from and
@@ -1177,6 +1220,7 @@ export class BodySyncService {
 							roles: await lookups.roleMailboxes(),
 							sender: await senderPlacement(),
 							move: !filterDecision.move,
+							textIsLate: arrival.textIsLate,
 							junkExit: {
 								state:
 									arrival.internalDate <= arrival.folderCreatedAt
@@ -1201,13 +1245,15 @@ export class BodySyncService {
 		// mark-as-read goes through — idempotent on a retry (flipFlag no-ops when
 		// the message is already \Seen), so a failure here safely re-fires on the
 		// next attempt rather than being lost behind the bodyStorageKey skip guard.
-		await this.applyUnsubscribedAutoRead(
-			messageId,
-			accountId,
-			accountConfigId,
-			parsed,
-			existingMessage.bodyStorageKey,
-		);
+		if (!arrival.textIsLate) {
+			await this.applyUnsubscribedAutoRead(
+				messageId,
+				accountId,
+				accountConfigId,
+				parsed,
+				existingMessage.bodyStorageKey,
+			);
+		}
 
 		// ONE Message UpdateItem per synced message: bodyStorageKey + every
 		// classification/derived field + the move flag + the audit verdict,
@@ -1339,14 +1385,9 @@ export class BodySyncService {
 				accountConfigId,
 				open,
 				ref,
-				{
-					placement: folder.placement,
-					internalDate: message.internalDate,
-					folderSynced: folderSynced(folder),
-					folderCreatedAt: folder.createdAt,
-				},
+				arrivalOf(message, folder),
 				message.bodyStorageKey != null,
-				this.batchLookups(accountConfigId, accountId, imapHost),
+				this.batchLookups(accountConfigId, accountId, imapHost, false),
 			);
 			await this.settleWarnings(
 				{
@@ -1389,7 +1430,9 @@ export class BodySyncService {
 		}
 		this.log.debug?.({ uid }, "Fetching body from IMAP");
 		const connection = await getConnection();
-		await connection.openBox(mailboxPath);
+		// A connection that stays open answers for the folder it once opened, also
+		// after the folder was made anew. So the server is asked each time.
+		await connection.openBox(mailboxPath, true, true);
 		const body =
 			rfc822Size > FETCHED_PIECE_BYTES
 				? await connection.openMessageBody(uid)
@@ -1407,7 +1450,8 @@ export class BodySyncService {
 
 	/**
 	 * The server no longer holds the message at the row's UID. A row with our
-	 * own move or delete in flight belongs to that mutation (409). A settled row
+	 * own move or delete in flight belongs to that mutation (409), and one that was
+	 * given back belongs to the search for its mail. A settled row
 	 * is removed with its thread entries, but only while its placement still
 	 * matches what was read (imap-mutations R3); losing that predicate is a 409
 	 * like any other lost placement transition.
@@ -1418,9 +1462,9 @@ export class BodySyncService {
 		mailboxPath: string,
 	): Promise<never> {
 		const { messageId, uid } = message;
-		if (isPlacementUnsettled(message)) {
+		if (isPlacementUnsettled(message) || isGivenBack(message)) {
 			throw new MessagePlacementUnsettledError(
-				`Message ${messageId} is not at its UID while a move or delete is in flight`,
+				`Message ${messageId} is not at its UID, and its own move, delete or search settles that`,
 				accountId,
 				messageId,
 				"in_flight",
@@ -1429,6 +1473,7 @@ export class BodySyncService {
 
 		const reconciled = await this.messageService.deleteIfPlacement(messageId, {
 			status: message.status,
+			syncStatus: message.syncStatus,
 			mailboxId: message.mailboxId,
 			uid,
 		});
@@ -1470,7 +1515,10 @@ export class BodySyncService {
 
 	private async classifierRunsFirst(lookups: BatchLookups): Promise<boolean> {
 		if (!this.filterPipeline || !this.classifierConfig) return false;
-		const usable = await lookups.usableFilters().catch(() => undefined);
+		const usable = await lookups.usableFilters().catch((error: unknown) => {
+			if (lookups.rulesAreRetried) throw error;
+			return undefined;
+		});
 		return (
 			usable?.filters.some((filter) =>
 				filterRuleTestsClassification(filter.rule),
@@ -1778,9 +1826,11 @@ export class BodySyncService {
 	 * move); the caller applies them. A no-op returning no actions when no
 	 * {@link FilterConfig} is wired.
 	 *
-	 * A failed filter read never fails the body store (the #1246 placement
-	 * precedent). The applies of the returned decision are the caller's and are
-	 * deliberately unswallowed.
+	 * A failed filter read fails the mail while a later try can still apply the
+	 * rules: a stored body is skipped, so without them it would never be filtered.
+	 * It never costs a mail its body, so the last try and a person who opens the mail
+	 * store it without the rules. The applies of the returned decision are the
+	 * caller's and are deliberately unswallowed.
 	 */
 	private async evaluateFilters(
 		lookups: BatchLookups,
@@ -1800,6 +1850,7 @@ export class BodySyncService {
 				),
 			)
 			.catch((error: unknown): FilterDecision => {
+				if (lookups.rulesAreRetried) throw error;
 				this.log.error?.(
 					{
 						alert: "body_sync_filter_match_failed",
@@ -1817,6 +1868,7 @@ export class BodySyncService {
 		accountConfigId: string,
 		accountId: string,
 		imapHost: string,
+		rulesAreRetried: boolean,
 	): BatchLookups {
 		const { filterPipeline, classifierConfig } = this;
 		const filterService =
@@ -1844,6 +1896,7 @@ export class BodySyncService {
 					await activeFilters(),
 				);
 			}),
+			rulesAreRetried,
 			classifierGate: once(async () =>
 				classifierConfig
 					? readClassifierGate(classifierConfig, { accountId, accountConfigId })

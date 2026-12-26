@@ -13,11 +13,12 @@ import {
 	CalendarSource,
 	CalendarTransparency,
 } from "@remit/domain-enums";
-import { organizedElsewhere, selfIn } from "./connected.js";
+import { isConnected, organizedElsewhere, selfIn } from "./connected.js";
 import { expandCalendarWindow } from "./expand.js";
 import { type ParsedCalendar, parseCalendar } from "./parse.js";
 import { participationBySlot } from "./participation.js";
 import { toOffsetIso, toUtcIso } from "./time.js";
+import { isWaitingInvitation } from "./waiting-invitation.js";
 import { CalendarWork, refusing } from "./work.js";
 
 /**
@@ -63,7 +64,7 @@ export interface CalendarInstance {
 export interface CalendarWindowRepositories {
 	calendarObject: Pick<
 		ICalendarObjectRepository,
-		"find" | "listIncompleteExpansions"
+		"find" | "listIncompleteExpansions" | "listNamesByUid"
 	>;
 	calendarEventIndex: Pick<ICalendarEventIndexRepository, "listByStartRange">;
 }
@@ -171,6 +172,42 @@ interface WindowRead {
 	leftOut: CalendarEventIndexItem[];
 }
 
+/**
+ * Leaves out the events that a connected calendar among these holds too, by
+ * their UID, so each is drawn once. The provider has the latest of such an event.
+ * An invitation that stands in for its event gives way to that event as well.
+ * A series stays when the provider has only some of its dates.
+ */
+const drawnOnce = async (
+	repository: CalendarWindowRepositories["calendarObject"],
+	collections: CalendarCollectionItem[],
+	{ calendarId }: CalendarCollectionItem,
+	objects: CalendarObjectItem[],
+): Promise<CalendarObjectItem[]> => {
+	const connected = collections
+		.filter((one) => isConnected(one) && one.subscriptionEnabled)
+		.map((one) => one.calendarId);
+	const inConnected = connected.includes(calendarId);
+	const asked = inConnected
+		? objects.filter(({ resourceName }) => isWaitingInvitation(resourceName))
+		: objects;
+	if (connected.length === 0 || asked.length === 0) return objects;
+	const held = await repository.listNamesByUid(
+		connected,
+		asked.map(({ icalUid }) => icalUid),
+	);
+	const isElsewhere = ({ icalUid, hasRecurrence }: CalendarObjectItem) =>
+		held.some(
+			(one) =>
+				one.icalUid === icalUid &&
+				(one.hasRecurrence || !hasRecurrence) &&
+				!(inConnected && isWaitingInvitation(one.resourceName)),
+		);
+	return objects.filter(
+		(object) => !asked.includes(object) || !isElsewhere(object),
+	);
+};
+
 const readWindow = async (
 	repositories: CalendarWindowRepositories,
 	collections: CalendarCollectionItem[],
@@ -213,15 +250,27 @@ const readWindow = async (
 		// One read and one parse per resource that actually appears in the window,
 		// for all of its own occurrences. The parse is what the reader's own
 		// answer is read from.
-		const byId = new Map<string, ReadableObject | null>();
-		for (const [calendarObjectId, own] of rowsOf) {
+		const listed: CalendarObjectItem[] = [];
+		for (const calendarObjectId of rowsOf.keys()) {
 			if (liveIds.has(calendarObjectId)) continue;
 			const object = await repositories.calendarObject.find(
 				collection.calendarId,
 				calendarObjectId,
 			);
-			if (!object) continue;
+			if (object) listed.push(object);
+		}
+		const drawn = await drawnOnce(
+			repositories.calendarObject,
+			collections,
+			collection,
+			[...listed, ...live],
+		);
+		const byId = new Map<string, ReadableObject | null>();
+		for (const object of drawn) {
+			const { calendarObjectId } = object;
+			if (liveIds.has(calendarObjectId)) continue;
 			const eventWork = new CalendarWork(undefined, work);
+			const own = rowsOf.get(calendarObjectId) ?? [];
 			byId.set(
 				calendarObjectId,
 				await readObject(collection, object, self, eventWork, own.length),
@@ -233,7 +282,8 @@ const readWindow = async (
 			if (read === null) leftOut.push(row);
 		}
 
-		for (const object of live) {
+		for (const object of drawn) {
+			if (!liveIds.has(object.calendarObjectId)) continue;
 			const read = await readObject(
 				collection,
 				object,

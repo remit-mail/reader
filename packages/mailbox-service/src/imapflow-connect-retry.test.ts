@@ -4,7 +4,7 @@ import { after, describe, it } from "node:test";
 import type { ImapTransport } from "imapflow";
 import { ImapFlowConnection } from "./imapflow-connection.js";
 import { nodeTransport } from "./node-transport.js";
-import { MailConnectionError } from "./types.js";
+import { MailConnectionError, type MailCredentials } from "./types.js";
 
 const servers: Server[] = [];
 const sockets: Socket[] = [];
@@ -29,7 +29,7 @@ const imapServer = async (answers: Record<string, string>) => {
 	const server = createServer((socket) => {
 		state.connections++;
 		sockets.push(socket);
-		socket.write("* OK [CAPABILITY IMAP4rev1] ready\r\n");
+		socket.write("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2] ready\r\n");
 		let buffered = "";
 		socket.on("data", (chunk) => {
 			buffered += chunk.toString();
@@ -69,12 +69,13 @@ const closedPort = async (): Promise<number> => {
 const connectionTo = (
 	port: number,
 	transport: ImapTransport = nodeTransport(),
+	credentials: MailCredentials = { kind: "password", password: "s3cr3t" },
 ) =>
 	new ImapFlowConnection({
 		host: "127.0.0.1",
 		port,
 		user: "alice@example.com",
-		credentials: { kind: "password", password: "s3cr3t" },
+		credentials,
 		tls: false,
 		transport,
 	});
@@ -111,19 +112,34 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 		});
 	});
 
-	it("does not retry a refused login and carries the server's own words", async () => {
-		const { port, state } = await refusingLogin(
-			"LOGIN failed. SmtpClientAuthentication is disabled for the Tenant.",
-		);
+	for (const [credentials, verb] of [
+		[{ kind: "password", password: "s3cr3t" }, "LOGIN"],
+		[{ kind: "accessToken", accessToken: "token-abc" }, "AUTHENTICATE"],
+	] as const) {
+		for (const [refusal, kind] of [
+			["[UNAVAILABLE] Temporary authentication failure", "network"],
+			["[LIMIT] Too many connections", "network"],
+			["[AUTHENTICATIONFAILED] Invalid credentials", "auth"],
+			["Not today", "auth"],
+		] as const) {
+			it(`reads NO ${refusal} to ${verb} as ${kind}, and leaves the next try to the queue`, async () => {
+				const { port, state } = await imapServer({
+					[verb]: `TAG NO ${refusal}`,
+				});
 
-		await assert.rejects(connectTo(port), (error: unknown) => {
-			assert.ok(error instanceof MailConnectionError);
-			assert.equal(error.kind, "auth");
-			assert.match(error.message, /SmtpClientAuthentication is disabled/);
-			return true;
-		});
-		assert.equal(state.connections, 1);
-	});
+				await assert.rejects(
+					connectionTo(port, undefined, credentials).connect(),
+					(error: unknown) => {
+						assert.ok(error instanceof MailConnectionError);
+						assert.equal(error.kind, kind);
+						assert.ok(error.message.endsWith(refusal.replace(/^\[.*\] /, "")));
+						return true;
+					},
+				);
+				assert.equal(state.connections, 1);
+			});
+		}
+	}
 
 	it("opens the session through the transport the host configured", async () => {
 		const { port, state } = await refusingLogin("LOGIN failed.");

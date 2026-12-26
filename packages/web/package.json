@@ -10,14 +10,14 @@
     "test:typecheck": "tsgo --noEmit"
   },
   "dependencies": {
-    "@remit/ui": "0.0.285",
-    "@remit/web-client": "0.0.417",
+    "@remit/ui": "0.0.289",
+    "@remit/web-client": "0.0.423",
     "react": "19.2.7",
     "react-dom": "19.2.7"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.3",
-    "@tanstack/router-plugin": "1.168.22",
+    "@tanstack/router-plugin": "1.168.48",
     "@types/node": "26.1.1",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",

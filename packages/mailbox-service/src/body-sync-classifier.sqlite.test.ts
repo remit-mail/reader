@@ -286,7 +286,12 @@ const sync = async (
 			).initialSyncCompletedAt,
 		},
 		async () => world.imap.connection(),
-		{ force: false, concurrency: 1, bytesInFlight: 64 * 1024 * 1024 },
+		{
+			force: false,
+			concurrency: 1,
+			bytesInFlight: 64 * 1024 * 1024,
+			isLastAttempt: true,
+		},
 	);
 
 const subscribe = async (email: string): Promise<void> => {

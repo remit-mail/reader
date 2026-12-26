@@ -28,6 +28,8 @@ const VIRTUAL_COPY_FULL_PATHS: readonly string[] = [
  * about where the message was filed, so it neither picks which duplicate a
  * listing drops nor decides where a message lives.
  */
-export const isVirtualCopyMailbox = (mailbox: MailboxSummary): boolean =>
+export const isVirtualCopyMailbox = (
+	mailbox: Pick<MailboxSummary, "fullPath" | "specialUse">,
+): boolean =>
 	mailbox.specialUse?.some((use) => VIRTUAL_COPY_SPECIAL_USE.includes(use)) ===
 		true || VIRTUAL_COPY_FULL_PATHS.includes(mailbox.fullPath.toLowerCase());

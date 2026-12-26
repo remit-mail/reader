@@ -84,6 +84,7 @@ export interface ArrivalPlacement {
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
 	move: boolean;
+	textIsLate: boolean;
 	junkExit: JunkExit;
 	spamCheckKeepsOutOf: PlaceMessageInput["spamCheckKeepsOutOf"];
 }
@@ -116,6 +117,7 @@ const place = (
 		sender: placement.sender,
 		junk,
 		move: placement.move,
+		textIsLate: placement.textIsLate,
 		junkExit: placement.junkExit,
 		spamCheckKeepsOutOf: placement.spamCheckKeepsOutOf,
 		now: Date.now(),

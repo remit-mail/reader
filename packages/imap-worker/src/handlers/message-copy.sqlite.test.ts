@@ -209,6 +209,22 @@ describe("a message copy", () => {
 		assert.equal((await a.w.row(a.copyId))?.status, MessageStatus.active);
 	});
 
+	it("makes one copy of a mail without a Message-ID when it is asked twice", async () => {
+		const a = await arrange({ unnamed: true });
+		await a.w.client.messageMove.copyMessage(
+			a.w.account.accountConfigId,
+			a.sourceMessageId,
+			a.projectsId,
+			a.w.account.accountId,
+		);
+
+		await run(a);
+		await run(a);
+
+		assert.equal(a.w.imap.commands("COPY").length, 1);
+		assert.equal((await a.w.row(a.copyId))?.status, MessageStatus.active);
+	});
+
 	it("finds the copy of a mail without a Message-ID after the server's answer was lost", async () => {
 		const a = await arrange({ unnamed: true });
 		a.w.imap.deliver("Projects", unnamedMail(), { uid: 7 });

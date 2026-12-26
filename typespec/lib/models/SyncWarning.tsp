@@ -10,10 +10,16 @@ namespace RemitImap;
 @doc("""
   A message that failed to sync and was not set aside (issue #1400).
   
-  A warning only observes: it never filters a uid out of a round or moves a
-  cursor. Each failure raises `attempts` on one row, and the row is deleted
-  when the message later syncs. Whether a row is retrying or has given up is
-  derived from `stage` and `attempts`, never stored.
+  A warning never filters a uid out of a round or moves a cursor. Each failure
+  raises `attempts` on one row, and the row is deleted when the message later
+  syncs. Whether a row is retrying or has given up is derived from `stage` and
+  `attempts`, never stored.
+  
+  An account sync asks once more for a text that stayed missing, and a copy of all
+  mail asks for each text that is missing. Both start the row over before they ask,
+  at zero `attempts` and a new `createdAt`, unless it is still being retried. A row
+  that began long after its mail came in, and has a failed round, tells the account
+  sync that it asked.
   """)
 @entity("syncWarning", "remit")
 @doc("Get one warning by identity. `syncWarningId` is derived from (accountId, mailboxId, uidValidity, uid, stage), so a repeated failure raises `attempts` on the same row.")
@@ -71,11 +77,11 @@ model SyncWarning {
   @visibility(Lifecycle.Read)
   stage: SyncWarningStage;
 
-  @doc("Rounds that failed on this message so far.")
+  @doc("Rounds that failed on this message since its row began. Zero when its text was asked for again and no round has failed yet.")
   @visibility(Lifecycle.Read)
   attempts: int32;
 
-  @doc("Epoch millis of the first failure.")
+  @doc("Epoch millis of the first failure, or of the moment the text was asked for again.")
   @visibility(Lifecycle.Read)
   @createdAt
   @unixTime("milliseconds")

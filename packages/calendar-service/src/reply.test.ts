@@ -148,6 +148,23 @@ describe("recordCalendarReply", () => {
 		);
 	});
 
+	it("leaves the answer to the provider in a connected calendar", async () => {
+		const { store, object } = await seeded(organized());
+		const calendar = store.collections.get(object.calendarId);
+		assert.ok(calendar);
+		store.collections.set(object.calendarId, {
+			...calendar,
+			source: "Connected",
+		});
+
+		await record(store, reply("ACCEPTED", "20260902T100000Z"));
+
+		assert.equal(
+			await annOf(store, object.calendarId, object.calendarObjectId),
+			"NeedsAction",
+		);
+	});
+
 	it("keeps the newer answer when an older reply arrives after it", async () => {
 		const { store, object } = await seeded(organized());
 		await record(store, reply("DECLINED", "20260902T120000Z"));
@@ -274,6 +291,66 @@ describe("recordCalendarReply", () => {
 		await assert.rejects(seeded(one.replace("METHOD:REPLY\r\n", "")), {
 			message: /every VEVENT carries a RECURRENCE-ID/,
 		});
+	});
+
+	it("records an answer without a DTSTART, and still stores no event without one", async () => {
+		const series = organized().replace(
+			"END:VEVENT",
+			"RRULE:FREQ=DAILY;COUNT=4\r\nEND:VEVENT",
+		);
+		const { store, object } = await seeded(series);
+		const answer = (partstat: string, ...lines: string[]) =>
+			vcalendar(
+				"REPLY",
+				"DTSTAMP:20260902T100000Z",
+				"SEQUENCE:1",
+				`ORGANIZER:mailto:${ME}`,
+				`ATTENDEE;PARTSTAT=${partstat}:mailto:ann@example.com`,
+				...lines,
+			);
+		const whole = answer("ACCEPTED", "RRULE:FREQ=DAILY;COUNT=4");
+		const oneDate = answer(
+			"DECLINED",
+			"RECURRENCE-ID:20260908T090000Z",
+		).replace("20260902T100000Z", "20260902T110000Z");
+
+		assert.equal(await record(store, whole), "Recorded");
+		assert.equal(await record(store, oneDate), "Recorded");
+
+		const { icalData } = await store.repos.calendarObject.get(
+			object.calendarId,
+			object.calendarObjectId,
+		);
+		const parsed = await parseCalendar(icalData);
+		assert.ok(parsed.ok);
+		assert.equal(annIn(parsed.value.master), "Accepted");
+		assert.deepEqual(
+			[...overridesBySlot(parsed.value, "UTC")].map(([slot, date]) => [
+				slot,
+				annIn(date),
+			]),
+			[["2026-09-08T09:00:00Z", "Declined"]],
+		);
+
+		const undatedOverride = series.replace(
+			"END:VCALENDAR",
+			[
+				"BEGIN:VEVENT",
+				"UID:meeting@test",
+				"RECURRENCE-ID:20260908T090000Z",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			].join("\r\n"),
+		);
+		for (const undated of [whole, undatedOverride]) {
+			await assert.rejects(seeded(undated.replace("METHOD:REPLY\r\n", "")), {
+				message: /declares no DTSTART/,
+			});
+		}
+		assert.equal(
+			await record(store, answer("ACCEPTED", "RECURRENCE-ID:today")),
+			"Unreadable",
+		);
 	});
 
 	it("pays for storing the answer from the budget of the message", async () => {

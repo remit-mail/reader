@@ -380,6 +380,7 @@ export class PlacementMoveService {
 				status: MessageStatus.active,
 				mailboxId: sourceMailboxId,
 				uid: message.uid,
+				stayingMailboxIds: [sourceMailboxId, destinationMailboxId],
 			},
 			{
 				mailboxId: destinationMailboxId,

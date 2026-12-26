@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import {
-	deleteAccount,
-	finishHalfDeletedAccounts,
-} from "@remit/backend/account-deletion";
+import { deleteAccount } from "@remit/backend/account-deletion";
 import type { RemitClient } from "@remit/backend/client";
 import {
 	exportConfigFor,
 	importConfigFor,
 } from "@remit/backend/config-operations";
+import type { CreateAccountInput } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { base36uuid, deriveMessageId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -58,7 +56,10 @@ const closers: (() => Promise<void>)[] = [];
 afterEach(() => Promise.all(closers.splice(0).map((close) => close())));
 
 /** One person with an account that has a signature, a mail, and a filter into its folder. */
-const arrange = async (open: (typeof openers)[string]) => {
+const arrange = async (
+	open: (typeof openers)[string],
+	signIn: Partial<CreateAccountInput> = {},
+) => {
 	const { stores, close } = await open();
 	closers.push(close);
 	const repos = composeSqliteRepositories(stores, messageObjectsInMemory());
@@ -114,17 +115,24 @@ const arrange = async (open: (typeof openers)[string]) => {
 		return mailboxId;
 	};
 
-	const { accountId: removedId } = await repos.account.create({
-		accountConfigId,
-		username: "person@example.com",
-		email: "person@example.com",
-		imapHost: "imap.example.com",
-		imapPort: 993,
-		imapTls: true,
-		imapStartTls: false,
-		isActive: true,
-		connectionState: ConnectionState.Authenticated,
-	});
+	const addAccount = async (
+		fields: Partial<CreateAccountInput>,
+	): Promise<string> => {
+		const { accountId } = await repos.account.create({
+			accountConfigId,
+			username: "person@example.com",
+			email: "person@example.com",
+			imapHost: "imap.example.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			isActive: true,
+			connectionState: ConnectionState.Authenticated,
+			...fields,
+		});
+		return accountId;
+	};
+	const removedId = await addAccount(signIn);
 	await repos.accountSetting.upsert({
 		accountConfigId,
 		name: `AccountSignaturePlainText#${removedId}`,
@@ -141,11 +149,14 @@ const arrange = async (open: (typeof openers)[string]) => {
 	const exported = async () =>
 		(await exportConfigFor(client, accountConfigId, IDENTITY)).document;
 	const file = await exported();
-	const importFile = (mode: "validate" | "apply" = "apply") =>
+	const importFile = (
+		mode: "validate" | "apply" = "apply",
+		document: Record<string, unknown> = file,
+	) =>
 		importConfigFor(
 			client,
 			accountConfigId,
-			{ document: file, mode, onExisting: "merge" },
+			{ document, mode, onExisting: "merge" },
 			async () => [],
 		);
 
@@ -226,6 +237,8 @@ const arrange = async (open: (typeof openers)[string]) => {
 
 	return {
 		repos,
+		accountConfigId,
+		addAccount,
 		removedId,
 		file,
 		exported,
@@ -248,7 +261,7 @@ for (const [database, open] of Object.entries(openers)) {
 		] as const) {
 			it(`brings the account back ${when}, and the clearing takes the old one alone`, async () => {
 				const world = await arrange(open);
-				const { repos, removedId, file, rowsWith } = world;
+				const { removedId, file, rowsWith } = world;
 				await world.remove(removedId);
 
 				let imported: string[] = [];
@@ -282,16 +295,6 @@ for (const [database, open] of Object.entries(openers)) {
 				assert.equal(newId === removedId, moment === "after");
 				assert.deepEqual(await rowsWith(newId), imported);
 				if (moment !== "after") assert.deepEqual(await rowsWith(removedId), []);
-
-				// An account without a password must not pass for one half removed.
-				const purges = recordingQueue();
-				await finishHalfDeletedAccounts({
-					account: repos.account,
-					configImport: repos.configImport,
-					queue: purges,
-					log: noopLogger,
-				});
-				assert.deepEqual(purges.sent, []);
 			});
 		}
 
@@ -308,17 +311,115 @@ for (const [database, open] of Object.entries(openers)) {
 			const thirdId = await world.onlyLiveId();
 			await world.clear(world.removedId);
 			await world.clear(secondId);
-			// The record of an import keeps the folder of a filter, which is the person's.
-			for (const accountId of [world.removedId, secondId]) {
-				const rows = await world.rowsWith(accountId);
-				assert.deepEqual(
-					rows.filter((row) => !row.startsWith("config_import ")),
-					[],
-				);
-			}
+			for (const accountId of [world.removedId, secondId])
+				assert.deepEqual(await world.rowsWith(accountId), []);
 
 			assert.deepEqual((await world.importFile()).errors, []);
 			assert.equal(await world.onlyLiveId(), thirdId);
 		});
+
+		it("forgets an account that the file had under another id, beside one of another provider with its address", async () => {
+			const signedInWith = (provider: string, person: string) =>
+				({
+					authType: "oauth",
+					provider,
+					providerAccountId: person,
+					oauthRefreshTokenHash: "stored",
+				}) as const;
+			const world = await arrange(open, signedInWith("example", "person-1"));
+			const fileId = base36uuid();
+			const file = JSON.parse(
+				JSON.stringify(world.file).replaceAll(world.removedId, fileId),
+			);
+			const keptId = await world.addAccount(
+				signedInWith("another", "person-2"),
+			);
+
+			const report = await world.importFile("apply", file);
+			assert.deepEqual(report.errors, []);
+			const kept = await world.rowsWith(keptId);
+			await world.remove(world.removedId);
+			await world.clear(world.removedId);
+
+			assert.deepEqual(await world.rowsWith(world.removedId), []);
+			assert.deepEqual(await world.rowsWith(fileId), []);
+			assert.deepEqual(await world.rowsWith(keptId), kept);
+			const { document } = await world.repos.configImport.get(
+				report.importId as string,
+			);
+			const { accounts, filters } = document as typeof world.file;
+			assert.deepEqual(accounts, []);
+			assert.deepEqual(filters, [{ ...file.filters[0], actionFolder: null }]);
+		});
+
+		/** An import that a whole removal overtakes, before a call that it makes. */
+		const importOvertaken = async (
+			world: Awaited<ReturnType<typeof arrange>>,
+			port: "configImport" | "filter",
+			method: string,
+		) => {
+			const [account] = world.file.accounts;
+			const [filter] = world.file.filters;
+			assert.ok(account && filter?.actionFolder);
+			const waits = { folderPath: "Not there yet" };
+			// biome-ignore lint/suspicious/noExplicitAny: one method of either port
+			const repository = world.repos[port] as any;
+			const run = repository[method].bind(repository);
+			let reached = false;
+			repository[method] = async (...args: unknown[]) => {
+				reached = true;
+				repository[method] = run;
+				await world.remove(world.removedId);
+				await world.clear(world.removedId);
+				return run(...args);
+			};
+			const report = await world.importFile("apply", {
+				...world.file,
+				accounts: [{ ...account, folderRoles: [{ role: "Sent", ...waits }] }],
+				filters: [
+					{ ...filter, actionFolder: { ...filter.actionFolder, ...waits } },
+				],
+			});
+			assert.equal(reached, true);
+			return report;
+		};
+
+		it("stores no record when the account is removed after the import read it", async () => {
+			const world = await arrange(open);
+
+			const report = await importOvertaken(world, "configImport", "create");
+
+			assert.equal(report.applied, false);
+			assert.deepEqual(
+				report.errors.map(({ code }) => code),
+				["import_write_failed"],
+			);
+			assert.deepEqual(
+				await world.repos.configImport.listByAccountConfig(
+					world.accountConfigId,
+				),
+				[],
+			);
+			assert.deepEqual(await world.rowsWith(world.removedId), []);
+		});
+
+		for (const [what, port, method] of [
+			["its filter", "filter", "updateUnchanged"],
+			["its folder roles", "configImport", "addRefs"],
+		] as const) {
+			it(`records no folder of an account that is removed before the import writes ${what}`, async () => {
+				const world = await arrange(open);
+
+				await importOvertaken(world, port, method);
+
+				const [record] = await world.repos.configImport.listByAccountConfig(
+					world.accountConfigId,
+				);
+				assert.ok(record);
+				assert.equal(record.state, "Complete");
+				assert.deepEqual(record.unresolvedRefs, []);
+				assert.ok(!JSON.stringify(record).includes(world.removedId));
+			});
+		}
 	});
 }

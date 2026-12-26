@@ -1153,6 +1153,25 @@ describe("something that happens in the middle of a job", () => {
 		assert.equal((await openChange(id)).state, "Pending");
 	});
 
+	it("asks Google nothing more once the account was removed after the job read it", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Retro" });
+		const { changeId } = await openChange(id);
+		let asked = 0;
+		beforeCommit = async () => {
+			beforeCommit = nothing;
+			const { accountId } = w.account;
+			await w.client.account.markRemoved(accountId, Date.now(), [changeId]);
+			asked = (await google.requests()).length;
+		};
+		await send();
+		await send();
+
+		assert.equal((await google.requests()).length, asked);
+		assert.deepEqual(await writes(), []);
+		assert.equal((await atGoogle(id)).summary, "Planning");
+	});
+
 	it("doesn't repeat a write that Google keeps turning down", async () => {
 		const id = await arrived();
 		await update(id, { summary: "Retro" });
@@ -1639,9 +1658,7 @@ describe("a change that waits for a sign-in or a calendar", () => {
 			await turnOff();
 			await send(DELIVERIES);
 			const { client, log } = jobContext();
-			if (name !== "the sign-in ended") {
-				await leaveChangeUnconfirmed(client, lastJob(), log);
-			}
+			await leaveChangeUnconfirmed(client, lastJob(), log);
 
 			assert.equal((await openChange(id)).state, "Pending");
 			assert.deepEqual(await writes(), []);

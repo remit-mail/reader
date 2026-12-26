@@ -224,7 +224,10 @@ const guestOutcome = (
 	if (invited && theirs) return "Landed";
 	// Taking a guest off the list also holds when they answered since.
 	if (before && !mine) return theirs ? "Send" : "Landed";
-	return outcomeOf(before, mine, theirs);
+	// A provider asks a guest again when the event moved. No answer clashes then.
+	const outcome = outcomeOf(before, mine, theirs);
+	const isAskedAgain = before && theirs === CalendarAttendeeStatus.NeedsAction;
+	return outcome === "Conflict" && isAskedAgain ? "Send" : outcome;
 };
 
 /** Whether one version leaves out a date that the other doesn't. */
