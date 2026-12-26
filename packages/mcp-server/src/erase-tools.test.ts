@@ -339,6 +339,7 @@ describe("disconnect_sign_in", () => {
 					change: {
 						calendarObjectId,
 						calendarId,
+						resourceName: "event",
 						accountConfigId,
 						recurrenceId: "",
 						changeId: randomUUID(),
