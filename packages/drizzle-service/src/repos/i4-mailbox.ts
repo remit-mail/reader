@@ -198,7 +198,7 @@ export class MailboxRepo implements IMailboxRepository {
 		if (!row) return { outcome: "PathTaken" };
 		const { accountId, mailboxId } = row;
 		await takeBackWhenRemoved(this.app, accountId, () =>
-			this.deleteMailboxWithMail(accountId, mailboxId),
+			this.deleteMailboxWithMail(accountId, mailboxId, []),
 		);
 		return { outcome: "Created", mailbox: rowToMailbox(row) };
 	}

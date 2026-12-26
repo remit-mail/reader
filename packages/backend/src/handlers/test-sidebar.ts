@@ -353,7 +353,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				});
 			}
 
-			await repos.message.delete(erased);
+			await repos.message.delete(erased, "Gone");
 
 			const { items } = await sidebar(sub);
 
