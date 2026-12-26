@@ -216,7 +216,8 @@ const hasLanded = (error: unknown): boolean =>
  * Once the row says `failed` the event is done and leaves the queue. The row and
  * the queue are two stores, so an event can still come again after that: the
  * guards in the service compare it with the row (D10). A change that landed waits
- * on, also after the last delivery: sending its event again finishes it.
+ * on, also after the last delivery: sending its event again finishes it, and so
+ * does the next folder sync (D7).
  */
 const runChange = async (
 	event: MailboxManagementEvent,

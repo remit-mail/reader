@@ -172,6 +172,7 @@ describe("MailboxRepo (sqlite)", () => {
 
 		const first = await rename();
 		assert.deepEqual(first, [5001, 5001]);
+		t.mock.timers.setTime(9000);
 		await repo.update(accountId, parent.mailboxId, { messageCount: 2 });
 		assert.ok(await end(child.mailboxId, 5001));
 		assert.ok(await end(parent.mailboxId, 5001));

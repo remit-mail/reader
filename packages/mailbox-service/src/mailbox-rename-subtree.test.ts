@@ -279,6 +279,27 @@ describe("MailboxManagementService.failRename", () => {
 		await assertAt(parent, "Work", MailboxSyncStatus.synced);
 	});
 
+	it("keeps a folder that was renamed later when it gives up a branch that is gone", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+		const parent = await work();
+		t.mock.timers.setTime(2000);
+		const child = await folder("Work/2026", "Projects/2026");
+
+		await management().abandonRenameSubtree(
+			account.accountId,
+			parent.mailboxId,
+			{ ...rename, timestamp: parent.updatedAt },
+		);
+
+		await assert.rejects(current(parent), /not found/i);
+		await assertAt(
+			child,
+			"Work/2026",
+			MailboxSyncStatus.pending,
+			"Projects/2026",
+		);
+	});
+
 	it("fails a rename the connection never issued as a refusal", async () => {
 		const parent = await work();
 		const connection = imap.connection();
