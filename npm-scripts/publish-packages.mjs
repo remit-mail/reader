@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import multiSemanticRelease from "@anolilab/multi-semantic-release";
 import { GENERATED_PACKAGES } from "./lib/generated-packages.mjs";
+import { newerReleases } from "./lib/newer-releases.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dryRun = process.argv.includes("--dry-run");
@@ -208,6 +209,16 @@ const describe = ({ result }) => {
 	return `${lastRelease?.version ?? "none"} -> ${nextRelease.version} (${nextRelease.type})`;
 };
 
+// publish.yml lets a run finish when main has moved on. A rerun of an old
+// Publish must not use that to put old code on npm as the latest version.
+const newer = dryRun ? [] : newerReleases(repoRoot, releaseBranch);
+if (newer.length > 0) {
+	console.error(
+		`Nothing is released: a newer commit of ${releaseBranch} already released ${newer.length} package versions.\nTo repair a Publish that broke off, see "Develop it" in README.md.`,
+	);
+	process.exit(1);
+}
+
 console.log("Checking publish closure...\n");
 run("node", ["npm-scripts/check-publish-closure.mjs"], { stdio: "inherit" });
 
@@ -222,6 +233,10 @@ if (dryRun) {
 	});
 	console.log("\nConsumer typecheck acceptance...\n");
 	run("node", ["npm-scripts/check-consumer-typecheck.mjs"], {
+		stdio: "inherit",
+	});
+	console.log("\nPublish while main moves on...\n");
+	run("node", ["--test", "npm-scripts/check-publish-main-moves.mjs"], {
 		stdio: "inherit",
 	});
 	console.log("\nMCP app declarations...\n");

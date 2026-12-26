@@ -113,11 +113,17 @@ export type MailboxManagementEvent =
 	| MailboxDeleteEvent;
 
 /**
- * Event for appending a sent message to the Sent mailbox via IMAP APPEND.
+ * Event for appending a sent message to the Sent mailbox via IMAP APPEND, or for
+ * finding the copy that the server filed there itself.
  */
 export interface AppendSentMessageEvent extends BaseEvent {
 	type: "APPEND_SENT_MESSAGE";
 	outboxMessageId: string;
+	/**
+	 * `contentHashOf` the mail as it went out, over `SENT_COPY_HEADERS`, when the
+	 * server that took it files a copy in Sent by itself. Then that copy is looked for, and none is stored.
+	 */
+	filedContentHash?: string;
 }
 
 /**
@@ -125,9 +131,11 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * IMAP. Deliberately carries no UID and no destination — both are resolved
  * fresh from the Message row and the `MessagePlacementMove` marker at push
  * time (epic invariant 1), so this event stays valid across any amount of
- * queue delay or an unrelated UIDVALIDITY rebuild (#1272). If the marker is
- * gone by the time this is processed (confirmed, superseded, or an external
- * delete already reconciled it), the handler is a no-op.
+ * queue delay or an unrelated UIDVALIDITY rebuild (#1272).
+ *
+ * Without a marker it asks for a search: a row whose move or delete was given
+ * back, because another program took the mail, is looked for in every folder
+ * (#1972). For any other row it does nothing.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";

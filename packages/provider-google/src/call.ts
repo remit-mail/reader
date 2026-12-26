@@ -16,7 +16,7 @@ export class GoogleError extends Error {
 }
 
 export interface GoogleRequest {
-	method?: "GET" | "POST" | "PATCH";
+	method?: "GET" | "POST" | "PUT" | "PATCH";
 	/** The steps after the address of the API, not encoded. */
 	path: string[];
 	query?: Record<string, string>;

@@ -380,7 +380,7 @@ model AccountSyncStatusResponse {
   @unixTime("milliseconds")
   syncRequestedAt?: int64;
 
-  @doc("When a read, unread or star change was last undone, in Unix milliseconds: the mail server refused it, or it didn't reach the server in time. By then the message and the unread count of its folder are right again. So when this time differs from the one you saw before, read again what you show of them. A change that the mail server takes doesn't move it, except in rare cases after a fault. Absent until the first time.")
+  @doc("When a change was last undone, in Unix milliseconds. For a read, unread or star change: the mail server refused it, or it didn't reach the server in time. For a move or delete: the server refused it, or another program had taken the message and the search for it has ended. The message is then in the folder where it was found, gone, or back in its old folder and marked as not moved or not deleted. By then the message and the unread count of its folder are right again. So when this time differs from the one you saw before, read again what you show of them. A change that the mail server takes doesn't move it, except in rare cases after a fault. Absent until the first time.")
   @unixTime("milliseconds")
   lastChangeUndoneAt?: int64;
 

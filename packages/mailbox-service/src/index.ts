@@ -254,6 +254,7 @@ export {
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
+	isFolderClosedUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	upstreamFailureReason,
@@ -383,10 +384,12 @@ export {
 	awaitsMoveBetween,
 	awaitsOwnErase,
 	carriesForeignUid,
+	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {
@@ -484,4 +487,5 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	OtherMailMarkedError,
 } from "./types.js";

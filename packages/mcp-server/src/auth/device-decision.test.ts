@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
 	mcp_account,
 	mcp_device_code,
@@ -9,31 +8,22 @@ import {
 	mcp_user,
 } from "@remit/drizzle-service/schema-sets/mcp";
 import { openD1TestStore } from "@remit/drizzle-service/test-d1";
-import { createShippedSqliteDb } from "@remit/drizzle-service/test-sqlite";
-import { sql } from "drizzle-orm";
-import { readMigrationFiles } from "drizzle-orm/migrator";
+import {
+	applyMigrationSet,
+	createShippedSqliteDb,
+} from "@remit/drizzle-service/test-sqlite";
 import { approveDevice, denyDevice } from "./device-decision.js";
 import { type McpSqliteDatabase, mcpDatabase } from "./mcp-database.js";
 
-const MCP_MIGRATIONS = fileURLToPath(
-	new URL("../../../../deploy/vps/migrations-sqlite/mcp", import.meta.url),
-);
-
-const withMcpTables = async (db: McpSqliteDatabase) => {
-	const migrations = readMigrationFiles({ migrationsFolder: MCP_MIGRATIONS });
-	for (const statement of migrations.flatMap((migration) => migration.sql))
-		if (statement.trim()) await db.run(sql.raw(statement));
-	return db;
-};
-
 const openMemory = async () => {
 	const handle = createShippedSqliteDb();
-	return { db: await withMcpTables(handle.db), close: () => handle.close() };
+	applyMigrationSet(handle, "mcp");
+	return { db: handle.db, close: () => handle.close() };
 };
 
 const openD1 = async () => {
-	const { store, close } = await openD1TestStore("app");
-	return { db: await withMcpTables(store.db as McpSqliteDatabase), close };
+	const { store, close } = await openD1TestStore("app", "mcp");
+	return { db: store.db as McpSqliteDatabase, close };
 };
 
 const APPROVAL = {

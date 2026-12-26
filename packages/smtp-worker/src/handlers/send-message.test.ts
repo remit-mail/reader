@@ -4,10 +4,12 @@ import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { inspect } from "node:util";
+import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
 } from "@remit/data-ports";
+import { APPENDED_UID_BY_SERVER } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	type RecordingQueue,
@@ -29,6 +31,10 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import type { MailFailureKind } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
+import {
+	contentHashOf,
+	SENT_COPY_HEADERS,
+} from "@remit/mailbox-service/content-hash";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
 import { SmtpConnectionError } from "@remit/smtp-service";
 import {
@@ -105,6 +111,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 				return { accessToken: "access-token", expiresAt: 0, grantedScopes: [] };
 			},
 		},
+		providers: providersFromEnv({}),
 		getSocket: (request, callback) => {
 			requests.push({ host: request.host, port: request.port });
 			const connection = net.connect(smtp.port, "127.0.0.1", () =>
@@ -805,8 +812,50 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	const anyProviderAccount = {
 		...oauthAccount,
 		authType: AccountAuthType.Oauth,
-		provider: "example",
+		provider: "google",
 	};
+
+	it("says what went out only when the server files a copy by itself", async () => {
+		for (const [account, filesCopy] of [
+			[anyProviderAccount, true],
+			[oauthAccount, false],
+		] as const) {
+			w.smtp.received.length = 0;
+			w.queue.sent.length = 0;
+			const a = await arrange(w, {
+				account,
+				outbox: { textBody: ".A dot first\nand another line" },
+			});
+
+			await handleSendMessage(a.event, w.ctx, 1);
+
+			const taken = w.smtp.received
+				.join("")
+				.replace(/\r\n\.\r\n$/, "\r\n")
+				.replace(/^\.\./gm, ".");
+			assert.equal(
+				w.queue.sent[0]?.body.filedContentHash,
+				filesCopy
+					? contentHashOf(Buffer.from(taken), SENT_COPY_HEADERS)
+					: undefined,
+			);
+		}
+	});
+
+	it("is sent, also when the search for the server's own copy can't be queued", async () => {
+		const a = await arrange(w, { account: anyProviderAccount });
+		w.queue.answer(async () => {
+			throw new Error("the queue is down");
+		});
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.sent);
+		assert.equal(row.lastError, undefined);
+		assert.equal(row.appendedUid, APPENDED_UID_BY_SERVER);
+		assert.equal(row.textBody, "Hello Bob");
+	});
 
 	it("blocks the message when the account already needs reauth (issue #1152)", async () => {
 		const a = await arrange(w, {
@@ -858,32 +907,37 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.blocked);
 	});
 
-	it("sends a message whose password was saved while it was being set aside", async () => {
-		const a = await arrange(w, { account: { passwordHash: undefined } });
-		const savedMeanwhile: SendMessageContext = {
-			...w.ctx,
-			ports: {
-				...w.repos,
-				outboxMessage: Object.assign(Object.create(w.repos.outboxMessage), {
-					updateIfUnchanged: async (
-						...args: Parameters<typeof w.repos.outboxMessage.updateIfUnchanged>
-					) => {
-						if (args[2].status === OutboxMessageStatus.blocked) {
-							await w.repos.account.update(a.accountId, {
-								passwordHash: storedSecret("smtp-password"),
-							});
-						}
-						return w.repos.outboxMessage.updateIfUnchanged(...args);
-					},
-				}),
-			},
-		};
+	for (const [what, saved] of [
+		["password was saved", { passwordHash: storedSecret("smtp-password") }],
+		["account got a sign-in", anyProviderAccount],
+	] as const) {
+		it(`sends a message whose ${what} while it was being set aside`, async () => {
+			const a = await arrange(w, { account: { passwordHash: undefined } });
+			const savedMeanwhile: SendMessageContext = {
+				...w.ctx,
+				ports: {
+					...w.repos,
+					outboxMessage: Object.assign(Object.create(w.repos.outboxMessage), {
+						updateIfUnchanged: async (
+							...args: Parameters<
+								typeof w.repos.outboxMessage.updateIfUnchanged
+							>
+						) => {
+							if (args[2].status === OutboxMessageStatus.blocked) {
+								await w.repos.account.update(a.accountId, saved);
+							}
+							return w.repos.outboxMessage.updateIfUnchanged(...args);
+						},
+					}),
+				},
+			};
 
-		await handleSendMessage(a.event, savedMeanwhile, MAX_ATTEMPTS);
+			await handleSendMessage(a.event, savedMeanwhile, MAX_ATTEMPTS);
 
-		assert.equal(w.requests.length, 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
-	});
+			assert.equal(w.requests.length, 1);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		});
+	}
 
 	it("rethrows a transient refresh failure without flipping the account", async () => {
 		const a = await arrange(w, { account: oauthAccount });
@@ -929,6 +983,37 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.deepEqual(w.requests, []);
 		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
 		await assertBlockedOnReauth(w, a);
+	});
+
+	it("sends on a later delivery when the server takes no login right now, and leaves the account signed in", async (t) => {
+		const busy = await startFakeSmtp({
+			authResponse: "454 4.7.0 Temporary authentication failure\r\n",
+		});
+		t.after(busy.close);
+		const a = await arrange(w, { account: anyProviderAccount });
+
+		await assert.rejects(
+			() =>
+				handleSendMessage(
+					a.event,
+					{ ...w.ctx, getSocket: socketTo(busy.port) },
+					1,
+				),
+			SmtpConnectionError,
+		);
+
+		assert.deepEqual(busy.received, []);
+		assert.equal(
+			(await accountRow(w, a)).connectionState,
+			ConnectionState.Authenticated,
+		);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+
+		await handleSendMessage(a.event, w.ctx, 2);
+		await handleSendMessage(a.event, w.ctx, 3);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
 	it("rethrows a password account's SMTP auth refusal while resolving, leaving the account alone", async () => {
