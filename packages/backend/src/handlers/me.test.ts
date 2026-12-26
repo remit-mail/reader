@@ -74,7 +74,7 @@ const failRounds = async (
 				mailboxId: `mbx-${sub}`,
 				uidValidity: 1_712_000_000,
 				uid,
-				stage: SyncWarningStage.Body,
+				stage: SyncWarningStage.Header,
 			})),
 		);
 	}

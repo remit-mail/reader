@@ -5,7 +5,7 @@ import type {
 	ProviderList,
 	SignInClient,
 } from "@remit/mail-oauth-service";
-import { googleProvider } from "@remit/provider-google";
+import { type GoogleOptions, googleProvider } from "@remit/provider-google";
 import { microsoftProvider } from "@remit/provider-microsoft";
 import { optional, required } from "./env-keys.js";
 import {
@@ -65,11 +65,46 @@ const microsoftFromEnv = (
 		});
 };
 
+/**
+ * The stand-in for Google that tests run against (`@remit/fake-google`). It
+ * brings a client of its own, so no client that somebody made at Google ever
+ * goes to this address. A server that has one can't start with this setting.
+ */
+const googleStandIn = (env: NodeJS.ProcessEnv): GoogleOptions => {
+	const origin = optional(env, "GOOGLE_STAND_IN_ORIGIN");
+	if (!origin) return {};
+	if (
+		optional(env, "GOOGLE_OAUTH_CLIENT_ID") ||
+		optional(env, "GOOGLE_OAUTH_CLIENT_SECRET")
+	) {
+		throw new Error(
+			"GOOGLE_STAND_IN_ORIGIN is only for tests, and this server has a client at Google. Remove GOOGLE_STAND_IN_ORIGIN from the deploy env file and restart.",
+		);
+	}
+	return {
+		client: {
+			clientId: "fake-google-client",
+			clientSecret: "fake-google-secret",
+			redirectUri: required(
+				env,
+				"GOOGLE_OAUTH_REDIRECT_URI",
+				"The stand-in sends people back to it.",
+			),
+			services: [AccountService.Calendar],
+		},
+		overrides: {
+			authorizationEndpoint: `${origin}/o/oauth2/v2/auth`,
+			tokenEndpoint: `${origin}/token`,
+			calendarApi: `${origin}/calendar/v3`,
+		},
+	};
+};
+
 /** The provider list of a host that keeps its config in the environment. */
 export const providersFromEnv = (env: NodeJS.ProcessEnv): ProviderList => {
 	const microsoft = microsoftFromEnv(env);
 	// Google has no client here yet. It is listed for what it says about Gmail,
 	// which also holds for an account with an app password.
-	const google = googleProvider({});
+	const google = googleProvider(googleStandIn(env));
 	return async () => [await microsoft(), google];
 };

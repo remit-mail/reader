@@ -389,6 +389,24 @@ describe("reading mail", () => {
 			);
 		});
 
+		it("says that a mail left its folder, and still gives the rest of it", async () => {
+			const { messageId } = await received();
+			const { uid } = await store.message.get(messageId);
+			mailServer = {
+				getConnection: async () => imap.connection(),
+				disconnect: async () => {},
+			};
+			imap.expunge("INBOX", uid);
+
+			const message = await answerOf(
+				call("get_message", { messageId, fetchText: true }),
+			);
+
+			assert.equal(message.bodyAvailable, false);
+			assert.match(message.bodyUnavailableReason, /no longer in its folder/);
+			assert.equal(message.folder, "INBOX");
+		});
+
 		it("fetches the text when asked, and gives the folder a filter then moved it to", async () => {
 			const { messageId } = await received();
 			mailServer = {
