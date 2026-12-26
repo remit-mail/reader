@@ -331,8 +331,7 @@ const syncMailboxMessages = async (
 		return rows.filter((row) => !isGivenBack(row));
 	};
 
-	const { departed, ...result } = await (async () => {
-		const connection = await borrowed.getConnection();
+	const readFolder = async (connection: IImapConnection) => {
 		const syncService = syncServiceFor(connection);
 		const round = await syncService.syncMessages(
 			mailboxId,
@@ -345,6 +344,19 @@ const syncMailboxMessages = async (
 			...round,
 			departed: round.hasMore ? [] : await departedSince(connection),
 		};
+	};
+
+	const { departed, ...result } = await (async () => {
+		const connection = await borrowed.getConnection();
+		return readFolder(connection).catch(async (error: unknown) => {
+			if (connection.isConnected) throw error;
+			// Dovecot closes the connection when the folder it has open is deleted.
+			// Only a new one can tell: its STATUS throws when the folder is gone.
+			await borrowed.release();
+			const next = await borrowed.getConnection();
+			await next.readMailboxStatus(mailbox.fullPath);
+			throw error;
+		});
 	})().finally(() => borrowed.release());
 	await lease.renew();
 	log.info(

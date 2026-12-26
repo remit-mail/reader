@@ -403,9 +403,7 @@ export class MessageSyncService {
 		const highWaterMarkUid = mailbox.highWaterMarkUid || 0;
 
 		const connection = this.connection;
-		// Asked again when it is open already: Dovecot closes the connection at the
-		// next command in a folder that was deleted, but answers this one.
-		const box = await connection.openBox(mailboxPath, true, true);
+		const box = await connection.openBox(mailboxPath);
 		const status = await connection.getMailboxStatus(mailboxPath);
 
 		// Detection: the served UIDVALIDITY may have changed since it was last
