@@ -32,6 +32,7 @@ import {
 	lt,
 	ne,
 	not,
+	notInArray,
 	or,
 	type SQL,
 	sql,
@@ -405,6 +406,7 @@ const toMailFacts = (
 });
 
 const RENUMBER_BATCH_SIZE = 500;
+const MAIL_ERASE_BATCH_SIZE = 500;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
 	eq(messageTable.mailboxId, junkMailboxId),
@@ -1257,14 +1259,21 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.limit(limit);
 	}
 
-	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {
+	async listAllInOrLeaving(
+		mailboxId: string,
+		uid?: number,
+	): Promise<MessageItem[]> {
+		const named = uid === undefined ? undefined : eq(messageTable.uid, uid);
 		// One OR over both halves reads every message; each half has an index.
 		const rows = await unionAll(
 			this.db
 				.select()
 				.from(messageTable)
-				.where(eq(messageTable.mailboxId, mailboxId)),
-			this.db.select().from(messageTable).where(isLeaving(mailboxId)),
+				.where(and(eq(messageTable.mailboxId, mailboxId), named)),
+			this.db
+				.select()
+				.from(messageTable)
+				.where(and(isLeaving(mailboxId), named)),
 		);
 		return rows.map(toMessageItem);
 	}
@@ -1314,6 +1323,62 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		return rows.map(toMessageItem);
+	}
+
+	async claimForErase(
+		mailboxId: string,
+		rows: Parameters<IMessageRepository["claimForErase"]>[1],
+	): Promise<MessageItem[]> {
+		const rowsByUid = new Map<number, (typeof rows)[number][]>();
+		for (const row of rows) {
+			rowsByUid.set(row.uid, [...(rowsByUid.get(row.uid) ?? []), row]);
+		}
+		const claimed: MessageItem[] = [];
+		// By UID, so that all rows of one mail are in one statement.
+		for (const batch of chunk([...rowsByUid.keys()], MAIL_ERASE_BATCH_SIZE)) {
+			const isAsRead = and(
+				eq(messageTable.status, "deleting"),
+				pairInList(
+					messageTable.messageId,
+					messageTable.updatedAt,
+					batch
+						.flatMap((uid) => rowsByUid.get(uid) ?? [])
+						.map((row) => [row.messageId, row.updatedAt] as const),
+				),
+			) as SQL;
+			const uidsOfOthers = (stands: SQL | undefined) =>
+				this.db
+					.select({ uid: messageTable.uid })
+					.from(messageTable)
+					.where(
+						and(
+							stands,
+							inList(messageTable.uid, batch),
+							ne(messageTable.status, "deleted"),
+							not(isAsRead),
+						),
+					);
+			const won = await this.db
+				.update(messageTable)
+				.set({
+					syncStatus: "synced",
+					abandonedMutation: "delete",
+					updatedAt: Date.now(),
+				})
+				.where(
+					and(
+						eq(messageTable.mailboxId, mailboxId),
+						inList(messageTable.uid, batch),
+						ownsItsUid,
+						isAsRead,
+						notInArray(messageTable.uid, uidsOfOthers(standsIn(mailboxId))),
+						notInArray(messageTable.uid, uidsOfOthers(isLeaving(mailboxId))),
+					),
+				)
+				.returning();
+			claimed.push(...won.map(toMessageItem));
+		}
+		return claimed;
 	}
 
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
