@@ -1484,6 +1484,61 @@ describe("the person's answer", () => {
 		assert.equal((await atGoogle(id)).summary, "Mine");
 	});
 
+	describe("about an answer to somebody else's invitation", () => {
+		const own = async (id: string) =>
+			(await atGoogle(id)).attendees?.find(({ email }) => email === OWN)
+				?.responseStatus;
+		const accepted = async (): Promise<string> => {
+			const id = await arrived({
+				organizer: { email: OTHER },
+				attendees: [{ email: OTHER }, { email: OWN }],
+			});
+			await update(id, { answer: "Accepted" });
+			await google.failNext({
+				path: "/events",
+				with: "LoseRequest",
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			return id;
+		};
+
+		it("makes no copy of an event that was called off after the person looked", async () => {
+			const id = await accepted();
+			const { changeId } = await openChange(id);
+			await google.deleteEvent(HOME, id);
+			await read();
+
+			assert.equal((await openChange(id)).baseIcalData, "");
+			await assert.rejects(answer(id, "Mine", changeId), /change_replaced/);
+			assert.deepEqual(await writes(), []);
+
+			const asked = (await openChange(id)).changeId;
+			await google.changeEvent(HOME, id, { status: "confirmed" });
+			await read();
+			assert.notEqual((await openChange(id)).baseIcalData, "");
+			await assert.rejects(answer(id, "Theirs", asked), /change_replaced/);
+		});
+
+		it("doesn't go over an answer that the person gave at Google after it", async () => {
+			const id = await accepted();
+			const { changeId } = await openChange(id);
+			await google.changeEvent(HOME, id, {
+				attendees: [
+					{ email: OTHER },
+					{ email: OWN, responseStatus: "declined" },
+				],
+			});
+			await read();
+
+			await assert.rejects(answer(id, "Mine", changeId), /change_replaced/);
+			assert.equal(await own(id), "declined");
+			await keepMine(id);
+			assert.equal(await own(id), "accepted");
+			await assertDone(id);
+		});
+	});
+
 	it("asks again when Google's version changes while the answer is on its way", async () => {
 		const id = await conflict();
 		await answer(id, "Mine");
@@ -1815,6 +1870,26 @@ describe("the person's answer", () => {
 			await keepMine(id);
 			assert.equal((await atGoogle(id)).summary, "Mine");
 		});
+	});
+
+	it("goes on top of what the calendar shows, also after Google refused it", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Mine" });
+		await google.failNext({
+			method: "PATCH",
+			with: { status: 403, reason: "requiredAccessLevel" },
+		});
+		await send();
+		const { state, attempt } = await openChange(id);
+		assert.deepEqual([state, attempt], ["Refused", undefined]);
+		await google.changeEvent(HOME, id, { summary: "Theirs", location: "Hall" });
+		await read();
+		assert.equal((await inRemit(id))?.summary, "Theirs");
+		await keepMine(id);
+
+		const { summary, location } = await atGoogle(id);
+		assert.deepEqual([summary, location], ["Mine", "Hall"]);
+		await assertDone(id);
 	});
 
 	it("sends a change again that nobody can tell about, and says what that can do", async () => {

@@ -8,7 +8,6 @@ import {
 	listObjectInstances,
 	parseEventPart,
 	planConnectedAnswer,
-	prepareCalendarObject,
 	shownPartOf,
 	toOffsetIso,
 	toUtcIso,
@@ -18,9 +17,6 @@ import type {
 	CalendarCollectionItem,
 	CalendarEventIndexItem,
 	CalendarObjectItem,
-	CalendarWrite,
-	DeleteCalendarObjectWrite,
-	PutCalendarObjectWrite,
 } from "@remit/data-ports";
 import { base36uuid, deriveCalendarObjectId } from "@remit/data-ports/id";
 import { CalendarChangeChoice, CalendarChangeState } from "@remit/domain-enums";
@@ -206,50 +202,14 @@ const resolveChange = async (
 
 	if (sent) {
 		const { accountId } = open;
-		const { replaced, ...edit } = sent;
 		await deps
-			.pushChange({ ...edit.change, accountId })
+			.pushChange({ ...sent.change, accountId })
 			.catch(async (error) => {
-				const isBack = replaced
-					? await takeBack(
-							deps,
-							{ collection, object: null, open: null, ...edit },
-							await putBack(collection, object, open, replaced),
-						)
-					: await takeBack(deps, { collection, object, open, ...edit });
-				if (isBack) throw error;
+				if (await takeBack(deps, { collection, ...sent })) throw error;
 			});
 	}
 	const event = left && (await calendarObject.find(calendarId, left));
 	return { ok: true, value: event ? { collection, object: event } : null };
-};
-
-/** The event and its change as they were before another event took their place. */
-const putBack = async (
-	collection: CalendarCollectionItem,
-	object: CalendarObjectItem | null,
-	open: CalendarChangeItem,
-	replaced: PutCalendarObjectWrite | DeleteCalendarObjectWrite,
-): Promise<CalendarWrite[]> => {
-	const { accountConfigId } = collection;
-	const { calendarObjectId } = open;
-	const asLeft: CalendarWrite = {
-		kind: "RequireEvent",
-		accountConfigId,
-		calendarObjectId,
-		object: replaced.kind === "PutObject" ? replaced.object : null,
-		change: null,
-	};
-	const change: CalendarWrite = { kind: "PutChange", change: open };
-	if (!object) return [asLeft, change];
-	const event = await prepareCalendarObject(collection, {
-		...object,
-		accountConfigId,
-	});
-	if (!event.ok) {
-		throw new Error(`an event that was stored is refused: ${event.error.code}`);
-	}
-	return [asLeft, event.value, change];
 };
 
 export const CalendarChangeOperations: Record<

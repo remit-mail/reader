@@ -181,29 +181,51 @@ export const besideWaiting = async (
 	};
 };
 
+/** Whether the event shows something else to answer about than it did. */
+const showsAnother = async (
+	change: CalendarChangeItem,
+	shown: { before: string; after: string },
+	{ timezone, remoteCalendarId }: CalendarCollectionItem,
+): Promise<boolean> => {
+	const partIn = (icalData: string) =>
+		shownPartOf(change, { icalData }, timezone);
+	const before = await partIn(shown.before);
+	const theirs = await partIn(shown.after);
+	const changed = await changedAtProvider({ before, theirs }, timezone);
+	if (!changed.ok || changed.value.length > 0) return true;
+	const own = calendarAddressOf(remoteCalendarId);
+	const ownAnswerIn = async (icalData: string) => {
+		const part = await parseEventPart(icalData);
+		if (!part.ok) return undefined;
+		return attendeesOf(part.value.master).find(({ email }) => email === own)
+			?.status;
+	};
+	return (await ownAnswerIn(before)) !== (await ownAnswerIn(theirs));
+};
+
 /**
- * What a read writes of a change that waits, once the event shows something else
- * than the person was asked about. The change then gets a new id, so an answer to
- * what they saw before is refused. A guest's answer changes nothing of that.
+ * What a read writes of a change that waits, once the person has something else
+ * to answer than before: the event shows another version, or the provider has
+ * none any more, or has one again. The change then gets a new id, so an answer to
+ * what they saw before is refused. The answer of another guest changes nothing of
+ * that.
  */
 export const askAnew = async (
 	change: CalendarChangeItem,
 	shown: { before: string | null; after: string | null },
 	writes: readonly CalendarWrite[],
-	timezone: string,
+	calendar: CalendarCollectionItem,
 ): Promise<readonly CalendarWrite[]> => {
-	const isDone = writes.some(({ kind }) => kind === "DeleteChange");
-	if (isDone || shown.before === null || shown.after === null) return writes;
-	const partIn = (icalData: string) =>
-		shownPartOf(change, { icalData }, timezone);
-	const versions = {
-		before: await partIn(shown.before),
-		theirs: await partIn(shown.after),
-	};
-	const changed = await changedAtProvider(versions, timezone);
-	if (changed.ok && changed.value.length === 0) return writes;
+	if (writes.some(({ kind }) => kind === "DeleteChange")) return writes;
 	const stored = writes.find((write) => write.kind === "PutChange");
 	const asked = stored ?? putChange(change);
+	const { before, after } = shown;
+	const isAnother =
+		(asked.change.baseIcalData === "") !== (change.baseIcalData === "") ||
+		(before !== null &&
+			after !== null &&
+			(await showsAnother(change, { before, after }, calendar)));
+	if (!isAnother) return writes;
 	return [
 		...writes.filter((write) => write !== stored),
 		{ ...asked, change: { ...asked.change, changeId: base36uuid() } },

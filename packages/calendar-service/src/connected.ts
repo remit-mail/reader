@@ -189,9 +189,40 @@ export interface ConnectedUndo {
 	/** What the edit stored: the event and its change. */
 	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 	change: PutCalendarChangeInput;
+	/** The event that a new one took the place of, and its change, as they were before. */
+	replaced?: {
+		object: CalendarObjectItem | null;
+		open: CalendarChangeItem;
+		/** What that event became. */
+		write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
+	};
 	/** The open change as it is now. */
 	stored: CalendarChangeItem | null;
 }
+
+/** An event with the bytes it had before, or without it when it wasn't there. */
+const restoreEvent = async (
+	collection: CalendarCollectionItem,
+	object: CalendarObjectItem | null,
+	calendarObjectId: string,
+): Promise<PutCalendarObjectWrite | DeleteCalendarObjectWrite> => {
+	const { accountConfigId, calendarId } = collection;
+	if (!object) {
+		return deleteCalendarObjectWrite({
+			accountConfigId,
+			calendarId,
+			calendarObjectId,
+		});
+	}
+	const restored = await prepareCalendarObject(collection, {
+		...object,
+		accountConfigId,
+	});
+	if (restored.ok) return restored.value;
+	throw new Error(
+		`an event that was stored is refused: ${restored.error.code}`,
+	);
+};
 
 /**
  * The one commit that takes an edit back whose job couldn't be queued. The event
@@ -204,6 +235,7 @@ export const planConnectedUndo = async ({
 	open,
 	write,
 	change,
+	replaced,
 	stored,
 }: ConnectedUndo): Promise<CalendarWrite[] | null> => {
 	const isUntouched =
@@ -212,34 +244,33 @@ export const planConnectedUndo = async ({
 		stored.attempt?.writeId === change.attempt?.writeId &&
 		stored.attempt?.sentAgain === change.attempt?.sentAgain;
 	if (!isUntouched) return null;
-	const { accountConfigId, calendarId, calendarObjectId } = change;
-	const restored = object
-		? await prepareCalendarObject(collection, { ...object, accountConfigId })
-		: {
-				ok: true as const,
-				value: deleteCalendarObjectWrite({
-					accountConfigId,
-					calendarId,
-					calendarObjectId,
-				}),
-			};
-	if (!restored.ok) {
-		throw new Error(
-			`an event that was stored is refused: ${restored.error.code}`,
-		);
-	}
-	return [
-		{ kind: "RequireConnectedCalendar", calendar: collection },
+	const { accountConfigId, calendarObjectId } = change;
+	/** Puts an event and its change back, while they are as the edit left them. */
+	const putBack = async (
+		id: string,
+		was: Pick<ConnectedUndo, "object" | "open">,
+		left: Pick<ConnectedUndo, "write" | "stored">,
+	): Promise<CalendarWrite[]> => [
 		{
 			kind: "RequireEvent",
 			accountConfigId,
-			calendarObjectId,
-			object: write.kind === "PutObject" ? write.object : null,
-			change: stored,
+			calendarObjectId: id,
+			object: left.write.kind === "PutObject" ? left.write.object : null,
+			change: left.stored,
 		},
-		restored.value,
-		open
-			? { kind: "PutChange", change: open }
-			: { kind: "DeleteChange", accountConfigId, calendarObjectId },
+		await restoreEvent(collection, was.object, id),
+		was.open
+			? { kind: "PutChange", change: was.open }
+			: { kind: "DeleteChange", accountConfigId, calendarObjectId: id },
+	];
+	return [
+		{ kind: "RequireConnectedCalendar", calendar: collection },
+		...(await putBack(calendarObjectId, { object, open }, { write, stored })),
+		...(replaced
+			? await putBack(replaced.open.calendarObjectId, replaced, {
+					write: replaced.write,
+					stored: null,
+				})
+			: []),
 	];
 };

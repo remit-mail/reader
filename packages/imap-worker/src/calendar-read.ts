@@ -202,7 +202,7 @@ export const readConnectedCalendar = async (
 						change,
 						{ before: stored?.icalData ?? null, after: icalData },
 						changeWrites,
-						timezone,
+						calendar,
 					)
 				: changeWrites),
 		);

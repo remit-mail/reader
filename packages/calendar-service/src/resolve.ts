@@ -17,7 +17,7 @@ import {
 	CalendarChangeState,
 } from "@remit/domain-enums";
 import { keepMine } from "./compare.js";
-import { organizedElsewhere } from "./connected.js";
+import { type ConnectedUndo, organizedElsewhere } from "./connected.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { parseCalendar, parseEventPart, serializeCalendar } from "./parse.js";
 import { mergeEventParts } from "./provider-event.js";
@@ -106,13 +106,11 @@ export interface PlannedConnectedAnswer {
 	writes: CalendarWrite[];
 	/** The event that is left. Null when none is. */
 	calendarObjectId: string | null;
-	/** What goes to the provider, with the event it is about. Null for nothing. */
-	sent: {
-		change: PutCalendarChangeInput;
-		write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
-		/** What the event became that a new one takes the place of. */
-		replaced?: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
-	} | null;
+	/** What goes to the provider, with what takes it back. Null for nothing. */
+	sent: Pick<
+		ConnectedUndo,
+		"object" | "open" | "write" | "change" | "replaced"
+	> | null;
 }
 
 /**
@@ -214,7 +212,7 @@ export const planConnectedAnswer = async ({
 				writes: [...guards, write.value, { kind: "PutChange", change }],
 				calendarObjectId:
 					write.value.kind === "PutObject" ? calendarObjectId : null,
-				sent: { change, write: write.value },
+				sent: { object, open, change, write: write.value },
 			},
 		};
 	};
@@ -261,9 +259,7 @@ export const planConnectedAnswer = async ({
 		};
 	}
 
-	// A conflict has no attempt: the job settled that before it asked.
-	const isAnswerToBoth = open.state === CalendarChangeState.Conflict;
-	if (isAnswerToBoth && baseIcalData === "") {
+	if (open.state === CalendarChangeState.Conflict && baseIcalData === "") {
 		const stored = object && (await parseCalendar(object.icalData));
 		if (stored && !stored.ok) return stored;
 		if (!isDate && stored && stored.value.overrides.length > 0) {
@@ -333,13 +329,18 @@ export const planConnectedAnswer = async ({
 					{ kind: "PutChange", change },
 				],
 				calendarObjectId: newId,
-				sent: { change, write: write.value, replaced: without.value },
+				sent: {
+					object: null,
+					open: null,
+					change,
+					write: write.value,
+					replaced: { object, open, write: without.value },
+				},
 			},
 		};
 	}
-	const kept = isAnswerToBoth
-		? await onTopOfShown(open, object, timezone)
-		: null;
+	// The job settles an attempt against the version that it was made from.
+	const kept = attempt ? null : await onTopOfShown(open, object, timezone);
 	const mine = kept?.mine ?? open.icalData;
 	return goesOut(
 		{

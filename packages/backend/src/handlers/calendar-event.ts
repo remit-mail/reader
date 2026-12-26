@@ -61,7 +61,6 @@ import type {
 	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarObjectItem,
-	CalendarWrite,
 	DeleteCalendarObjectWrite,
 	PutCalendarObjectWrite,
 } from "@remit/data-ports";
@@ -537,8 +536,6 @@ const partOf = (
 export const takeBack = async (
 	deps: Pick<CalendarEventDeps, "calendarStore">,
 	edit: Omit<ConnectedUndo, "stored">,
-	/** What else goes back in the same commit. */
-	andAlso: readonly CalendarWrite[] = [],
 ): Promise<boolean> => {
 	const writes = await planConnectedUndo({
 		...edit,
@@ -548,7 +545,7 @@ export const takeBack = async (
 		),
 	});
 	if (!writes) return false;
-	return deps.calendarStore.commit([...writes, ...andAlso]).then(
+	return deps.calendarStore.commit(writes).then(
 		() => true,
 		(error: unknown) => {
 			if (error instanceof CalendarOvertakenError) return false;
