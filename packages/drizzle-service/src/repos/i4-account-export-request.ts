@@ -6,12 +6,15 @@ import type {
 	UpdateAccountExportRequestInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import { and, eq, ne } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { accountExportRequestTable } from "../schema/i4-account-export-request.js";
+import { insertWhere } from "./sighted-mail.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -42,21 +45,26 @@ export class AccountExportRequestRepo
 		input: CreateAccountExportRequestInput,
 	): Promise<AccountExportRequestItem> {
 		const now = Date.now();
-		const [row] = await this.db
-			.insert(accountExportRequestTable)
-			.values({
-				accountExportRequestId: randomId(),
-				accountConfigId: input.accountConfigId,
-				userId: input.userId,
-				state: input.state ?? "Pending",
-				expiresAt: input.expiresAt,
-				objectKey: input.objectKey,
-				downloadUrl: input.downloadUrl,
-				errorMessage: input.errorMessage,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.returning();
+		const [row] = await insertWhere(
+			this.db,
+			accountExportRequestTable,
+			[
+				{
+					accountExportRequestId: randomId(),
+					accountConfigId: input.accountConfigId,
+					userId: input.userId,
+					state: input.state ?? "Pending",
+					expiresAt: input.expiresAt,
+					objectKey: input.objectKey,
+					downloadUrl: input.downloadUrl,
+					errorMessage: input.errorMessage,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			keptConfigExists(this.db, input.accountConfigId),
+		).returning();
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
 		return rowToItem(row);
 	}
 

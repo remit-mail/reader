@@ -6,6 +6,7 @@ import type {
 	QuarantineListResponse,
 	VipSuggestionsResponse,
 } from "@remit/api-openapi-types";
+import { markAccountConfigDeleted } from "@remit/data-ports/account-config";
 import { BadRequestError } from "@remit/data-ports/errors";
 import { logger } from "@remit/logger";
 import type { Context } from "openapi-backend";
@@ -53,27 +54,7 @@ export const MeOperations = {
 			);
 		}
 
-		const { accountConfig } = ctx.client;
-
-		try {
-			await accountConfig.update(accountConfigId, {
-				state: "deleting",
-				deletedAt: Date.now(),
-			});
-		} catch (err: unknown) {
-			// If already in "deleting" state, treat as idempotent
-			if (
-				err instanceof Error &&
-				(err.name === "ConditionalCheckFailedException" ||
-					err.message.includes("ConditionalCheckFailed"))
-			) {
-				return {
-					statusCode: 202,
-					message: "Account deletion already in progress",
-				};
-			}
-			throw err;
-		}
+		await markAccountConfigDeleted(ctx.client.accountConfig, accountConfigId);
 
 		await ctx.client.queues.accountFanout.send({
 			body: {

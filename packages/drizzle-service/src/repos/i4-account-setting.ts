@@ -7,12 +7,13 @@ import type {
 	IAccountSettingRepository,
 	UpsertAccountSettingInput,
 } from "@remit/data-ports";
-import { and, eq, sql } from "drizzle-orm";
+import { AccountRemovedError } from "@remit/data-ports/errors";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { inList } from "./in-list.js";
 import { insertWhere } from "./sighted-mail.js";
-import { accountExists } from "./still-there.js";
+import { accountExists, keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -86,36 +87,13 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 		return rows.map(rowToAccountSetting);
 	}
 
-	async upsert(input: UpsertAccountSettingInput): Promise<AccountSettingItem> {
-		const now = Date.now();
-		const accountSettingId = deriveId(input.accountConfigId, input.name);
-		const [row] = await this.db
-			.insert(accountSettingTable)
-			.values({
-				accountSettingId,
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				value: input.value as never,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.onConflictDoUpdate({
-				target: accountSettingTable.accountSettingId,
-				set: {
-					value: input.value as never,
-					updatedAt: now,
-				},
-			})
-			.returning();
-		return rowToAccountSetting(row);
-	}
-
-	async upsertOfAccount(
-		accountId: string,
+	/** Writes nothing unless `guard` holds. */
+	private insertion(
 		{ accountConfigId, name, value }: UpsertAccountSettingInput,
-	): Promise<void> {
+		guard: SQL,
+	) {
 		const now = Date.now();
-		await insertWhere(
+		return insertWhere(
 			this.db,
 			accountSettingTable,
 			[
@@ -128,10 +106,34 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 					updatedAt: now,
 				},
 			],
+			guard,
+		);
+	}
+
+	async upsert(input: UpsertAccountSettingInput): Promise<AccountSettingItem> {
+		const [row] = await this.insertion(
+			input,
+			keptConfigExists(this.db, input.accountConfigId),
+		)
+			.onConflictDoUpdate({
+				target: accountSettingTable.accountSettingId,
+				set: { value: input.value as never, updatedAt: Date.now() },
+			})
+			.returning();
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
+		return rowToAccountSetting(row);
+	}
+
+	async upsertOfAccount(
+		accountId: string,
+		input: UpsertAccountSettingInput,
+	): Promise<void> {
+		await this.insertion(
+			input,
 			accountExists(this.db, accountId),
 		).onConflictDoUpdate({
 			target: accountSettingTable.accountSettingId,
-			set: { value: value as never, updatedAt: now },
+			set: { value: input.value as never, updatedAt: Date.now() },
 		});
 	}
 
@@ -151,16 +153,10 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 		const value = accountSettingTable.value;
 		const storedDate = sql`json_extract(${value}, '$.value.date')`;
 		const storedCalls = sql`json_extract(${value}, '$.value.calls')`;
-		const rows = await this.db
-			.insert(accountSettingTable)
-			.values({
-				accountSettingId: deriveId(input.accountConfigId, input.name),
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				value: fresh as never,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const rows = await this.insertion(
+			{ ...input, value: fresh },
+			keptConfigExists(this.db, input.accountConfigId),
+		)
 			.onConflictDoUpdate({
 				target: accountSettingTable.accountSettingId,
 				set: {

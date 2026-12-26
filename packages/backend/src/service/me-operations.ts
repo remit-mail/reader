@@ -4,6 +4,7 @@ import type {
 	QuarantineListResponse,
 	VipSuggestionsResponse,
 } from "@remit/api-openapi-types";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
 import { logger } from "@remit/logger";
@@ -42,6 +43,7 @@ export const createExportFor = async (
 	accountConfigId: string,
 	userId: string,
 ): Promise<CreateExportResponse> => {
+	await ensureAccountConfig(client.accountConfig, accountConfigId);
 	const accounts = await client.account.listAllByAccountConfig(accountConfigId);
 	if (accounts.length === 0) {
 		const { accountExportRequestId } = await client.accountExportRequest.create(

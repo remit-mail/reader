@@ -15,6 +15,7 @@ import { randomId } from "../id.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -85,7 +86,7 @@ export class ConfigImportRepo implements IConfigImportRepository {
 		const [row] = await this.db
 			.insert(configImportTable)
 			.select(
-				sql`select ${sql.join(columns, sql`, `)} where not exists (
+				sql`select ${sql.join(columns, sql`, `)} where ${keptConfigExists(this.db, input.accountConfigId)} and not exists (
 					select 1 from json_each(${JSON.stringify(heldAccountIds)}) as held
 					where held.value not in (
 						select ${accountTable.accountId} from ${accountTable}
