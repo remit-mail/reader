@@ -36,6 +36,7 @@ export class Google {
 	readonly mail: Mail;
 	readonly reports: Reports;
 	readonly failures: Failure[] = [];
+	answerTakesMs = 0;
 	readonly #calendars = new Map<string, Calendar[]>();
 	readonly #messages: GuestMessage[] = [];
 	#ahead = 0;
@@ -95,6 +96,9 @@ export class Google {
 			for (let left = failure.times ?? 1; left > 0; left -= 1) {
 				this.failures.push(failure);
 			}
+		},
+		slowDown: (milliseconds) => {
+			this.answerTakesMs = milliseconds;
 		},
 		passTime: (seconds) => {
 			this.#ahead += seconds * 1000;

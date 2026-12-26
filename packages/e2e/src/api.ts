@@ -4,6 +4,7 @@
  * to fail when the contract changes, which a shared client would hide.
  */
 import type {
+	RemitImapAccountSignIn,
 	RemitImapCalendarEventInstance,
 	RemitImapCalendarEventResponse,
 	RemitImapCalendarFeedResponse,
@@ -13,7 +14,9 @@ import type {
 	RemitImapCreateCalendarEventInput,
 	RemitImapCreateCalendarInput,
 	RemitImapMessageSpamVerdict,
+	RemitImapOpenCalendarChange,
 	RemitImapRecurrenceScope,
+	RemitImapResolveCalendarChangeInput,
 	RemitImapUpdateCalendarEventInput,
 } from "@remit/api-http-client";
 import { baseUrl } from "./env.js";
@@ -253,6 +256,7 @@ export interface Label {
 	color: string;
 }
 
+export type OpenCalendarChange = RemitImapOpenCalendarChange;
 export type Calendar = RemitImapCalendarResponse;
 export type CalendarEventInstance = RemitImapCalendarEventInstance;
 export type CreateCalendarEventInput = RemitImapCreateCalendarEventInput;
@@ -286,6 +290,7 @@ export interface ConfigAccount {
 	smtpHost: string;
 	smtpPort: number;
 	grantedScopes: string[];
+	signIn?: RemitImapAccountSignIn;
 }
 
 export interface ConfigDescription {
@@ -1144,6 +1149,26 @@ export class ApiClient {
 			"PATCH",
 			`/calendar-events/${calendarObjectId}?${calendarEventScopeQuery(calendarId, scope)}`,
 			patch,
+		);
+	}
+
+	/** Every change in a connected calendar that waits for the person. */
+	async listOpenCalendarChanges(): Promise<OpenCalendarChange[]> {
+		const result = await this.json<ResultList<OpenCalendarChange>>(
+			"GET",
+			"/calendar-changes",
+		);
+		return result.items ?? [];
+	}
+
+	resolveCalendarChange(
+		calendarObjectId: string,
+		answer: RemitImapResolveCalendarChangeInput,
+	): Promise<CalendarEventResource> {
+		return this.json(
+			"POST",
+			`/calendar-events/${calendarObjectId}/change`,
+			answer,
 		);
 	}
 

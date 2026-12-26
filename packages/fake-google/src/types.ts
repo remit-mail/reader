@@ -183,6 +183,8 @@ export interface Controls {
 	sentMails(): SentMail[];
 
 	failNext(failure: Failure): void;
+	/** How long Google takes for each answer from now on. The next call can change it. */
+	slowDown(milliseconds: number): void;
 	/** Moves Google's clock, so tokens and reports run out. */
 	passTime(seconds: number): void;
 

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { setTimeout as wait } from "node:timers/promises";
 import { CONTROL_PATH, connectFakeGoogle, type FakeGoogle } from "./client.js";
 import { ApiError, SignInError } from "./errors.js";
 import { Google } from "./google.js";
@@ -87,6 +88,7 @@ export const startFakeGoogle = async ({
 		const body = await bodyOf(request);
 		const asked = new URL(`http://google${url}`);
 		const isControl = url.startsWith(CONTROL_PATH);
+		if (!isControl) await wait(google.answerTakesMs);
 		const failure = isControl
 			? undefined
 			: google.failureOf(method, asked.pathname);
