@@ -77,8 +77,8 @@ pub fn command() -> Command {
              who gets the mail before you say yes. Without a yes it stays a draft.\n\n\
              With options only what they say changes, and nothing is sent. `remit send` sends it.\n\n\
              With another account the draft gets a new id and link, which you see then. The old id \
-             stops working. Its text stays as it is, also the signature. A mail that was sent \
-             before, also when that failed, keeps its account.\n\n\
+             stops working. Its text stays as it is, also the signature. A mail that may \
+             already have arrived keeps its account.\n\n\
              A draft with formatting keeps it, until you change the text here: then it goes out \
              as plain text.\n\n\
              When the draft changed somewhere else while you were writing, nothing is saved over \
@@ -167,14 +167,16 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
 
 fn refuse_unless_open(mail: &OutboxMessageResponse) -> Result<(), String> {
     let id = &mail.outbox_message_id;
+    if outbox::may_have_arrived_before(mail) {
+        return Err(format!(
+            "This mail may already have arrived, so it wasn't changed. `remit send {id}` asks \
+             whether to send it again, and the app can change it."
+        ));
+    }
     match mail.status {
         OutboxMessageStatus::Draft | OutboxMessageStatus::Failed | OutboxMessageStatus::Blocked => {
             Ok(())
         }
-        OutboxMessageStatus::Unfiled => Err(format!(
-            "This mail may already have arrived, so it wasn't changed. `remit send {id}` asks \
-             whether to send it again, and the app can change it."
-        )),
         _ => Err("This mail is on its way, so it can't be changed any more.".to_owned()),
     }
 }
