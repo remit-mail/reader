@@ -380,6 +380,27 @@ describe("a folder leaving mid-sweep", () => {
 		);
 	});
 
+	for (const known of [true, false]) {
+		it(`finishes the sweep when another program deletes ${known ? "a folder" : "a new folder"} during it`, async () => {
+			imap.addFolder("Doomed");
+			if (known) await sweep();
+			imap.addFolder("INBOX");
+			const connection = imap.connection();
+			const status = connection.readMailboxStatus;
+			connection.readMailboxStatus = async (path) => {
+				if (path === "Doomed") imap.removeFolder(path);
+				return status(path);
+			};
+
+			const { unsyncedMailboxIds } = await sweep(connection);
+
+			const inbox = await byPath("INBOX");
+			assert.deepEqual(unsyncedMailboxIds, [inbox.mailboxId]);
+			await sweep();
+			assert.deepEqual(await paths(), ["INBOX"]);
+		});
+	}
+
 	it("fails the sweep when the folder whose STATUS failed is still live", async () => {
 		imap.addFolder("INBOX");
 		imap.addFolder("Doomed");

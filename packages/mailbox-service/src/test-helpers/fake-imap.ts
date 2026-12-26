@@ -413,6 +413,9 @@ export class FakeImapConnection implements IImapConnection {
 
 	openBox = async (path: string, readOnly = true): Promise<ImapBoxStatus> => {
 		this.server.run(readOnly ? "EXAMINE" : "SELECT", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(nonexistent(path), { mailboxMissing: true });
+		}
 		const folder = this.server.folder(path);
 		this.selected = path;
 		this.selectedReadOnly = readOnly;
@@ -774,6 +777,11 @@ export class FakeImapConnection implements IImapConnection {
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {
 		this.server.run("STATUS", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(new Error(`Mailbox doesn't exist: ${path}`), {
+				code: "NotFound",
+			});
+		}
 		const folder = this.server.folder(path);
 		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
 		const messages = [...folder.messages.values()];

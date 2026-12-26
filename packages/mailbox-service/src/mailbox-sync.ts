@@ -23,6 +23,7 @@ import {
 	isFolderMutationInFlight,
 	isMailboxMutationInFlight,
 } from "./mailbox-presence.js";
+import { isFolderUnlistedUpstream } from "./mailbox-upstream.js";
 import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
@@ -233,13 +234,13 @@ export class MailboxSyncService {
 					if (isFolderMutationInFlight(existing)) {
 						return;
 					}
-					// The folder set can change under this sweep. A delete that lands
-					// between the LIST above and this mailbox's STATUS fails on the
-					// server or on the row, and that would abort the enumeration of every
-					// other folder and the SYNC_MESSAGES fan-out behind it — on a
-					// per-account FIFO queue, for the whole visibility window (issue
-					// #339). One folder leaving is not a failed account sync. Anything
-					// else still propagates.
+					// The folder set can change under this sweep. A delete, here or in
+					// another mail program, that lands between the LIST above and this
+					// mailbox's STATUS fails on the server or on the row, and that would
+					// abort the enumeration of every other folder and the SYNC_MESSAGES
+					// fan-out behind it — on a per-account FIFO queue, for the whole
+					// visibility window (issue #339). One folder leaving is not a failed
+					// account sync. Anything else still propagates.
 					const swept = await this.updateMailbox(
 						account.accountId,
 						existing,
@@ -247,6 +248,10 @@ export class MailboxSyncService {
 						connection,
 						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
+						// The next round doesn't list the folder, and removes its row.
+						if (isFolderUnlistedUpstream(error)) {
+							return { updated: false, unsynced: false };
+						}
 						// The read only classifies the failure in hand; one that cannot
 						// answer must not replace it.
 						const gone = await isMailboxMutationInFlight(
@@ -268,7 +273,10 @@ export class MailboxSyncService {
 						namespaces,
 						connection,
 						stopWhenRemoved,
-					);
+					).catch((error: unknown) => {
+						if (isFolderUnlistedUpstream(error)) return null;
+						throw error;
+					});
 					if (created) {
 						result.created++;
 						result.unsyncedMailboxIds.push(created.mailboxId);
