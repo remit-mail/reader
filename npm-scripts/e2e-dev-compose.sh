@@ -129,6 +129,7 @@ e2e_dev_install_env() {
 		# The connector's own origin, as on the image lane: another port than the app.
 		printf 'MCP_PORT=%s\n' "$E2E_MCP_PORT"
 		printf 'MCP_PUBLIC_ORIGIN=http://localhost:%s\n' "$E2E_MCP_PORT"
+		printf 'MCP_BACKEND_ORIGIN=http://127.0.0.1:%s\n' "$SERVER_PORT"
 
 		# The queue set is deploy/vps/queues.json — the image stack's own — so the
 		# names are fixed and only the port moves. Derived rather than committed:

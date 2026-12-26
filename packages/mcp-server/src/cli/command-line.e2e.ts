@@ -65,6 +65,7 @@ const databases = {
 const storagePath = join(home, "storage");
 const processes: ChildProcess[] = [];
 let queuePort: number;
+let backendPort: number;
 let scriptToken: string;
 let origin: string;
 let cookie: string;
@@ -176,7 +177,10 @@ before(async () => {
 	const port = await freePort();
 	origin = `http://localhost:${port}`;
 	queuePort = await freePort();
+	backendPort = await freePort();
 	Object.assign(process.env, {
+		MCP_BACKEND_ORIGIN: `http://localhost:${backendPort}`,
+		BETTER_AUTH_JWKS_URL: `http://localhost:${backendPort}/api/auth/jwks`,
 		SQLITE_APP_DB_PATH: databases.app,
 		SQLITE_MAIL_DB_PATH: databases.mail,
 		SQLITE_SEARCH_DB_PATH: databases.search,
@@ -733,4 +737,77 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 	assert.equal((await run(checked, exported.stdout)).code, 0);
 	assert.equal((await run(checked, "")).code, 2);
 	assert.notEqual((await run(checked, "{}")).code, 0);
+});
+
+it("saves events in the backend, and nothing without it", async () => {
+	const backend = spawn(
+		process.execPath,
+		["--import", "tsx", "dev-server/server.ts"],
+		{
+			cwd: join(REPO, "packages/backend"),
+			env: { ...process.env, SERVER_PORT: String(backendPort) },
+			stdio: ["ignore", "pipe", "inherit"],
+		},
+	);
+	processes.push(backend);
+	let log = "";
+	backend.stdout.on("data", (text) => {
+		log += text;
+	});
+	await until(() =>
+		fetch(`http://localhost:${backendPort}/health`).catch(() => undefined),
+	);
+
+	const env = { REMIT_TOKEN: scriptToken, REMIT_SERVER: origin };
+	const events = (...args: string[]) =>
+		remit(["events", ...args, "--json"], { env });
+	const read = ({ code, stdout, stderr }: Outcome) => {
+		assert.equal(code, 0, stderr);
+		return JSON.parse(stdout);
+	};
+	const week = [
+		...["--from", "2027-01-11T00:00:00Z"],
+		...["--to", "2027-01-18T00:00:00Z"],
+	];
+	const titles = async () =>
+		read(await events("list", ...week)).items.map(
+			(event: { summary: string }) => event.summary,
+		);
+	const { items } = read(await remit(["calendars", "list", "--json"], { env }));
+	const { calendarId } = items.find(
+		(calendar: { componentSet: string }) =>
+			calendar.componentSet === "VeventOnly",
+	);
+	const calendar = ["--calendar-id", calendarId];
+	const lunch = [
+		...[...calendar, "--summary", "Lunch", "--yes"],
+		...["--start", "2027-01-11T12:00:00Z", "--end", "2027-01-11T13:00:00Z"],
+	];
+
+	const made = read(await events("create", ...lunch));
+	const id = made.calendarObjectId;
+	const change = [id, ...calendar, "--if-match", made.etag, "--yes"];
+	const dinner = ["update", ...change, "--summary", "Dinner"];
+	assert.equal(read(await events(...dinner)).summary, "Dinner");
+	assert.match((await events(...dinner)).stderr, /precondition_failed/);
+	assert.deepEqual(await titles(), ["Dinner"]);
+	read(await events("delete", id, ...calendar, "--yes"));
+	const requests = log
+		.split("\n")
+		.filter((line) => line.includes('"Request completed"'))
+		.map((line) => JSON.parse(line))
+		.map(({ method, path, statusCode }) => [method, path, statusCode]);
+	assert.deepEqual(requests, [
+		["POST", "/calendar-events", 200],
+		["PATCH", `/calendar-events/${id}`, 200],
+		["PATCH", `/calendar-events/${id}`, 412],
+		["DELETE", `/calendar-events/${id}`, 200],
+	]);
+
+	backend.kill("SIGKILL");
+	await once(backend, "exit");
+	const unsaved = await events("create", ...lunch);
+	assert.equal(unsaved.code, 1);
+	assert.match(unsaved.stderr, /can't be reached\. Nothing was saved/);
+	assert.deepEqual(await titles(), []);
 });
