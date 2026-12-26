@@ -18,6 +18,7 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { ExpungeRefusedError } from "@remit/mailbox-service";
+import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { ProcessContext } from "../context.js";
 import type {
@@ -443,6 +444,46 @@ describe("a permanent delete of a mail with a second row", () => {
 		assert.equal(await a.w.row(twin.messageId), undefined);
 	});
 
+	it("takes the labels of the erased row along, and keeps those of the other row", async () => {
+		const a = await arrange();
+		const twin = await addTwin(a);
+		const { accountConfigId } = a.w.account;
+		const { messageLabel } = a.w.client;
+		for (const { messageId } of [a.message, twin]) {
+			await messageLabel.apply({
+				messageId,
+				labelId: "label",
+				accountConfigId,
+			});
+		}
+
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+		const lastOf = (type: string) =>
+			a.w.queued().findLast((body) => body.type === type) as never;
+		await handleMessageDelete(lastOf("MESSAGE_DELETE"), a.w.ctx(), 1);
+		await handlePlacementMovePush(lastOf("PLACEMENT_MOVE_PUSH"), a.w.ctx(), 1);
+
+		assert.equal(await a.w.row(twin.messageId), undefined);
+		const labelsOf = async ({ messageId }: SeededMessage) =>
+			(await messageLabel.listByMessageId(messageId)).length;
+		assert.equal(await labelsOf(a.message), 0);
+		assert.equal(await labelsOf(twin), 1);
+	});
+
+	it("shows the other row again when the server refuses the erase", async () => {
+		const a = await arrange();
+		const twin = await addTwin(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Trash", eml({ Subject: "marked" }), {
+			flags: ["\\Deleted"],
+		});
+
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+
+		assert.equal(inTrash(a), true);
+		assert.equal((await a.w.row(twin.messageId))?.status, MessageStatus.active);
+	});
+
 	it("asks the same proof of the second row, and erases the mail after a rebuild", async () => {
 		const a = await arrange();
 		const { messageId, uid } = a.other;
@@ -491,6 +532,22 @@ describe("an erase that was cut off", () => {
 		assert.deepEqual(a.w.imap.uids("Trash"), []);
 		assert.equal(await a.w.row(a.message.messageId), undefined);
 		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("keeps the label of a mail that nothing recognises when the scheduler has it finished", async () => {
+		const a = await arrange();
+		const { messageId } = await a.w.message(a.trash, { messageIdHeader: "" });
+		const { accountConfigId } = a.w.account;
+		const { messageLabel } = a.w.client;
+		await messageLabel.apply({ messageId, labelId: "label", accountConfigId });
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+
+		for (const erase of await redrive(a)) await deliver(a, erase);
+
+		assert.equal(await a.w.row(messageId), undefined);
+		assert.equal((await messageLabel.listByMessageId(messageId)).length, 1);
 	});
 
 	it("stays out of reach after the last attempt of a permanent delete", async () => {

@@ -198,7 +198,8 @@ const organize =
 					listAccountFilterMessages: async (...query) => {
 						const page = await matchDeps.listAccountFilterMessages(...query);
 						const store = await openLocal(file);
-						for (const messageId of gone) await store.message.delete(messageId);
+						for (const messageId of gone)
+							await store.message.delete(messageId, "MayReturn");
 						await store.close();
 						return page;
 					},

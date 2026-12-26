@@ -162,12 +162,15 @@ export interface ImapMailboxStatus {
 	deletedCount: number;
 }
 
+/** What one STATUS reply answers. Counting marked mail takes the folder open. */
+export type ImapStatusReply = Omit<ImapMailboxStatus, "deletedCount">;
+
 /**
  * What a STATUS read came back with. `Refused` is a server NO on a connection
  * that is still usable; a lost connection throws instead.
  */
 export type MailboxStatusRead =
-	| { outcome: "Read"; status: ImapMailboxStatus }
+	| { outcome: "Read"; status: ImapStatusReply }
 	| { outcome: "Refused" };
 
 /**
@@ -286,6 +289,17 @@ export interface ImapChanges {
 	changes: ImapChange[];
 	/** False when a row came back unusable, so a change exists that `changes` does not hold. */
 	complete: boolean;
+}
+
+/** The UIDs that an erase took out of a mailbox. */
+export interface ErasedMail {
+	erased: number[];
+	/**
+	 * The erased ones that nobody had marked `\Deleted` before. A client that
+	 * moves by COPY plus `\Deleted` leaves a marked original behind, so a marked
+	 * mail can be in another folder.
+	 */
+	unmarked: number[];
 }
 
 /**
@@ -431,12 +445,13 @@ export interface IImapConnection {
 	 * Requires mailbox to be open.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns How many of them the mailbox still held. Throws
-	 *   {@link ExpungeRefusedError} when the server refuses, so 0 only ever means
-	 *   there was nothing left to delete. Throws {@link OtherMailMarkedError}, and
-	 *   changes nothing, when the server would erase other mail along with them.
+	 * @returns The ones the mailbox still held. Throws
+	 *   {@link ExpungeRefusedError} when the server refuses, so none only ever
+	 *   means there was nothing left to delete. Throws
+	 *   {@link OtherMailMarkedError}, and changes nothing, when the server would
+	 *   erase other mail along with them.
 	 */
-	deleteMessages(uids: number[]): Promise<number>;
+	deleteMessages(uids: number[]): Promise<ErasedMail>;
 	/**
 	 * Get mailbox status without opening it.
 	 * Uses IMAP STATUS command to get message counts.
@@ -447,7 +462,8 @@ export interface IImapConnection {
 	getMailboxStatus(mailboxPath: string): Promise<ImapMailboxStatus>;
 	/**
 	 * Read mailbox status, reporting a refused STATUS as an outcome rather
-	 * than an error, for the mailbox sync that skips such a folder.
+	 * than an error, for the mailbox sync that skips such a folder. It asks for
+	 * several folders at once, so this opens none and leaves `deletedCount` out.
 	 */
 	readMailboxStatus(mailboxPath: string): Promise<MailboxStatusRead>;
 	/** Read which folder the path names, for a caller about to delete it. */

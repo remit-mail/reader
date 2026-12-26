@@ -361,11 +361,15 @@ export const handleMessageMove = async (
 	// earlier attempt may have landed, so the destination is synced: that lists
 	// the mail if it is there.
 	if (source.kind === "gone") {
-		const reconciled = await messageService.deleteIfPlacement(messageId, {
-			status: message.status,
-			mailboxId: message.mailboxId,
-			uid: message.uid,
-		});
+		const reconciled = await messageService.deleteIfPlacement(
+			messageId,
+			{
+				status: message.status,
+				mailboxId: message.mailboxId,
+				uid: message.uid,
+			},
+			"MayReturn",
+		);
 		log.warn(
 			{
 				metric: "message_move_source_gone",

@@ -42,6 +42,22 @@ export const isLabelAccountFolder = (
 ): boolean =>
 	isVirtualCopyMailbox(folder) || LABEL_ACCOUNT_PATH.test(folder.fullPath);
 
+/**
+ * Whether a mail that the server erases from this folder is gone for good. An
+ * account can file by label, and a mail that loses one label can still
+ * be under another one or in All Mail, unless it was in Trash or Junk. The
+ * server's own flag decides: a label that a person appointed as Trash is still a
+ * label.
+ */
+export const isGoneOnceErasedFrom = (
+	folder: Pick<MailboxSummary, "specialUse">,
+	folders: readonly Pick<MailboxSummary, "fullPath" | "specialUse">[],
+): boolean =>
+	!folders.some(isLabelAccountFolder) ||
+	folder.specialUse?.some(
+		(use) => use === MailboxSpecialUse.Trash || use === MailboxSpecialUse.Junk,
+	) === true;
+
 /** All Mail, the only folder that has a mail without a label. */
 export const isAllMail = ({
 	fullPath,

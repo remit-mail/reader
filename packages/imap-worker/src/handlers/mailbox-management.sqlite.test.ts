@@ -653,10 +653,13 @@ describe("deleting a folder", () => {
 		}
 
 		it("counts a mail that arrives while the delete looks for mail on its way", async (t) => {
-			const { w, old, inInbox, press, pressDelete, holding } = await folders();
+			const { w, old, inOld, inInbox, press, pressDelete, holding } =
+				await folders();
+			// A folder that holds mail is counted twice, and that hides the order.
+			w.imap.expunge("Old", inOld.uid);
 			await press["a move in"]();
 			const move = w.queued().at(-1);
-			await pressDelete({ ...erases, confirmedCount: 1 });
+			await pressDelete({ ...erases, confirmedCount: 0 });
 			const { message } = w.client;
 			const look = message.hasPlacementOnTheWay.bind(message);
 			t.mock.method(
@@ -672,7 +675,7 @@ describe("deleting a folder", () => {
 
 			assert.match(
 				(await mailbox(w, old.mailboxId))?.syncFailureReason ?? "",
-				/holds 2 messages .* not the 1 that/,
+				/holds 1 message .* not the 0 that/,
 			);
 			assert.deepEqual(holding(inInbox), ["Old"]);
 		});

@@ -263,6 +263,7 @@ export const handlePlacementMovePush = async (
 			const reconciled = await messageService.deleteIfPlacement(
 				messageId,
 				placementRead,
+				"MayReturn",
 			);
 			await markerService.delete(messageId);
 			log.error(

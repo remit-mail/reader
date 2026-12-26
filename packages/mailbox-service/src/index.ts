@@ -413,6 +413,7 @@ export {
 	resolveMailboxRole,
 	shapeFromMessageData,
 } from "./quarantine.js";
+export { recognisedUids } from "./recognised-mail.js";
 export {
 	type AccessMode,
 	accept,
