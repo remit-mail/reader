@@ -91,7 +91,13 @@ before(async () => {
 	const { mail, close } = await openSqliteDatabases(
 		sqliteDatabasePathsFromEnv(),
 	);
-	for (const sub of ["warn-caller", "warn-stranger", "warn-flood"]) {
+	for (const sub of [
+		"me-caller",
+		"me-stranger",
+		"warn-caller",
+		"warn-stranger",
+		"warn-flood",
+	]) {
 		await savedFolder(mail, `mbx-${sub}`);
 	}
 	await close();
