@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { createClient } from "@remit/api-http-client/client/index.js";
-import type { ApiConfig } from "@remit/backend/serve";
+import { handlers, publicHandlers } from "@remit/backend/handlers";
+import { type ApiConfig, serveApi } from "@remit/backend/serve";
 import type { RecordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	type BodyPartMaterializer,
@@ -15,15 +16,34 @@ import {
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
 import type { McpDeps } from "./deps.js";
-import { createApiClient } from "./local-api-client.js";
+import type { SaveEvent } from "./event-saves.js";
+import { createApiClient, createLocalApi } from "./local-api-client.js";
 
 const ORIGIN = "https://reader.remit.test";
 
+const backend = serveApi({ handlers, publicHandlers });
+
+/** Saves events in this process, as the backend does in its own. */
+const saveHere =
+	(client: McpDeps["client"]): SaveEvent =>
+	(request, person, correlationId) =>
+		backend.handleFetch(
+			request,
+			{
+				config: testApiConfig(ORIGIN),
+				client: async () => client,
+				identity: async () => person,
+				operator: async () => false,
+				peopleDirectory: async () => null,
+			},
+			correlationId,
+		);
+
 /** The real API over a test store, which the contract tools call. */
-export const testApi =
-	(client: McpDeps["client"]): McpDeps["apiClient"] =>
-	(userId) =>
-		createApiClient(ORIGIN, testApiConfig(ORIGIN), client, userId);
+export const testApi = (client: McpDeps["client"]): McpDeps["apiClient"] => {
+	const serve = createLocalApi(testApiConfig(ORIGIN), client, saveHere(client));
+	return (userId) => createApiClient(ORIGIN, serve, userId);
+};
 
 export const testApiConfig = (origin: string): ApiConfig => ({
 	auth: {

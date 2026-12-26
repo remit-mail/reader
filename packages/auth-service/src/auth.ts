@@ -18,6 +18,8 @@ import {
 	sessionUserOf,
 } from "./identity-store.js";
 import * as authSchemaSqlite from "./schema/auth-schema-sqlite.js";
+import type { JwtClaims } from "./verify.js";
+
 export interface AuthConfig {
 	/**
 	 * Path to the app database file (#1420). The identity tables live beside
@@ -283,3 +285,28 @@ export const createAuth = async (
 };
 
 export type Auth = Awaited<ReturnType<typeof createAuth>>;
+
+const PERSON_TOKEN_TTL_SECONDS = 60;
+
+interface TokenSigner {
+	api: Pick<ReturnType<typeof jwt>["endpoints"], "signJWT">;
+}
+
+/**
+ * Signs a short-lived token with which another process of this server asks the
+ * backend for something in one person's name. The backend takes it like the
+ * token of a sign-in. No request can ask better-auth for one, and with sign-in
+ * turned off it signs none.
+ */
+export const signPersonToken = async (
+	auth: Auth,
+	{ sub, email }: Required<JwtClaims>,
+): Promise<string> => {
+	const iat = Math.floor(Date.now() / 1000);
+	// `createAuth` leaves the plugin out of its type.
+	const { api } = auth as unknown as TokenSigner;
+	const { token } = await api.signJWT({
+		body: { payload: { sub, email, iat, exp: iat + PERSON_TOKEN_TTL_SECONDS } },
+	});
+	return token;
+};

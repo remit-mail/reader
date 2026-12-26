@@ -118,7 +118,9 @@ const buildApp = (
 		authRoutes: server.routes,
 		verifier: createBetterAuthTokenVerifier(server.auth),
 		deps,
-		serveApi: createLocalApi(testApiConfig(MAIN_ORIGIN), deps.client),
+		serveApi: createLocalApi(testApiConfig(MAIN_ORIGIN), deps.client, () =>
+			assert.fail("no test here saves an event"),
+		),
 	}),
 });
 
