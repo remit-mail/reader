@@ -320,7 +320,7 @@ interface FeedFrame {
 
 /** The VEVENTs under one UID. Its resource is only written out while it is used. */
 class FeedEvent implements CalendarFeedResource {
-	private zones: readonly string[] = [];
+	private zones: Set<string> | undefined;
 	private vevents = "";
 
 	constructor(
@@ -330,9 +330,10 @@ class FeedEvent implements CalendarFeedResource {
 
 	add(vevent: ICAL.Component): void {
 		this.vevents += `${inOnePiece(vevent.toString())}\r\n`;
-		const zones = zonesReferencedBy(vevent);
-		if (zones.length === 0) return;
-		this.zones = [...new Set([...this.zones, ...zones])];
+		for (const zone of zonesReferencedBy(vevent)) {
+			this.zones ??= new Set();
+			this.zones.add(zone);
+		}
 	}
 
 	get resourceName(): string {
@@ -341,7 +342,7 @@ class FeedEvent implements CalendarFeedResource {
 
 	get icalData(): string {
 		const { heading, timezones } = this.frame;
-		const zones = this.zones
+		const zones = [...(this.zones ?? [])]
 			.flatMap((tzid) => timezones.get(tzid) ?? [])
 			.sort((left, right) => left.position - right.position)
 			.map(({ text }) => `${text}\r\n`);

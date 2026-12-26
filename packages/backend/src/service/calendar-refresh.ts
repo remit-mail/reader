@@ -182,9 +182,10 @@ export const requestCalendarRefresh = async (
 /**
  * Reads every subscribed calendar of one person that wasn't read since the
  * event was queued. A redelivery so reads only what the delivery before it could
- * not store. The feeds are asked side by side, so one that hangs holds up no
- * other, and stored in turn. A feed that answers while `readsAtOnce` others are
- * waiting for their turn is asked again in its own.
+ * not store. The feeds are asked side by side, `ASKED_AT_ONCE` of them, and
+ * stored in turn, so one that hangs holds up no other. A feed that answers while
+ * `readsAtOnce` others are waiting for their turn is asked again in its own. If it
+ * hangs then, the feeds behind it wait until its download times out.
  *
  * A feed that can't be read is no fault: its reason is on the calendar. A
  * calendar that can't be stored is one, and is thrown once the others are done.
