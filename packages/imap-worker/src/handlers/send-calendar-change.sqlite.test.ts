@@ -1594,15 +1594,35 @@ describe("the person's answer", () => {
 			assert.deepEqual(await writes(), []);
 		});
 
-		it("takes a series off too that went with one date of it", async () => {
-			const id = await arrived(DAILY);
-			await update(id, { summary: "Mine" }, on(DAY_2));
-			await google.deleteEvent(HOME, id);
-			await send();
-			await answer(id, "Theirs");
-			await read();
+		for (const [keep, left] of [
+			["Mine", ["09-02T09:00 Mine"]],
+			["Theirs", []],
+		] as const) {
+			it(`takes a series off too that went with one date of it, for ${keep}`, async () => {
+				const id = await arrived(DAILY);
+				await update(id, { summary: "Mine" }, on(DAY_2));
+				await google.deleteEvent(HOME, id);
+				await send();
+				await answer(id, keep);
+				await send();
+				await read();
 
-			assert.deepEqual(await shown(), []);
+				assert.deepEqual(await shown(), left);
+			});
+		}
+
+		it("makes it again when it went after a change that didn't get there", async () => {
+			const id = await arrived();
+			await update(id, { summary: "Mine" });
+			await google.failNext({ method: "PATCH", with: "LoseRequest" });
+			await assert.rejects(send(DELIVERIES));
+			await google.deleteEvent(HOME, id);
+			await read();
+			const made = String((await keepMine(id)).resourceName);
+
+			assert.notEqual(made, id);
+			assert.equal((await atGoogle(made)).summary, "Mine");
+			assert.deepEqual(await shown(), ["09-01T09:00 Mine"]);
 		});
 
 		it("is asked with that reason when a read finds it", async () => {
@@ -1678,6 +1698,13 @@ describe("the person's answer", () => {
 				await read();
 				assert.deepEqual(await shown(), before);
 				assert.deepEqual(await mails(), []);
+				// The date goes along with its series again.
+				await google.changeEvent(HOME, id, { summary: "Renamed" });
+				await read();
+				const renamed = before.map((date) =>
+					date.replace("Planning", "Renamed"),
+				);
+				assert.deepEqual(await shown(), renamed);
 			});
 
 			it(`still has ${name} when the delete had arrived that the person took back`, async () => {

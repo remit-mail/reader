@@ -261,8 +261,8 @@ export const planConnectedAnswer = async ({
 		};
 	}
 
-	const isAnswerToBoth =
-		open.state === CalendarChangeState.Conflict && !attempt;
+	// A conflict has no attempt: the job settled that before it asked.
+	const isAnswerToBoth = open.state === CalendarChangeState.Conflict;
 	if (isAnswerToBoth && baseIcalData === "") {
 		const stored = object && (await parseCalendar(object.icalData));
 		if (stored && !stored.ok) return stored;

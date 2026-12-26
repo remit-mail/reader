@@ -1074,6 +1074,17 @@ describe("an answer to a change", () => {
 		assert.equal(jobs.length, 2);
 	});
 
+	it("stays when a job had it after all", async () => {
+		const object = await asked();
+		beforeSend = async () => {
+			await settleAs(object, { attempt: ATTEMPT });
+			throw new Error("the answer of the queue got lost");
+		};
+
+		assert.equal((await resolve(object, "Mine")).summary, "Retro");
+		assert.deepEqual((await openChange(object)).attempt, ATTEMPT);
+	});
+
 	it("waits while the calendar is off, whatever it is", async () => {
 		const object = await asked();
 		await client.account.update(accountId, {
