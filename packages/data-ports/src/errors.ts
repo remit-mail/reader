@@ -236,7 +236,8 @@ export class AttachmentNotCopiedError extends ConflictError {
 
 /**
  * The row named a message the mail server no longer holds at that UID —
- * another client expunged it or moved it away. Distinct from a plain
+ * another client expunged it or moved it away. The row can stay in the list, until
+ * every folder was asked for the message. Distinct from a plain
  * not-found so the client can say where the message went rather than
  * claiming the user deleted it.
  */
@@ -244,7 +245,9 @@ export class MessageGoneFromServerError extends NotFoundError {
 	override name = "MessageGoneFromServerError";
 
 	constructor(messageId: string) {
-		super("This message is no longer on the mail server.");
+		super(
+			"This message is no longer in its folder on the mail server. Another mail app moved or deleted it.",
+		);
 		this.publicApiError = {
 			code: "message_gone_from_server",
 			details: { messageId },
