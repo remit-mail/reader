@@ -9,8 +9,8 @@ import { and, eq, lt } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { randomId } from "../id.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
-import { folderExists } from "./folder-exists.js";
 import { insertWhere } from "./sighted-mail.js";
+import { folderExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 

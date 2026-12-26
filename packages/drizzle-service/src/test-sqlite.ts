@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import type { IThreadMessageRepository } from "@remit/data-ports";
 import {
 	SQLITE_DATABASE_ENV,
 	type SqliteDatabasePaths,
@@ -6,7 +7,7 @@ import {
 } from "./databases.js";
 import type { RepositoryDb } from "./db.js";
 import { randomId } from "./id.js";
-import { accountTable, mailboxTable } from "./schema.js";
+import { accountTable, mailboxTable, messageTable } from "./schema.js";
 import { openMemorySqlite, openSqlite, type SqliteHandle } from "./sqlite.js";
 import { statementLog } from "./test-query-plan.js";
 import {
@@ -139,4 +140,38 @@ export const savedFolder = async (
 		updatedAt: now,
 	});
 	return mailboxId;
+};
+
+/** The row of a mail, which its flags and its place in a list need. */
+export const savedMail = async (
+	db: RepositoryDb,
+	{ messageId, mailboxId }: { messageId: string; mailboxId: string },
+): Promise<void> => {
+	await db
+		.insert(messageTable)
+		.values({
+			messageId,
+			mailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 0,
+			envelopeId: randomId(),
+			rootBodyPartId: randomId(),
+			createdAt: 0,
+			updatedAt: 0,
+		})
+		.onConflictDoNothing();
+};
+
+/** Makes `create` save the row of the mail too. */
+export const savingMail = (
+	db: RepositoryDb,
+	threads: Pick<IThreadMessageRepository, "create">,
+): void => {
+	const create = threads.create.bind(threads);
+	threads.create = async (input) => {
+		await savedMail(db, input);
+		return create(input);
+	};
 };

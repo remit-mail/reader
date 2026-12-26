@@ -5,10 +5,12 @@ import { sql } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { syncStore } from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
+
 import { messageSearchTextTable } from "../schema/message-data.js";
 import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
+import { savingMail } from "../test-sqlite.js";
 import {
 	SearchIndex,
 	threadMessageSearchTable,
@@ -66,6 +68,7 @@ describe("the thread-message search index in its own database", () => {
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	).threadMessage;
+	savingMail(mail.db, repo);
 
 	const found = async (query: string): Promise<string[]> =>
 		(await repo.searchByMailboxWindow(ACCOUNT, MAILBOX, { query })).items.map(

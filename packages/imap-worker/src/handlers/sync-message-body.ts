@@ -10,6 +10,7 @@ import {
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
 	SyncWarningService,
+	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
@@ -43,21 +44,6 @@ export const resolveBatch = (event: SyncMessageBodyEvent): ResolvedBatch => {
 	}
 	return { messageIds: event.messageIds, force };
 };
-
-type Storage = ProcessContext["client"]["storage"];
-
-/** The files of a mail, each stored only while the account is still there. */
-const storageUntilRemoved = (
-	storage: Storage,
-	stop: () => Promise<void>,
-): Storage => ({
-	...storage,
-	storeMessageBody: (params) =>
-		stop().then(() => storage.storeMessageBody(params)),
-	storeParsedBody: (params) =>
-		stop().then(() => storage.storeParsedBody(params)),
-	storeBodyPart: (params) => stop().then(() => storage.storeBodyPart(params)),
-});
 
 /**
  * Build the loud, structured error thrown when a batch still has failed

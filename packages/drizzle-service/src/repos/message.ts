@@ -73,7 +73,6 @@ import { quarantineTable } from "../schema/quarantine.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
-import { folderExists } from "./folder-exists.js";
 import { inList, pairInList } from "./in-list.js";
 import {
 	toBodyPartItems,
@@ -85,6 +84,7 @@ import {
 } from "./mappers.js";
 import type { MessageObjects } from "./message-objects.js";
 import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
+import { folderExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 

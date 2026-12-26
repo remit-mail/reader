@@ -139,7 +139,6 @@ export const runDrizzleAccountConfigErase = async (
 			.where(inList(mailboxTable.accountId, accountIds)),
 		(row) => row.mailboxId,
 	);
-	await new SearchIndex(mail.db, search).removeAccount(accountConfigId);
 	// What hangs off a message goes first, while the message still leads to it.
 	const messageIds = mail.db
 		.select({ messageId: messageTable.messageId })
@@ -158,6 +157,8 @@ export const runDrizzleAccountConfigErase = async (
 			calendar_id: [],
 		}),
 	]);
+	// After the mail, which a running job reads again once it has indexed it.
+	await new SearchIndex(mail.db, search).removeAccount(accountConfigId);
 	await eraseAccountConfigAppRows(app, accountConfigId, accountIds);
 
 	log.info(

@@ -23,9 +23,9 @@ import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { mailboxSpecialUseTable, mailboxTable } from "../schema/i4-mailbox.js";
-import { folderExists } from "./folder-exists.js";
 import { inList } from "./in-list.js";
 import { insertWhere } from "./sighted-mail.js";
+import { folderExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 

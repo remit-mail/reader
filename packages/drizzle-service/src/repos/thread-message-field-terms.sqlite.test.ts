@@ -5,13 +5,17 @@ import {
 	MAX_FILTER_RULE_LEAVES,
 } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
-import { messageSearchTextTable } from "../schema/message-data.js";
+import {
+	messageSearchTextTable,
+	messageTable,
+} from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { selectsIssuedDuring } from "../test-query-plan.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingMail, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+
 import {
 	type DrizzleThreadMessageRepository,
 	THREAD_SEARCH_MAX_LIMIT,
@@ -61,6 +65,7 @@ describe("DrizzleThreadMessageRepository.listByFieldTerms (sqlite, #459)", () =>
 		const created = await createSqliteTestDb(
 			{
 				threadMessage: threadMessageTable,
+				message: messageTable,
 				messageSearchText: messageSearchTextTable,
 			},
 			{ searchIndex: true },
@@ -71,6 +76,7 @@ describe("DrizzleThreadMessageRepository.listByFieldTerms (sqlite, #459)", () =>
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(created.db, repo);
 
 		await repo.create(
 			makeInput({
