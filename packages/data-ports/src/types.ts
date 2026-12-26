@@ -141,6 +141,8 @@ export type IdentityCandidate = Pick<
 	> & {
 		/** The mail's own Date. Without one, `sentDate` is when the server got the mail. */
 		dateRaw?: string;
+		/** The folder of this row was removed or renamed elsewhere, so the row stands nowhere. */
+		folderIsGone?: boolean;
 	};
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];

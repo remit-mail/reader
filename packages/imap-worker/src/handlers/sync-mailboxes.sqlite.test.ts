@@ -4,6 +4,7 @@ import {
 	AccountAuthType,
 	ConnectionState,
 	MailboxCursorState,
+	MessageCategory,
 	SyncPhase,
 } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
@@ -11,6 +12,7 @@ import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import { MIN_CUT_OFF } from "@remit/mailbox-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
+import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import { type EmitEvent, emitFrom } from "../emit.js";
 import type {
@@ -433,6 +435,120 @@ const progress = async (world: World) => {
 		outstanding: (mailboxCountTotal ?? 0) - (mailboxCountSynced ?? 0),
 	};
 };
+
+describe("a folder that another mail program renamed", () => {
+	/** What the person sees of a mail, by its subject. */
+	const listedIn = async (world: World, fullPath: string) => {
+		const { accountConfigId } = world.account;
+		const { mailboxId } = await folderAt(world, fullPath);
+		const labels =
+			await world.client.label.listByAccountConfig(accountConfigId);
+		const listed = await Promise.all(
+			(await world.client.message.listAllByMailbox(mailboxId)).map(
+				async ({ messageId, category }) => {
+					const { subject = "", threadId } =
+						await world.client.threadMessage.getByMessageId(
+							accountConfigId,
+							messageId,
+						);
+					const applied =
+						await world.client.messageLabel.listByMessageId(messageId);
+					const names = applied.map(
+						({ labelId }) =>
+							labels.find((label) => label.labelId === labelId)?.name,
+					);
+					return [subject, { messageId, category, threadId, names }] as const;
+				},
+			),
+		);
+		return Object.fromEntries(
+			listed.sort(([one], [other]) => one.localeCompare(other)),
+		);
+	};
+
+	/** Files each mail of the folder as a newsletter, under a label with its subject. */
+	const file = async (world: World, fullPath: string) => {
+		const { accountConfigId } = world.account;
+		for (const [name, { messageId }] of Object.entries(
+			await listedIn(world, fullPath),
+		)) {
+			const { labelId } = await world.client.label.create({
+				accountConfigId,
+				name,
+			});
+			await world.client.messageLabel.apply({
+				accountConfigId,
+				messageId,
+				labelId,
+			});
+			await world.client.message.update(messageId, {
+				category: MessageCategory.newsletter,
+			});
+		}
+	};
+
+	const round = async (world: World) => {
+		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+		await runQueuedFolderJobs(world);
+	};
+
+	for (const when of ["after", "before"] as const) {
+		const renamed = async (world: World) => {
+			const archive = await folderAt(world, "Archive");
+			world.imap.renameFolder("Archive", "Old mail");
+			if (when === "before") {
+				await world.client.mailbox.delete(
+					world.account.accountId,
+					archive.mailboxId,
+				);
+			}
+			await round(world);
+			await round(world);
+		};
+
+		it(`shows its mail with category, label and conversation (renamed ${when} the update)`, async (t) => {
+			const world = await settledWorld(t);
+			world.imap.deliver(
+				"Archive",
+				eml({
+					"Message-ID": "<reply@example.com>",
+					"In-Reply-To": "<Archive@example.com>",
+					References: "<Archive@example.com>",
+					Date: "Wed, 15 Nov 2023 22:13:20 +0000",
+					Subject: "Re: test",
+				}),
+			);
+			await round(world);
+			await file(world, "Archive");
+			const before = await listedIn(world, "Archive");
+			assert.deepEqual(Object.keys(before), ["Re: test", "test"]);
+			assert.equal(before["Re: test"].threadId, before.test.threadId);
+
+			await renamed(world);
+
+			assert.deepEqual(await listedIn(world, "Old mail"), before);
+		});
+
+		it(`gives no mail the label of another one with the same Message-ID (renamed ${when} the update)`, async (t) => {
+			const world = await settledWorld(t);
+			world.imap.deliver("Archive", mail("<shared@example.com>", "one"));
+			await round(world);
+			world.imap.deliver("INBOX", mail("<shared@example.com>", "other"));
+			await round(world);
+			await file(world, "Archive");
+			await file(world, "INBOX");
+			const inbox = await listedIn(world, "INBOX");
+			const archive = await listedIn(world, "Archive");
+
+			await renamed(world);
+
+			assert.deepEqual(await listedIn(world, "INBOX"), inbox);
+			assert.deepEqual(await listedIn(world, "Old mail"), archive);
+			assert.deepEqual(archive.one.names, ["one"]);
+			assert.deepEqual(inbox.other.names, ["other"]);
+		});
+	}
+});
 
 describe("a folder that a round counts as done from its start", () => {
 	const roundForArchive = async (

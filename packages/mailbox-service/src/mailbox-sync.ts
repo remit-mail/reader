@@ -297,6 +297,9 @@ export class MailboxSyncService {
 
 		if (isListOutdated) return result;
 
+		// Some servers answer to a folder's old name when only its capitals changed.
+		const listed = new Set([...seenPaths].map((path) => path.toLowerCase()));
+
 		// Handle deleted mailboxes (exist in DB but not on server)
 		for (const existing of existingMailboxes) {
 			if (seenPaths.has(existing.fullPath)) continue;
@@ -314,6 +317,13 @@ export class MailboxSyncService {
 			// folder's mail, which is the worker's job (D8). Leave both to the flow
 			// that owns them.
 			if (isFolderMutationInFlight(existing)) continue;
+			// A server can leave a folder out of its list for a moment.
+			if (
+				!listed.has(existing.fullPath.toLowerCase()) &&
+				(await this.isOnServer(connection, existing.fullPath))
+			) {
+				continue;
+			}
 			await this.mailboxService.delete(account.accountId, existing.mailboxId);
 			this.log.info(
 				{
@@ -328,6 +338,19 @@ export class MailboxSyncService {
 
 		return result;
 	};
+
+	/** Whether the server has the folder. Any answer but a clear "no" fails the round or keeps the row. */
+	private isOnServer = (
+		connection: IImapConnection,
+		path: string,
+	): Promise<boolean> =>
+		connection.readMailboxStatus(path).then(
+			() => true,
+			(error: unknown) => {
+				if (isFolderUnlistedUpstream(error)) return false;
+				throw error;
+			},
+		);
 
 	/**
 	 * Get all mailboxes for an account, handling pagination
