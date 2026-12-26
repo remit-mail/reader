@@ -22,6 +22,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savingMail,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
@@ -214,6 +215,7 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	).threadMessage;
+	savingMail(store.db, threadMessage);
 	const { inbox, archive } = await seedThreads(threadMessage);
 	const updates: Update[] = [];
 	const filterUpdates: World["filterUpdates"] = [];

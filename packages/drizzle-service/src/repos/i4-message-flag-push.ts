@@ -5,9 +5,12 @@ import type {
 } from "@remit/data-ports";
 import { and, eq, getColumns, lt, ne, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { NotFoundError } from "../error.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
 import { messageTable } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { messageExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -65,14 +68,12 @@ export class MessageFlagPushRepo {
 		// must reset createdAt explicitly: onConflictDoUpdate only touches the
 		// columns named in `set`, so an omission here would let a replacing put
 		// silently inherit the original row's createdAt.
-		const [row] = await this.db
-			.insert(messageFlagPushTable)
-			.values({
-				...input,
-				state: DEFAULT_STATE,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await insertWhere(
+			this.db,
+			messageFlagPushTable,
+			[{ ...input, state: DEFAULT_STATE, createdAt: now, updatedAt: now }],
+			messageExists(this.db, input.messageId),
+		)
 			.onConflictDoUpdate({
 				target: [messageFlagPushTable.messageId, messageFlagPushTable.flagName],
 				set: {
@@ -87,9 +88,7 @@ export class MessageFlagPushRepo {
 			})
 			.returning();
 		if (!row) {
-			throw new Error(
-				`Failed to upsert MessageFlagPush: ${input.messageId}/${input.flagName}`,
-			);
+			throw new NotFoundError(`Message not found: ${input.messageId}`);
 		}
 		return rowToItem(row);
 	};

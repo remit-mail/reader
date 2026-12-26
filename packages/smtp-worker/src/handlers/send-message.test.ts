@@ -535,7 +535,8 @@ describe("handleSendMessage", () => {
 	});
 
 	it("drops the event when the account is deleted (tombstone fence)", async () => {
-		const a = await arrange(w, { account: { deletedAt: Date.now() } });
+		const a = await arrange(w);
+		await w.repos.account.update(a.accountId, { deletedAt: Date.now() });
 
 		await handleSendMessage(a.event, w.ctx, 1);
 

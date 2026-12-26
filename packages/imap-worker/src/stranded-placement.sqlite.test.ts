@@ -860,12 +860,21 @@ describe("a uid-0 copy whose event is gone", () => {
 			a.message.messageId,
 		);
 		for (let n = 0; n < 101; n += 1) {
-			await a.w.client.threadMessage.create({
-				accountConfigId: a.w.account.accountConfigId,
-				threadId: source.threadId,
+			const reply = {
 				messageId: `reply-${n}`,
 				mailboxId: a.inbox.mailboxId,
 				uid: 1000 + n,
+			};
+			await a.w.client.message.create({
+				...reply,
+				sequenceNumber: 1000 + n,
+				rfc822Size: 1,
+				internalDate: source.internalDate + n + 1,
+			});
+			await a.w.client.threadMessage.create({
+				...reply,
+				accountConfigId: a.w.account.accountConfigId,
+				threadId: source.threadId,
 				referenceOrder: n + 1,
 				internalDate: source.internalDate + n + 1,
 				sentDate: source.sentDate + n + 1,

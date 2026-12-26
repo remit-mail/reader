@@ -1,13 +1,58 @@
 import { SETTING_NAME_SEPARATOR } from "@remit/data-ports/account-settings";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import { AccountSettingName } from "@remit/domain-enums";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, notExists, or, sql } from "drizzle-orm";
 import type { SqliteStores } from "../databases.js";
-import { accountTable } from "../schema/i4-account-config.js";
+import type { RepositoryDb } from "../db.js";
+import {
+	accountConfigTable,
+	accountTable,
+} from "../schema/i4-account-config.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
 import { inList } from "./in-list.js";
+
+/**
+ * Ends a write to the mail database for an account. The mark of a removal is in
+ * the app database, so the write can't look at it itself. The mark is there
+ * before the clean-up reads the mail: what was written before the mark goes with
+ * the clean-up, and what came after it is taken back here. That holds for the
+ * removal of the account and of the whole Remit account.
+ */
+export const takeBackWhenRemoved = async (
+	app: RepositoryDb,
+	accountId: string,
+	takeBack: () => Promise<unknown>,
+): Promise<void> => {
+	const [account] = await app
+		.select({ accountId: accountTable.accountId })
+		.from(accountTable)
+		.where(
+			and(
+				eq(accountTable.accountId, accountId),
+				isNull(accountTable.deletedAt),
+				notExists(
+					app
+						.select()
+						.from(accountConfigTable)
+						.where(
+							and(
+								eq(
+									accountConfigTable.accountConfigId,
+									accountTable.accountConfigId,
+								),
+								isNotNull(accountConfigTable.deletedAt),
+							),
+						),
+				),
+			),
+		);
+	if (account) return;
+	await takeBack();
+	throw new AccountRemovedError(accountId);
+};
 
 const FOLDER_SETTINGS: ReadonlySet<string> = new Set([
 	AccountSettingName.MailboxDisplayName,

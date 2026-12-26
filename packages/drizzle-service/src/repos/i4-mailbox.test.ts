@@ -18,7 +18,7 @@ import {
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingAccount, sharedDatabases } from "../test-sqlite.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 import { deleteMessageSubtree } from "./message.js";
@@ -67,6 +67,7 @@ describe("MailboxRepo", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).mailbox;
+		savingAccount(db, repo);
 	});
 
 	after(async () => {

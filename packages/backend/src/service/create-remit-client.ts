@@ -58,9 +58,11 @@ import {
 	PlacementMoveService,
 	RdapClient,
 	RescanService,
+	refuseRemoved,
 	type SpamConfig,
 	SpamReportService,
 	SyncWarningService,
+	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import {
@@ -415,7 +417,10 @@ export const createRemitCore = (
 		outboxAttachment: new OutboxAttachmentService({
 			outboxMessageService: repositories.outboxMessage,
 			outboxAttachmentService: repositories.outboxAttachment,
-			storage,
+			storage: storageUntilRemoved(
+				storage,
+				refuseRemoved(repositories.account),
+			),
 		}),
 		createConnectionScope: connectionScope(repositories.account, secrets),
 		mailTransports,
@@ -526,7 +531,7 @@ export const composeReadPathServices = (
 		// same `FlagQueueService.markAsRead` a manual mark-as-read goes through.
 		bodySync: new BodySyncService(
 			core.message,
-			core.storage,
+			storageUntilRemoved(core.storage, refuseRemoved(core.account)),
 			core.threadMessage,
 			core.address,
 			core.mailboxSpecialUse,

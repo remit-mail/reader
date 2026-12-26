@@ -8,6 +8,7 @@ import {
 import { CanonicalMailboxRole } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import {
+	accountConfigTable,
 	accountSettingTable,
 	accountTable,
 	mailboxSpecialUseTable,
@@ -55,6 +56,7 @@ describe("MailboxSpecialUseRepo role lookups (sqlite)", () => {
 	before(async () => {
 		const testDb = await createSqliteTestDb({
 			account: accountTable,
+			accountConfig: accountConfigTable,
 			accountSetting: accountSettingTable,
 			mailbox: mailboxTable,
 			mailboxSpecialUse: mailboxSpecialUseTable,

@@ -3,6 +3,7 @@ import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
 import type { SqliteStores } from "../databases.js";
 import { SearchIndex } from "../search/thread-message-search.js";
+import { savingMail } from "../test-sqlite.js";
 import { MessageLabelRepo } from "./message-label.js";
 import { DrizzleThreadMessageRepository } from "./thread-message.js";
 
@@ -31,6 +32,7 @@ export const threadMessageLabelSuite = (open: OpenMailStores): void => {
 				mail,
 				new SearchIndex(mail.db, search),
 			);
+			savingMail(mail.db, repo);
 			const labels = new MessageLabelRepo(mail.db);
 			const seed = async (
 				name: string,

@@ -17,6 +17,7 @@ import {
 import {
 	applyMigration,
 	createShippedSqliteDb,
+	savedAccount,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
@@ -437,10 +438,11 @@ describe("a job that was ordered on a row that has changed since", () => {
 
 	it("does not send from the first account when From changed after a stop", async () => {
 		const outboxMessageId = await stoppedAfterItsJob();
+		const accountId = await savedAccount(w.store.db);
 		const moved = await w
 			.service()
 			.updateDraft(ACCOUNT_CONFIG_ID, outboxMessageId, {
-				sender: { accountId: "acc-2", fromAddress: "carol@example.com" },
+				sender: { accountId, fromAddress: "carol@example.com" },
 			});
 
 		await w.deliver();

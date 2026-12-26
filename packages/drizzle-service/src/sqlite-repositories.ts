@@ -58,7 +58,7 @@ export const composeSqliteRepositories = (
 		searchIndex,
 		messageObjects,
 	);
-	const mailbox = new MailboxRepo(mail, message);
+	const mailbox = new MailboxRepo(mail, app.db, message);
 	const account = new AccountRepo(app, mailbox);
 	const calendarSuggestion = new CalendarSuggestionRepo(mail.db);
 	return {
@@ -79,6 +79,7 @@ export const composeSqliteRepositories = (
 			mail.db,
 			mail.batch,
 			mail.maxBoundParameters,
+			app.db,
 		),
 		outboxSchedulingPart: new OutboxSchedulingPartRepo(mail.db),
 		outboxAttachment: new OutboxAttachmentRepo(mail),

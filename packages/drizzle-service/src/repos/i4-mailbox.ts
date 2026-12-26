@@ -45,6 +45,7 @@ import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
 import { type DrizzleMessageRepository, ownsItsUid } from "./message.js";
+import { takeBackWhenRemoved } from "./removed-account.js";
 
 const generateMailboxId = () => base36uuid();
 
@@ -150,6 +151,7 @@ export class MailboxRepo implements IMailboxRepository {
 
 	constructor(
 		store: SqliteStore<Record<string, unknown>>,
+		private app: DB,
 		private messages: Pick<DrizzleMessageRepository, "deleteMany">,
 	) {
 		this.db = store.db;
@@ -194,6 +196,10 @@ export class MailboxRepo implements IMailboxRepository {
 			})
 			.returning();
 		if (!row) return { outcome: "PathTaken" };
+		const { accountId, mailboxId } = row;
+		await takeBackWhenRemoved(this.app, accountId, () =>
+			this.deleteMailboxWithMail(accountId, mailboxId),
+		);
 		return { outcome: "Created", mailbox: rowToMailbox(row) };
 	}
 
@@ -405,7 +411,23 @@ export class MailboxRepo implements IMailboxRepository {
 
 	async deleteMany(accountId: string, mailboxIds: string[]): Promise<void> {
 		if (mailboxIds.length === 0) return;
+		const ofFolders = and(
+			eq(mailboxTable.accountId, accountId),
+			inList(mailboxTable.mailboxId, mailboxIds),
+		);
+		const owned = this.db
+			.select({ mailboxId: mailboxTable.mailboxId })
+			.from(mailboxTable)
+			.where(ofFolders);
 		await this.batch([
+			...[
+				mailboxSpecialUseTable,
+				mailboxAttributeTable,
+				mailboxFlagTable,
+				mailboxLockTable,
+			].map((table) =>
+				this.db.delete(table).where(inArray(table.mailboxId, owned)),
+			),
 			this.db
 				.delete(syncWarningTable)
 				.where(
@@ -414,14 +436,7 @@ export class MailboxRepo implements IMailboxRepository {
 						inList(syncWarningTable.mailboxId, mailboxIds),
 					),
 				),
-			this.db
-				.delete(mailboxTable)
-				.where(
-					and(
-						eq(mailboxTable.accountId, accountId),
-						inList(mailboxTable.mailboxId, mailboxIds),
-					),
-				),
+			this.db.delete(mailboxTable).where(ofFolders),
 		]);
 	}
 
@@ -643,18 +658,6 @@ export class MailboxRepo implements IMailboxRepository {
 		await this.messages.deleteMany(gone, "Gone");
 		await this.messages.deleteMany(mayReturn, "MayReturn");
 
-		await this.db
-			.delete(mailboxSpecialUseTable)
-			.where(eq(mailboxSpecialUseTable.mailboxId, mailboxId));
-		await this.db
-			.delete(mailboxAttributeTable)
-			.where(eq(mailboxAttributeTable.mailboxId, mailboxId));
-		await this.db
-			.delete(mailboxFlagTable)
-			.where(eq(mailboxFlagTable.mailboxId, mailboxId));
-		await this.db
-			.delete(mailboxLockTable)
-			.where(eq(mailboxLockTable.mailboxId, mailboxId));
 		await this.db
 			.delete(messagePlacementMoveTable)
 			.where(

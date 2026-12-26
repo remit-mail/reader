@@ -1,9 +1,16 @@
 import { join } from "node:path";
+import type {
+	IMailboxRepository,
+	IThreadMessageRepository,
+} from "@remit/data-ports";
 import {
 	SQLITE_DATABASE_ENV,
 	type SqliteDatabasePaths,
 	type SqliteDatabases,
 } from "./databases.js";
+import type { RepositoryDb } from "./db.js";
+import { randomId } from "./id.js";
+import { accountTable, mailboxTable, messageTable } from "./schema.js";
 import { openMemorySqlite, openSqlite, type SqliteHandle } from "./sqlite.js";
 import { statementLog } from "./test-query-plan.js";
 import {
@@ -77,5 +84,109 @@ export const sharedDatabases = ({
 		mail: db,
 		search: db,
 		transactions: { app: run, mail: run, search: run },
+	};
+};
+
+/** The row of an account that nobody is removing, which its folders and messages need. */
+export const savedAccount = async (
+	db: RepositoryDb,
+	accountId: string = randomId(),
+	accountConfigId: string = randomId(),
+): Promise<string> => {
+	const now = Date.now();
+	await db
+		.insert(accountTable)
+		.values({
+			accountId,
+			accountConfigId,
+			username: "person@example.com",
+			email: "person@example.com",
+			syncedServices: ["Mail"],
+			imapHost: "imap.example.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			isActive: true,
+			connectionState: "authenticated",
+			createdAt: now,
+			updatedAt: now,
+		})
+		.onConflictDoNothing();
+	return accountId;
+};
+
+/** Makes `create` save the row of the account too. */
+export const savingAccount = (
+	db: RepositoryDb,
+	mailboxes: Pick<IMailboxRepository, "create">,
+): void => {
+	const create = mailboxes.create.bind(mailboxes);
+	mailboxes.create = async (input) => {
+		await savedAccount(db, input.accountId);
+		return create(input);
+	};
+};
+
+/** The row of a folder that is there, which its locks need. */
+export const savedFolder = async (
+	db: RepositoryDb,
+	mailboxId: string = randomId(),
+): Promise<string> => {
+	const now = Date.now();
+	await db.insert(mailboxTable).values({
+		mailboxId,
+		accountId: randomId(),
+		namespaceType: "personal",
+		namespacePrefix: "",
+		hierarchyDelimiter: "/",
+		fullPath: "INBOX",
+		uidValidity: 1,
+		uidNext: 1,
+		highestModseq: "0",
+		messageCount: 0,
+		unseenCount: 0,
+		deletedCount: 0,
+		totalSize: 0,
+		lastSyncUid: 0,
+		highWaterMarkUid: 0,
+		lastMessageSyncAt: 0,
+		statusRefused: false,
+		createdAt: now,
+		updatedAt: now,
+	});
+	return mailboxId;
+};
+
+/** The row of a mail, which its flags and its place in a list need. */
+export const savedMail = async (
+	db: RepositoryDb,
+	{ messageId, mailboxId }: { messageId: string; mailboxId: string },
+): Promise<void> => {
+	await db
+		.insert(messageTable)
+		.values({
+			messageId,
+			mailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 0,
+			envelopeId: randomId(),
+			rootBodyPartId: randomId(),
+			createdAt: 0,
+			updatedAt: 0,
+		})
+		.onConflictDoNothing();
+};
+
+/** Makes `create` save the row of the mail too. */
+export const savingMail = (
+	db: RepositoryDb,
+	threads: Pick<IThreadMessageRepository, "create">,
+): void => {
+	const create = threads.create.bind(threads);
+	threads.create = async (input) => {
+		await savedMail(db, input);
+		return create(input);
 	};
 };
