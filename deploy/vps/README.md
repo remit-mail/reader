@@ -520,7 +520,8 @@ it replaces the copies with ones of the updated version.
 If the updater is killed mid-run, it recovers on its next start: `remit update
 --recover` reads the breadcrumb on its volume and branches on the phase it
 recorded. Interrupted before anything stopped, the update is abandoned.
-Interrupted after, the gate decides. The lock is an `flock`, so a killed updater
+Interrupted after, the gate decides. An update that goes back restores the
+database once, so what you store after that stays. The lock is an `flock`, so a killed updater
 never locks its own recovery out.
 
 `rollbackFailed` is the one outcome that needs you. The pre-update snapshot is

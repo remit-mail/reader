@@ -514,19 +514,19 @@ model MessageTextResponse {
 
 @doc("Input for updating message flags (translated to IMAP flags server-side)")
 model UpdateFlagsInput {
-  @doc("Set message as read (maps to \\Seen flag)")
+  @doc("Mark the message as read, or with `false` as unread")
   isRead?: boolean;
 
-  @doc("Set message as starred (maps to \\Flagged flag)")
+  @doc("Put a star on the message, or with `false` take it off")
   isStarred?: boolean;
 
-  @doc("Star color for visual categorization")
+  @doc("The color of the star")
   starColor?: StarColor;
 }
 
 @doc("Input for bulk message operations")
 model BulkMessageInput {
-  @doc("List of message IDs to operate on")
+  @doc("The ids of the messages, at most 100")
   @minItems(1)
   @maxItems(100)
   messageIds: UUID[];
@@ -536,7 +536,7 @@ model BulkMessageInput {
 model MoveMessagesInput {
   ...BulkMessageInput;
 
-  @doc("Destination mailbox ID")
+  @doc("The folder to move the messages to")
   destinationMailboxId: UUID;
 
   @doc("""
@@ -598,18 +598,18 @@ model SpamReportBulkResult {
 
 @doc("Input for bulk flag update operations")
 model BulkUpdateFlagsInput {
-  @doc("List of message IDs to update")
+  @doc("The ids of the messages, at most 100")
   @minItems(1)
   @maxItems(100)
   messageIds: UUID[];
 
-  @doc("Set messages as read (maps to \\Seen flag)")
+  @doc("Mark the messages as read, or with `false` as unread")
   isRead?: boolean;
 
-  @doc("Set messages as starred (maps to \\Flagged flag)")
+  @doc("Put a star on the messages, or with `false` take it off")
   isStarred?: boolean;
 
-  @doc("Star color for visual categorization")
+  @doc("The color of the star")
   starColor?: StarColor;
 }
 
@@ -619,7 +619,7 @@ model BulkUpdateFlagsInput {
 
 @doc("Input for deleting messages")
 model DeleteMessagesInput {
-  @doc("List of message IDs to delete")
+  @doc("The ids of the messages, at most 100")
   @minItems(1)
   @maxItems(100)
   messageIds: UUID[];
@@ -664,10 +664,10 @@ model CopyMessagesInput {
 model UpdateMessageLabelsInput {
   ...BulkMessageInput;
 
-  @doc("Label to apply or remove")
+  @doc("The label to put on or take off")
   labelId: UUID;
 
-  @doc("Whether to apply or remove the label")
+  @doc("Whether to put the label on or take it off")
   action: LabelAction;
 }
 

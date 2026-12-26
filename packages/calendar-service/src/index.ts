@@ -156,6 +156,7 @@ export {
 	type ScopedWriteInput,
 } from "./scope.js";
 export {
+	askCalendarFeed,
 	CALENDAR_SUBSCRIPTION_MAX_BYTES,
 	CALENDAR_SUBSCRIPTION_TIMEOUT_MS,
 	type CalendarFeedFetch,
@@ -165,6 +166,7 @@ export {
 	type CalendarFeedWrite,
 	type CalendarSubscriptionRefresh,
 	type CalendarSubscriptionTarget,
+	downloadCalendarFeed,
 	fetchCalendarFeed,
 	PART_SIZE as CALENDAR_COMMIT_SIZE,
 	readCalendarFeed,
@@ -173,6 +175,7 @@ export {
 	refreshCalendarSubscription,
 	sizeOf as calendarWriteSize,
 	splitCalendarFeed,
+	storeCalendarFeed,
 	writeCalendarFeed,
 } from "./subscribe.js";
 export {
