@@ -470,7 +470,7 @@ describe("moving a message", () => {
 			await world();
 			const other = await rowIn(inbox, 1);
 			const going = await midMove();
-			setTimeout(() => void store.message.delete(going), 30);
+			setTimeout(() => void store.message.delete(going, "MayReturn"), 30);
 			const ids = [going, other];
 
 			const outcome =

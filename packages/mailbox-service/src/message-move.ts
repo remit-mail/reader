@@ -1156,10 +1156,11 @@ export class MessageMoveService {
 			)) !== undefined;
 		// With its row in the list, and only while no other request claimed it.
 		const takeBack = () =>
-			this.messageService.deleteIfPlacement(newMessageId, {
-				...waiting,
-				syncStatus: MessageSyncStatus.pending,
-			});
+			this.messageService.deleteIfPlacement(
+				newMessageId,
+				{ ...waiting, syncStatus: MessageSyncStatus.pending },
+				"MayReturn",
+			);
 
 		// An erase of the source, or a delete of either folder, that was marked by
 		// now may not have seen this copy (`sourcesOfWaitingCopies`,

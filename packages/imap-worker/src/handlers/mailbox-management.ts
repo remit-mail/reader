@@ -415,7 +415,7 @@ const handleDelete = async (
 
 			try {
 				await managementService
-					.syncDelete(accountId, mailboxId, folder, scope.getConnection)
+					.syncDelete(account, mailboxId, folder, scope.getConnection)
 					.then((result) => {
 						if (result.success) {
 							log.info(

@@ -288,6 +288,17 @@ export interface ImapChanges {
 	complete: boolean;
 }
 
+/** The UIDs that an erase took out of a mailbox. */
+export interface ErasedMail {
+	erased: number[];
+	/**
+	 * The erased ones that nobody had marked `\Deleted` before. A client that
+	 * moves by COPY plus `\Deleted` leaves a marked original behind, so a marked
+	 * mail can be in another folder.
+	 */
+	unmarked: number[];
+}
+
 /**
  * Common interface for IMAP connections
  */
@@ -431,12 +442,13 @@ export interface IImapConnection {
 	 * Requires mailbox to be open.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns How many of them the mailbox still held. Throws
-	 *   {@link ExpungeRefusedError} when the server refuses, so 0 only ever means
-	 *   there was nothing left to delete. Throws {@link OtherMailMarkedError}, and
-	 *   changes nothing, when the server would erase other mail along with them.
+	 * @returns The ones the mailbox still held. Throws
+	 *   {@link ExpungeRefusedError} when the server refuses, so none only ever
+	 *   means there was nothing left to delete. Throws
+	 *   {@link OtherMailMarkedError}, and changes nothing, when the server would
+	 *   erase other mail along with them.
 	 */
-	deleteMessages(uids: number[]): Promise<number>;
+	deleteMessages(uids: number[]): Promise<ErasedMail>;
 	/**
 	 * Get mailbox status without opening it.
 	 * Uses IMAP STATUS command to get message counts.
