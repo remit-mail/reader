@@ -1,6 +1,7 @@
 import { AccountService } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import type {
+	AccountServiceName,
 	ListedProvider,
 	ProviderList,
 	SignInClient,
@@ -65,11 +66,50 @@ const microsoftFromEnv = (
 		});
 };
 
+const isService = (name: string): name is AccountServiceName =>
+	Object.values<string>(AccountService).includes(name);
+
+const googleServices = (env: NodeJS.ProcessEnv): AccountServiceName[] => {
+	const names = (optional(env, "GOOGLE_OAUTH_SERVICES") ?? "Calendar")
+		.split(",")
+		.map((name) => name.trim());
+	// Without the value: the secret can be on this line by mistake, and this
+	// goes in the log.
+	if (!names.every(isService))
+		throw new Error(
+			"GOOGLE_OAUTH_SERVICES has to be Calendar or Calendar,Mail",
+		);
+	return names;
+};
+
+/**
+ * Google is listed without a client too, for what it says about Gmail. That also
+ * holds for an account with an app password.
+ */
+const googleFromEnv = (
+	env: NodeJS.ProcessEnv,
+): (() => Promise<ListedProvider>) => {
+	const clientId = optional(env, "GOOGLE_OAUTH_CLIENT_ID");
+	const clientSecret = optional(env, "GOOGLE_OAUTH_CLIENT_SECRET");
+	if (!clientId || !clientSecret) return async () => googleProvider({});
+
+	const redirectUri = required(
+		env,
+		"GOOGLE_OAUTH_REDIRECT_URI",
+		"It is derived from PUBLIC_ORIGIN — set PUBLIC_ORIGIN in the deploy env file (deploy/vps/.env) and restart, or set GOOGLE_OAUTH_REDIRECT_URI directly.",
+	);
+	const client = readableClient("google", async () => ({
+		clientId,
+		clientSecret,
+		redirectUri,
+		services: googleServices(env),
+	}));
+	return async () => googleProvider({ client: await client });
+};
+
 /** The provider list of a host that keeps its config in the environment. */
 export const providersFromEnv = (env: NodeJS.ProcessEnv): ProviderList => {
 	const microsoft = microsoftFromEnv(env);
-	// Google has no client here yet. It is listed for what it says about Gmail,
-	// which also holds for an account with an app password.
-	const google = googleProvider({});
-	return async () => [await microsoft(), google];
+	const google = googleFromEnv(env);
+	return async () => [await microsoft(), await google()];
 };

@@ -255,6 +255,11 @@ describe("the OAuth callback the browser returns to", {
 				"https://mail.example.test/api/accounts/oauth/microsoft/callback",
 				`${service} must derive the callback from PUBLIC_ORIGIN`,
 			);
+			assert.equal(
+				config.services[service].environment.GOOGLE_OAUTH_REDIRECT_URI,
+				"https://mail.example.test/api/accounts/oauth/google/callback",
+				`${service} must derive Google's callback from PUBLIC_ORIGIN`,
+			);
 		}
 	});
 
