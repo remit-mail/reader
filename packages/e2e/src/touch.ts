@@ -1,7 +1,7 @@
 /** A finger on the screen, as the browser gets it from a phone. */
 import type { CDPSession, Locator, Page } from "@playwright/test";
 
-interface Point {
+export interface Point {
 	x: number;
 	y: number;
 }
@@ -12,7 +12,7 @@ export const centerOf = async (locator: Locator): Promise<Point> => {
 	return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 };
 
-const touchEvent = (
+export const touchEvent = (
 	cdp: CDPSession,
 	type: "touchStart" | "touchMove" | "touchEnd",
 	point?: Point,

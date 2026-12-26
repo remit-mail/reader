@@ -566,6 +566,7 @@ export interface MimePart {
 	filename: string | null;
 	contentId: string | null;
 	disposition: string | null;
+	/** Text as text. Any other part as latin1, so every byte still counts. */
 	content: string;
 }
 
@@ -604,12 +605,12 @@ const leafNodes = (
 	return node.childNodes.flatMap(leafNodes);
 };
 
-const readStream = async (stream: NodeJS.ReadableStream): Promise<string> => {
+const readStream = async (stream: NodeJS.ReadableStream): Promise<Buffer> => {
 	const chunks: Buffer[] = [];
 	for await (const chunk of stream) {
 		chunks.push(Buffer.from(chunk));
 	}
-	return Buffer.concat(chunks).toString("utf8");
+	return Buffer.concat(chunks);
 };
 
 interface StructuredMessage {
@@ -642,7 +643,9 @@ const downloadShape = async (
 			filename: leaf.filename,
 			contentId: leaf.contentId,
 			disposition: leaf.disposition,
-			content: await readStream(download.content),
+			content: (await readStream(download.content)).toString(
+				leaf.type.startsWith("text/") ? "utf8" : "latin1",
+			),
 		});
 	}
 	return { contentType: message.structure.type, parts };

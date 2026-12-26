@@ -176,7 +176,9 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			.then((response) => response.finished());
 		await holdRoute(page, LIST_VIEW, { until: listAnswered });
 		await requests.during("opening the app", HIGHEST.openTheApp, async () => {
+			const listView = page.waitForRequest(LIST_VIEW);
 			await page.goto("/mail");
+			await listView;
 			await expect(row(UNREAD)).toBeVisible();
 			await expectUnread(2);
 		});

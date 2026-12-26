@@ -61,7 +61,7 @@ const PICTURE_PART = {
 	contentType: "image/png",
 	filename: "garden.png",
 	disposition: "attachment",
-	content: Buffer.from(PICTURE, "base64").toString("utf8"),
+	content: Buffer.from(PICTURE, "base64").toString("latin1"),
 };
 
 /** The headers that say who a mail is from, who it is for and what it answers. */

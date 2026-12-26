@@ -275,6 +275,10 @@ test.describe("One draft in two tabs", () => {
 		const rows = row(first, "Drafts ").filter({ hasText: String(STAMP) });
 		await expect(rows).toHaveCount(2);
 
+		const deleted: string[] = [];
+		first.on("request", (request) => {
+			if (request.method() === "DELETE") deleted.push(request.url());
+		});
 		await rows.first().hover();
 		await rows.first().getByTitle("Delete draft").hover();
 		await first.mouse.down({ clickCount: 1 });
@@ -289,6 +293,7 @@ test.describe("One draft in two tabs", () => {
 		await expect(rows).toHaveCount(1);
 		expect(await draftSubjects()).toEqual(settled);
 		expect(settled).toHaveLength(1);
+		expect(deleted).toHaveLength(1);
 		await expectSameFolders(api, run);
 	});
 });
