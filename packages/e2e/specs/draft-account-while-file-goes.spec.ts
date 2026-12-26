@@ -3,7 +3,7 @@
  * still being saved. The person leaves before the server has answered. The draft
  * keeps the account that was picked, and the file is gone (reader-ui#280).
  */
-import type { BrowserContext, Locator, Page } from "@playwright/test";
+import type { BrowserContext, Locator, Page, Request } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import {
@@ -94,10 +94,11 @@ test.describe("A file that goes while From is being saved", () => {
 			await expect(file()).toHaveAttribute("data-state", "attached");
 
 			let lastSave = 0;
-			for (const event of ["request", "requestfinished"] as const)
-				page.on(event, (request) => {
-					if (request.url().includes("/api/outbox/")) lastSave = Date.now();
-				});
+			const noteSave = (request: Request) => {
+				if (request.url().includes("/api/outbox/")) lastSave = Date.now();
+			};
+			page.on("request", noteSave);
+			page.on("requestfinished", noteSave);
 			let release = (): void => {};
 			const held = new Promise<void>((resolve) => {
 				release = resolve;
