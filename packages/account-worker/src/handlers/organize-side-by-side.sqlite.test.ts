@@ -35,15 +35,19 @@ const arrange = async () => {
 		});
 	}
 	const queue = recordingQueue();
-	const send: typeof queue.send = async (message) => {
-		if (JSON.stringify(message).includes(`"${REFUSED}"`)) {
-			throw new Error("The queue refused the push");
-		}
-		await queue.send(message);
+	const sendBatch: typeof queue.sendBatch = async (messages) => {
+		const isRefused = (message: unknown) =>
+			JSON.stringify(message).includes(`"${REFUSED}"`);
+		await queue.sendBatch(messages.filter((message) => !isRefused(message)));
+		return {
+			refused: new Set(
+				messages.flatMap((message, at) => (isRefused(message) ? [at] : [])),
+			),
+		};
 	};
 	const client = {
 		...store,
-		queues: { messageManagement: { ...queue, send } },
+		queues: { messageManagement: { ...queue, sendBatch } },
 	} as unknown as RemitClient<"messageManagement">;
 	const predicate: OrganizePredicate = {
 		rule: filterRuleFromClauses({ matchOperator: "And", literalClauses: [] }),
@@ -90,7 +94,7 @@ it("leaves 100 mails as one by one does, and goes on past one that fails", async
 	assert.deepEqual(result, {
 		applied: 99,
 		failed: 1,
-		failures: ["The queue refused the push"],
+		failures: ["The queue refused the push of a placement move"],
 	});
 	const left = await together.stored();
 	const expected = await oneByOne.stored();
