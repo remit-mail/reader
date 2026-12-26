@@ -1218,6 +1218,10 @@ export class MessageMoveService {
 				this.settledPlacement(message, accountId),
 			),
 		);
+		const erased = sources.find(
+			({ status }) => status !== MessageStatus.active,
+		);
+		if (erased) this.refusePlacement(erased, accountId);
 
 		const newMessageIds: string[] = [];
 		for (const source of sources) {
