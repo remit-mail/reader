@@ -84,7 +84,8 @@ interface MarkedRow {
 	sourceMailboxId: string;
 	uid: number;
 	/** What this request wrote, so that nobody else's mark is undone. */
-	mark: Pick<MessageItem, "status" | "abandonedMutation" | "mailboxId">;
+	mark: Pick<MessageItem, "status" | "abandonedMutation" | "mailboxId"> &
+		Partial<Pick<MessageItem, "syncStatus">>;
 	movedByRemit?: boolean;
 }
 
@@ -721,6 +722,8 @@ export class MessageMoveService {
 					event.destinationMailboxId === undefined
 						? {
 								status: MessageStatus.deleting,
+								// A worker that began to erase says otherwise.
+								syncStatus: MessageSyncStatus.pending,
 								abandonedMutation: MessageMutation.delete,
 								mailboxId: event.mailboxId,
 							}

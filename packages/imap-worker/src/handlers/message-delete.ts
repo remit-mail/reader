@@ -3,7 +3,10 @@ import type {
 	MessageItem,
 	PlacementPredicate,
 } from "@remit/data-ports";
-import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
+import {
+	isAcceptedSchemaVersion,
+	PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+} from "@remit/data-ports/mutation-events";
 import {
 	MailboxCursorState,
 	MessageMutation,
@@ -12,9 +15,12 @@ import {
 } from "@remit/domain-enums";
 import {
 	awaitsMoveBetween,
+	awaitsOwnErase,
 	buildThreadMessageTrashUpdate,
+	ExpungeRefusedError,
 	guardConnectionCursor,
 	type IImapConnection,
+	isBeingErased,
 	isCursorRebuildNeeded,
 	isGivenBack,
 	isMessageGoneFromOpenMailbox,
@@ -22,7 +28,6 @@ import {
 	MailboxCursorPausedError,
 	mailFinderFor,
 	OtherMailMarkedError,
-	sourcesOfWaitingCopies,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -33,6 +38,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { mayStillExist, requestSearch } from "./departed-message.js";
+import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
 import { giveBackDelete } from "./give-back-delete.js";
 import {
 	emitMailboxResync,
@@ -140,11 +146,22 @@ export const handleMessageDelete = async (
 		mailboxId,
 		uid: isRenumbered ? uid : event.uid,
 	};
-	/** What the row must still say when this delete settles it (R3). */
-	const outstanding: PlacementPredicate =
+	/**
+	 * What the row must still say when this delete settles it (R3). A row that was
+	 * claimed for the erase is `synced`, so no give-up takes it back: the erase may
+	 * have left. `eraseAnswered` lifts that once the server has said that the mail
+	 * is not at its uid, or that it may not be erased.
+	 */
+	let outstanding: PlacementPredicate =
 		operation === "permanent_delete"
-			? ownErase
+			? {
+					...ownErase,
+					syncStatus: [MessageSyncStatus.pending, MessageSyncStatus.failed],
+				}
 			: { status: [MessageStatus.moving, MessageStatus.deleting], uid };
+	const eraseAnswered = (): void => {
+		if (operation === "permanent_delete") outstanding = ownErase;
+	};
 	const isOutstanding =
 		operation === "move_to_trash"
 			? awaitsMoveBetween(
@@ -289,6 +306,78 @@ export const handleMessageDelete = async (
 	): Promise<void> => {
 		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason);
 		await emitSettleResync();
+	};
+
+	/** The other rows of the mail, claimed together with this one. */
+	const claimMail = async (): Promise<MessageItem[] | "NotOurs" | "Needed"> => {
+		const rows = await messageService.listAllInOrLeaving(mailboxId, uid);
+		const own = rows.find((row) => row.messageId === messageId);
+		if (!own || !awaitsOwnErase(own)) return "NotOurs";
+		const held = [own];
+		const markedHere: MessageItem[] = [];
+		for (const row of rows) {
+			if (row === own) continue;
+			const holding = await holdAgainstMoves(messageService, row, mailboxId);
+			if (!holding) break;
+			held.push(holding);
+			if (holding !== row) markedHere.push(holding);
+		}
+		const claimed =
+			held.length === rows.length
+				? await claimForErase(messageService, accountId, mailboxId, held)
+				: [];
+		if (claimed.some((row) => row.messageId === messageId)) {
+			return claimed.filter((row) => row.messageId !== messageId);
+		}
+		await giveBackOthers(markedHere);
+		return "Needed";
+	};
+
+	/** Nothing is erased, so the other rows of the mail are as before. */
+	const giveBackOthers = async (
+		others: readonly MessageItem[],
+	): Promise<void> => {
+		for (const other of others) {
+			await messageService.transitionPlacement(
+				other.messageId,
+				{
+					status: MessageStatus.deleting,
+					syncStatus: other.syncStatus,
+					abandonedMutation: other.abandonedMutation,
+					mailboxId,
+					uid,
+				},
+				{
+					status: MessageStatus.active,
+					syncStatus: MessageSyncStatus.synced,
+					abandonedMutation: MessageMutation.none,
+					listedAt: { mailboxId, uid },
+				},
+			);
+		}
+	};
+
+	/**
+	 * The mail is not at the uid any more. Another row can still stand for a mail
+	 * elsewhere, so each is settled by a delete of its own.
+	 */
+	const settleOthers = async (
+		others: readonly MessageItem[],
+		uidValidity: number,
+	): Promise<void> => {
+		for (const other of others) {
+			const erase: Omit<MessageDeleteEvent, "eventId" | "timestamp"> = {
+				type: "MESSAGE_DELETE",
+				schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+				accountId,
+				messageId: other.messageId,
+				mailboxId,
+				uid,
+				operation: "permanent_delete",
+				uidValidity,
+			};
+			await emit(erase);
+		}
 	};
 
 	const settleTrashMoveConfirmed = async (
@@ -556,7 +645,8 @@ export const handleMessageDelete = async (
 						);
 					} else if (uid === 0) {
 						// A cursor rebuild could not tell which mail is the row's own, so no
-						// command can name it.
+						// command can name it, and no erase that began can reach it.
+						eraseAnswered();
 						const search = {
 							connection: rawConnection,
 							mailboxService,
@@ -610,20 +700,6 @@ export const handleMessageDelete = async (
 							return;
 						}
 
-						// The row is marked, so no new copy of it is accepted (R2, reconcile).
-						const awaited = await sourcesOfWaitingCopies(
-							messageService,
-							accountId,
-							[messageId],
-						);
-						if (awaited.has(messageId)) {
-							await refuseDelete(
-								"message_delete_copy_waiting",
-								"the server still has to make a copy of this mail",
-							);
-							return;
-						}
-
 						// An earlier renumbering can have left the row a uid that some other
 						// mail has now, and a FETCH can lose its answer (#408). Only the
 						// user's own mail at this uid allows the erase. Only a SEARCH says
@@ -635,14 +711,17 @@ export const handleMessageDelete = async (
 							connection,
 							uid,
 						);
-						if (isOwnMail === "Unrecognisable") {
+						// A row that is claimed already passed the checks of the job that
+						// began this erase. Empty Trash asks for no proof of a mail.
+						const isUnproven = isOwnMail === "Unrecognisable";
+						if (isUnproven && !isBeingErased(message)) {
 							await refuseDelete(
 								"message_delete_unidentifiable",
 								"nothing Remit stored or could read tells the mail to erase from another",
 							);
 							return;
 						}
-						const isConfirmedMail = isOwnMail === "Yes";
+						const isConfirmedMail = isOwnMail === "Yes" || isUnproven;
 						if (
 							!isConfirmedMail &&
 							!(await isMessageGoneFromOpenMailbox(connection, uid))
@@ -657,23 +736,42 @@ export const handleMessageDelete = async (
 							return;
 						}
 
-						// Claimed right before the expunge (R3): the guard above read a
-						// snapshot, and the row may have been settled or taken over since.
-						if (
-							isConfirmedMail &&
-							!(await messageService.transitionPlacement(messageId, ownErase, {
-								syncStatus: MessageSyncStatus.pending,
-							}))
-						) {
-							log.info(
-								{ accountId, messageId, mailboxId, uid },
-								"Erased nothing: the row stopped waiting for this delete",
-							);
-							return;
+						// Claimed right before the expunge (R3), with every other row of the
+						// mail: an older split left some mails two rows. Reconciles, never
+						// waits (R2): a mail that is on its way to another folder, or that a
+						// copy is still to be made from, is given back as not deleted.
+						const others: MessageItem[] = [];
+						if (isConfirmedMail) {
+							const claim = await claimMail();
+							if (claim === "NotOurs") {
+								log.info(
+									{ accountId, messageId, mailboxId, uid },
+									"Erased nothing: the row stopped waiting for this delete",
+								);
+								return;
+							}
+							if (claim === "Needed") {
+								await refuseDelete(
+									"message_delete_still_needed",
+									"another row of this mail or a copy of it still needs the mail",
+								);
+								return;
+							}
+							others.push(...claim);
 						}
 
 						const isErased =
-							isConfirmedMail && (await connection.deleteMessages([uid])) > 0;
+							isConfirmedMail &&
+							(await connection
+								.deleteMessages([uid])
+								.catch(async (error: unknown) => {
+									if (error instanceof ExpungeRefusedError) {
+										eraseAnswered();
+										await giveBackOthers(others);
+									}
+									throw error;
+								})) > 0;
+						eraseAnswered();
 						if (
 							!isErased &&
 							(await mayStillExist(
@@ -685,17 +783,26 @@ export const handleMessageDelete = async (
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
 							);
+							await settleOthers(others, box.uidvalidity);
 							return;
 						}
 
+						// An Empty Trash that saw the mail gone can have given the row back.
 						const localRowsRemoved = await messageService.deleteIfPlacement(
 							messageId,
-							ownErase,
+							isErased
+								? {
+										status: [MessageStatus.deleting, MessageStatus.active],
+										mailboxId,
+										uid,
+									}
+								: ownErase,
 						);
 						log.info(
 							{ messageId, isErased, localRowsRemoved },
 							"Message permanently deleted",
 						);
+						await settleOthers(others, box.uidvalidity);
 					}
 				})
 				.catch(async (error: unknown) => {

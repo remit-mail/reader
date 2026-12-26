@@ -385,6 +385,7 @@ export {
 	awaitsMoveBetween,
 	awaitsOwnErase,
 	carriesForeignUid,
+	isBeingErased,
 	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
