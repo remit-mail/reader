@@ -14,6 +14,7 @@ import {
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -268,6 +269,11 @@ export const handleEmptyTrash = async (
 					// Reconciles, never waits (imap-mutations R2). A uid is erased only
 					// when this sweep holds every row that names it: an older split left
 					// some mails two rows, and the user can take one of them out.
+					const awaited = await sourcesOfWaitingCopies(
+						messageService,
+						accountId,
+						rows.map(({ messageId }) => messageId),
+					);
 					const held: MessageItem[] = [];
 					const spared = new Set<number>();
 					const notOnServer: MessageItem[] = [];
@@ -283,9 +289,21 @@ export const handleEmptyTrash = async (
 							}
 							continue;
 						}
-						const holding = await hold(message);
+						const holding = awaited.has(message.messageId)
+							? undefined
+							: await hold(message);
 						if (holding) held.push(holding);
 						else spared.add(message.uid);
+					}
+					// Asked again now that every row is marked: from here on a copy of
+					// one is refused.
+					const copied = await sourcesOfWaitingCopies(
+						messageService,
+						accountId,
+						held.map(({ messageId }) => messageId),
+					);
+					for (const { messageId, uid } of held) {
+						if (copied.has(messageId)) spared.add(uid);
 					}
 					const swept = held.filter(({ uid }) => !spared.has(uid));
 					const uids = [...new Set(swept.map(({ uid }) => uid))];

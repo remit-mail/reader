@@ -1179,6 +1179,28 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.map(toMessageItem);
 	}
 
+	async listWaitingCopies(accountId: string): Promise<MessageItem[]> {
+		const rows = await this.db
+			.select()
+			.from(messageTable)
+			.where(
+				and(
+					// As in `strandedPlacementCondition`, for the partial index.
+					sql`${messageTable.status} IN ('moving', 'deleting')`,
+					lacksSource,
+					eq(messageTable.uid, 0),
+					inArray(
+						messageTable.mailboxId,
+						this.db
+							.select({ mailboxId: mailboxTable.mailboxId })
+							.from(mailboxTable)
+							.where(eq(mailboxTable.accountId, accountId)),
+					),
+				),
+			);
+		return rows.map(toMessageItem);
+	}
+
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
 		const rows = await this.db
 			.select()

@@ -390,6 +390,7 @@ export {
 	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {
@@ -487,4 +488,5 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	OtherMailMarkedError,
 } from "./types.js";

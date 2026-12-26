@@ -44,6 +44,7 @@ import {
 import {
 	awaitsOwnErase,
 	placementBindingOf,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
@@ -1104,6 +1105,20 @@ export class MessageMoveService {
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
 		});
 
+		// An erase of the source that was marked by now may not have seen this copy
+		// (`sourcesOfWaitingCopies`), so the copy goes and the caller hears it.
+		const [source] = await this.messageService.get([messageId]);
+		if (source?.status !== MessageStatus.active) {
+			if (copyRow.created) {
+				await this.messageService.deleteIfPlacement(newMessageId, {
+					status: MessageStatus.moving,
+					mailboxId: destinationMailboxId,
+					uid: 0,
+				});
+			}
+			this.refusePlacement(sourceMessage, accountId);
+		}
+
 		// Copy ThreadMessage entry
 		const sourceThreadMessage = await this.threadMessageService.getByMessageId(
 			accountConfigId,
@@ -1244,6 +1259,26 @@ export class MessageMoveService {
 		);
 	};
 
+	private readTrash = async (
+		accountId: string,
+		mailboxId: string,
+	): Promise<{ rows: MessageItem[]; erasable: MessageItem[] }> => {
+		const rows = await this.messageService.listAllByMailbox(mailboxId);
+		const awaited = await sourcesOfWaitingCopies(
+			this.messageService,
+			accountId,
+			rows.map(({ messageId }) => messageId),
+		);
+		return {
+			rows,
+			erasable: rows.filter(
+				(message) =>
+					isErasedByEmptyTrash(message, mailboxId) &&
+					!awaited.has(message.messageId),
+			),
+		};
+	};
+
 	/**
 	 * What an Empty Trash would erase now, so a caller can ask the person about
 	 * it first. Changes nothing, and refuses as {@link emptyTrash} does.
@@ -1254,10 +1289,8 @@ export class MessageMoveService {
 			"confirmed",
 			accountId,
 		);
-		const rows = await this.messageService.listAllByMailbox(mailboxId);
-		const messageIds = rows
-			.filter((message) => isErasedByEmptyTrash(message, mailboxId))
-			.map(({ messageId }) => messageId);
+		const { rows, erasable } = await this.readTrash(accountId, mailboxId);
+		const messageIds = erasable.map(({ messageId }) => messageId);
 		return {
 			trashMailboxId: mailboxId,
 			messageCount: messageIds.length,
@@ -1309,10 +1342,6 @@ export class MessageMoveService {
 			trashMailbox.mailboxId,
 		);
 
-		const rows = await this.messageService.listAllByMailbox(
-			trashMailbox.mailboxId,
-		);
-
 		// Reconciles, never waits (imap-mutations R2). A row whose move into
 		// Trash has not settled names this folder while still carrying the SOURCE
 		// folder's uid, and marking it `deleting` overwrites the only marker that
@@ -1329,9 +1358,11 @@ export class MessageMoveService {
 		// mark is about to overwrite, so the two halves of one gate would have
 		// disagreed the moment the mark landed.
 		//
-		// A message with a permanent delete of its own keeps that delete's mark.
-		const candidates = rows.filter((message) =>
-			isErasedByEmptyTrash(message, trashMailbox.mailboxId),
+		// A message with a permanent delete of its own keeps that delete's mark, and
+		// one that a copy still has to be made from stays in Trash.
+		const { rows, erasable: candidates } = await this.readTrash(
+			accountId,
+			trashMailbox.mailboxId,
 		);
 
 		// Compared with the read the marks below are taken from, so no message

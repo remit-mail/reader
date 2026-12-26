@@ -899,7 +899,7 @@ export class MailboxManagementService {
 	): Promise<void> => {
 		await connection.openBox(path, false);
 		await connection.moveAllMessages(destination);
-		await connection.closeBox(false);
+		await connection.closeBox();
 		this.log.info(
 			{ path, destination, intent: "delete" },
 			"Moved the folder's mail out before deleting it",

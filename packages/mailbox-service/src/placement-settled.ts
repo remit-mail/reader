@@ -1,4 +1,5 @@
-import type { MessageItem } from "@remit/data-ports";
+import type { IMessageRepository, MessageItem } from "@remit/data-ports";
+import { deriveCopyMessageId } from "@remit/data-ports/id";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -128,6 +129,31 @@ export const awaitsMoveBetween = (
 	message.status === MessageStatus.moving &&
 	message.mailboxId === destinationMailboxId &&
 	message.originalMailboxId === sourceMailboxId;
+
+/**
+ * Which of these messages the server still has to make a copy of, so that an
+ * erase would lose the copy. The id of a copy derives from its source and its
+ * folder, so the row of the copy says which message it is made from.
+ *
+ * An erase marks its message first and asks this after. `copyMessage` stores the
+ * copy first and looks at the mark after. So one of the two sees the other.
+ */
+export const sourcesOfWaitingCopies = async (
+	messageService: Pick<IMessageRepository, "listWaitingCopies">,
+	accountId: string,
+	messageIds: readonly string[],
+): Promise<Set<string>> => {
+	const copies = await messageService.listWaitingCopies(accountId);
+	const copyIds = new Set(copies.map(({ messageId }) => messageId));
+	const folders = [...new Set(copies.map(({ mailboxId }) => mailboxId))];
+	return new Set(
+		messageIds.filter((messageId) =>
+			folders.some((mailboxId) =>
+				copyIds.has(deriveCopyMessageId(messageId, mailboxId)),
+			),
+		),
+	);
+};
 
 export const bindsForeignUid = (
 	message: Pick<

@@ -59,6 +59,18 @@ export class ExpungeRefusedError extends Error {
 	}
 }
 
+/**
+ * The server can only erase everything marked \Deleted in the folder at once, and
+ * other mail is marked there. Nothing was erased.
+ */
+export class OtherMailMarkedError extends ExpungeRefusedError {
+	constructor(mailboxPath: string) {
+		super(mailboxPath);
+		this.message = `Other mail is marked as deleted in ${mailboxPath}, and an erase would take it along`;
+		this.name = "OtherMailMarkedError";
+	}
+}
+
 /** The server answered, and the message still has the read or star state from before. */
 export class FlagRefusedError extends Error {
 	constructor(mailboxPath: string, uid: number, flagName: string) {
@@ -296,7 +308,8 @@ export interface IImapConnection {
 		readOnly?: boolean,
 		reselect?: boolean,
 	): Promise<ImapBoxStatus>;
-	closeBox(expunge?: boolean): Promise<void>;
+	/** Close the open mailbox. Erases nothing. */
+	closeBox(): Promise<void>;
 	search(criteria: unknown[]): Promise<number[]>;
 	fetchMessages(uids: number[]): Promise<ImapMessage[]>;
 	/**
@@ -373,7 +386,8 @@ export interface IImapConnection {
 	unsubscribeMailbox(path: string): Promise<void>;
 	/**
 	 * Move messages to another mailbox.
-	 * Returns mapping of source UIDs to destination UIDs.
+	 * Returns mapping of source UIDs to destination UIDs. An empty one says that
+	 * the move is not confirmed: the server doesn't tell, or nothing moved.
 	 * Requires mailbox to be open.
 	 *
 	 * @param uids - Array of message UIDs to move
@@ -418,7 +432,8 @@ export interface IImapConnection {
 	 * @param uids - Array of message UIDs to delete
 	 * @returns How many of them the mailbox still held. Throws
 	 *   {@link ExpungeRefusedError} when the server refuses, so 0 only ever means
-	 *   there was nothing left to delete.
+	 *   there was nothing left to delete. Throws {@link OtherMailMarkedError}, and
+	 *   changes nothing, when the server would erase other mail along with them.
 	 */
 	deleteMessages(uids: number[]): Promise<number>;
 	/**

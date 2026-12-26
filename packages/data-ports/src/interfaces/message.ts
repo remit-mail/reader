@@ -76,6 +76,8 @@ export interface IMessageRepository {
 	 * taking out of it, as one read: a row that settles meanwhile is never missed.
 	 */
 	listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]>;
+	/** Every row of this account that waits for its copy to be made on the server. */
+	listWaitingCopies(accountId: string): Promise<MessageItem[]>;
 	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
 	 * still belongs to the folder it is moving out of, a move that names no source,
