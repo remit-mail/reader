@@ -1,5 +1,8 @@
 import { join } from "node:path";
-import type { IThreadMessageRepository } from "@remit/data-ports";
+import type {
+	IMailboxRepository,
+	IThreadMessageRepository,
+} from "@remit/data-ports";
 import {
 	SQLITE_DATABASE_ENV,
 	type SqliteDatabasePaths,
@@ -110,6 +113,18 @@ export const savedAccount = async (
 		})
 		.onConflictDoNothing();
 	return accountId;
+};
+
+/** Makes `create` save the row of the account too. */
+export const savingAccount = (
+	db: RepositoryDb,
+	mailboxes: Pick<IMailboxRepository, "create">,
+): void => {
+	const create = mailboxes.create.bind(mailboxes);
+	mailboxes.create = async (input) => {
+		await savedAccount(db, input.accountId);
+		return create(input);
+	};
 };
 
 /** The row of a folder that is there, which its locks need. */

@@ -84,7 +84,6 @@ import {
 } from "./mappers.js";
 import type { MessageObjects } from "./message-objects.js";
 import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
-import { folderExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -1623,7 +1622,14 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const standsHere = exists(row);
-		const folderIsHere = folderExists(this.db, mailboxId);
+		// A folder goes with its mail when a person removes it or its account, and
+		// nothing would find a mail that a running sync put in it after that.
+		const folderIsHere = exists(
+			this.db
+				.select({ mailboxId: mailboxTable.mailboxId })
+				.from(mailboxTable)
+				.where(eq(mailboxTable.mailboxId, mailboxId)),
+		);
 		const listings =
 			claim.kind === "Move"
 				? await this.db
