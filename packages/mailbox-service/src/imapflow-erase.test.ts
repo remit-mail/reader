@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { createServer, type Server, type Socket } from "node:net";
+import { after, describe, it } from "node:test";
+import { ImapFlowConnection } from "./imapflow-connection.js";
+import { nodeTransport } from "./node-transport.js";
+import { OtherMailMarkedError } from "./types.js";
+
+const servers: Server[] = [];
+const sockets: Socket[] = [];
+
+after(() => {
+	for (const socket of sockets) socket.destroy();
+	for (const server of servers) server.close();
+});
+
+const inSet = (set: string, uid: number): boolean =>
+	set.split(",").some((part) => {
+		const [from, to = from] = part.split(":");
+		return uid >= Number(from) && (to === "*" || uid <= Number(to));
+	});
+
+/**
+ * A mail server that erases as RFC 3501 says: EXPUNGE takes everything marked
+ * \Deleted, and so does CLOSE, unless the folder was opened with EXAMINE.
+ */
+const mailServer = async (extensions: string, marked: number[] = []) => {
+	const folders: Record<string, Set<number>> = {
+		INBOX: new Set([1, 2, 3]),
+		Other: new Set(),
+	};
+	const deleted = new Set(marked);
+	const seen: string[] = [];
+	const state = { folders, deleted, seen, afterCopy: () => {} };
+	const inbox = folders.INBOX as Set<number>;
+	let writable = false;
+
+	const expunge = (among: (uid: number) => boolean) => {
+		for (const uid of [...inbox]) {
+			if (deleted.has(uid) && among(uid)) inbox.delete(uid);
+		}
+	};
+	const answer = (command: string, args: string): string[] => {
+		const [set = "", rest = ""] = args.split(/ (.*)/);
+		switch (command) {
+			case "CAPABILITY":
+				return [`* CAPABILITY IMAP4rev1 ${extensions}`];
+			case "SELECT":
+			case "EXAMINE":
+				writable = command === "SELECT";
+				return [
+					`* ${inbox.size} EXISTS`,
+					"* OK [UIDVALIDITY 7] ok",
+					"* OK [UIDNEXT 9] ok",
+				];
+			case "UID SEARCH": {
+				const wanted = /UID (\S+)/.exec(args)?.[1];
+				const found = [...inbox].filter((uid) =>
+					wanted
+						? inSet(wanted, uid)
+						: !/\bDELETED/.test(args) || deleted.has(uid),
+				);
+				return [`* SEARCH ${found.join(" ")}`];
+			}
+			case "UID STORE":
+				for (const uid of inbox) if (inSet(set, uid)) deleted.add(uid);
+				return [];
+			case "UID COPY":
+				if (!folders[rest]) return ["NO"];
+				for (const uid of inbox) if (inSet(set, uid)) folders[rest].add(uid);
+				state.afterCopy();
+				return [];
+			case "UID MOVE":
+				return ["NO"];
+			case "UID EXPUNGE":
+				expunge((uid) => inSet(set, uid));
+				return [];
+			case "EXPUNGE":
+				expunge(() => true);
+				return [];
+			case "CLOSE":
+				if (writable) expunge(() => true);
+				return [];
+			default:
+				return [];
+		}
+	};
+
+	const server = createServer((socket) => {
+		sockets.push(socket);
+		socket.on("error", () => {});
+		socket.write("* OK ready\r\n");
+		let buffered = "";
+		socket.on("data", (chunk) => {
+			const lines = (buffered + chunk.toString()).split("\r\n");
+			buffered = lines.pop() ?? "";
+			for (const line of lines) {
+				const [, tag, command = "", args = ""] =
+					/^(\S+) ((?:UID )?\S+) ?(.*)$/i.exec(line) ?? [];
+				seen.push(command.toUpperCase());
+				const lines = answer(command.toUpperCase(), args);
+				const isRefused = lines[0] === "NO";
+				for (const text of isRefused ? [] : lines) socket.write(`${text}\r\n`);
+				socket.write(`${tag} ${isRefused ? "NO" : "OK"} done\r\n`);
+			}
+		});
+	});
+	servers.push(server);
+	await new Promise<void>((resolve) =>
+		server.listen(0, "127.0.0.1", () => resolve()),
+	);
+	const address = server.address();
+	const connection = new ImapFlowConnection({
+		host: "127.0.0.1",
+		port: typeof address === "object" && address ? address.port : 0,
+		user: "alice@example.com",
+		credentials: { kind: "password", password: "s3cr3t" },
+		tls: false,
+		transport: nodeTransport(),
+	});
+	await connection.connect();
+	await connection.openBox("INBOX", false);
+	return { connection, ...state, state, inbox };
+};
+
+describe("erasing on a server without UIDPLUS", () => {
+	it("erases nothing while other mail in the folder is marked as deleted", async () => {
+		const { connection, inbox, deleted } = await mailServer("MOVE", [2]);
+
+		await assert.rejects(connection.deleteMessages([1]), OtherMailMarkedError);
+
+		assert.deepEqual([...inbox], [1, 2, 3]);
+		assert.deepEqual([...deleted], [2]);
+	});
+
+	it("erases the mail when nothing else is marked", async () => {
+		const { connection, inbox } = await mailServer("MOVE", [1]);
+
+		assert.equal(await connection.deleteMessages([1]), 1);
+
+		assert.deepEqual([...inbox], [2, 3]);
+	});
+
+	it("moves nothing by copy and erase while other mail is marked as deleted", async () => {
+		const { connection, inbox, folders } = await mailServer("", [2]);
+
+		const { uidMap } = await connection.moveMessages([1], "Other");
+
+		assert.equal(uidMap.size, 0);
+		assert.deepEqual([...inbox], [1, 2, 3]);
+		assert.deepEqual([...(folders.Other ?? [])], []);
+	});
+});
+
+describe("erasing on a server with UIDPLUS", () => {
+	it("erases its own mail and leaves the other marked mail", async () => {
+		const { connection, inbox } = await mailServer("UIDPLUS MOVE", [2]);
+
+		assert.equal(await connection.deleteMessages([1]), 1);
+
+		assert.deepEqual([...inbox], [2, 3]);
+	});
+});
+
+describe("leaving a folder", () => {
+	it("keeps mail that arrives while all mail is moved on a server without MOVE", async () => {
+		const { connection, state, inbox, folders } = await mailServer("UIDPLUS");
+		state.afterCopy = () => inbox.add(4);
+
+		await connection.moveAllMessages("Other");
+
+		assert.deepEqual([...(folders.Other ?? [])], [1, 2, 3]);
+		assert.deepEqual([...inbox], [4]);
+	});
+
+	for (const [what, leave] of [
+		["closed", (c: ImapFlowConnection) => c.closeBox()],
+		["renamed", (c: ImapFlowConnection) => c.renameMailbox("INBOX", "Old")],
+	] as const) {
+		it(`keeps mail marked as deleted when the open folder is ${what}`, async () => {
+			const { connection, inbox, seen } = await mailServer("UIDPLUS", [2]);
+
+			await leave(connection);
+
+			assert.ok(seen.includes("CLOSE"));
+			assert.deepEqual([...inbox], [1, 2, 3]);
+		});
+	}
+});

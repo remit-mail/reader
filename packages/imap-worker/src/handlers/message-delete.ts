@@ -709,7 +709,10 @@ export const handleMessageDelete = async (
 					}
 
 					if (error instanceof OtherMailMarkedError) {
-						await refuseDelete("message_delete_other_mail_marked", error.message);
+						await refuseDelete(
+							"message_delete_other_mail_marked",
+							error.message,
+						);
 						return;
 					}
 

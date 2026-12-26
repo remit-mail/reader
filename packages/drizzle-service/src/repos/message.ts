@@ -1185,8 +1185,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.from(messageTable)
 			.where(
 				and(
-					// As in `strandedPlacementCondition`, for the partial index.
-					sql`${messageTable.status} IN ('moving', 'deleting')`,
 					lacksSource,
 					eq(messageTable.uid, 0),
 					inArray(

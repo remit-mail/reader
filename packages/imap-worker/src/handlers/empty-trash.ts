@@ -1,4 +1,4 @@
-import type { MessageItem } from "@remit/data-ports";
+import type { MessageItem, PlacementTransitionInput } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
 import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
@@ -18,11 +18,17 @@ import {
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
+import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+
+type HandedBackAs = Pick<
+	PlacementTransitionInput,
+	"syncStatus" | "abandonedMutation"
+>;
 
 /**
  * Handle EMPTY_TRASH events.
@@ -70,6 +76,7 @@ export const handleEmptyTrash = async (
 	// intact, and saying otherwise about a whole folder is a lie.
 	const handBackMarkedRows = async (
 		rows: readonly MessageItem[],
+		handedBackAs: HandedBackAs = { syncStatus: MessageSyncStatus.synced },
 	): Promise<number> => {
 		let revertedCount = 0;
 		for (const message of rows) {
@@ -99,7 +106,7 @@ export const handleEmptyTrash = async (
 				},
 				{
 					status: MessageStatus.active,
-					syncStatus: MessageSyncStatus.synced,
+					...handedBackAs,
 					listedAt: { mailboxId: message.mailboxId, uid: message.uid },
 				},
 			);
@@ -153,10 +160,12 @@ export const handleEmptyTrash = async (
 		reason: string,
 		alert: string,
 		context: Record<string, unknown> = {},
+		handedBackAs?: HandedBackAs,
 	): Promise<void> => {
 		log.error({ alert, accountId, trashMailboxId, ...context }, reason);
 		await handBackMarkedRows(
 			await messageService.listAllByMailbox(trashMailboxId),
+			handedBackAs,
 		);
 	};
 
@@ -341,9 +350,15 @@ export const handleEmptyTrash = async (
 					}
 					if (error instanceof ExpungeRefusedError) {
 						await abandonEmptyTrash(
-							"Abandoned empty trash: the mail server refused to erase the mail",
+							"Abandoned empty trash: the mail server would not erase the mail",
 							"empty_trash_refused",
+							{ error: error.message },
+							{
+								syncStatus: MessageSyncStatus.abandoned,
+								abandonedMutation: MessageMutation.delete,
+							},
 						);
+						await tellChangeUndone(ctx.client, account);
 						return;
 					}
 					throw error;
