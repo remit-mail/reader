@@ -309,4 +309,37 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			.toBe(LONGER);
 		await expectSameFolders(api, run);
 	});
+
+	for (const [device, width] of [
+		["desktop", 1280],
+		["phone", 390],
+	] as const) {
+		test(`a search in Drafts finds a draft that was written in Remit, on a ${device}`, async () => {
+			const matching = `Harbour party ${device} ${STAMP}`;
+			const other = `Shopping list ${device} ${STAMP}`;
+			for (const subject of [matching, other]) {
+				await api.createDraft({
+					accountId: run.accountId,
+					toAddresses: ["guest@remit.test"],
+					subject,
+				});
+			}
+			const drafts = (await api.listMailboxes(run.accountId)).find(
+				({ fullPath }) => fullPath === "Drafts",
+			);
+			if (!drafts) throw new Error("the account has no Drafts");
+
+			await page.setViewportSize({ width, height: 844 });
+			await page.goto(`/mail/${drafts.mailboxId}`);
+			await expect(page.getByText(matching)).toBeVisible();
+			await expect(page.getByText(other)).toBeVisible();
+
+			if (device === "phone") {
+				await page.getByRole("button", { name: "Search", exact: true }).click();
+			}
+			await page.getByLabel("Search mail").fill("harbour party");
+			await expect(page.getByText(other)).toBeHidden();
+			await expect(page.getByText(matching)).toBeVisible();
+		});
+	}
 });
