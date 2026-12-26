@@ -1,7 +1,7 @@
 {
-  "id": "9383dcb3-c5d0-47e8-b340-1609d6556dca",
+  "id": "f378eae3-c317-40d8-95d2-bf01f383526b",
   "prevIds": [
-    "a3c24b90-ce39-4140-aa89-7f8933586ba6"
+    "6585adc2-fa65-4253-9922-543119226e3b"
   ],
   "version": "7",
   "dialect": "sqlite",
@@ -2887,6 +2887,16 @@
     {
       "table": "outbox_message",
       "name": "claimed_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "outbox_message",
+      "name": "may_have_arrived_at",
       "type": "integer",
       "notNull": false,
       "autoincrement": false,

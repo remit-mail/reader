@@ -196,7 +196,8 @@ const searchLikely = async (
  *
  * An equal envelope and size prove it for a mail with a Message-ID. Anything
  * else needs equal content: mail from a template can share its sender, subject
- * and size with the mail next to it.
+ * and size with the mail next to it. Content never proves a mail that the
+ * envelope says is another one.
  */
 export const isStoredMailAt = async (
 	deps: FindMailDeps,
@@ -216,6 +217,9 @@ export const isStoredMailAt = async (
 	if (!served?.envelope) return "No";
 	const mail = sightedMailOf(served);
 	if (named && isSameEnvelopeAndSize(mail, row)) return "Yes";
+	// Without a Date, the time is the one of arrival, which can change.
+	const { sentDate } = row.dateRaw ? mail : row;
+	if (!couldBeSameMail({ ...mail, sentDate }, row)) return "No";
 	const contentHash = await storedHashOf(deps, row);
 	if (contentHash === undefined) return "No";
 	if (isTooLargeToCompare(mail)) return "Unrecognisable";

@@ -9,6 +9,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import { contentHashOf } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
@@ -754,6 +755,11 @@ describe("a permanent delete", () => {
 		await renumbered(a);
 		await run(a);
 		const stale = { uid: a.uid };
+		const there = a.w.imap.folder("INBOX").messages.get(a.uid)?.raw;
+		assert.ok(there);
+		await client().message.update(a.messageId, {
+			contentHash: contentHashOf(there),
+		});
 		await client().message.transitionPlacement(a.messageId, {}, stale);
 		const listing = await client().threadMessage.getByMessageId(
 			a.w.account.accountConfigId,

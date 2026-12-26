@@ -1235,41 +1235,40 @@ describe("a UIDVALIDITY change", () => {
 
 	it("gives mails that share a UID their own again after the update", async () => {
 		for (const folder of [inbox, receipts]) {
-			for (const id of ["a", "b", "c"]) {
+			for (const Subject of ["a", "b"]) {
 				imap.deliver(
 					folder.fullPath,
-					eml({ "Message-ID": `<${id}@${folder.mailboxId}.example>` }),
+					eml({ Subject, Date: "Tue, 14 Nov 2023 22:13:20 +0000" }),
 				);
 			}
 			await settle(folder);
 		}
-		const [a, b, c] = await store.message.listAllByMailbox(inbox.mailboxId);
-		assert.ok(a && b && c);
+		const [a, b] = await store.message.listAllByMailbox(inbox.mailboxId);
+		assert.ok(a && b);
 		await store.message.renumberUids(inbox.mailboxId, [
 			{ messageId: a.messageId, uid: 1, newUid: 2 },
-			{ messageId: b.messageId, uid: 2, newUid: 3 },
 		]);
-
-		store.runMailMigration(
-			"20261226195815_rebuild_cursor_of_folders_with_shared_uid",
+		await userMoves().moveMessage(
+			account.accountConfigId,
+			a.messageId,
+			receipts.mailboxId,
+			account.accountId,
+			inbox.mailboxId,
 		);
 
+		store.runMailMigration(
+			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
+		);
 		assert.equal(
 			(await stored(receipts)).cursorState,
 			MailboxCursorState.normal,
 		);
-		await settle(inbox);
+		await sync(inbox);
+
 		assert.equal((await stored(inbox)).cursorState, MailboxCursorState.normal);
-		assert.deepEqual(
-			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
-				({ messageId, uid }) => [messageId, uid],
-			),
-			[
-				[a.messageId, 1],
-				[b.messageId, 2],
-				[c.messageId, 3],
-			],
-		);
+		const uidOf = async ({ messageId }: { messageId: string }) =>
+			(await store.message.get([messageId]))[0]?.uid;
+		assert.deepEqual([await uidOf(a), await uidOf(b)], [1, 2]);
 	});
 
 	it("lists a mail the rebuild's snapshot missed", async () => {
