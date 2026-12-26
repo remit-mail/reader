@@ -115,7 +115,11 @@ D16's bindings check runs **before** the move stage, so a user is not told to ed
 
 **A folder stays while mail is on its way into or out of it.** That holds with `permanent` and with a confirmed count too: both speak about the mail that stays in the folder, not about a mail the user put somewhere else. The queue does not order this by itself, because the move of a filter rides another queue and a move can wait for its next attempt. So the worker asks the message rows right before it moves or deletes anything (`hasMailOnTheWay`). The delete does not hold the account's line until the mail has arrived: it settles as `failed`, and the user deletes again. Mail on its way between two other folders holds nothing up.
 
-The delete records `deleting` first and looks after that, once. So nothing may start later. A move is written only while neither of its folders is `deleting`, in the same statement (`stayingMailboxIds`). A copy stores its row first and looks at both folders after that, and takes the row back when one is `deleting`. So one of the two always sees the other. When another program has already deleted the folder on the server, there is nothing left to keep, and the delete settles as before.
+The delete records `deleting` first and looks after that, once. So nothing may start later. A move is written only while neither of its folders is `deleting`, in the same statement (`stayingMailboxIds`). A copy stores its row first and looks at both folders after that, and takes the row back when one is `deleting`. So one of the two always sees the other.
+
+A copy row can stay behind when the same copy is asked twice at the same moment and both requests are refused, by the delete or by the queue. The second one claimed the row, so the first may not take it back, and the second can't know whether the first was sent. Both callers hear that the copy failed, and the folder waits for that row. The re-drive of stranded placements **reconciles** it: it sends the copy after all, and then the folder can go. No mail is lost.
+
+When another program has already deleted the folder on the server, there is nothing left to keep, and the delete settles as before.
 
 ### D14. The sweep does not insert a row for a path a recorded rename already claims
 

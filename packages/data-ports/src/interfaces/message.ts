@@ -76,6 +76,12 @@ export interface IMessageRepository {
 	 * taking out of it, as one read: a row that settles meanwhile is never missed.
 	 */
 	listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]>;
+	/**
+	 * Whether a move, copy or delete of our own that has not settled takes a mail
+	 * into or out of this folder. Does not see a copy that is still to be made of
+	 * a mail in it: `listWaitingCopies` does.
+	 */
+	hasPlacementOnTheWay(mailboxId: string): Promise<boolean>;
 	/** Every row of this account that waits for its copy to be made on the server. */
 	listWaitingCopies(accountId: string): Promise<MessageItem[]>;
 	/**

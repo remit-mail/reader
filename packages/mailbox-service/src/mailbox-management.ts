@@ -171,7 +171,7 @@ export class MailboxManagementService {
 		private mailboxService: IMailboxRepository,
 		private messageService: Pick<
 			IMessageRepository,
-			"listAllInOrLeaving" | "listWaitingCopies"
+			"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
 		>,
 		logger?: MailboxManagementLogger,
 	) {

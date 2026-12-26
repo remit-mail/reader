@@ -143,7 +143,16 @@ export const sourcesOfWaitingCopies = async (
 	accountId: string,
 	messageIds: readonly string[],
 ): Promise<Set<string>> => {
-	const copies = await messageService.listWaitingCopies(accountId);
+	return sourcesOf(
+		await messageService.listWaitingCopies(accountId),
+		messageIds,
+	);
+};
+
+const sourcesOf = (
+	copies: readonly Pick<MessageItem, "messageId" | "mailboxId">[],
+	messageIds: readonly string[],
+): Set<string> => {
 	const copyIds = new Set(copies.map(({ messageId }) => messageId));
 	const folders = [...new Set(copies.map(({ mailboxId }) => mailboxId))];
 	return new Set(
@@ -198,23 +207,17 @@ export const placementBindingOf = (
 export const hasMailOnTheWay = async (
 	messageService: Pick<
 		IMessageRepository,
-		"listAllInOrLeaving" | "listWaitingCopies"
+		"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
 	>,
 	accountId: string,
 	mailboxId: string,
 ): Promise<boolean> => {
-	const rows = await messageService.listAllInOrLeaving(mailboxId);
-	const isOnTheWay = rows.some(
-		(row) =>
-			row.mailboxId !== mailboxId || placementBindingOf(row) === "in_flight",
-	);
-	if (isOnTheWay) return true;
-	const sources = await sourcesOfWaitingCopies(
-		messageService,
-		accountId,
-		rows.map(({ messageId }) => messageId),
-	);
-	return sources.size > 0;
+	if (await messageService.hasPlacementOnTheWay(mailboxId)) return true;
+	const copies = await messageService.listWaitingCopies(accountId);
+	if (copies.length === 0) return false;
+	const rows = await messageService.listAllByMailbox(mailboxId);
+	const messageIds = rows.map(({ messageId }) => messageId);
+	return sourcesOf(copies, messageIds).size > 0;
 };
 
 export interface PlacementSettleOptions {

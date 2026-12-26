@@ -494,28 +494,60 @@ describe("deleting a folder", () => {
 		};
 
 		const erases = { requireEmpty: false, moveMailTo: null };
-		for (const { waiting, options, endsIn } of [
-			{ waiting: "a move out", options: erases, endsIn: ["Kept"] },
+		for (const { waiting, mail, options, endsIn } of [
 			{
 				waiting: "a move out",
+				mail: "inOld",
+				options: erases,
+				endsIn: ["Kept"],
+			},
+			{
+				waiting: "a move out",
+				mail: "inOld",
 				options: { ...erases, confirmedCount: 1 },
 				endsIn: ["Kept"],
 			},
 			{
 				waiting: "a move out",
+				mail: "inOld",
 				options: { requireEmpty: true, moveMailTo: "Other" },
 				endsIn: ["Kept"],
 			},
-			{ waiting: "a move out by a filter", options: erases, endsIn: ["Kept"] },
-			{ waiting: "a copy out", options: erases, endsIn: ["Old", "Kept"] },
-			{ waiting: "a move to Trash", options: erases, endsIn: ["Trash"] },
-			{ waiting: "a move in", options: erases, endsIn: ["Old"] },
-			{ waiting: "a copy in", options: erases, endsIn: ["INBOX", "Old"] },
+			{
+				waiting: "a move out by a filter",
+				mail: "inOld",
+				options: erases,
+				endsIn: ["Kept"],
+			},
+			{
+				waiting: "a copy out",
+				mail: "inOld",
+				options: erases,
+				endsIn: ["Old", "Kept"],
+			},
+			{
+				waiting: "a move to Trash",
+				mail: "inOld",
+				options: erases,
+				endsIn: ["Trash"],
+			},
+			{
+				waiting: "a move in",
+				mail: "inInbox",
+				options: erases,
+				endsIn: ["Old"],
+			},
+			{
+				waiting: "a copy in",
+				mail: "inInbox",
+				options: erases,
+				endsIn: ["INBOX", "Old"],
+			},
 		] as const) {
 			it(`keeps the folder until ${waiting} has run, with ${JSON.stringify(options)}`, async () => {
-				const { w, old, inOld, inInbox, press, pressDelete, holding } =
-					await folders();
-				const mailOnTheWay = waiting.endsWith(" in") ? inInbox : inOld;
+				const world = await folders();
+				const { w, old, press, pressDelete, holding } = world;
+				const mailOnTheWay = world[mail];
 				await press[waiting]();
 				const event = w.queued().at(-1);
 				await pressDelete(options);
@@ -559,23 +591,22 @@ describe("deleting a folder", () => {
 		}
 
 		// The delete looks once for mail on its way, so nothing may start after it
-		// was recorded, also not a move that looked at its folder just before.
-		for (const late of [
-			"a move out",
-			"a copy out",
-			"a move in",
-			"a copy in",
+		// was recorded, also not a move that looked at its folders just before.
+		for (const { late, mail, write } of [
+			{ late: "a move out", mail: "inOld", write: "transitionPlacement" },
+			{ late: "a copy out", mail: "inOld", write: "copyMessage" },
+			{ late: "a move in", mail: "inInbox", write: "transitionPlacement" },
+			{ late: "a copy in", mail: "inInbox", write: "copyMessage" },
 		] as const) {
-			it(`refuses ${late} once the delete is recorded`, async () => {
-				const { w, inOld, inInbox, press, pressDelete, holding } =
-					await folders();
-				const { messageId } = late.endsWith(" in") ? inInbox : inOld;
-				await pressDelete(erases);
+			const refused = async (
+				world: Awaited<ReturnType<typeof folders>>,
+				error: { name: string; message?: string },
+			) => {
+				const { w, inInbox, press, holding } = world;
+				const { messageId } = world[mail];
 				const before = await w.row(messageId);
 
-				await assert.rejects(press[late](), {
-					name: "MessagePlacementUnsettledError",
-				});
+				await assert.rejects(press[late](), error);
 
 				assert.deepEqual(await w.row(messageId), before);
 				assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
@@ -583,6 +614,41 @@ describe("deleting a folder", () => {
 				assert.equal(w.imap.hasFolder("Old"), false);
 				assert.deepEqual(holding(inInbox), ["INBOX"]);
 				assert.ok(await w.row(inInbox.messageId));
+			};
+			const isBeingDeleted = {
+				name: "MailboxNotSettledError",
+				message: "“Old” is being deleted.",
+			};
+
+			it(`refuses ${late} once the delete is recorded, and says why`, async () => {
+				const world = await folders();
+				await world.pressDelete(erases);
+
+				await refused(world, isBeingDeleted);
+			});
+
+			it(`refuses ${late} that looked at its folders just before the delete`, async (t) => {
+				const world = await folders();
+				const { message } = world.w.client;
+				const store = message[write].bind(message) as (
+					...args: unknown[]
+				) => Promise<unknown>;
+				t.mock.method(
+					message,
+					write,
+					async (...args: unknown[]) => {
+						await world.pressDelete(erases);
+						return store(...args);
+					},
+					{ times: 1 },
+				);
+
+				await refused(
+					world,
+					write === "copyMessage"
+						? isBeingDeleted
+						: { name: "MessagePlacementUnsettledError" },
+				);
 			});
 		}
 
@@ -603,7 +669,7 @@ describe("deleting a folder", () => {
 			);
 
 			await assert.rejects(press["a copy out"](), {
-				name: "MessagePlacementUnsettledError",
+				name: "MailboxNotSettledError",
 			});
 			const accepted = w.queued().filter(({ type }) => type === "MESSAGE_COPY");
 			assert.equal(accepted.length, 1);

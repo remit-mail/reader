@@ -139,6 +139,19 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("hasPlacementOnTheWay reads only the pending rows, however big the folder is", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.hasPlacementOnTheWay("folder"),
+			),
+		);
+
+		assert.deepEqual(plan, [
+			"SCAN message USING INDEX message_by_pending_placement",
+		]);
+	});
+
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {
 		const plan = queryPlan(
 			sqlite,

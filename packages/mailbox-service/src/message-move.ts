@@ -7,6 +7,7 @@ import {
 	type IMailboxSpecialUseRepository,
 	type IMessageRepository,
 	type IThreadMessageRepository,
+	type MailboxItem,
 	type MessageItem,
 	QUEUE_BATCH_LIMIT,
 	type ThreadMessageItem,
@@ -15,6 +16,7 @@ import {
 	ConflictError,
 	FolderRoleUnresolvedError,
 	isNotFoundError,
+	MailboxNotSettledError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
 import {
@@ -42,6 +44,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import { settledFolder } from "./ownership.js";
 import {
 	awaitsOwnErase,
 	placementBindingOf,
@@ -50,6 +53,20 @@ import {
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
+
+/** Nothing starts into or out of a folder whose delete is recorded (D13). */
+const refuseDeleting = (folders: readonly MailboxItem[]): void => {
+	for (const folder of folders) {
+		if (folder.syncStatus !== MailboxSyncStatus.deleting) continue;
+		const settled = settledFolder(folder);
+		if (settled.ok) continue;
+		throw new MailboxNotSettledError(
+			settled.refusal.message,
+			folder.mailboxId,
+			folder.syncStatus,
+		);
+	}
+};
 
 /**
  * What a delete batch left alone: a row whose placement changed between the
@@ -850,6 +867,7 @@ export class MessageMoveService {
 			accountId,
 			destinationMailboxId,
 		);
+		refuseDeleting([sourceMailbox, destinationMailbox]);
 		const thread = await this.threadMessageService.findByMessageId(
 			accountConfigId,
 			messageId,
@@ -1003,7 +1021,10 @@ export class MessageMoveService {
 				destinationMailboxId,
 				accountId,
 			).catch((error: unknown) => {
-				if (error instanceof MessagePlacementUnsettledError) {
+				if (
+					error instanceof MessagePlacementUnsettledError ||
+					error instanceof MailboxNotSettledError
+				) {
 					return "NotMoved" as const;
 				}
 				const left = error instanceof MoveNotUndoneError ? error : undefined;
@@ -1070,6 +1091,7 @@ export class MessageMoveService {
 			accountId,
 			destinationMailboxId,
 		);
+		refuseDeleting([sourceMailbox, destinationMailbox]);
 
 		// Deterministic identity for the copy: derived from the source message and
 		// the destination mailbox, so a replayed COPY event or a repeated copy
@@ -1143,6 +1165,7 @@ export class MessageMoveService {
 		);
 		if (!isKept || source?.status !== MessageStatus.active || !areStaying) {
 			if (copyRow.created) await takeBack();
+			refuseDeleting(folders);
 			this.refusePlacement(sourceMessage, accountId);
 		}
 
