@@ -838,24 +838,10 @@ describe("a job that no longer finds its mail in the folder", () => {
 	}
 
 	/**
-	 * Three stars on three mails that another app took out of INBOX. `work` runs all
-	 * jobs until the queue is empty, and each search once, after `beforeSearch`.
+	 * `work` runs all jobs that are queued from here on until the queue is empty, and
+	 * each search once, after `beforeSearch`. `round` is a sync round with its jobs.
 	 */
-	const threeStars = async (
-		taken: (a: Arranged, moved: SeededMessage) => void,
-		beforeSearch: (a: Arranged) => void = () => {},
-	) => {
-		const a = await arrange();
-		const { w } = a;
-		const mails = [
-			a.message,
-			await w.message(a.inbox),
-			await w.message(a.inbox),
-		];
-		for (const moved of mails) {
-			taken(a, moved);
-			w.imap.expunge("INBOX", moved.uid);
-		}
+	const workerOf = (w: World, beforeSearch: () => void = () => {}) => {
 		let done = w.queued().length;
 		const work = async (): Promise<void> => {
 			while (done < w.queued().length) {
@@ -873,20 +859,11 @@ describe("a job that no longer finds its mail in the folder", () => {
 					syncMessages(event, w.ctx()),
 				);
 				await run<PlacementMovePushEvent>("PLACEMENT_MOVE_PUSH", (event) => {
-					beforeSearch(a);
+					beforeSearch();
 					return handlePlacementMovePush(event, w.ctx(), 1).catch(() => {});
 				});
 			}
 		};
-		for (const { messageId } of mails) {
-			await w.client.flagQueue.updateFlags(
-				w.account.accountConfigId,
-				messageId,
-				w.account.accountId,
-				{ isStarred: true },
-			);
-		}
-		await work();
 		const round = async (): Promise<void> => {
 			const event: SyncMailboxesEvent = {
 				type: "SYNC_MAILBOXES",
@@ -898,6 +875,37 @@ describe("a job that no longer finds its mail in the folder", () => {
 			await syncMailboxes(event, w.ctx());
 			await work();
 		};
+		return { work, round };
+	};
+
+	/**
+	 * Three stars on three mails that another app took out of INBOX, with their jobs.
+	 */
+	const threeStars = async (
+		taken: (a: Arranged, moved: SeededMessage) => void,
+		beforeSearch: (a: Arranged) => void = () => {},
+	) => {
+		const a = await arrange();
+		const { w } = a;
+		const mails = [
+			a.message,
+			await w.message(a.inbox),
+			await w.message(a.inbox),
+		];
+		for (const moved of mails) {
+			taken(a, moved);
+			w.imap.expunge("INBOX", moved.uid);
+		}
+		const { work, round } = workerOf(w, () => beforeSearch(a));
+		for (const { messageId } of mails) {
+			await w.client.flagQueue.updateFlags(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+				{ isStarred: true },
+			);
+		}
+		await work();
 		return { a, round };
 	};
 
@@ -933,5 +941,97 @@ describe("a job that no longer finds its mail in the folder", () => {
 		assert.equal(await owed(a), 3);
 		assert.equal(broken, pushes(a.w));
 		assert.ok(broken > 0 && broken <= 4, `${broken} searches`);
+	});
+
+	/** The person changes a mail that another app has just marked, after `copied`. */
+	const changeMarked = async (
+		a: Arranged,
+		{ input, before }: (typeof changes)[number],
+		copied: () => void = () => {},
+	) => {
+		const { w, inbox, message } = a;
+		w.imap.store("INBOX", [message.uid], before);
+		await w.sync(inbox.mailboxId);
+		copied();
+		w.imap.store("INBOX", [message.uid], [...before, "\\Deleted"]);
+		const { work, round } = workerOf(w);
+		await w.client.flagQueue.updateFlags(
+			w.account.accountConfigId,
+			message.messageId,
+			w.account.accountId,
+			input,
+		);
+		await work();
+		return round;
+	};
+
+	for (const change of changes) {
+		const name = JSON.stringify(change.input);
+
+		it(`sends a change to the copy when another app copied the mail and marked the original: ${name}`, async () => {
+			const a = await arrange();
+			let uid = 0;
+			const round = await changeMarked(a, change, () => {
+				uid = a.w.imap.deliver("Projects", mail(a.message.messageIdHeader), {
+					flags: change.before,
+				});
+			});
+
+			for (let rounds = 0; rounds < 2; rounds += 1) await round();
+
+			await assertFollowed(a, a.projects, uid);
+			assert.deepEqual(a.w.imap.flagsOf("Projects", uid), change.wanted);
+			assert.deepEqual(await flagsInApp(a), change.wanted);
+			assert.equal(await owed(a), 0);
+		});
+
+		it(`lets a change rest on a mail that is only marked, and the folder with it: ${name}`, async () => {
+			const a = await arrange();
+			const round = await changeMarked(a, change);
+			for (let rounds = 0; rounds < 2; rounds += 1) await round();
+			assert.equal(await owed(a), 0);
+			const { length } = a.w.queued();
+
+			await round();
+
+			assert.equal(a.w.queued().length, length);
+			const row = await a.w.row(a.message.messageId);
+			assert.equal(row?.mailboxId, a.inbox.mailboxId);
+			assert.deepEqual(await flagsInApp(a), change.wanted);
+			assert.deepEqual(
+				a.w.imap.flagsOf("INBOX", a.message.uid),
+				["\\Deleted", ...change.wanted].sort(),
+			);
+			assert.equal(await a.w.undoneAt(), undefined);
+		});
+	}
+
+	it("keeps a change for the copy when it was made during a round, and its job comes twice", async () => {
+		const a = await arrange();
+		const { w, inbox, message } = a;
+		await w.sync(inbox.mailboxId);
+		const { round } = workerOf(w);
+		await round();
+		// The round has asked every folder for news by then.
+		beforeNext(w.client.mailboxLock, "listByAccount", async () => {
+			w.imap.deliver("Projects", mail(message.messageIdHeader));
+			w.imap.store("INBOX", [message.uid], ["\\Deleted"]);
+			await w.client.flagQueue.updateFlags(
+				w.account.accountConfigId,
+				message.messageId,
+				w.account.accountId,
+				{ isStarred: true },
+			);
+		});
+		await round();
+		await push(a);
+		assert.equal(await owed(a), 1);
+
+		for (let rounds = 0; rounds < 2; rounds += 1) await round();
+
+		assert.deepEqual(
+			w.imap.messages("Projects").map(({ flags }) => flags),
+			[["\\Flagged"]],
+		);
 	});
 });

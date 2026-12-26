@@ -1,6 +1,6 @@
 import type { MessageFlagPushItem } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
-import { MessageSystemFlag } from "@remit/domain-enums";
+import { MessageSystemFlag, SyncPhase } from "@remit/domain-enums";
 import {
 	FlagRefusedError,
 	guardConnectionCursor,
@@ -74,6 +74,8 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   of the folder, which has all mail that left searched for. An external delete
  *   supersedes the marker entirely: when no folder has the mail, the search removes
  *   the marker with the row.
+ * - A mail that is marked `\Deleted` keeps its marker until a sync round found
+ *   nothing new, because another program can have copied it to its new folder.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -297,6 +299,19 @@ export const handleFlagPush = async (
 		});
 	};
 
+	/**
+	 * Another program that moves a mail by copying it leaves the original behind,
+	 * marked `\Deleted`. Sync follows the copy, so the change waits for that. A job
+	 * sent after the first try comes from a round, before it asks every folder for
+	 * news. When that round has ended, all copies were followed, and a mail that is
+	 * still here has none. The change then stands where it is.
+	 */
+	const isNothingLeftToSync =
+		wasTried(marker) &&
+		event.timestamp > marker.updatedAt &&
+		event.timestamp <= (account.lastSyncAt ?? 0) &&
+		account.syncPhase === SyncPhase.complete;
+
 	await onServer(async (scope) => {
 		const getGuardedConnection = async (): Promise<IImapConnection> =>
 			guardConnectionCursor(
@@ -321,7 +336,18 @@ export const handleFlagPush = async (
 					return;
 				}
 
-				await connection.changeFlag(message.uid, flagName, marker.operation);
+				const { isMarkedDeleted } = await connection.changeFlag(
+					message.uid,
+					flagName,
+					marker.operation,
+				);
+				if (isMarkedDeleted && !isNothingLeftToSync) {
+					log.info(
+						{ messageId, flagName, accountId, operation: marker.operation },
+						"Message is marked as deleted and can have a copy elsewhere; its flag change stays owed",
+					);
+					return;
+				}
 
 				// Confirmed by the server — never cleared on attempt (the defect
 				// issue #1273 fixes).
