@@ -154,6 +154,7 @@ export function calendarStoreConformance(
 		): PutCalendarChangeInput => ({
 			calendarObjectId: idOf(name),
 			calendarId: calendar.calendarId,
+			resourceName: name,
 			accountConfigId: calendar.accountConfigId,
 			recurrenceId: "",
 			changeId: harness.makeId(),
@@ -381,6 +382,7 @@ export function calendarStoreConformance(
 								writeId: harness.makeId(),
 								version: "7",
 								icalData: "sent",
+								sentAgain: false,
 							},
 							reason: "refused",
 						}),
@@ -633,6 +635,7 @@ export function calendarStoreConformance(
 								writeId: harness.makeId(),
 								version: "7",
 								icalData: "sent",
+								sentAgain: false,
 							},
 						}),
 					]);
@@ -727,7 +730,12 @@ export function calendarStoreConformance(
 							read,
 							putChange({
 								...change,
-								attempt: { writeId, version: "7", icalData: "sent" },
+								attempt: {
+									writeId,
+									version: "7",
+									icalData: "sent",
+									sentAgain: false,
+								},
 							}),
 						]),
 					),

@@ -1,5 +1,9 @@
 import type { AcceptedSend } from "@remit/data-ports";
-import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
+import type {
+	CalendarJobEvent,
+	PushCalendarChangeEvent,
+	SyncCalendarEvent,
+} from "@remit/data-ports/calendar-events";
 import type {
 	EmptyTrashEvent,
 	MessageCopyEventV3 as MessageCopyEvent,
@@ -12,6 +16,7 @@ export type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
+	PushCalendarChangeEvent,
 	SyncCalendarEvent,
 };
 
@@ -168,7 +173,7 @@ export interface DeleteAccountObjectsEvent {
 /** Union of all event types the worker can process (including non-IMAP ones). */
 export type WorkerEvent =
 	| ImapEvent
-	| SyncCalendarEvent
+	| CalendarJobEvent
 	| DeleteAccountObjectsEvent;
 
 export type MessageManagementEvent =
