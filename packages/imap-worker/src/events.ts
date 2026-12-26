@@ -150,8 +150,7 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * (#1972). For any other row it does nothing.
  *
  * With `departedFrom` it is about every mail that left that folder without Remit
- * (#1819), and `messageId` is one of them. A version that doesn't know the field
- * finds no marker for that mail and ends the job.
+ * (#1819), and `messageId` is one of them.
  *
  * `isErase` says that the person asked to erase this mail for good. Its labels
  * then don't keep the row when another row lists a copy.
