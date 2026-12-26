@@ -158,14 +158,21 @@ model OutboxMessage {
     the result of a send lands only on the mail that was sent. Absent when no
     send has claimed the mail, and after an edit, another order to send, or a
     send that certainly did not deliver.
-    
-    No other field can hold this. `updatedAt` moves on when a second delivery
-    says that the mail may have been sent, and `status` can't tell one send of a
-    mail from the next.
     """)
   @visibility(Lifecycle.Read)
   @unixTime("milliseconds")
   claimedAt?: int64;
+
+  @doc("""
+    Since when the mail may have arrived: the `claimedAt` of the first send that
+    did not certainly fail. Only a certain refusal of that same send removes it.
+    An edit, another order to send and a later refusal leave it. The `createdAt`
+    of the mail stands for a send that nothing more is known about. Absent when
+    the mail certainly has not arrived.
+    """)
+  @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
+  mayHaveArrivedAt?: int64;
 
   @visibility(Lifecycle.Read)
   @createdAt
@@ -205,6 +212,9 @@ model OutboxMessageResponse {
     | "createdAt"
     | "updatedAt"
   >;
+
+  @doc("Whether an earlier attempt may have delivered this mail, so that sending it again can deliver it twice. It stays true after an edit, and when a later attempt fails. False while the mail is on its way and once it was sent. Absent when the server is older than this field: then only a mail with the status `unfiled` says so.")
+  mayHaveArrived?: boolean;
 
   @doc("Opens this mail in the app, for as long as it is in the outbox. A draft that moves to another account gets another link. Absent when the server is older than this field.")
   link?: string;
@@ -290,7 +300,7 @@ model CreateMessageDraftInput {
 
 @doc("Input for updating a draft outbox message")
 model UpdateOutboxMessageInput {
-  @doc("The account to send from. Left out, it stays the account that the draft has. With another account the draft gets a new `outboxMessageId`, which is in the answer, and the old one no longer works (404). Refused (409) for a mail that was ever handed to a send, also when it failed and was edited since, for a calendar message, and while a file of the draft is still uploading.")
+  @doc("The account to send from. Left out, it stays the account that the draft has. With another account the draft gets a new `outboxMessageId`, which is in the answer, and the old one no longer works (404). Refused (409) for a mail that may already have arrived, for a calendar message, and while a file of the draft is still uploading.")
   accountId?: UUID;
 
   @doc("The files that stay on the draft. A file that is not in the list is erased, and an empty list erases them all. Without the list every file stays.")

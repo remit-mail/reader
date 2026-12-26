@@ -1953,7 +1953,7 @@ namespace RemitApi {
       @path outboxMessageId: UUID,
       @body input: UpdateOutboxMessageInput,
 
-      @doc("Change a mail that may already have arrived, which is one with the status `unfiled`. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @doc("Change a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
       @extension("x-remit-token-default", false)
       @query(#{ explode: true })
       mayHaveArrived?: boolean,
@@ -1994,7 +1994,7 @@ namespace RemitApi {
       @query(#{ explode: true })
       withoutOriginal?: boolean,
 
-      @doc("Send a mail again that may already have arrived, which is one with the status `unfiled`. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @doc("Send a mail again that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
       @extension("x-remit-token-default", false)
       @query(#{ explode: true })
       mayHaveArrived?: boolean,
