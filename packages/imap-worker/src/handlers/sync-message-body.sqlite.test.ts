@@ -224,6 +224,21 @@ describe("a body batch whose filter files mail while the queue is refusing", () 
 		);
 	});
 
+	it("holds nothing against a mail, whether the queue is away or refuses the push", async () => {
+		const { w, event } = await arrangeFiling();
+		const failures = () =>
+			w.client.syncWarning.listByMailboxId(event.mailboxId);
+
+		w.refuseSends(new Error("connect ECONNREFUSED 127.0.0.1:9324"));
+		await assert.rejects(runBatch(w, event), /ECONNREFUSED/);
+		assert.deepEqual(await failures(), []);
+
+		w.refuseSends(undefined);
+		w.queue.refuse([0]);
+		await assert.rejects(runBatch(w, event, 2), /queue refused/);
+		assert.deepEqual(await failures(), []);
+	});
+
 	it("files and stores the whole batch on the redelivery once the queue accepts", async () => {
 		const { w, travel, first, second, event } = await arrangeFiling();
 		w.refuseSends(new Error("connect ECONNREFUSED 127.0.0.1:9324"));

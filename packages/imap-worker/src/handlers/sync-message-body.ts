@@ -161,8 +161,15 @@ export const syncMessageBody = async (
 		mailboxService,
 		queue: {
 			...queues.messageManagement,
-			send: (message) =>
-				queues.messageManagement.send(message).catch(failService),
+			sendBatch: async (messages) => {
+				const result = await queues.messageManagement
+					.sendBatch(messages)
+					.catch(failService);
+				if (result.refused.size > 0) {
+					failService(new Error("The queue refused the push of a filing"));
+				}
+				return result;
+			},
 		},
 	});
 
