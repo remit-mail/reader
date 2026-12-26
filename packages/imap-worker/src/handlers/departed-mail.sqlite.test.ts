@@ -739,4 +739,87 @@ describe("a job that no longer finds its mail in the folder", () => {
 		const [starred] = await server.fetchMessages([uid]);
 		assert.ok(starred?.flags.includes("\\Flagged"));
 	});
+
+	const changes = [
+		{ input: { isStarred: true }, before: [], wanted: ["\\Flagged"] },
+		{ input: { isRead: true }, before: [], wanted: ["\\Seen"] },
+		{ input: { isRead: false }, before: ["\\Seen"], wanted: [] },
+	];
+
+	/** The person changes a mail that another app has just taken out of the folder. */
+	const changeAfter = async (
+		a: Arranged,
+		{ input, before }: (typeof changes)[number],
+		taken: () => void,
+	): Promise<void> => {
+		const { accountConfigId, accountId } = a.w.account;
+		a.w.imap.store("INBOX", [a.message.uid], before);
+		await a.w.sync(a.inbox.mailboxId);
+		taken();
+		await a.w.client.flagQueue.updateFlags(
+			accountConfigId,
+			a.message.messageId,
+			accountId,
+			input,
+		);
+		await push(a);
+	};
+
+	const push = (a: Arranged): Promise<void> =>
+		handleFlagPush(last<FlagPushEvent>(a.w, "FLAG_PUSH"), a.w.ctx(), 1);
+
+	/** What the next sync round sends again, also for a mail that has no row any more. */
+	const owed = async ({ w }: Arranged): Promise<number> =>
+		(await w.client.flagPush.listUnqueuedByAccountId(w.account.accountId, 0))
+			.length;
+
+	const flagsInApp = async ({ w, message }: Arranged): Promise<string[]> => {
+		const flags = await w.client.messageFlag.getFlags(message.messageId);
+		const row = await w.client.threadMessage.findByMessageId(
+			w.account.accountConfigId,
+			message.messageId,
+		);
+		const names = flags.map(({ flagName }) => flagName);
+		assert.equal(row?.isRead, names.includes("\\Seen"));
+		assert.equal(row?.hasStars, names.includes("\\Flagged"));
+		return names;
+	};
+
+	for (const change of changes) {
+		const name = JSON.stringify(change.input);
+
+		it(`sends a change that the server took without a word to the new folder: ${name}`, async () => {
+			const a = await arrange();
+			let uid = 0;
+			await changeAfter(a, change, () => {
+				uid = a.w.imap.deliver("Projects", mail(a.message.messageIdHeader), {
+					flags: change.before,
+				});
+				a.w.imap.expunge("INBOX", a.message.uid);
+			});
+			assert.equal(await owed(a), 1);
+			assert.equal(pushes(a.w), 1);
+
+			await search(a);
+			await assertFollowed(a, a.projects, uid);
+			assert.deepEqual(await flagsInApp(a), change.wanted);
+			await push(a);
+
+			assert.deepEqual(a.w.imap.flagsOf("Projects", uid), change.wanted);
+			assert.deepEqual(await flagsInApp(a), change.wanted);
+			assert.equal(await owed(a), 0);
+		});
+
+		it(`lets a mail go that no folder has any more, together with its change: ${name}`, async () => {
+			const a = await arrange();
+			await changeAfter(a, change, () =>
+				a.w.imap.expunge("INBOX", a.message.uid),
+			);
+
+			await search(a);
+
+			assert.equal(await a.w.row(a.message.messageId), undefined);
+			assert.equal(await owed(a), 0);
+		});
+	}
 });

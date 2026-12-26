@@ -10,6 +10,7 @@ import {
 	isMessageGoneFromOpenMailbox,
 	isPlacementUnsettled,
 	MailboxCursorPausedError,
+	MailLeftFolderError,
 	resolveExhaustedFlagPushFailure,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -69,8 +70,9 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   the time this event is processed, and `markerService.find` returns the
  *   CURRENT marker. One that replaces it during the push is kept, because the
  *   marker is deleted only while it asks for the change that was pushed.
- * - An external delete supersedes the marker entirely: the search that the
- *   `departed` outcome asks for removes the marker with the row.
+ * - A mail that has left its folder keeps its marker, and this job asks for the
+ *   search. An external delete supersedes the marker entirely: when no folder has
+ *   the mail, the search removes the marker with the row.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -270,7 +272,8 @@ export const handleFlagPush = async (
 		if (served) {
 			await drop(served.flags.includes(flagName));
 		} else if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
-			await markerService.delete(marker);
+			// Where the mail is now, sync takes over the server's flags without a marker.
+			await undo();
 		} else {
 			throw new Error(`No flags for uid ${message.uid} in this FETCH`);
 		}
@@ -278,6 +281,14 @@ export const handleFlagPush = async (
 			{ messageId, flagName, accountId, operation: marker.operation },
 			"Flag change came too late; it is dropped and the app shows the server's state",
 		);
+	};
+
+	/** The change stays owed: a sync round sends it to the folder where the mail is found. */
+	const searchForMail = async (): Promise<void> => {
+		if (isGivenBack(message)) return;
+		await requestSearch(emitFrom(ctx), account, messageId, {
+			departedFrom: mailbox.mailboxId,
+		});
 	};
 
 	await onServer(async (scope) => {
@@ -336,6 +347,15 @@ export const handleFlagPush = async (
 					return;
 				}
 
+				if (error instanceof MailLeftFolderError) {
+					await searchForMail();
+					log.info(
+						{ messageId, flagName, accountId, operation: marker.operation },
+						"Message is no longer in its folder; its flag change stays owed",
+					);
+					return;
+				}
+
 				// Transient push failure — expected (connections drop). No alarm;
 				// queue redelivery retries from the still-durable marker.
 				if (receiveCount < config.attempts.flagPush) {
@@ -363,10 +383,7 @@ export const handleFlagPush = async (
 				);
 
 				if (outcome === "departed") {
-					if (isGivenBack(message)) return;
-					await requestSearch(emitFrom(ctx), account, messageId, {
-						departedFrom: mailbox.mailboxId,
-					});
+					await searchForMail();
 					return;
 				}
 
