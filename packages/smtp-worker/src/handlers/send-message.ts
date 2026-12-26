@@ -6,25 +6,29 @@ import type {
 } from "@remit/data-ports";
 import { APPENDED_UID_BY_SERVER } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
-import { isNotFoundError } from "@remit/data-ports/errors";
+import {
+	AccountOvertakenError,
+	isNotFoundError,
+} from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
-import { type ConnectionState, OutboxMessageStatus } from "@remit/domain-enums";
+import { ConnectionState, OutboxMessageStatus } from "@remit/domain-enums";
 import { createLogger, type MailFailureKind } from "@remit/logger";
 import {
 	type AccessTokenService,
 	type ProviderList,
 	providerByKey,
-	RefreshTokenError,
 } from "@remit/mail-oauth-service";
 // Subpath import, not the package root: the root barrel re-exports the whole
 // IMAP sync surface (mailbox/flag/message sync, snippet/heuristics text
 // processing), which drags `natural` and friends into a bundle that only
 // ever calls resolveConnectionCredentials.
 import {
-	type AccountCredentialsDeps,
+	hasSignInEnded,
 	hasStoredCredential,
+	isClientRefused,
 	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
+	updateConnectionState,
 } from "@remit/mailbox-service/account-credentials";
 import {
 	contentHasher,
@@ -74,36 +78,6 @@ const log = createLogger();
 const nullIfNotFound = (error: unknown): null => {
 	if (isNotFoundError(error)) return null;
 	throw error;
-};
-
-const credentialDeps = (ctx: SendMessageContext): AccountCredentialsDeps => ({
-	secrets: ctx.secrets,
-	tokenService: ctx.tokenService,
-	persistRotatedToken: async (accountId, encryptedHash, updatedAt) => {
-		await ctx.ports.account.update(accountId, {
-			oauthRefreshTokenHash: encryptedHash,
-			oauthTokenUpdatedAt: updatedAt,
-		});
-	},
-});
-
-/**
- * Persist the account's connectionState, and with it the sentence the account
- * card shows. `lastError` carries the server's own words when the refusal
- * came with any; a flip with no reason of its own removes the stored one, so
- * the card never reads back a failure the account has moved on from.
- */
-const updateConnectionState = async (
-	ports: SmtpDataPorts,
-	accountId: string,
-	state: (typeof ConnectionState)[keyof typeof ConnectionState],
-	lastError?: string,
-): Promise<void> => {
-	await ports.account.update(
-		accountId,
-		{ connectionState: state, lastError },
-		lastError === undefined ? ["lastError"] : undefined,
-	);
 };
 
 const engagementDeps = (ports: SmtpDataPorts): EngagementCounterDeps => ({
@@ -217,7 +191,11 @@ export const handleSendMessage = (
 	receiveCount: number,
 ): Promise<void> =>
 	inTurn(ctx.turns, event.outboxMessageId, () =>
-		sendQueued(event, ctx, receiveCount),
+		sendQueued(event, ctx, receiveCount).catch((error: unknown) => {
+			// The person signed in again meanwhile, and nothing left yet.
+			if (!(error instanceof AccountOvertakenError)) throw error;
+			return sendQueued(event, ctx, receiveCount);
+		}),
 	);
 
 /**
@@ -359,11 +337,13 @@ const sendQueued = async (
 	// flip the account to reauth_required and ACK — do not retry. Transient /
 	// config failures rethrow for SQS retry/backoff.
 	let credentials: SmtpCredentials | undefined;
+	let refreshTokenHash = account.oauthRefreshTokenHash;
 	try {
-		const resolution = await resolveConnectionCredentials(
-			account,
-			credentialDeps(ctx),
-		);
+		const resolution = await resolveConnectionCredentials(account, {
+			secrets: ctx.secrets,
+			tokenService: ctx.tokenService,
+			accounts: ports.account,
+		});
 		if (resolution.status === "missing") {
 			// Terminal, never a retry (issue #1120). The account still sends if it
 			// carries an SMTP-specific credential of its own, so this hands
@@ -377,23 +357,44 @@ const sendQueued = async (
 				},
 				"Account stores no credential",
 			);
-			await updateConnectionState(ports, accountId, resolution.terminalState);
+			await updateConnectionState(
+				ports.account,
+				accountId,
+				refreshTokenHash,
+				resolution.terminalState,
+			);
+			if (resolution.terminalState === ConnectionState.ReauthRequired) {
+				await settleBlockedOnReauth();
+				return;
+			}
 		} else {
 			credentials = resolution.credentials;
+			refreshTokenHash = resolution.refreshTokenHash;
 		}
 	} catch (err) {
-		if (err instanceof RefreshTokenError) {
-			if (err.error.kind === "reauth-required") {
-				log.warn(
-					{ accountId, errorKind: err.error.kind, errorCode: err.error.code },
-					"OAuth token revoked; marking account reauth_required",
-				);
-				await updateConnectionState(ports, accountId, "reauth_required");
-				await settleBlockedOnReauth();
-				return; // ACK — do not retry
-			}
-			// transient or config: let-it-crash (SQS retry / DLQ)
-			throw err;
+		if (hasSignInEnded(err)) {
+			log.warn(
+				{ accountId, errorKind: err.error.kind, errorCode: err.error.code },
+				"OAuth token revoked; marking account reauth_required",
+			);
+			await updateConnectionState(
+				ports.account,
+				accountId,
+				undefined,
+				"reauth_required",
+			);
+			await settleBlockedOnReauth();
+			return; // ACK — do not retry
+		}
+		if (isClientRefused(err)) {
+			log.error(
+				{
+					alert: "sign_in_client_refused",
+					accountId,
+					errorCode: err.error.code,
+				},
+				"The provider refuses this instance's sign-in client; the sign-in stays",
+			);
 		}
 		if (err instanceof SmtpConnectionError && err.kind === "auth") {
 			// Only OAuth accounts have a re-auth recovery path. For password
@@ -406,8 +407,9 @@ const sendQueued = async (
 				"SMTP auth rejected; marking account reauth_required",
 			);
 			await updateConnectionState(
-				ports,
+				ports.account,
 				accountId,
+				refreshTokenHash,
 				"reauth_required",
 				err.message,
 			);
@@ -511,11 +513,19 @@ const sendQueued = async (
 				"SMTP auth rejected during send; marking account reauth_required",
 			);
 			await updateConnectionState(
-				ports,
+				ports.account,
 				accountId,
+				refreshTokenHash,
 				"reauth_required",
 				err.message,
-			);
+			).catch(async (error: unknown) => {
+				// The server refused the login, so the message is still here for the
+				// sign-in that the account has now.
+				if (error instanceof AccountOvertakenError) {
+					await settleClaim({ status: OutboxMessageStatus.queued });
+				}
+				throw error;
+			});
 			await settleBlockedOnReauth(claim);
 			return; // ACK — do not retry
 		}

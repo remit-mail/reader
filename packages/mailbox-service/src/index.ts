@@ -9,6 +9,7 @@ export {
 	type ConnectionStateValue,
 	type CredentialResolution,
 	encryptRefreshToken,
+	hasSignInEnded,
 	hasStoredCredential,
 	type MissingCredential,
 	resolveConnectionCredentials,

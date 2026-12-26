@@ -69,6 +69,11 @@ const isUnchanged = (read: AccountItem) =>
 			: eq(accountTable.smtpPasswordHash, read.smtpPasswordHash),
 	);
 
+const hasRefreshToken = (hash: string | undefined) =>
+	hash === undefined
+		? isNull(accountTable.oauthRefreshTokenHash)
+		: eq(accountTable.oauthRefreshTokenHash, hash);
+
 export function rowToAccount(
 	row: typeof accountTable.$inferSelect,
 ): AccountItem {
@@ -215,6 +220,24 @@ export class AccountRepo implements IAccountRepository {
 		return row ? rowToAccount(row) : null;
 	}
 
+	async updateSignIn(
+		accountId: string,
+		refreshTokenHash: string | undefined,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem | null> {
+		const row = await this.updateWhere(
+			and(
+				eq(accountTable.accountId, accountId),
+				isNull(accountTable.deletedAt),
+				hasRefreshToken(refreshTokenHash),
+			),
+			input,
+			remove,
+		);
+		return row ? rowToAccount(row) : null;
+	}
+
 	async updateAsRead(
 		read: AccountItem,
 		input: UpdateAccountInput,
@@ -222,9 +245,7 @@ export class AccountRepo implements IAccountRepository {
 	): Promise<AccountItem> {
 		const asRead = and(
 			isUnchanged(read),
-			read.oauthRefreshTokenHash === undefined
-				? isNull(accountTable.oauthRefreshTokenHash)
-				: eq(accountTable.oauthRefreshTokenHash, read.oauthRefreshTokenHash),
+			hasRefreshToken(read.oauthRefreshTokenHash),
 		);
 		const [, [row]] = await this.batch([
 			// First, because the account isn't as it was read any more after its own.

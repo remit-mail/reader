@@ -6,8 +6,9 @@
  * rather than duplicating credential logic.
  */
 
-import type { AccountItem } from "@remit/data-ports";
+import type { AccountItem, IAccountRepository } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountService, ConnectionState } from "@remit/domain-enums";
 import type {
 	AccessTokenService,
@@ -52,7 +53,12 @@ export interface MissingCredential {
 }
 
 export type CredentialResolution =
-	| { readonly status: "resolved"; readonly credentials: MailCredentials }
+	| {
+			readonly status: "resolved";
+			readonly credentials: MailCredentials;
+			/** The sign-in behind them, for `updateConnectionState`. */
+			readonly refreshTokenHash?: string;
+	  }
 	| MissingCredential;
 
 type StoredCredential =
@@ -136,31 +142,43 @@ export const PASSWORD_NEEDED_TO_SEND =
 export interface AccountCredentialsDeps {
 	secrets: Pick<SecretsService, "decrypt" | "encrypt">;
 	tokenService: AccessTokenService;
-	/**
-	 * Called when the OAuth provider rotated the refresh token.
-	 * Must be awaited BEFORE the credentials are returned so the new token
-	 * is persisted before any IMAP command is issued.
-	 */
-	persistRotatedToken: (
-		accountId: string,
-		encryptedHash: string,
-		updatedAt: number,
-	) => Promise<void>;
+	accounts: Pick<IAccountRepository, "updateSignIn">;
 }
+
+/**
+ * Stores what a job learned about the connection. Without words from the server
+ * it takes away the ones that are stored, because they are about an older
+ * failure. Throws `AccountOvertakenError` when the account has another sign-in by
+ * now, or a first one: what the job learned doesn't hold for that.
+ */
+export const updateConnectionState = async (
+	accounts: AccountCredentialsDeps["accounts"],
+	accountId: string,
+	refreshTokenHash: string | undefined,
+	connectionState: ConnectionStateValue,
+	lastError?: string,
+): Promise<void> => {
+	const updated = await accounts.updateSignIn(
+		accountId,
+		refreshTokenHash,
+		{ connectionState, lastError },
+		lastError === undefined ? ["lastError"] : undefined,
+	);
+	if (!updated) throw new AccountOvertakenError();
+};
 
 /**
  * Resolve IMAP credentials for an account.
  *
  * - Password accounts: decrypt passwordHash → return password credential.
- * - OAuth accounts: decrypt oauthRefreshTokenHash → mint access token via
- *   tokenService.  If the provider rotated the refresh token, persist the
- *   new token via `deps.persistRotatedToken` BEFORE returning credentials.
+ * - OAuth accounts: an access token, see `resolveAccessToken`.
  *
  * Returns `{ status: "missing" }` when the account stores no credential —
  * an expected outcome every caller settles terminally, never retries.
  *
  * Throws `RefreshTokenError` on OAuth failures; callers should handle:
- * - `kind === "reauth-required"` → set connectionState to reauth_required, ACK
+ * - `kind === "reauth-required"` → the token is off the account; set
+ *   connectionState to reauth_required, ACK
  * - `kind === "transient"` → rethrow (SQS retry)
  * - `kind === "config"` → rethrow (SQS retry / alert)
  */
@@ -175,17 +193,16 @@ export const resolveConnectionCredentials = async (
 	}
 
 	if (stored.status === "signIn") {
+		const { accessToken, refreshTokenHash } = await resolveAccessToken(
+			account.accountId,
+			AccountService.Mail,
+			stored,
+			deps,
+		);
 		return {
 			status: "resolved",
-			credentials: {
-				kind: "accessToken",
-				accessToken: await resolveAccessToken(
-					account.accountId,
-					AccountService.Mail,
-					stored,
-					deps,
-				),
-			},
+			credentials: { kind: "accessToken", accessToken },
+			refreshTokenHash,
 		};
 	}
 
@@ -208,40 +225,67 @@ const resolvePasswordCredentials = async (
 	return { kind: "password", password };
 };
 
-/** An access token for one service of a sign-in. Throws `RefreshTokenError`. */
+/**
+ * An access token for one service of a sign-in, and the hash that the account
+ * stores for that sign-in from then on.
+ *
+ * It stores a refresh token that the provider replaced before it answers. When
+ * the provider says that the sign-in ended, it takes the token off the account,
+ * and the `RefreshTokenError` goes on to the caller. Both only while the account
+ * still has the token that was used. When a sign-in that ended has another in its
+ * place, it throws `AccountOvertakenError` and the caller reads the account again.
+ */
 export const resolveAccessToken = async (
 	accountId: string,
 	service: AccountServiceName,
 	{
 		provider,
 		refreshTokenHash,
-	}: { provider: string; refreshTokenHash: string },
+		refused,
+	}: { provider: string; refreshTokenHash: string; refused?: string },
 	deps: AccountCredentialsDeps,
-): Promise<string> => {
+): Promise<{ accessToken: string; refreshTokenHash: string }> => {
 	const refreshToken = await deps.secrets.decrypt(
 		deserializeEncryptedPayload(JSON.parse(refreshTokenHash)),
 	);
 
-	// getAccessToken throws RefreshTokenError on failure
-	const token = await deps.tokenService.getAccessToken({
+	const token = await deps.tokenService
+		.getAccessToken({ accountId, provider, service, refreshToken, refused })
+		.catch(async (error: unknown) => {
+			if (!hasSignInEnded(error)) throw error;
+			const ended = await deps.accounts.updateSignIn(
+				accountId,
+				refreshTokenHash,
+				{},
+				["oauthRefreshTokenHash", "oauthTokenUpdatedAt"],
+			);
+			throw ended ? error : new AccountOvertakenError();
+		});
+	const { accessToken } = token;
+	if (!token.refreshToken) return { accessToken, refreshTokenHash };
+
+	const renewedHash = await encryptRefreshToken(
+		token.refreshToken,
+		deps.secrets,
+	);
+	const renewed = await deps.accounts.updateSignIn(
 		accountId,
-		provider,
-		service,
-		refreshToken,
-	});
-
-	// If the provider rotated the refresh token, persist it BEFORE returning.
-	// This guarantees the new token is stored even if a subsequent error occurs.
-	if (token.refreshToken) {
-		const encryptedPayload = await deps.secrets.encrypt(token.refreshToken);
-		const encryptedHash = JSON.stringify(
-			serializeEncryptedPayload(encryptedPayload),
-		);
-		await deps.persistRotatedToken(accountId, encryptedHash, Date.now());
-	}
-
-	return token.accessToken;
+		refreshTokenHash,
+		{ oauthRefreshTokenHash: renewedHash, oauthTokenUpdatedAt: Date.now() },
+	);
+	return {
+		accessToken,
+		refreshTokenHash: renewed ? renewedHash : refreshTokenHash,
+	};
 };
+
+/** Whether the person has to sign in again before there is another token. */
+export const hasSignInEnded = (error: unknown): error is RefreshTokenError =>
+	error instanceof RefreshTokenError && error.error.kind === "reauth-required";
+
+/** Whether only the operator can help, because the provider refuses their client. */
+export const isClientRefused = (error: unknown): error is RefreshTokenError =>
+	error instanceof RefreshTokenError && error.error.kind === "config";
 
 /**
  * Build the encrypted hash string for an OAuth refresh token.

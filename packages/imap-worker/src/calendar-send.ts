@@ -38,6 +38,7 @@ import {
 	putChange,
 	withoutGuestsOf,
 } from "./calendar-change.js";
+import type { CalendarTokenOf } from "./calendar-token.js";
 
 const REASON_MAX_LENGTH = 512;
 
@@ -377,8 +378,7 @@ const writeOf = async (
 
 export interface CalendarChangeSender {
 	client: CalendarChangeClient;
-	/** An access token for the calendar of this sign-in. */
-	tokenOf: (signIn: CalendarSignIn) => Promise<string>;
+	tokenOf: CalendarTokenOf;
 	log: Logger;
 }
 

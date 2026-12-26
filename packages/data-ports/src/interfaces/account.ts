@@ -32,6 +32,19 @@ export interface IAccountRepository {
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem | null>;
 	/**
+	 * `update` for what a job found out about the sign-in it used, only while the
+	 * account is not removed and still has that sign-in. `refreshTokenHash` is the
+	 * `oauthRefreshTokenHash` that the job used, and undefined when it found none.
+	 * Writes nothing and answers `null` otherwise, so an old job never undoes a
+	 * sign-in that came after it.
+	 */
+	updateSignIn(
+		accountId: string,
+		refreshTokenHash: string | undefined,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem | null>;
+	/**
 	 * `updateUnchanged` for a new sign-in, only while the sign-in is as in `read`
 	 * too. Throws `AccountOvertakenError` otherwise. A sync can renew the token of
 	 * a sign-in, so no other write waits for that.
