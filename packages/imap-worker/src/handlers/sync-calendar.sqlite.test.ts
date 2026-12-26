@@ -580,6 +580,68 @@ describe("a read of a whole calendar in pages", () => {
 		assert.ok(!(await summaries()).includes(gone));
 		assert.ok((await shown()).includes(`2026-09-02T09:00 ${daily}`));
 	});
+
+	/** Runs once the read has handled the first events, and before the first page. */
+	const whileAnswering = (write: () => Promise<void>): void => {
+		provider.beforeDone = () => {
+			provider.beforeDone = () => {};
+			return write();
+		};
+	};
+
+	/** The first change leaves the text of the event as the read stored it. */
+	for (const [how, title, send] of [
+		["waits to be sent", "event-0", async () => {}],
+		["was sent", "Mine", settle],
+	] as const) {
+		it(`reads a series again whose change ${how} after its part was read`, async () => {
+			const name = "event-0";
+			const later = dateOf(name, DAY_2, `DTSTART:${stampOf(DAY_3)}`);
+			provider.put(name, planning(name, DAILY, `SUMMARY:${name}`));
+			provider.put(name, later, DAY_2);
+			await run(job());
+			provider.forget(name, DAY_2);
+			provider.expireCursors();
+			whileAnswering(async () => {
+				const { icalData } = await storedAs(name);
+				const mine = icalData.replace(`SUMMARY:${name}`, `SUMMARY:${title}`);
+				await changeInRemit(name, mine);
+				await send(name);
+			});
+
+			await run(job());
+			assert.equal((await row()).syncCursor, "");
+			if (await changeOf(name)) await settle(name);
+			await run(job());
+
+			assert.notEqual((await row()).syncCursor, "");
+			assert.ok((await shown()).includes(`2026-09-02T09:00 ${name}`));
+		});
+	}
+
+	for (const kind of Object.values(CalendarChangeKind)) {
+		it(`reads again after a ${kind} of an event that the provider no longer has`, async () => {
+			const name = "event-0";
+			const { accountConfigId } = w.account;
+			const { calendarId } = calendar;
+			const calendarObjectId = idOf(name);
+			const event = { accountConfigId, calendarId, calendarObjectId };
+			provider.forget(name);
+			whileAnswering(async () => {
+				await changeInRemit(name, planning(name, "SUMMARY:Mine"), { kind });
+				if (kind === CalendarChangeKind.Delete) {
+					await w.client.calendarStore.commit([
+						deleteCalendarObjectWrite(event),
+					]);
+				}
+			});
+
+			await run(job());
+
+			assert.equal((await row()).syncCursor, "");
+			assert.equal((await changeOf(name))?.kind, kind);
+		});
+	}
 });
 
 describe("a series", () => {

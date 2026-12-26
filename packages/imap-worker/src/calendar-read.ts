@@ -93,7 +93,7 @@ export const readConnectedCalendar = async (
 	started: CalendarCollectionItem,
 ): Promise<"Done" | "NeedsFullRead"> => {
 	const { accountConfigId, accountId, calendarId, timezone } = started;
-	const { calendarCollection, calendarObject, calendarChange } = store.repos;
+	const { calendarObject, calendarChange } = store.repos;
 	const isFull = started.syncCursor === "";
 	const checkedAt = Math.max(now, started.subscriptionCheckedAt);
 
@@ -328,28 +328,16 @@ export const readConnectedCalendar = async (
 	/** Only after a full read: takes out of remit what the provider didn't list. */
 	const takeOutUnlisted = async (): Promise<void> => {
 		if (writes.length > 0) await commit();
-		const { syncSequence } = await calendarCollection.get(
-			accountConfigId,
-			calendarId,
-		);
 		// Listed once: a change that lands meanwhile still protects its event.
 		const changes = await listOpenChanges();
 		for await (const object of storedEvents()) {
 			const { resourceName, calendarObjectId } = object;
 			const change = changes.get(calendarObjectId) ?? null;
 			changes.delete(calendarObjectId);
-			if (change?.state === CalendarChangeState.Pending) continue;
 			// The provider never lists one under this name.
 			if (change && isWaitingInvitation(resourceName)) continue;
-			// Somebody else wrote it since the first page, so the next read brings it again.
-			if (object.syncSequence > syncSequence) {
-				const { etag } = object;
-				seen.set(resourceName, { etag, dates: null, isLeftAlone: true });
-				continue;
-			}
 			const event = seen.get(resourceName);
 			if (!event) {
-				if (object.syncSequence > started.syncSequence) continue;
 				await applyToEvent(
 					resourceName,
 					[cancelledPart(resourceName)],
@@ -358,30 +346,26 @@ export const readConnectedCalendar = async (
 				);
 				continue;
 			}
-			const { dates, etag, isLeftAlone } = event;
-			if (!dates || isLeftAlone || etag !== object.etag) continue;
-			const kept = await keepEventDates(object.icalData, dates, timezone);
+			// Written since this read handled it, so a date that wasn't listed can be new.
+			event.isLeftAlone ||=
+				event.etag !== object.etag ||
+				change?.state === CalendarChangeState.Pending;
+			if (!event.dates || event.isLeftAlone) continue;
+			const kept = await keepEventDates(object.icalData, event.dates, timezone);
 			if (kept.ok) await put(resourceName, object, change, kept.value);
 			else report(resourceName, kept.error.code);
 		}
-		// A delete that waits has no event in remit any more.
-		const listed = new Set(
-			[...seen.keys()].map((id) => deriveCalendarObjectId(calendarId, id)),
-		);
-		for (const [calendarObjectId, change] of changes) {
-			if (change.state === CalendarChangeState.Pending) continue;
-			if (change.kind !== CalendarChangeKind.Delete) continue;
-			if (listed.has(calendarObjectId)) continue;
-			await add([
-				{
-					kind: "RequireEvent",
-					accountConfigId,
-					calendarObjectId,
-					object: null,
-					change,
-				},
-				{ kind: "DeleteChange", accountConfigId, calendarObjectId },
-			]);
+		// An event with an open delete isn't in remit any more.
+		for (const change of changes.values()) {
+			const { resourceName, kind } = change;
+			if (kind !== CalendarChangeKind.Delete || seen.has(resourceName))
+				continue;
+			await applyToEvent(
+				resourceName,
+				[cancelledPart(resourceName)],
+				null,
+				change,
+			);
 		}
 	};
 
