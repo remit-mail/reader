@@ -766,7 +766,7 @@ export class MessageSyncService {
 
 		// The listing can leave a mail out, and a folder can show only its newest
 		// mail. So a row without a mail stays, without a UID that could name another
-		// mail, and is searched for in every folder (`departedRowsOf`).
+		// mail, and is searched for in every folder (`unlistedRowsOf`).
 		const mailOf = matchCursorRebuild(mails, rows);
 		const isKnown = new Uint8Array(mails.uids.length);
 		for (let start = 0; start < rowIds.length; start += ROWS_PER_WRITE) {
