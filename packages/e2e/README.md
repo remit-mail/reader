@@ -23,7 +23,8 @@ edge included.
 
 **The source stack** (`npm run e2e:dev`) is the same deployment shape assembled
 from the worktree — the queue sidecar, the migrator, the backend, the imap, smtp
-and account workers, the assistant connector, and the vite dev server, all from source, with the same mail
+and account workers, the assistant connector, and a production build of the web
+client behind vite's preview server, all from source, with the same mail
 containers (`deploy/vps/docker-compose.dovecot.yml`). It is cheap enough to run
 on a pull request, which makes it the regression guard.
 
