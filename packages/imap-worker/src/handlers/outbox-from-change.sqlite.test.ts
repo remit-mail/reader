@@ -22,6 +22,7 @@ import { setTimeout } from "node:timers/promises";
 import { inspect } from "node:util";
 import {
 	createOutboxMessageFor,
+	getOutboxMessageFor,
 	sendOutboxMessageFor,
 	updateOutboxMessageFor,
 } from "@remit/backend/outbox-operations";
@@ -38,6 +39,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	type FakeSmtp,
+	type FakeSmtpOptions,
 	startFakeSmtp,
 } from "@remit/smtp-service/test-fake-smtp";
 import { buildDataPortsFromEnv } from "@remit/smtp-worker/data-ports";
@@ -442,22 +444,12 @@ describe("a late repeat of the create that made a draft", () => {
 });
 
 describe("a message that was handed to a send before", () => {
-	const refusedForGood = async (draft: OutboxMessageItem) => {
-		const refusal = {
-			statusCode: 409,
-			message: /already handed to a send/,
-		};
-		const change = () =>
-			saveFrom(draft.outboxMessageId, second.account.accountId);
-		await assert.rejects(change(), refusal);
-		await saveFrom(draft.outboxMessageId, undefined);
-		assert.equal(
-			(await row(draft.outboxMessageId)).status,
-			OutboxMessageStatus.draft,
-		);
-		await assert.rejects(change(), refusal);
-		await assertUntouched(draft, 1);
+	const refused = {
+		statusCode: 409,
+		message: /may already have arrived from the account it was sent with/,
 	};
+	const changeFrom = (draft: OutboxMessageItem) =>
+		saveFrom(draft.outboxMessageId, second.account.accountId);
 
 	/** Whether this send is refused or goes out, only one mail may arrive. */
 	const pressSendAgain = async (draft: OutboxMessageItem) => {
@@ -467,78 +459,134 @@ describe("a message that was handed to a send before", () => {
 		await deliver();
 	};
 
-	const answering = async (dataFinalResponse: string) => {
+	const answering = async (options: FakeSmtpOptions) => {
 		smtp.close();
-		smtp = await startFakeSmtp({ dataFinalResponse });
+		smtp = await startFakeSmtp(options);
 	};
 
-	const endings: Record<
+	/** Sends it until the queue gives up, on a server that ends it this way. */
+	const sendOn = async (
+		draft: OutboxMessageItem,
+		arrange: () => Promise<unknown>,
+	) => {
+		const working = worker;
+		worker = { ...working };
+		await arrange();
+		first.queue.sent.length = 0;
+		await send(draft.outboxMessageId);
+		for (const count of [1, 2, 3])
+			for (const job of ordered())
+				await handleSendMessage(job, worker, count).catch(() => {});
+		first.queue.sent.length = 0;
+		worker = working;
+		await first.client.account.update(first.account.accountId, {
+			smtpEnabled: true,
+		});
+		await answering({});
+	};
+
+	const { failed, blocked } = OutboxMessageStatus;
+	const withoutArriving: Record<
 		string,
-		{
-			status: OutboxMessageItem["status"];
-			arrange: (draft: OutboxMessageItem) => Promise<unknown>;
-		}
+		[OutboxMessageItem["status"], () => Promise<unknown>]
 	> = {
-		"is refused by the mail server": {
-			status: OutboxMessageStatus.failed,
-			arrange: () => answering("550 5.7.1 Refused\r\n"),
-		},
-		"is put off until it gives up": {
-			status: OutboxMessageStatus.failed,
-			arrange: () => answering("451 4.3.0 Try later\r\n"),
-		},
-		"finds no connection": {
-			status: OutboxMessageStatus.failed,
-			arrange: async () => {
+		"is refused by the mail server": [
+			failed,
+			() => answering({ dataFinalResponse: "550 5.7.1 Refused\r\n" }),
+		],
+		"is put off until it gives up": [
+			failed,
+			() => answering({ dataFinalResponse: "451 4.3.0 Try later\r\n" }),
+		],
+		"gets no login": [
+			failed,
+			() => answering({ authResponse: "454 4.7.0 Try later\r\n" }),
+		],
+		"finds no connection": [
+			failed,
+			async () => {
 				worker.getSocket = (_request, callback) =>
 					callback(new Error("no connection"), undefined as never);
 			},
-		},
-		"loses the connection after the text": {
-			status: OutboxMessageStatus.unfiled,
-			arrange: async () => {
-				smtp.close();
-				smtp = await startFakeSmtp({ dropAfterData: true });
-			},
-		},
-		"finds no login": {
-			status: OutboxMessageStatus.blocked,
-			arrange: () =>
+		],
+		"finds sending turned off": [
+			blocked,
+			() =>
 				first.client.account.update(first.account.accountId, {
 					smtpEnabled: false,
 				}),
-		},
-		"misses a file": {
-			status: OutboxMessageStatus.failed,
-			arrange: async (draft) => {
+		],
+		"misses a file": [
+			failed,
+			async () => {
 				worker.storage = Object.assign(Object.create(worker.storage), {
 					retrieveOutboxAttachment: async () => null,
 				});
-				return draft;
 			},
-		},
+		],
 	};
-	for (const [ending, { status, arrange }] of Object.entries(endings)) {
-		it(`keeps its From when the send ${ending}, also after an edit`, async () => {
-			const draft = await savedDraft();
-			await arrange(draft);
-			await send(draft.outboxMessageId);
-			for (const job of ordered()) await handleSendMessage(job, worker, 3);
-			assert.equal((await row(draft.outboxMessageId)).status, status);
+	const response = (draft: OutboxMessageItem) =>
+		getOutboxMessageFor(
+			first.client,
+			API_CONFIG,
+			first.account.accountConfigId,
+			draft.outboxMessageId,
+		);
 
-			await refusedForGood(draft);
+	for (const [ending, [status, arrange]] of Object.entries(withoutArriving)) {
+		it(`goes out from the other account when the send ${ending}`, async () => {
+			for (const isEdited of [false, true]) {
+				const draft = await savedDraft();
+				await sendOn(draft, arrange);
+				assert.equal((await row(draft.outboxMessageId)).status, status);
+				assert.equal((await response(draft)).mayHaveArrived, false);
+				if (isEdited) await saveFrom(draft.outboxMessageId, undefined);
+
+				const saved = await changeFrom(draft);
+				assert.equal(saved.lastError, undefined);
+				await send(saved.outboxMessageId);
+				await deliver();
+				first.queue.sent.length = 0;
+
+				assert.deepEqual(logins(), [second.account.email]);
+				assert.equal(mails().length, 1);
+				await answering({});
+			}
+		});
+
+		it(`keeps its From when it may have arrived and the next send ${ending}`, async () => {
+			const draft = await savedDraft();
+			await sendOn(draft, () => answering({ dropAfterData: true }));
+			assert.equal(
+				(await row(draft.outboxMessageId)).status,
+				OutboxMessageStatus.unfiled,
+			);
+			await assert.rejects(changeFrom(draft), refused);
+
+			await sendOn(draft, arrange);
+			const { mayHaveArrived, lastError, ...sentAgain } = await response(draft);
+			assert.equal(sentAgain.status, status);
+			assert.equal(mayHaveArrived, true);
+			assert.match(String(lastError), /^An earlier attempt may have delivered/);
+			await assert.rejects(changeFrom(draft), refused);
+			await saveFrom(draft.outboxMessageId, undefined);
+			assert.equal((await response(draft)).mayHaveArrived, true);
+			await assert.rejects(changeFrom(draft), refused);
+			await assertUntouched(draft, 1);
 		});
 	}
 
-	it("keeps its From when the queue did not answer, and its job sends once", async () => {
+	it("goes out once from the other account when the queue did not answer and kept its job", async () => {
 		const draft = await savedDraft();
 		const job = await jobLeftBehind(draft.outboxMessageId);
 
-		await refusedForGood(draft);
+		const saved = await changeFrom(draft);
 
 		await handleSendMessage(job, worker, 1);
-		await pressSendAgain(draft);
-		assert.deepEqual(logins(), [first.account.email]);
+		await send(saved.outboxMessageId);
+		await deliver();
+		await handleSendMessage(job, worker, 2);
+		assert.deepEqual(logins(), [second.account.email]);
 		assert.equal(mails().length, 1);
 	});
 

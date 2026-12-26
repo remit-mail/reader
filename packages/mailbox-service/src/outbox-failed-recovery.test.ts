@@ -5,6 +5,7 @@ import { ConflictError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
 import { OutboxAttachmentService } from "./outbox-attachment.js";
 import { OutboxQueueService } from "./outbox-queue.js";
+import { outboxReasonOf } from "./outbox-status.js";
 import {
 	beforeNext,
 	openStore,
@@ -226,7 +227,7 @@ describe("a send that may not repeat a delivery", () => {
 	const sendOnce = (outboxMessageId: string) =>
 		queue().send(account.accountConfigId, outboxMessageId, "Refuse");
 
-	it("refuses an unfiled message with its reason, until the person edits it", async () => {
+	it("refuses an unfiled message with its reason, also after an edit and a failure, until the person sends it", async () => {
 		const id = await mayHaveArrived();
 
 		await assert.rejects(sendOnce(id), (error: Error) => {
@@ -239,9 +240,24 @@ describe("a send that may not repeat a delivery", () => {
 		assert.equal((await current(id)).status, OutboxMessageStatus.unfiled);
 		assert.equal(enqueued.length, 0);
 
-		const edited = await queue().updateDraft(account.accountConfigId, id, {});
+		const { accountConfigId } = account;
+		const edited = await queue().updateDraft(accountConfigId, id, {});
 		assert.equal(edited.status, OutboxMessageStatus.draft);
-		await sendOnce(id);
+		const warning = /An earlier attempt may have delivered this message/;
+		await assert.rejects(sendOnce(id), warning);
+		enqueueFails = new Error("SQS unavailable");
+		await assert.rejects(queue().send(accountConfigId, id), /unavailable/);
+		enqueueFails = undefined;
+		const failed = await current(id);
+		assert.equal(failed.status, OutboxMessageStatus.failed);
+		assert.match(
+			String(outboxReasonOf(failed)),
+			/^An earlier attempt may have delivered.+The last attempt: .+could not be handed/,
+		);
+		await assert.rejects(sendOnce(id), warning);
+		enqueued.length = 0;
+
+		await queue().send(accountConfigId, id);
 		assert.equal(enqueued.length, 1);
 	});
 

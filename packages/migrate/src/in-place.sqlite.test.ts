@@ -163,6 +163,12 @@ const seedV0922 = (path: string): void => {
 		...MICROSOFT_SIGN_IN,
 	});
 	insert(sqlite, "label", { label_id: "lbl-1", account_config_id: "cfg-1" });
+	insert(sqlite, "outbox_message", {
+		outbox_message_id: "mail-1",
+		account_id: "acc-1",
+		account_config_id: "cfg-1",
+		status: "failed",
+	});
 	for (const [mailbox, path, uidNext] of [
 		["mbx-inbox", "INBOX", 42],
 		["mbx-npm", "INBOX/Notifications/npm", 876],
