@@ -18,7 +18,6 @@ import {
 	sessionUserOf,
 } from "./identity-store.js";
 import * as authSchemaSqlite from "./schema/auth-schema-sqlite.js";
-import type { JwtClaims } from "./verify.js";
 
 export interface AuthConfig {
 	/**
@@ -300,7 +299,7 @@ interface TokenSigner {
  */
 export const signPersonToken = async (
 	auth: Auth,
-	{ sub, email }: Required<JwtClaims>,
+	{ sub, email }: { sub: string; email: string },
 ): Promise<string> => {
 	const iat = Math.floor(Date.now() / 1000);
 	// `createAuth` leaves the plugin out of its type.
