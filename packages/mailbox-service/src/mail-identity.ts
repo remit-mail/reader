@@ -135,6 +135,19 @@ export const likenessOf = (mail: MailFacts): string =>
 export const couldBeSameMail = (a: MailFacts, b: MailFacts): boolean =>
 	likenessOf(a) === likenessOf(b);
 
+/**
+ * Whether the mail at a row's UID can be the row's own. Without a Date, the time is
+ * the one of arrival, which can change.
+ */
+export const canBeMailOf = (
+	row: IdentityCandidate,
+	mail: SightedMail,
+): boolean =>
+	couldBeSameMail(
+		row.dateRaw ? mail : { ...mail, sentDate: row.sentDate },
+		row,
+	);
+
 export interface SightingFolder {
 	mailboxId: string;
 	/** All Mail, Starred and Important: a view of mail filed elsewhere. */

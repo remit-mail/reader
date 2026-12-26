@@ -1282,7 +1282,7 @@ describe("a UIDVALIDITY change", () => {
 		);
 		assert.equal(
 			(await stored(receipts)).cursorState,
-			MailboxCursorState.normal,
+			MailboxCursorState.cursor_invalid,
 		);
 		await sync(inbox);
 

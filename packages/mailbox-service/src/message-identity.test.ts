@@ -445,8 +445,8 @@ describe("a UIDVALIDITY change", () => {
 	};
 
 	it("leaves every mail its row, and a flag change afterwards adds none", async () => {
-		imap.deliver(
-			"INBOX",
+		const gone = await arrive(
+			inbox,
 			eml({ Date: DATE, "Message-ID": "<gone@example.com>" }),
 		);
 		const plain = await arrive(inbox, PLAIN);
@@ -461,6 +461,7 @@ describe("a UIDVALIDITY change", () => {
 		assert.deepEqual(
 			(await rows()).map(({ messageId, uid }) => [uid, messageId]).sort(),
 			[
+				[0, gone.messageId],
 				[1, plain.messageId],
 				[2, first.messageId],
 				[3, second.messageId],

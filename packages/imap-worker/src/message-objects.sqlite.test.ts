@@ -232,17 +232,24 @@ describe("removing a message's last row removes its stored objects", () => {
 		w.imap.expunge("INBOX", expunged.uid);
 		w.imap.renumber("INBOX", 2);
 
-		const sync = (): Promise<void> =>
+		const sync = (isSecondLook?: boolean): Promise<void> =>
 			run(w, {
 				type: "SYNC_MESSAGES",
 				eventId: randomUUID(),
 				timestamp: Date.now(),
 				accountId: w.account.accountId,
 				mailboxId: inbox.mailboxId,
+				isSecondLook,
 			});
 
 		await sync();
 		await sync();
+		await sync(true);
+		const search = w
+			.queued()
+			.findLast(({ type }) => type === "PLACEMENT_MOVE_PUSH");
+		assert.ok(search);
+		await run(w, search as never as WorkerEvent);
 
 		await assertGone(w, expunged);
 		await assertKept(w, kept);

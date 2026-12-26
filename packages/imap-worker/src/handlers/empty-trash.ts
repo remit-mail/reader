@@ -6,6 +6,7 @@ import {
 } from "@remit/data-ports/mutation-events";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import {
+	MailboxCursorState,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -24,11 +25,13 @@ import {
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
+import { emitMailboxResync } from "./message-move.js";
 
 type HandedBackAs = Pick<
 	PlacementTransitionInput,
@@ -314,7 +317,7 @@ export const handleEmptyTrash = async (
 						if (holding) held.push(holding);
 					}
 					// Read before the claim, so a read that fails leaves no claimed row.
-					const recognised = await recognisedUids(
+					const { recognised, unproven } = await recognisedUids(
 						messageService,
 						account,
 						connection,
@@ -324,7 +327,7 @@ export const handleEmptyTrash = async (
 						messageService,
 						accountId,
 						trashMailboxId,
-						held,
+						held.filter(({ uid }) => !unproven.has(uid)),
 					);
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
 
@@ -361,7 +364,23 @@ export const handleEmptyTrash = async (
 
 					// Nothing is written to a held row of a spared uid. The row that
 					// spared it stands for the mail.
-					const revertedCount = await handBackMarkedRows(notOnServer);
+					const spared = held.filter(({ uid }) => unproven.has(uid));
+					const revertedCount = await handBackMarkedRows([
+						...notOnServer,
+						...spared,
+					]);
+					// These rows and the server don't agree. The rebuild gives each row its
+					// own uid, and the user can empty Trash again.
+					if (spared.length > 0) {
+						await mailboxService.update(accountId, trashMailboxId, {
+							cursorState: MailboxCursorState.cursor_invalid,
+						});
+						await emitMailboxResync(emitFrom(ctx), {
+							accountId,
+							mailboxId: trashMailboxId,
+						});
+						await tellChangeUndone(ctx.client, account);
+					}
 
 					log.info(
 						{ accountId, deletedCount, revertedCount },

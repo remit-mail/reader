@@ -12,6 +12,7 @@ import {
 	storedHashOf,
 } from "./identify-sightings.js";
 import {
+	canBeMailOf,
 	couldBeSameMail,
 	isSameEnvelopeAndSize,
 	type SightedMail,
@@ -217,9 +218,7 @@ export const isStoredMailAt = async (
 	if (!served?.envelope) return "No";
 	const mail = sightedMailOf(served);
 	if (named && isSameEnvelopeAndSize(mail, row)) return "Yes";
-	// Without a Date, the time is the one of arrival, which can change.
-	const { sentDate } = row.dateRaw ? mail : row;
-	if (!couldBeSameMail({ ...mail, sentDate }, row)) return "No";
+	if (!canBeMailOf(row, mail)) return "No";
 	const contentHash = await storedHashOf(deps, row);
 	if (contentHash === undefined) return "No";
 	if (isTooLargeToCompare(mail)) return "Unrecognisable";
