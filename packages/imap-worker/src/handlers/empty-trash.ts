@@ -29,8 +29,8 @@ import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearchForErased } from "./departed-erase.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
-import { requestSearchForErased } from "./erased-before.js";
 
 type HandedBackAs = Pick<
 	PlacementTransitionInput,
@@ -309,6 +309,7 @@ export const handleEmptyTrash = async (
 					);
 					const held: MessageItem[] = [];
 					const notOnServer: MessageItem[] = [];
+					const erasedBefore: MessageItem[] = [];
 					for (const message of rows) {
 						// A row whose move INTO Trash has not settled carries a uid of the
 						// folder it left, and here that number names another mail.
@@ -317,7 +318,9 @@ export const handleEmptyTrash = async (
 							!onServer.has(message.uid)
 						) {
 							if (message.mailboxId === trashMailboxId) {
-								notOnServer.push(message);
+								(mayBeErased(message) ? erasedBefore : notOnServer).push(
+									message,
+								);
 							}
 							continue;
 						}
@@ -375,15 +378,12 @@ export const handleEmptyTrash = async (
 
 					// The claim doesn't say whether the erase left, and another program can
 					// have taken the mail. So the search of every folder decides (R3).
-					const erasedBefore = notOnServer.filter(mayBeErased);
 					await handBackMarkedRows(erasedBefore, NOT_DELETED);
 					await requestSearchForErased(ctx, account, erasedBefore);
 
 					// Nothing is written to a held row of a spared uid. The row that
 					// spared it stands for the mail.
-					const revertedCount = await handBackMarkedRows(
-						notOnServer.filter((row) => !mayBeErased(row)),
-					);
+					const revertedCount = await handBackMarkedRows(notOnServer);
 
 					log.info(
 						{ accountId, deletedCount, revertedCount },
