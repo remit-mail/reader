@@ -8,8 +8,8 @@ import { logger } from "@remit/logger";
 /**
  * The operations that save an event through `saveEdit` in the backend's
  * `calendar-event.ts`. The backend runs them, also for a request that comes in
- * here, so one place saves the changes of an event. A new operation that goes
- * through `saveEdit` belongs on this list too.
+ * here, so `saveEdit` runs in one place. A new operation that goes through it
+ * belongs on this list too.
  */
 const EVENT_SAVES: readonly (keyof typeof handlers)[] = [
 	"CalendarEventOperations_createCalendarEvent",
