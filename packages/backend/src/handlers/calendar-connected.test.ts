@@ -1381,6 +1381,63 @@ describe("taking a sign-in or its whole account away", () => {
 			});
 		}
 
+		for (const [which, keep, prepare] of [
+			[
+				"their own version",
+				"Mine",
+				async (object: CalendarObjectItem) => {
+					await update(object, { summary: "Retro" });
+					await settleAs(object, { state: "Conflict", reason: "Changed" });
+				},
+			],
+			[
+				"an event that was deleted, as a new one",
+				"Mine",
+				async (object: CalendarObjectItem) => {
+					await update(object, { summary: "Retro" });
+					await settleAs(object, { state: "Conflict", baseIcalData: "" });
+				},
+			],
+			[
+				"an event after all that they had deleted",
+				"Theirs",
+				async (object: CalendarObjectItem) => {
+					await remove(object, {}, on(DAY_2));
+					await settleAs(object, {
+						state: "Unconfirmed",
+						attempt: { ...ATTEMPT, icalData: "" },
+					});
+				},
+			],
+		] as const) {
+			it(`keeps ${what} when the person kept ${which} at the last moment`, async () => {
+				const object = await arrived([DAILY]);
+				await prepare(object);
+				const confirmation = await seen();
+				inBetween(() => resolve(object, keep));
+
+				await assertKept(take(confirmation));
+
+				assert.notEqual(await seen(), confirmation);
+				assert.equal((await look()).items.length, 1);
+			});
+		}
+
+		it(`takes ${what} as confirmed when an answer in between couldn't be queued`, async () => {
+			const object = await arrived();
+			await update(object, { summary: "Retro" });
+			await settleAs(object, { state: "Conflict", reason: "Changed" });
+			const confirmation = await seen();
+			beforeSend = async () => {
+				throw new Error("the queue is down");
+			};
+			await assert.rejects(resolve(object, "Mine"), /queue is down/);
+
+			await take(confirmation);
+
+			assert.deepEqual(await storedIn(calendar), []);
+		});
+
 		it(`takes ${what} with the changes that were seen`, async () => {
 			const object = await arrived();
 			await update(object, { summary: "Retro" });
