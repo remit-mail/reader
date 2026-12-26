@@ -164,7 +164,7 @@ describe("OutboxMessageRepo", () => {
 		const claimed = async () => {
 			const accountConfigId = randomId();
 			const { outboxMessageId } = await repo.create({
-				...makeOutboxInput(randomId(), accountConfigId),
+				...makeOutboxInput(await savedAccount(db), accountConfigId),
 				sentAt: 1,
 			});
 			const write = (input: UpdateOutboxMessageInput) =>

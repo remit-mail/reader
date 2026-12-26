@@ -4,6 +4,7 @@ import { deriveQuarantineId } from "@remit/data-ports/id";
 import type { Db } from "../db.js";
 import { quarantineTable } from "../schema/quarantine.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { savedFolder } from "../test-sqlite.js";
 import { QuarantineRepo } from "./quarantine.js";
 
 describe("QuarantineRepo", () => {
@@ -117,7 +118,7 @@ describe("QuarantineRepo", () => {
 		const identity = {
 			accountConfigId,
 			accountId: randomId(),
-			mailboxId: randomId(),
+			mailboxId: await savedFolder(db),
 			uidValidity: 1_712_000_000,
 			uid: 40217,
 			mailboxPath: "INBOX",
@@ -143,7 +144,7 @@ describe("QuarantineRepo", () => {
 		const identity = {
 			accountConfigId,
 			accountId: randomId(),
-			mailboxId: randomId(),
+			mailboxId: await savedFolder(db),
 			uidValidity: 1_712_000_000,
 			uid: 40217,
 			mailboxPath: "INBOX",
@@ -174,7 +175,7 @@ describe("QuarantineRepo", () => {
 		await repo.upsert({
 			accountConfigId,
 			accountId: randomId(),
-			mailboxId: randomId(),
+			mailboxId: await savedFolder(db),
 			uidValidity: 1_712_000_000,
 			uid: 1,
 			mailboxPath: "INBOX",

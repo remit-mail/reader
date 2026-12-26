@@ -16,7 +16,8 @@ export interface IQuarantineRepository {
 	 * message twice rewrites one row instead of accumulating. The derivation
 	 * happens here rather than at the call site — see `QuarantineUpsertInput`.
 	 *
-	 * A cursor may only move past a message once this has resolved.
+	 * A cursor may only move past a message once this has resolved. A folder that
+	 * is gone has no cursor and gets no row.
 	 */
 	upsert(input: QuarantineUpsertInput): Promise<void>;
 }

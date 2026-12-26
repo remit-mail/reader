@@ -16,6 +16,7 @@ import {
 	ConnectionState,
 	MessageSystemFlag,
 	OutboxMessageStatus,
+	QuarantineFailureStage,
 	SyncWarningStage,
 } from "@remit/domain-enums";
 import type { SqliteStores } from "../databases.js";
@@ -766,6 +767,21 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			};
 			await repos.syncWarning.recordFailures([warning]);
 			await repos.syncWarning.claimRetry([warning], 0);
+			await repos.junkRescue.record(accountId, "hash");
+			await repos.quarantine.upsert({
+				accountConfigId,
+				accountId,
+				mailboxId,
+				uidValidity: 1,
+				uid: 1,
+				mailboxPath: "INBOX",
+				quarantinedAt: 0,
+				attempts: 1,
+				failureStage: QuarantineFailureStage.BodyParse,
+				failureCode: "UnreadableBody",
+				failureMessage: "",
+				workerVersion: "1",
+			});
 
 			assert.equal(await everything(), before);
 		});
