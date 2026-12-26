@@ -54,7 +54,8 @@ export interface ImapWorkerConfig {
 
 /**
  * How often the queue that delivered an event delivers it before it dead-letters
- * it, from that queue's own policy. Only a create asks for it.
+ * it, from that queue's own policy. Only a job that settles on its last delivery
+ * asks for it.
  */
 export type DeliveryLimit = () => Promise<number>;
 
