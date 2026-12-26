@@ -63,7 +63,7 @@ describe("MailboxRepo (sqlite)", () => {
 	});
 
 	test("stampCounted moves up only the asked folders that are done", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const folder = async (
 			fullPath: string,
 			lastMessageSyncAt: number,
@@ -97,7 +97,7 @@ describe("MailboxRepo (sqlite)", () => {
 
 	test("stampCounted leaves a folder that waits for its delete the time of that delete", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const { mailboxId } = mailboxCreated(
 			await repo.create({
 				...makeMailboxInput(accountId),
