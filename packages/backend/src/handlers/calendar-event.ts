@@ -103,6 +103,7 @@ import {
 	notFound,
 	preconditionFailed,
 	refuseCalendar,
+	turnedOnOf,
 } from "./calendar.js";
 import { chosenInvitationSender } from "./user-settings.js";
 
@@ -1356,21 +1357,15 @@ export const CalendarEventOperations: Record<
 			readCalendarIds(query.calendarId),
 		);
 		if (!collections.ok) return answerRefusal(collections.error);
-		const self = selfOf(await accountsOf(deps, accountConfigId));
-		const changes = await openChangesOf(
-			deps,
-			accountConfigId,
-			collections.value,
-		);
+		const accounts = await accountsOf(deps, accountConfigId);
+		const shown = turnedOnOf(accounts, collections.value);
+		const self = selfOf(accounts);
+		const changes = await openChangesOf(deps, accountConfigId, shown);
 		const toResponse = (instance: CalendarInstance) =>
 			toInstanceResponse(instance, changeOf(instance, changes));
 
 		if (query.calendarObjectId) {
-			const located = await locateResource(
-				deps,
-				collections.value,
-				query.calendarObjectId,
-			);
+			const located = await locateResource(deps, shown, query.calendarObjectId);
 			if (!located) return { items: [] };
 			const own = await listObjectInstances(
 				deps,
@@ -1384,7 +1379,7 @@ export const CalendarEventOperations: Record<
 
 		const instances = await listCalendarInstances(
 			deps,
-			collections.value,
+			shown,
 			window.value,
 			self,
 		);
@@ -1511,11 +1506,12 @@ export const CalendarFreeBusyOperations: Record<
 			(collection) =>
 				collection.componentSet === CalendarComponentSet.VeventOnly,
 		);
+		const accounts = await accountsOf(deps, accountConfigId);
 		const spans = await listBusySpans(
 			deps,
-			collections,
+			turnedOnOf(accounts, collections),
 			window.value,
-			selfOf(await accountsOf(deps, accountConfigId)),
+			selfOf(accounts),
 		);
 		const items: CalendarFreeBusySpan[] = spans.map((span) => ({
 			start: toOffsetIso(span.startMs, "UTC"),

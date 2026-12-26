@@ -1592,6 +1592,20 @@ namespace RemitApi {
       | SignInStartAgainPage;
   }
 
+  @route("/accounts/{accountId}/open-changes")
+  namespace AccountOpenChangeOperations {
+    @doc("List the calendar changes of an account that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the account goes, or its sign-in. Ask the user with this list, then hand its `confirmation` to `disconnectSignIn` or `deleteAccount`. Changes nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @extension("x-remit-tool", "delete_account disconnect_sign_in")
+    @commandName("accounts open-changes")
+    @get
+    op listAccountOpenChanges(@path accountId: UUID):
+      | AccountOpenChangesResponse
+      | NotFoundError
+      | UnauthorizedError;
+  }
+
   @route("/accounts/{accountId}/sign-in")
   namespace AccountSignInOperations {
     @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, with the changes that have not reached the provider, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
@@ -1603,15 +1617,14 @@ namespace RemitApi {
     op disconnectSignIn(
       @path accountId: UUID,
 
-      @doc("The number of changes that may not have reached the provider, `openChanges` in the account's `signIn`, as the user saw it in the question. They are erased for good. With another number nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
       @extension("x-remit-token-required", true)
-      @minValue(0)
       @query(#{ explode: true })
-      confirmation?: int32,
+      confirmation?: string,
     ):
       | AccountResponse
       | ValidationError
-      | ConflictError
+      | OpenChangesConflict
       | NotFoundError
       | UnauthorizedError;
   }
@@ -1638,7 +1651,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Remove a mail account from remit. Its drafts and the mail that waits to be sent are erased for good. The mail at the provider stays.")
+    @doc("Remove a mail account from remit. Its drafts, the mail that waits to be sent and the calendar changes that have not reached the provider are erased for good. The mail and the calendars at the provider stay.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("accounts delete")
@@ -1651,9 +1664,14 @@ namespace RemitApi {
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
+
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @query(#{ explode: true })
+      changesConfirmation?: string,
     ):
       | DeleteAccountResponse
       | ValidationError
+      | OpenChangesConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;

@@ -89,6 +89,7 @@ import type { MailTransports } from "./create-remit-client.js";
 import type { RemitClient } from "./data-client.js";
 import { fireAndForget } from "./fire-and-forget.js";
 import { testMailLogins } from "./mail-logins.js";
+import { removingSeenChanges } from "./open-changes.js";
 import { unwrap } from "./refusal.js";
 import { hasAddress, serviceAddressOf, toAccountSignIn } from "./sign-in.js";
 import { triggerAccountSync } from "./trigger-sync.js";
@@ -751,6 +752,7 @@ export const deleteAccountFor = async (
 	accountConfigId: string,
 	accountId: string,
 	confirmation?: string,
+	changesConfirmation?: string,
 ): Promise<DeleteAccountResponse> => {
 	const { account } = client;
 
@@ -763,14 +765,21 @@ export const deleteAccountFor = async (
 	}
 
 	const deletedAt = Date.now();
-	await deleteAccount(
-		{
-			account,
-			queue: client.queues.accountFanout,
-			log: logger,
-		},
+	await removingSeenChanges(
+		client,
 		existing,
-		deletedAt,
+		changesConfirmation,
+		(changeIds) =>
+			deleteAccount(
+				{
+					account,
+					queue: client.queues.accountFanout,
+					log: logger,
+				},
+				existing,
+				deletedAt,
+				changeIds,
+			),
 	);
 
 	return {
@@ -780,60 +789,29 @@ export const deleteAccountFor = async (
 	};
 };
 
-/** What goes for good with the sign-in of an account that can do without it. */
-export const removableSignInOf = async (
-	client: RemitClient<never>,
-	accountConfigId: string,
-	accountId: string,
-): Promise<{ email: string; changeIds: string[] }> => {
-	const existing = await client.account.get(accountId);
-	unwrap(ownedAccount(existing, accountConfigId, "act"));
-	const { email } = existing;
-	if (signInProviderOf(existing)) {
-		const refusal = new BadRequestError(
-			`${email} works through this sign-in alone. Remove the account to take the sign-in away.`,
-		);
-		refusal.publicApiError = { code: "mail_needs_sign_in" };
-		throw refusal;
-	}
-	const changes = await client.calendarStore.repos.calendarChange.list(
-		accountConfigId,
-		accountId,
-	);
-	return { email, changeIds: changes.map(({ changeId }) => changeId) };
-};
-
-/**
- * Takes the sign-in off. Throws `CalendarOvertakenError` when somebody edited an
- * event since the open changes were read, also one that already had a change.
- */
-export const removeSignIn = async (
-	client: RemitClient<never>,
-	accountConfigId: string,
-	accountId: string,
-	changeIds: readonly string[],
-): Promise<AccountResponse> => {
-	await client.calendarStore.commit([
-		{ kind: "RemoveSignIn", accountConfigId, accountId, changeIds },
-	]);
-	return accountResponseFor(client, await client.account.get(accountId));
-};
-
 export const disconnectSignInFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	accountId: string,
-	confirmation?: number,
+	confirmation?: string,
 ): Promise<AccountResponse> => {
-	const { changeIds } = await removableSignInOf(
-		client,
-		accountConfigId,
-		accountId,
+	const existing = await client.account.get(accountId);
+	unwrap(ownedAccount(existing, accountConfigId, "act"));
+	assertMailKeepsWorking(existing);
+	await removingSeenChanges(client, existing, confirmation, (changeIds) =>
+		client.calendarStore.commit([
+			{ kind: "RemoveSignIn", accountConfigId, accountId, changeIds },
+		]),
 	);
-	if (confirmation !== undefined && confirmation !== changeIds.length) {
-		throw new BadRequestError(
-			`The confirmation is not ${changeIds.length}, the number of changes that may not have reached the provider, so nothing was removed.`,
-		);
-	}
-	return removeSignIn(client, accountConfigId, accountId, changeIds);
+	return accountResponseFor(client, await client.account.get(accountId));
+};
+
+/** Refuses to take the sign-in off an account that has nothing without it. */
+export const assertMailKeepsWorking = (account: AccountItem): void => {
+	if (!signInProviderOf(account)) return;
+	const refusal = new BadRequestError(
+		`${account.email} works through this sign-in alone. Remove the account to take the sign-in away.`,
+	);
+	refusal.publicApiError = { code: "mail_needs_sign_in" };
+	throw refusal;
 };

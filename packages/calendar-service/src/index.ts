@@ -26,6 +26,7 @@ export {
 export {
 	type ConnectedUndo,
 	calendarAsAccount,
+	describeChange,
 	isConnected,
 	organizedElsewhere,
 	planConnectedEdit,

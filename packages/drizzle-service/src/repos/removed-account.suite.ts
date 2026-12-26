@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
+import type { AccountItem } from "@remit/data-ports";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
+import {
+	connectedCalendarUrlSegment,
+	deriveCalendarId,
+} from "@remit/data-ports/id";
 import {
 	ConfigImportRefKind,
 	ConfigImportState,
@@ -21,6 +27,7 @@ import {
 	runDrizzleCascadeDelete,
 } from "./cascade-delete.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { dropSettingsOfGoneFolders } from "./removed-account.js";
 
 const log = { info: () => {} };
 
@@ -237,23 +244,98 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			});
 		};
 
-		const purge = (
-			accountId: string,
-			mailboxId: string,
-			outboxMessageIds: string[] = [],
-		) =>
+		const purge = (accountId: string, mailboxId: string) =>
 			runDrizzleCascadeDelete(
 				stores,
 				[
-					...outboxMessageIds.map((outboxMessageId) => ({
-						entityType: "OutboxMessage",
-						key: { outboxMessageId },
-					})),
 					{ entityType: "Mailbox", key: { mailboxId } },
 					{ entityType: "Account", key: { accountId } },
 				],
 				log,
 			);
+
+		/** A connected calendar with one event, and a change of it that waits. */
+		const connect = async (
+			{ accountConfigId, accountId }: AccountItem,
+			tag: string,
+		): Promise<string> => {
+			await repos.account.update(accountId, {
+				syncedServices: ["Mail", "Calendar"],
+			});
+			const urlSegment = connectedCalendarUrlSegment(accountId, tag);
+			const calendarId = deriveCalendarId(accountConfigId, urlSegment);
+			const changeId = randomId();
+			await repos.calendarStore.commit([
+				{
+					kind: "ConnectCalendar",
+					calendar: {
+						accountConfigId,
+						accountId,
+						remoteCalendarId: tag,
+						displayName: tag,
+						color: "Cal1",
+						timezone: "Europe/Amsterdam",
+						readOnly: false,
+						subscriptionEnabled: false,
+					},
+				},
+				{
+					kind: "PutChange",
+					change: {
+						calendarObjectId: randomId(),
+						calendarId,
+						resourceName: tag,
+						accountConfigId,
+						recurrenceId: "",
+						changeId,
+						kind: "Put",
+						state: "Pending",
+						baseIcalData: "",
+						icalData: tag,
+						reason: "",
+					},
+				},
+			]);
+			return changeId;
+		};
+
+		test("no calendar and no open change from the moment it is marked, and nothing goes before those were seen", async () => {
+			const accountConfigId = randomId();
+			const { calendarChange, calendarCollection } = repos.calendarStore.repos;
+			const kept = await seedMailbox(accountConfigId, "kept");
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			const keptChange = await connect(
+				await repos.account.get(kept.accountId),
+				"kept",
+			);
+			const change = await connect(
+				await repos.account.get(removed.accountId),
+				SECRET,
+			);
+			const before = await everything();
+
+			for (const seen of [undefined, [], [keptChange]]) {
+				await assert.rejects(
+					repos.account.markRemoved(removed.accountId, Date.now(), seen),
+					CalendarOvertakenError,
+				);
+				assert.equal(await everything(), before);
+			}
+			await repos.account.markRemoved(removed.accountId, Date.now(), [change]);
+
+			const calendars =
+				await calendarCollection.listByAccountConfig(accountConfigId);
+			assert.deepEqual(
+				calendars.map(({ accountId }) => accountId),
+				[kept.accountId],
+			);
+			assert.deepEqual(
+				(await calendarChange.list(accountConfigId)).map(
+					({ changeId }) => changeId,
+				),
+				[keptChange],
+			);
+		});
 
 		test("nothing in any table, once the purge is done", async () => {
 			const accountConfigId = randomId();
@@ -277,18 +359,18 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				updatedAt: 0,
 			});
 
-			const [listed, unlisted] = [
-				await invitationOf(accountConfigId, removed.accountId, SECRET),
-				await invitationOf(accountConfigId, removed.accountId, SECRET),
-			];
+			const waiting = await invitationOf(
+				accountConfigId,
+				removed.accountId,
+				SECRET,
+			);
 			await folderEntriesOf(removed.mailboxId);
 
 			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
-			await purge(removed.accountId, removed.mailboxId, [listed]);
+			await purge(removed.accountId, removed.mailboxId);
 
 			const left = await everything();
-			assert.ok(!left.includes(listed), left);
-			assert.ok(!left.includes(unlisted), left);
+			assert.ok(!left.includes(waiting), left);
 			assert.ok(!left.includes(SECRET), left);
 			assert.ok(!left.includes(removed.accountId), left);
 			assert.ok(!left.includes(removed.mailboxId), left);
@@ -408,6 +490,22 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 
 			assert.equal(await everything(), before);
 			assert.deepEqual(await indexed(), ["kept"]);
+		});
+
+		test("says how many settings of folders went, once their folder is gone", async () => {
+			const accountConfigId = randomId();
+			const { mailboxId } = await seedMailbox(accountConfigId, "kept");
+			const drop = () => dropSettingsOfGoneFolders(stores, accountConfigId);
+
+			assert.equal(await drop(), 0);
+			await runDrizzleCascadeDelete(
+				stores,
+				[{ entityType: "Mailbox", key: { mailboxId } }],
+				log,
+			);
+
+			assert.equal(await drop(), 1);
+			assert.equal(await drop(), 0);
 		});
 
 		test("everything of the mailbox beside it stays", async () => {

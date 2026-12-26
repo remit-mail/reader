@@ -16,8 +16,9 @@ import {
 	CalendarSource,
 } from "@remit/domain-enums";
 import { type CalendarResult, calendarFailure } from "./errors.js";
-import type { ParsedCalendar } from "./parse.js";
+import { type ParsedCalendar, parseEventPart } from "./parse.js";
 import { calendarAddressOf, organizerOf } from "./participation.js";
+import { projectCalendar } from "./project.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
 import { isWaitingInvitation } from "./waiting-invitation.js";
@@ -72,6 +73,26 @@ export const calendarAsAccount = ({
 	email: remoteCalendarId,
 	syncedServices: [AccountService.Mail],
 });
+
+/**
+ * The title and the start of what a change is about. Both are empty for an event
+ * that only remit had and that is deleted again.
+ */
+export const describeChange = async (
+	{ changeId, kind, baseIcalData, icalData }: CalendarChangeItem,
+	timezone: string,
+): Promise<{ summary: string; start: string }> => {
+	const part = kind === CalendarChangeKind.Delete ? baseIcalData : icalData;
+	if (part === "") return { summary: "", start: "" };
+	const parsed = await parseEventPart(part);
+	const read = parsed.ok ? projectCalendar(parsed.value, timezone) : parsed;
+	if (!read.ok) {
+		throw new Error(
+			`stored change ${changeId} no longer parses: ${read.error.message}`,
+		);
+	}
+	return { summary: read.value.summary, start: read.value.dtStart };
+};
 
 export interface ConnectedEdit {
 	collection: CalendarCollectionItem;
