@@ -187,7 +187,6 @@ const withWireLineEnds = async function* (
 		const whole = text.slice(0, text.length - held.length);
 		yield Buffer.from(whole.replace(/\r\n|\r|\n/g, "\r\n"), "latin1");
 	}
-	if (held) yield Buffer.from("\r\n");
 };
 
 /**

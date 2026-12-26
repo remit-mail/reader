@@ -5,13 +5,6 @@ import {
 } from "@remit/mailbox-service/content-hash";
 import type { IImapConnection } from "@remit/mailbox-service/types";
 
-export class SentCopyNotFoundError extends Error {
-	constructor() {
-		super("The mail server shows no copy of the sent mail in Sent yet");
-		this.name = "SentCopyNotFoundError";
-	}
-}
-
 /** A person can hide Sent from mail programs. All Mail has the copy too. */
 const FOLDERS = ["\\sent", "\\all"];
 
@@ -49,5 +42,5 @@ export const findSentCopy = async (
 				return uid;
 		}
 	}
-	throw new SentCopyNotFoundError();
+	throw new Error("The mail server shows no copy of the sent mail in Sent yet");
 };

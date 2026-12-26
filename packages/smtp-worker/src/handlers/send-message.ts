@@ -469,7 +469,7 @@ export const handleSendMessage = async (
 	if (attachments === null) return;
 
 	const filesCopy = await savesSentCopy(ctx.providers, account);
-	const content = contentHasher(SENT_COPY_HEADERS);
+	const content = filesCopy ? contentHasher(SENT_COPY_HEADERS) : undefined;
 	const message = buildMailMessage(
 		outbox,
 		attachments,
@@ -508,7 +508,7 @@ export const handleSendMessage = async (
 	);
 	let result: SendResult;
 	try {
-		result = await sendMail(smtpConfig, message, content.add);
+		result = await sendMail(smtpConfig, message, content?.add);
 	} catch (err) {
 		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
 		// connect time) flips the account to reauth_required and ACKs.
@@ -574,7 +574,7 @@ export const handleSendMessage = async (
 			accountId,
 			outboxMessageId,
 			accepted,
-			filesCopy ? content.digest() : undefined,
+			content?.digest(),
 		).then(
 			() => true,
 			(error: unknown) => {
