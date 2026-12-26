@@ -17,6 +17,13 @@ export const APPENDED_UID_NONE = 0;
 export const APPENDED_UID_UNREPORTED = -1;
 
 /**
+ * `appendedUid` of a sent mail when the server that took it files the copy in
+ * Sent by itself. Written together with `sent`, so whatever happens to the search
+ * for that copy, the row stays sent. It keeps the text until the copy is found.
+ */
+export const APPENDED_UID_BY_SERVER = -2;
+
+/**
  * Whether the copy in Sent exists. One definition, because the handler deciding
  * whether to APPEND and the repair deciding what a stranded row means both have
  * to agree on it exactly.
@@ -41,15 +48,21 @@ export interface OutboxMessageMove
 	files: readonly { outboxAttachmentId: string; storageKey?: string }[];
 }
 
+/** A calendar message and the part it goes out with. */
+export interface ScheduledOutboxMessageInput {
+	message: CreateOutboxMessageInput;
+	part: CreateOutboxSchedulingPartInput;
+}
+
 export interface IOutboxMessageRepository {
+	create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem>;
 	/**
-	 * With a scheduling part, the message and its part are one write: a queued
-	 * invitation without its calendar part would go out as a bare mail.
+	 * The calendar messages of one save, in the order given: every one with its
+	 * part, or none of them.
 	 */
-	create(
-		input: CreateOutboxMessageInput,
-		schedulingPart?: CreateOutboxSchedulingPartInput,
-	): Promise<OutboxMessageItem>;
+	createScheduled(
+		messages: readonly ScheduledOutboxMessageInput[],
+	): Promise<OutboxMessageItem[]>;
 	/**
 	 * Make a draft that its program gave a key, at most once for a person and a
 	 * key. A repeat writes nothing: it answers with the message as it is now, or
@@ -114,9 +127,11 @@ export interface IOutboxMessageRepository {
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
 	delete(accountConfigId: string, outboxMessageId: string): Promise<void>;
+	/** With a status, a message that has another one by now stays. */
 	deleteMany(
 		accountConfigId: string,
 		outboxMessageIds: string[],
+		status?: OutboxMessageItem["status"],
 	): Promise<void>;
 	listByAccount(
 		accountId: string,

@@ -25,6 +25,7 @@ import {
 	CalendarFeedDetailOperations,
 	getCalendarFeedIcal,
 } from "./calendar-feed.js";
+import { receiveCalendarNotification } from "./calendar-notification.js";
 import {
 	CalendarSuggestionActionOperations,
 	CalendarSuggestionOperations,
@@ -128,6 +129,8 @@ export const handlers = {
 export const publicHandlers = {
 	MicrosoftOAuthOperations_microsoftOAuthCallback: oauthCallback,
 	OAuthOperations_oauthCallback: oauthCallback,
+	CalendarNotificationOperations_receiveCalendarNotification:
+		receiveCalendarNotification,
 	CalendarFeedOperations_getCalendarFeedIcal: getCalendarFeedIcal,
 } satisfies Record<
 	Exclude<PublicOperationIds, PendingOperationIds>,

@@ -248,6 +248,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 const placementOf = (mailbox: MailboxItem): BodySyncFolder => ({
 	mailboxId: mailbox.mailboxId,
 	fullPath: mailbox.fullPath,
+	uidValidity: mailbox.uidValidity,
 	placement:
 		mailbox === world.inbox
 			? "inbox"
@@ -300,10 +301,7 @@ const sync = (
 		messageIds,
 		world.account.accountId,
 		world.account.accountConfigId,
-		{
-			...placementOf(options.mailbox ?? world.inbox),
-			uidValidity: (options.mailbox ?? world.inbox).uidValidity,
-		},
+		placementOf(options.mailbox ?? world.inbox),
 		async () => world.imap.connection(),
 		{
 			force: options.force ?? false,
@@ -985,12 +983,12 @@ describe("body sync and the quarantine", () => {
 	it("requeues a storage failure rather than calling the message unreadable", async () => {
 		const messageId = await arrive(FROM_SOMEONE);
 
-		await assert.rejects(
-			sync(
-				bodySync({ quarantine: true, storage: world.store.brokenStorage() }),
-				[messageId],
-			),
+		const { faults } = await sync(
+			bodySync({ quarantine: true, storage: world.store.brokenStorage() }),
+			[messageId],
 		);
+
+		assert.equal(faults.length, 1);
 
 		assert.deepEqual(
 			await world.store.quarantine.listByAccountConfigId(
@@ -1159,6 +1157,36 @@ describe("mail-derived calendar suggestions", () => {
 		await read(bodySync({ calendar: true }), messageId);
 
 		assert.equal((await suggestions(messageId)).length, 1);
+	});
+
+	it("leaves a mail it could not handle in its folder, so that a later try finds it there", async (t) => {
+		await addFilter(
+			[{ field: FilterClauseField.From, value: "organizer@example.test" }],
+			world.travel.mailboxId,
+		);
+		const messageId = await arrive(invitation());
+		const service = bodySync({ calendar: true, filters: true });
+		const put = t.mock.method(
+			world.store.calendarSuggestion,
+			"put",
+			async () => {
+				throw new Error("made up");
+			},
+		);
+
+		const { faults } = await sync(service, [messageId]);
+		assert.match(String(faults[0]), /made up/);
+		assert.equal(
+			(await messageRow(messageId)).mailboxId,
+			world.inbox.mailboxId,
+		);
+
+		put.mock.restore();
+		await sync(service, [messageId]);
+		assert.equal(
+			(await messageRow(messageId)).mailboxId,
+			world.travel.mailboxId,
+		);
 	});
 
 	it("offers nothing on a re-store", async () => {
@@ -1355,12 +1383,12 @@ describe("a large mail is stored as it comes", () => {
 			},
 		};
 
-		await assert.rejects(
-			sync(bodySync({ storage: awayAfterwards, quarantine: true }), [
-				messageId,
-			]),
-			/storage is away/,
+		const { faults } = await sync(
+			bodySync({ storage: awayAfterwards, quarantine: true }),
+			[messageId],
 		);
+
+		assert.match(String(faults[0]), /storage is away/);
 
 		assert.deepEqual(
 			await world.store.quarantine.listByAccountConfigId(
@@ -1430,10 +1458,11 @@ describe("a batch is stored with bounded concurrency", () => {
 		const failing = messageIds[1];
 		const { storage } = storingInto(failing);
 
-		await assert.rejects(
-			sync(bodySync({ storage }), messageIds, { concurrency: 4 }),
-		);
+		const { faults } = await sync(bodySync({ storage }), messageIds, {
+			concurrency: 4,
+		});
 
+		assert.equal(faults.length, 1);
 		assert.equal((await messageRow(failing)).bodyStorageKey, undefined);
 		for (const messageId of messageIds.filter((id) => id !== failing)) {
 			assert.ok((await messageRow(messageId)).bodyStorageKey);

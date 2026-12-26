@@ -173,23 +173,25 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			accountId: string,
 			tag: string,
 		): Promise<string> => {
-			const { outboxMessageId } = await repos.outboxMessage.create(
+			const [{ outboxMessageId }] = await repos.outboxMessage.createScheduled([
 				{
-					accountConfigId,
-					accountId,
-					fromAddress: `${tag}@example.com`,
-					toAddresses: [`${tag}@example.com`],
-					messageIdValue: `<${randomId()}@example.com>`,
-					status: OutboxMessageStatus.queued,
+					message: {
+						accountConfigId,
+						accountId,
+						fromAddress: `${tag}@example.com`,
+						toAddresses: [`${tag}@example.com`],
+						messageIdValue: `<${randomId()}@example.com>`,
+						status: OutboxMessageStatus.queued,
+					},
+					part: {
+						calendarObjectId: randomId(),
+						recipient: `${tag}@example.com`,
+						method: "Request",
+						sequence: 0,
+						icalData: tag,
+					},
 				},
-				{
-					calendarObjectId: randomId(),
-					recipient: `${tag}@example.com`,
-					method: "Request",
-					sequence: 0,
-					icalData: tag,
-				},
-			);
+			]);
 			return outboxMessageId;
 		};
 

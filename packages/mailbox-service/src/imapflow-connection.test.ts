@@ -745,6 +745,7 @@ describe("ImapFlowConnection.deleteMessages", () => {
 	const deleting = (...holds: Array<number[] | false>) => {
 		const erased: string[] = [];
 		const connection = buildConnectionWithClient({
+			capabilities: new Map([["UIDPLUS", true]]),
 			search: async () => holds.shift(),
 			messageDelete: async (range: string) => {
 				erased.push(range);

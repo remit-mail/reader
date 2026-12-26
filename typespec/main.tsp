@@ -124,7 +124,7 @@ namespace RemitApi {
 
       When there are already accounts, labels, filters or choices about senders, the document is refused (409 `config_not_empty`), unless `onExisting` is `merge`.
 
-      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in.
+      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in. An app password that is here stays when the document has a sign-in that nobody can do here.
 
       An account of a provider that nobody can sign in with here is loaded all the same, with the warning `sign_in_not_offered`. A document that gives another mail server to an account that signs in with a provider is refused.
       """)
@@ -1018,6 +1018,8 @@ namespace RemitApi {
 
       `If-Match` takes the `etag` of the event you read. When somebody changed the event since, nothing is saved (412). A program with a token always gives it.
 
+      A change that says what the event has already mails no guest again. It only queues the mails about the event that were never sent.
+
       In a connected calendar `change.state` is `Pending` until the provider has the change. When the change can't be put on its way, nothing is saved and the answer is 500, so you can send the same request again. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
 
       In an event with `organizedElsewhere`, a change of the title, description, place, time, repeat rule or guests is refused (400 `not_organizer`). Your own answer goes through.
@@ -1069,6 +1071,8 @@ namespace RemitApi {
       In an event with `organizedElsewhere`, `Following` is refused (400 `not_organizer`). `This` and `All` go through.
 
       Answers with the cancellations that go out, in `sends`: one for each guest when you organize the event, and none otherwise.
+
+      When the event is gone already and some of its cancellations were never sent, those go out now, and `sends` has them. Otherwise the answer is 404.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -1132,6 +1136,22 @@ namespace RemitApi {
       | ValidationError
       | NotFoundError
       | ConflictError
+      | UnauthorizedError;
+  }
+
+  @route("/calendar-notifications/{provider}")
+  namespace CalendarNotificationOperations {
+    // The exact path of a provider goes into `PUBLIC_ROUTES` in
+    // packages/apisix/src/route-table.ts, as for the callback of a sign-in.
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
+    @useAuth(NoAuth)
+    @post
+    op receiveCalendarNotification(@path provider: String64):
+      | CalendarNoContent
+      | NotFoundError
       | UnauthorizedError;
   }
 
@@ -1543,7 +1563,7 @@ namespace RemitApi {
     // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
     // packages/apisix/src/route-table.ts leaves out. The exact callback path of
     // a provider goes into that list together with its handler.
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.

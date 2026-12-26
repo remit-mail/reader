@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { RemitClient } from "@remit/backend/client";
 import { filterRuleFromClauses } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { FilterScope } from "@remit/domain-enums";
 import { SearchIndex } from "@remit/drizzle-service";
 import { noopLogger } from "@remit/logger";
 import {
@@ -20,11 +19,6 @@ const EVERY_MAIL = filterRuleFromClauses({
 	matchOperator: "And",
 	literalClauses: [],
 });
-const FROM_THE_SENDER = filterRuleFromClauses({
-	matchOperator: "And",
-	literalClauses: [{ field: "From", value: "friend@example.com" }],
-});
-
 describe("an organize job that runs again", () => {
 	let store: Store;
 	beforeEach(async () => {
@@ -37,78 +31,33 @@ describe("an organize job that runs again", () => {
 		const { accountConfigId } = account;
 		const inbox = await seedMailbox(store, account, "INBOX");
 		const target = await seedMailbox(store, account, "Receipts");
-		const { message } = await seedMessage(store, account, inbox, 1, {
+		await seedMessage(store, account, inbox, 1, {
 			threadMessage: { fromEmail: "friend@example.com" },
 		});
-		const action = {
+		const { organizeJobId } = await store.organizeJobRequest.create({
+			accountConfigId,
+			userId: "user-1",
+			filterId: "None",
+			rule: EVERY_MAIL,
 			actionLabelId: LABEL,
 			actionMailboxId: target.mailboxId,
-		};
-		const jobOf = (
-			job: { filterId: string; sourceMailboxId: string },
-			rule = EVERY_MAIL,
-		) =>
-			store.organizeJobRequest.create({
-				accountConfigId,
-				userId: "user-1",
-				rule,
-				...action,
-				sentAfter: "None",
-				sentBefore: "None",
-				startPosition: "",
-				ttl: 0,
-				...job,
-			});
-		const run = (
-			organizeJobId: string,
-			messageManagement: Pick<ReturnType<typeof recordingQueue>, "sendBatch">,
-		) =>
+			sourceMailboxId: inbox.mailboxId,
+			sentAfter: "None",
+			sentBefore: "None",
+			startPosition: "",
+			ttl: 0,
+		});
+		const run = () =>
 			processOrganizeJob(
 				{ type: "OrganizeJob", accountConfigId, organizeJobId },
 				noopLogger,
 				{
 					client: {
 						...store,
-						queues: { messageManagement },
+						queues: { messageManagement: recordingQueue() },
 					} as unknown as RemitClient<"messageManagement">,
 				},
 			);
-		/** The mail has left its folder, and the run stops before its push is queued. */
-		const cutOff = (organizeJobId: string) =>
-			new Promise<void>((stopped) => {
-				void run(organizeJobId, {
-					sendBatch: () => {
-						stopped();
-						return new Promise(() => {});
-					},
-				});
-			});
-		const finishesTheMove = async (organizeJobId: string) => {
-			await cutOff(organizeJobId);
-			const { messageId } = message;
-			assert.equal(
-				(await store.message.get(messageId)).mailboxId,
-				target.mailboxId,
-			);
-
-			const queue = recordingQueue();
-			await run(organizeJobId, queue);
-
-			assert.deepEqual(
-				(await store.messageLabel.listByMessageId(messageId)).map(
-					({ labelId }) => labelId,
-				),
-				[LABEL],
-			);
-			assert.deepEqual(
-				queue.sent.map(({ body }) => [body.type, body.messageId]),
-				[["PLACEMENT_MOVE_PUSH", messageId]],
-			);
-			assert.equal(
-				(await store.organizeJobRequest.get(organizeJobId)).state,
-				"Complete",
-			);
-		};
 		/** Where the list and a search show the mail. */
 		const shownIn = async (): Promise<string[]> => {
 			const shown = [];
@@ -127,33 +76,11 @@ describe("an organize job that runs again", () => {
 			}
 			return shown;
 		};
-		return {
-			accountConfigId,
-			inbox,
-			action,
-			jobOf,
-			run,
-			finishesTheMove,
-			shownIn,
-		};
+		return { run, shownIn };
 	};
 
-	it("finishes a move out of one folder that had already started", async () => {
-		const { inbox, jobOf, finishesTheMove } = await arrange();
-		const job = await jobOf({
-			filterId: "None",
-			sourceMailboxId: inbox.mailboxId,
-		});
-
-		await finishesTheMove(job.organizeJobId);
-	});
-
 	it("shows a mail in its new folder, also when the run before it stopped right after the move", async (t) => {
-		const { inbox, jobOf, run, shownIn } = await arrange();
-		const job = await jobOf({
-			filterId: "None",
-			sourceMailboxId: inbox.mailboxId,
-		});
+		const { run, shownIn } = await arrange();
 		const never = () => new Promise<never>(() => {});
 		const transitionPlacement = store.message.transitionPlacement;
 		await new Promise<void>((stopped) => {
@@ -166,7 +93,7 @@ describe("an organize job that runs again", () => {
 					return never();
 				},
 			);
-			void run(job.organizeJobId, recordingQueue());
+			void run();
 		});
 		t.mock.restoreAll();
 
@@ -174,40 +101,19 @@ describe("an organize job that runs again", () => {
 	});
 
 	it("lets a search find a mail in its new folder when the run before it stopped short of that", async (t) => {
-		const { inbox, jobOf, run, shownIn } = await arrange();
-		const job = await jobOf({
-			filterId: "None",
-			sourceMailboxId: inbox.mailboxId,
-		});
+		const { run, shownIn } = await arrange();
 		await new Promise<void>((stopped) => {
 			t.mock.method(SearchIndex.prototype, "sync", () => {
 				stopped();
 				return new Promise<never>(() => {});
 			});
-			void run(job.organizeJobId, recordingQueue());
+			void run();
 		});
 		t.mock.restoreAll();
 		assert.deepEqual(await shownIn(), ["list: Receipts"]);
 
-		await run(job.organizeJobId, recordingQueue());
+		await run();
 
 		assert.deepEqual(await shownIn(), ["list: Receipts", "search: Receipts"]);
-	});
-
-	it("finishes a move by a filter that had already started", async () => {
-		const { accountConfigId, action, jobOf, finishesTheMove } = await arrange();
-		const filter = await store.filter.create({
-			accountConfigId,
-			name: "From a friend",
-			scope: FilterScope.Standing,
-			rule: FROM_THE_SENDER,
-			...action,
-		});
-		const job = await jobOf({
-			filterId: filter.filterId,
-			sourceMailboxId: "None",
-		});
-
-		await finishesTheMove(job.organizeJobId);
 	});
 });

@@ -69,7 +69,7 @@ model AccountExportRequest {
   @visibility(Lifecycle.Read)
   downloadUrl?: string;
 
-  @doc("How many mails are missing from the archive, because their text or the mails themselves weren't in Remit yet when it was made. about-this-copy.txt in the archive lists them. 0 when the archive holds all mail that the server had at createdAt; mail that it hadn't read from the mail server by then, or that came later, can be missing without being counted. While a folder is read for the first time, this can also count mail that the archive holds from another folder. Absent until state is Ready, and in a copy from before servers counted this")
+  @doc("How many mails are missing from the archive, because their text or the mails themselves weren't in Remit yet when it was made. about-this-copy.txt in the archive lists them. 0 when the archive holds all mail that the server had at createdAt; mail that it hadn't read from the mail server by then, or that came later, can be missing without being counted. While the server is still reading a folder, this can also count mail that the archive holds. Absent until state is Ready, and in a copy from before servers counted this")
   @visibility(Lifecycle.Read)
   missingMailCount?: int32;
 

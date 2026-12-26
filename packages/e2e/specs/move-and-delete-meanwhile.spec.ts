@@ -1,0 +1,219 @@
+/**
+ * Moving and deleting mail in the app while a second mail program works on the
+ * same mail, measured in every folder of the mail server.
+ *
+ * The app shows a list that is a little behind the server. What a person does on
+ * that list may never undo what the other program did, and never erase mail.
+ */
+import type { BrowserContext, Locator, Page } from "@playwright/test";
+import { ApiClient } from "../src/api.js";
+
+import { expect, test } from "../src/fixtures.js";
+import { expectSameFolders } from "../src/folders.js";
+import {
+	appendMessages,
+	listServerSubjects,
+	moveServerMessage,
+	waitForServerMailbox,
+} from "../src/imap.js";
+import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
+import { holdRoute } from "../src/routes.js";
+import {
+	advanceTo,
+	barDelete,
+	barMove,
+	commitButton,
+	pickFolder,
+} from "../src/wizard.js";
+
+const STAMP = Date.now();
+const FOLDER = `Projects ${STAMP}`;
+
+/** What the list on the screen is read from. */
+const THREADS = /\/mailboxes\/[^/]+\/threads/;
+
+test.describe("Moving and deleting while another mail program works", () => {
+	let run: IsolatedRun;
+	let api: ApiClient;
+	let context: BrowserContext;
+	let page: Page;
+	let folderId: string;
+
+	test.beforeAll(async ({ browser }) => {
+		run = await provisionIsolatedRun("E2E Move And Delete Meanwhile");
+		api = new ApiClient(run);
+		folderId = (await api.createSettledMailbox(run.accountId, FOLDER))
+			.mailboxId;
+		context = await browser.newContext({ storageState: run.storageState });
+	});
+
+	test.beforeEach(async () => {
+		page = await context.newPage();
+	});
+
+	test.afterEach(() => page.close());
+	test.afterAll(() => context?.close());
+
+	const row = (subject: string): Locator =>
+		page.locator("[data-message-row]").filter({ hasText: subject });
+
+	const folderIdOf = async (path: string): Promise<string> => {
+		const folder = (await api.listMailboxes(run.accountId)).find(
+			({ fullPath }) => fullPath === path,
+		);
+		if (!folder) throw new Error(`no folder ${path}`);
+		return folder.mailboxId;
+	};
+
+	const receive = async (...subjects: string[]): Promise<void> => {
+		await appendMessages(
+			run.imapUser,
+			subjects.map((subject) => ({ subject })),
+		);
+		await expectSameFolders(api, run);
+		await page.goto(`/mail/${run.inboxId}`);
+		for (const subject of subjects) await expect(row(subject)).toBeVisible();
+	};
+
+	const select = async (...subjects: string[]): Promise<void> => {
+		for (const subject of subjects) {
+			await row(subject).click({ modifiers: ["ControlOrMeta"] });
+		}
+	};
+
+	const serverHolds = async (
+		folder: string,
+		subjects: string[],
+	): Promise<void> => {
+		expect((await listServerSubjects(run.imapUser, folder)).sort()).toEqual(
+			subjects.sort(),
+		);
+	};
+
+	test("a delete leaves mail alone that is in Trash already, and takes the rest", async () => {
+		const trashedElsewhere = `In Trash already ${STAMP}`;
+		const trashedHere = `Deleted here ${STAMP}`;
+		await receive(trashedElsewhere, trashedHere);
+
+		// The list on the screen stays as it is, however fast the app reads again.
+		const pressed = Promise.withResolvers<void>();
+		await holdRoute(page, THREADS, { until: pressed.promise });
+		await moveServerMessage(run.imapUser, "INBOX", "Trash", trashedElsewhere);
+		await expectSameFolders(api, run);
+
+		await select(trashedElsewhere, trashedHere);
+		await barDelete(page).click();
+		await commitButton(page, "Delete").click();
+		pressed.resolve();
+
+		await waitForServerMailbox(
+			run.imapUser,
+			"Trash",
+			(subjects) => subjects.includes(trashedHere),
+			{ what: `"${trashedHere}" to reach Trash` },
+		);
+		await serverHolds("Trash", [trashedElsewhere, trashedHere]);
+		await expect(page.getByText("1 of 2 deleted.")).toBeVisible();
+		await expectSameFolders(api, run);
+	});
+
+	test("a move takes the mail that is still there, and one goes back by hand", async () => {
+		const moved = `Moved here ${STAMP}`;
+		const movedBack = `Moved here and back ${STAMP}`;
+		const erased = `Erased on the phone ${STAMP}`;
+		const movedElsewhere = `Moved elsewhere ${STAMP}`;
+		const filedElsewhere = `Filed elsewhere ${STAMP}`;
+		await receive(moved, movedBack, erased, movedElsewhere);
+
+		const pressed = Promise.withResolvers<void>();
+		await holdRoute(page, THREADS, { until: pressed.promise });
+		await api.deleteMessages(
+			[await api.messageIdForSubject(run.inboxId, erased)],
+			{
+				permanent: true,
+			},
+		);
+		await waitForServerMailbox(
+			run.imapUser,
+			"INBOX",
+			(subjects) => !subjects.includes(erased),
+			{ what: `"${erased}" to be erased` },
+		);
+		await expectSameFolders(api, run);
+
+		await select(moved, movedBack, erased);
+		await barMove(page).click();
+		await advanceTo(page, "Folder");
+		await pickFolder(page, FOLDER);
+		await commitButton(page, "Move").click();
+		await moveServerMessage(run.imapUser, "INBOX", "Archive", movedElsewhere);
+		await appendMessages(run.imapUser, [{ subject: filedElsewhere }], FOLDER);
+		pressed.resolve();
+
+		await expect(page.getByText("2 of 3 moved.")).toBeVisible();
+		await waitForServerMailbox(
+			run.imapUser,
+			FOLDER,
+			(subjects) => subjects.length === 3,
+			{ what: `both mails to reach "${FOLDER}"` },
+		);
+		await expectSameFolders(api, run);
+		await serverHolds(FOLDER, [moved, movedBack, filedElsewhere]);
+		await serverHolds("Archive", [movedElsewhere]);
+		await serverHolds("INBOX", []);
+
+		await page.goto(`/mail/${folderId}`);
+		await row(movedBack).click();
+		await page.getByRole("button", { name: "Move this message" }).click();
+		await pickFolder(page, "Inbox");
+		await page.getByRole("button", { name: "Move to Inbox" }).click();
+		await waitForServerMailbox(
+			run.imapUser,
+			"INBOX",
+			(subjects) => subjects.includes(movedBack),
+			{ what: `"${movedBack}" to come back` },
+		);
+		await expectSameFolders(api, run);
+		await serverHolds(FOLDER, [moved, filedElsewhere]);
+	});
+
+	test("emptying Trash erases the mail that was counted, and nothing else", async () => {
+		const rescued = `Taken out of Trash ${STAMP}`;
+		const counted = `Erased with Trash ${STAMP}`;
+		const late = `In Trash after the question ${STAMP}`;
+		const trashId = await folderIdOf("Trash");
+		await api.emptyTrash(run.accountId);
+		await waitForServerMailbox(
+			run.imapUser,
+			"Trash",
+			(subjects) => subjects.length === 0,
+			{ what: "Trash to be empty" },
+		);
+		await appendMessages(
+			run.imapUser,
+			[{ subject: rescued }, { subject: counted }],
+			"Trash",
+		);
+		await expectSameFolders(api, run);
+
+		await page.goto(`/mail/${trashId}`);
+		await expect(row(counted)).toBeVisible();
+		await page.getByRole("button", { name: "Empty Trash" }).click();
+		await expect(page.getByText(/2 messages are erased/)).toBeVisible();
+		await moveServerMessage(run.imapUser, "Trash", "Archive", rescued);
+		await appendMessages(run.imapUser, [{ subject: late }], "Trash");
+		await page.getByRole("button", { name: "Empty Trash" }).last().click();
+
+		await waitForServerMailbox(
+			run.imapUser,
+			"Trash",
+			(subjects) => !subjects.includes(counted),
+			{ what: `"${counted}" to be erased` },
+		);
+		await serverHolds("Trash", [late]);
+		expect(await listServerSubjects(run.imapUser, "Archive")).toContain(
+			rescued,
+		);
+		await expectSameFolders(api, run);
+	});
+});

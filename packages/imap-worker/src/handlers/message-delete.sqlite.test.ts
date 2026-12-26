@@ -9,13 +9,18 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import type { MessageDeleteEvent, PlacementMovePushEvent } from "../events.js";
+import type {
+	MessageCopyEvent,
+	MessageDeleteEvent,
+	PlacementMovePushEvent,
+} from "../events.js";
 import {
 	mail,
 	openStore,
 	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
+import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessages } from "./sync-messages.js";
@@ -382,6 +387,51 @@ describe("a permanent delete", () => {
 		assert.deepEqual(a.w.imap.uids("INBOX"), []);
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(await a.w.threadRows(a.messageId), []);
+	});
+
+	it("erases nothing and says so when a server without UIDPLUS would erase other mail too", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("INBOX", mail("<marked@example.com>"), {
+			flags: ["\\Deleted"],
+		});
+
+		await run(a);
+
+		assert.equal(a.w.imap.uids("INBOX").length, 2);
+		await assertNotDeleted(a);
+		assert.ok(await a.w.undoneAt());
+	});
+
+	it("gives the mail back while a copy of it still has to be made", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const projects = await w.folder("Projects");
+		const { messageId, uid, messageIdHeader } = await w.message(inbox);
+		const { accountConfigId, accountId } = w.account;
+		await w.client.messageMove.copyMessage(
+			accountConfigId,
+			messageId,
+			projects.mailboxId,
+			accountId,
+		);
+		const copy = w.queued().at(-1) as unknown as MessageCopyEvent;
+		await w.client.messageMove.deleteMessage(
+			accountConfigId,
+			messageId,
+			accountId,
+			{ permanent: true },
+		);
+		const event = w.queued().at(-1) as unknown as MessageDeleteEvent;
+
+		await handleMessageDelete(event, w.ctx(), 1);
+
+		assert.deepEqual(w.imap.uids("INBOX"), [uid]);
+		const row = await w.row(messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.abandonedMutation, MessageMutation.delete);
+		await handleMessageCopy(copy, w.ctx(), 1);
+		assert.equal(w.imap.uids("Projects", messageIdHeader).length, 1);
 	});
 
 	// The rebuild gave the mail another UID, and the event still names the one

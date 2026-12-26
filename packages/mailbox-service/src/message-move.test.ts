@@ -966,6 +966,41 @@ describe("copying a message", () => {
 		);
 	});
 
+	it("takes the copy back when the queue refuses it, and leaves nothing in the list", async () => {
+		await world();
+		const original = await source();
+		capture.answer(async () => {
+			throw new Error("queue down");
+		});
+
+		await assert.rejects(copy([original], archive), /queue down/);
+
+		const copyId = deriveCopyMessageId(original, archive.mailboxId);
+		assert.deepEqual(
+			await store.message.listAllByMailbox(archive.mailboxId),
+			[],
+		);
+		assert.deepEqual(await threads(copyId), []);
+	});
+
+	it("keeps the copy that a second request asked for when the queue refuses the first", async () => {
+		await world();
+		const original = await source();
+		let isFirst = true;
+		capture.answer(async () => {
+			if (!isFirst) return;
+			isFirst = false;
+			await copy([original], archive);
+			throw new Error("queue down");
+		});
+
+		await assert.rejects(copy([original], archive), /queue down/);
+
+		const copyId = deriveCopyMessageId(original, archive.mailboxId);
+		assert.equal((await row(copyId)).status, "moving");
+		assert.equal((await threads(copyId)).length, 1);
+	});
+
 	it("adds no third row when the destination folder syncs the copy", async () => {
 		await world();
 		const original = await source();
@@ -1026,6 +1061,39 @@ describe("copying a message", () => {
 		assert.deepEqual(
 			queue.map((event) => [event.body.sourceMailboxId, event.body.uid]),
 			[[archive.mailboxId, 907]],
+		);
+	});
+});
+
+describe("copying a batch with a message that is being erased", () => {
+	it("copies none of it", async () => {
+		await world();
+		const stays = await rowIn(inbox, 11);
+		const erased = await rowIn(inbox, 12);
+		await service().deleteMessages(
+			account.accountConfigId,
+			[erased],
+			account.accountId,
+			{ permanent: true },
+		);
+
+		await assert.rejects(
+			service().copyMessages(
+				account.accountConfigId,
+				[stays, erased],
+				archive.mailboxId,
+				account.accountId,
+			),
+			MessagePlacementUnsettledError,
+		);
+
+		assert.deepEqual(
+			await store.message.listAllByMailbox(archive.mailboxId),
+			[],
+		);
+		assert.deepEqual(
+			queue.map((event) => event.body.type),
+			["MESSAGE_DELETE"],
 		);
 	});
 });

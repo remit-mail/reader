@@ -21,6 +21,8 @@ import {
 	isStoredMailAt,
 	MailboxCursorPausedError,
 	mailFinderFor,
+	OtherMailMarkedError,
+	sourcesOfWaitingCopies,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -604,6 +606,20 @@ export const handleMessageDelete = async (
 							return;
 						}
 
+						// The row is marked, so no new copy of it is accepted (R2, reconcile).
+						const awaited = await sourcesOfWaitingCopies(
+							messageService,
+							accountId,
+							[messageId],
+						);
+						if (awaited.has(messageId)) {
+							await refuseDelete(
+								"message_delete_copy_waiting",
+								"the server still has to make a copy of this mail",
+							);
+							return;
+						}
+
 						// An earlier renumbering can have left the row a uid that some other
 						// mail has now, and a FETCH can lose its answer (#408). Only the
 						// user's own mail at this uid allows the erase. Only a SEARCH says
@@ -680,6 +696,14 @@ export const handleMessageDelete = async (
 							"Mailbox cursor not normal; pausing outbound delete this round and settling the row against the server",
 						);
 						await settlePaused(commandIssued);
+						return;
+					}
+
+					if (error instanceof OtherMailMarkedError) {
+						await refuseDelete(
+							"message_delete_other_mail_marked",
+							error.message,
+						);
 						return;
 					}
 

@@ -6,7 +6,15 @@ import { type SignInOutcome, signInReturnUrl } from "../index.js";
 const SETTINGS = "https://mail.example.com/settings/accounts";
 
 const outcomes: [SignInOutcome, Record<string, string>][] = [
-	[{ kind: "Connected", accountId: "a-1" }, { connected: "a-1" }],
+	[{ kind: "Connected", accountId: "a-1", missing: [] }, { connected: "a-1" }],
+	[
+		{
+			kind: "Connected",
+			accountId: "a-1",
+			missing: [AccountService.Calendar],
+		},
+		{ connected: "a-1", missingServices: "Calendar" },
+	],
 	[{ kind: "Refused", code: "access_denied" }, { oauthError: "access_denied" }],
 	[
 		{

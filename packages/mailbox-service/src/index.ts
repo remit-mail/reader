@@ -28,7 +28,6 @@ export {
 export {
 	type BodySyncFolder,
 	type BodySyncLogger,
-	type BodySyncRoundFolder,
 	BodySyncService,
 	type ConnectionGetter,
 	extractSnippet,
@@ -397,6 +396,7 @@ export {
 	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
+	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {
@@ -494,4 +494,5 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	OtherMailMarkedError,
 } from "./types.js";

@@ -30,7 +30,10 @@ export interface AccountProvider {
 			refreshToken: string,
 			service: AccountServiceName,
 		): Promise<AccessToken>;
-		/** Whether two addresses are one mailbox at this provider. */
+		/**
+		 * Whether two addresses are one mailbox at this provider. Also takes the
+		 * login of an account on its mail server, which can be without a domain.
+		 */
 		sameMailbox(a: string, b: string): boolean;
 	};
 	/** Holds for every account on its mail server, also one with an app password. */
@@ -47,7 +50,10 @@ export interface AccountProvider {
 	mail?: {
 		imap: ServerAddress;
 		smtp: ServerAddress;
-		/** The server files a copy of a sent mail in Sent by itself. */
+		/**
+		 * The server files a copy of a sent mail in Sent by itself. Then remit looks
+		 * for that copy, and stores none of its own.
+		 */
 		savesSentCopy: boolean;
 	};
 	/** Speaks iCalendar, so the core never sees the provider's own format. */
@@ -84,7 +90,29 @@ export interface AccountProvider {
 		writtenByOf(icalData: string): RemotePart["writtenBy"];
 		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
 		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
+		/**
+		 * Asks the provider to call an address at every change in a calendar. Null
+		 * when it can't do that for this one.
+		 */
+		watch(
+			token: string,
+			calendarId: string,
+			request: WatchRequest,
+		): Promise<{ until: number } | null>;
+		/**
+		 * The `signedText` that came with such a call, empty when it has none. Null
+		 * when the call reports no change.
+		 */
+		readNotification(headers: Headers): string | null;
 	};
+}
+
+export interface WatchRequest {
+	/** The provider refuses a second request with an id that it knows. */
+	requestId: string;
+	address: string;
+	/** Comes back with every call. Whoever has it can start a read. */
+	signedText: string;
 }
 
 export interface SignInRequest {
