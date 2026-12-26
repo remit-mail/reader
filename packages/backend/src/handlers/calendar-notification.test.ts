@@ -19,6 +19,7 @@ import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
 import { signReport } from "../service/calendar-watch.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
+import { signText } from "../signed-text.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 
 const CLIENT = {
@@ -151,6 +152,8 @@ describe("a report of a change", () => {
 			`${right}.`,
 			`é${right.slice(1)}`,
 			signReport(calendar, { ...CLIENT, clientSecret: "another" }),
+			// The state of a sign-in goes to anybody who starts one.
+			signText("oauth-state-signing", `${config}.${id}`, CLIENT.clientSecret),
 		];
 		const answers = new Set<string>();
 		for (const text of wrong) {
