@@ -30,7 +30,9 @@ import { emitMailboxResync } from "./message-move.js";
  * same mail, wins.
  *
  * The row goes only when every folder said "no" and none got mail meanwhile, and
- * never in the first attempt: a server's search can run behind its mail. In every
+ * never in the first attempt: a server's search can run behind its mail. It also
+ * stays while it has labels and another row lists a copy. Without labels it goes,
+ * but as a mail that may return, so the answers to its invitations stay. In every
  * other case the row stays and shows as not moved or not deleted.
  */
 export const searchDepartedMail = async (
@@ -94,6 +96,7 @@ const search = async (
 	const {
 		mailbox: mailboxService,
 		message: messageService,
+		messageLabel: messageLabelService,
 		storage: storageService,
 	} = ctx.client;
 	const { accountId } = account;
@@ -139,6 +142,18 @@ const search = async (
 				`No folder holds message ${messageId}; asking once more before its row goes`,
 			);
 		}
+		// The copy may be this mail, listed before it left its folder, and it doesn't
+		// have the labels of this row.
+		const labels = found.hasCopy
+			? await messageLabelService.listByMessageId(messageId)
+			: [];
+		if (labels.length > 0) {
+			log.info(
+				{ metric: "departed_mail_has_copy", accountId, messageId },
+				"Departed mail not found, but another row lists a copy without its labels; the row stays",
+			);
+			return;
+		}
 		const removed = await messageService.deleteIfPlacement(
 			messageId,
 			{
@@ -147,7 +162,7 @@ const search = async (
 				mailboxId,
 				uid,
 			},
-			"Gone",
+			found.hasCopy ? "MayReturn" : "Gone",
 		);
 		log.info(
 			{ metric: "departed_mail_gone", accountId, messageId, removed },

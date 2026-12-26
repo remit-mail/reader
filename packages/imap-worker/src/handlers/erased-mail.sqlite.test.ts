@@ -17,12 +17,16 @@ import type {
 	EmptyTrashEvent,
 	MailboxDeleteEvent,
 	MessageDeleteEvent,
+	MessageMoveEvent,
+	PlacementMovePushEvent,
 	SyncMessageBodyEvent,
 } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { handleEmptyTrash } from "./empty-trash.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { handleMessageDelete } from "./message-delete.js";
+import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 const { Accepted, Pending } = CalendarSuggestionState;
@@ -274,6 +278,63 @@ describe("a mail that is gone for good leaves no invitation and no label", () =>
 		await deleteFolder(a);
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(await leftOf(a.w, a.messageId), NOTHING);
+	});
+});
+
+/** Remit moves a mail that another program took, and searches every folder for it twice. */
+const moveAndSearch = async ({
+	w,
+	folders,
+	folder,
+	uid,
+	messageId,
+}: Arranged): Promise<void> => {
+	await w.client.messageMove.moveMessage(
+		w.account.accountConfigId,
+		messageId,
+		folders.Old.mailboxId,
+		w.account.accountId,
+		folder.mailboxId,
+	);
+	w.imap.expunge(folder.fullPath, uid);
+	await handleMessageMove(
+		last<MessageMoveEvent>(w, "MESSAGE_MOVE"),
+		w.ctx(),
+		1,
+	);
+	const event = last<PlacementMovePushEvent>(w, "PLACEMENT_MOVE_PUSH");
+	await assert.rejects(handlePlacementMovePush(event, w.ctx(), 1), /once more/);
+	await handlePlacementMovePush(event, w.ctx(), 2);
+};
+
+describe("a mail that a search finds nowhere", () => {
+	it("leaves nothing when no other row lists a copy", async () => {
+		const a = await arrange("INBOX");
+		await moveAndSearch(a);
+		assert.equal(await a.w.row(a.messageId), undefined);
+		assert.deepEqual(await leftOf(a.w, a.messageId), NOTHING);
+	});
+
+	it("keeps its row, label and answer when another row lists a copy, and its answer once the label is off", async () => {
+		const a = await arrange("INBOX");
+		a.w.imap.deliver("Archive", INVITATION);
+		const [copy] = await syncWithBodies(a.w, a.folders.Archive);
+		assert.notEqual(copy, a.messageId);
+		await moveAndSearch(a);
+		assert.ok(await a.w.row(a.messageId));
+		assert.deepEqual(await leftOf(a.w, a.messageId), EVERYTHING);
+
+		await a.w.client.messageLabel.remove(a.messageId, LABEL);
+		await handlePlacementMovePush(
+			last<PlacementMovePushEvent>(a.w, "PLACEMENT_MOVE_PUSH"),
+			a.w.ctx(),
+			2,
+		);
+		assert.equal(await a.w.row(a.messageId), undefined);
+		assert.deepEqual(await leftOf(a.w, a.messageId), {
+			labels: [],
+			invitations: [Accepted],
+		});
 	});
 });
 

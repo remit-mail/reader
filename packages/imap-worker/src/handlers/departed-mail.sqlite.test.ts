@@ -447,6 +447,31 @@ describe("the search for a departed mail", () => {
 			await searchedTwice(a);
 		});
 
+		it("while it has labels that a copy with a row of its own doesn't have", async () => {
+			const a = await arrange();
+			const { accountConfigId } = a.w.account;
+			const { messageId, messageIdHeader } = a.message;
+			const { labelId } = await a.w.client.label.create({
+				accountConfigId,
+				name: "Bills",
+			});
+			await a.w.client.messageLabel.apply({
+				accountConfigId,
+				messageId,
+				labelId,
+			});
+			a.w.imap.deliver("Projects", mail(messageIdHeader));
+			await a.w.sync(a.projects.mailboxId);
+			await giveBack(a);
+
+			await search(a, 2);
+			await assertGivenBack(a);
+
+			await a.w.client.messageLabel.remove(messageId, labelId);
+			await search(a, 2);
+			assert.equal(await a.w.row(messageId), undefined);
+		});
+
 		it("when the person moved the mail again during the search", async () => {
 			const a = await arrange();
 			await giveBack(a);
