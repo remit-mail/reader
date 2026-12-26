@@ -1616,17 +1616,39 @@ describe("the restore", () => {
 	const restore = box
 		.volumeScripts()
 		.split("--- volume script ---")
-		.find((s) => s.includes("rm -f /data/sqlite"));
+		.find((s) => s.includes("chown -R"));
 
-	it("unlinks the WAL and shared-memory sidecars before copying", () => {
-		assert.ok(
-			restore.includes(
-				"rm -f /data/sqlite/remit.db /data/sqlite/remit.db-wal /data/sqlite/remit.db-shm",
-			),
+	it("unlinks the WAL and shared-memory sidecars before the copy takes the database's place", () => {
+		assert.match(restore, /rm -f \$db-wal \$db-shm\n.* mv \$db\.part \$db;/);
+	});
+
+	// A copy towards the live database that stops halfway.
+	const halfway = (then) => {
+		const box = sandbox({
+			operatorShell: true,
+			realDb: true,
+			scenario: { probe: "ok", migrate_exit: 1, migrate_exit2: 0 },
+		});
+		writeExecutable(
+			join(box.dir, "bin", "cp"),
+			`#!/bin/sh
+case "$2" in
+${box.sqlite}/*) if [ -f ${box.liveDb} ]; then echo half >"$2"; ${then}; fi ;;
+esac
+exec /bin/cp "$@"
+`,
 		);
-		assert.ok(
-			restore.indexOf("rm -f /data/sqlite/remit.db") < restore.indexOf("cp "),
-		);
+		const result = box.run(["update"]);
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello"]);
+		return result.stdout;
+	};
+
+	it("leaves the database in its place until the copy is whole", () => {
+		assert.match(halfway("kill $PPID; exit 1"), /could not be restored/);
+	});
+
+	it("makes room for the copy on a disk that can't hold both", () => {
+		assert.match(halfway("exit 1"), /is serving again/);
 	});
 
 	it("leaves every restored file owned by 1000:1000", () => {
@@ -3086,6 +3108,25 @@ describe("an update at a shell that was cut off", () => {
 		});
 	}
 
+	for (const command of ["update", "restart"]) {
+		it(`stops remit ${command} when the databases can't be put back`, () => {
+			const box = sandbox({
+				operatorShell: true,
+				realDb: true,
+				scenario: { probe: "ok", restore: "fail" },
+			});
+			const copy = join(box.deployment, ".update", "snapshots", "run-1");
+			mkdirSync(copy, { recursive: true });
+			writeFileSync(
+				record(box),
+				"runId=run-1\nfromVersion=v0.9.0\nrestored=no\nphase=rollingBack\nresumable=yes\n",
+			);
+			assert.notEqual(box.run([command]).status, 0);
+			assert.ok(existsSync(copy));
+			assert.ok(!box.log().includes("compose up"));
+		});
+	}
+
 	it("is left alone when its record is of an earlier release", () => {
 		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
 		mkdirSync(dirname(record(box)), { recursive: true });
@@ -3104,6 +3145,8 @@ describe("one update at a time, wherever it was started", () => {
 		["an update at a shell", ["update"], true],
 		["an update from the app", ["update"], false],
 		["a restart", ["restart"], true],
+		["opening sign-up", ["sign-up", "on"], true],
+		["turning the connector on", ["mcp", "enable"], true],
 	]) {
 		it(`refuses ${what} while an update runs`, async () => {
 			const box = sandbox({ operatorShell, scenario: { probe: "ok" } });

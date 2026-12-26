@@ -568,6 +568,7 @@ set_var() {
 		' "$REMIT_DIR/.env" >"$REMIT_DIR/.env.tmp"
 	)
 	restore_owner_mode "$REMIT_DIR/.env.tmp" "$_own"
+	fsync_path "$REMIT_DIR/.env.tmp"
 	mv "$REMIT_DIR/.env.tmp" "$REMIT_DIR/.env"
 }
 
@@ -647,6 +648,11 @@ apply() {
 	check_migrate
 }
 
+# A command that starts services would start them in the middle of an update.
+no_update_runs() {
+	! have flock || flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
+}
+
 cmd_restart() {
 	require_deployment
 	_hard=0
@@ -657,11 +663,10 @@ cmd_restart() {
 		esac
 		shift
 	done
-	if have flock; then
-		flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
-		if cut_off_run; then
-			(lock_acquire && recover_run) || true
-		fi
+	no_update_runs
+	if have flock && cut_off_run; then
+		(lock_acquire && recover_run) || true
+		stop_when_not_back
 	fi
 	# An unscoped `up` never names a service behind a profile, so without this
 	# the line printed at the end is false for the observability containers: a
@@ -2066,6 +2071,7 @@ mkdir -p \"\$snap\"
 chown \"\$own\" /state/snapshots 2>/dev/null || true
 chown 1000:1000 \"\$snap\"
 copy_db() {
+  rm -f \"\$1.part\"
   [ -f \"\$1\" ] || return 0
   _log=\$(su-exec 1000:1000 sqlite3 -bail -cmd '.timeout 5000' \"\$1\" 'PRAGMA wal_checkpoint(TRUNCATE)' 'BEGIN IMMEDIATE' \".system cp \$1 \$2.part && mv \$2.part \$2\" 'COMMIT') || true
   case \"\$_log\" in 0*) [ ! -f \"\$2\" ] || return 0 ;; esac
@@ -2083,22 +2089,33 @@ sync"
 # every app container is uid 1000, and a root-owned file on that volume fails
 # the gate re-run with EACCES. The sync is there because the breadcrumb then says
 # that the copy is in place, and it is put in place once.
+#
+# A copy takes the place of the database once it is whole. On a disk without room
+# for both, the database goes first, and only for a copy that can be read.
 restore_snapshot() {
 	database_files || return 1
 	_rs_app=${DATABASE_FILES%% *}
-	_rs_lines=
-	for _rs in $DATABASE_FILES; do
-		_rs_lines="$_rs_lines
-rm -f $_rs $_rs-wal $_rs-shm
-if [ -f \"\$snap/${_rs##*/}\" ]; then cp \"\$snap/${_rs##*/}\" $_rs; fi"
-	done
 	copy_run "set -eu
 snap=/state/snapshots/$1
 if [ ! -f \"\$snap/${_rs_app##*/}\" ]; then
   echo 'the snapshot for this run is missing' >&2
   exit 1
-fi$_rs_lines
+fi
+for db in $DATABASE_FILES; do
+  rm -f \$db.part
+  copy=\$snap/\${db##*/}
+  [ -f \"\$copy\" ] || continue
+  cp \"\$copy\" \$db.part || {
+    cat \"\$copy\" >/dev/null
+    rm -f \$db \$db-wal \$db-shm
+    cp \"\$copy\" \$db.part
+  }
+done
 chown -R 1000:1000 /data/sqlite
+for db in $DATABASE_FILES; do
+  rm -f \$db-wal \$db-shm
+  if [ -f \$db.part ]; then mv \$db.part \$db; else rm -f \$db; fi
+done
 sync"
 }
 
@@ -2365,6 +2382,7 @@ place_host_files() {
 		if [ "$_l" = "remit" ]; then
 			chmod +x "$REMIT_DIR/$_l.$2"
 		fi
+		fsync_path "$REMIT_DIR/$_l.$2"
 	done
 	for _a in $HOST_ASSETS; do
 		_l=$(host_asset_local "$_a")
@@ -3029,18 +3047,19 @@ roll_back() {
 		RUN_RESTORED=yes
 		breadcrumb_write
 	fi
-	# Before the tag and before the gate: what comes back has to be $RUN_FROM's
-	# services under $RUN_FROM's wrapper, not this release's compose file driving
-	# the previous release's images.
+	# Before the gate: what comes back has to be $RUN_FROM's services under
+	# $RUN_FROM's wrapper, not this release's compose file driving the previous
+	# release's images. The tag goes first, so a run cut off in between never leaves
+	# this release's images under $RUN_FROM's compose file.
+	set_var REMIT_TAG "$RUN_FROM"
+	REMIT_TAG=$RUN_FROM
+	export REMIT_TAG
 	if ! restore_host_files "$RUN_ID"; then
 		terminate rollbackFailed \
 			"$_why, and the deployment's own files could not be put back. Copies from before the update are at $(host_files_dir "$RUN_ID")/installed and the previous version is $RUN_FROM." \
 			"remit logs backend"
 		return 1
 	fi
-	set_var REMIT_TAG "$RUN_FROM"
-	REMIT_TAG=$RUN_FROM
-	export REMIT_TAG
 	recheck_availability
 	if start_gate_set "$RUN_FROM" && run_gate "$RUN_MIGRATE_BEFORE"; then
 		# Its own phase: what is left to recover from here is the start of the rest.
@@ -3363,6 +3382,13 @@ cut_off_run() {
 	[ "$(breadcrumb_get resumable || true)" = "yes" ]
 }
 
+# Ends the command when the version that ran did not come back, since what that
+# left needs a person. A service that something holds down doesn't end it: the
+# next release may be what repairs that.
+stop_when_not_back() {
+	[ "$(json_string "$(cat "$STATE_DIR/run.json")" outcome)" != "rollbackFailed" ] || exit 1
+}
+
 # --- the command ------------------------------------------------------------
 
 # The legacy path, and still the right one: on a box with no database on its
@@ -3502,6 +3528,7 @@ cmd_update() {
 
 	if [ -z "${REMIT_UPDATE_HANDOFF:-}" ] && cut_off_run; then
 		(recover_run) || true
+		stop_when_not_back
 		do_check || true
 	fi
 
@@ -4113,6 +4140,7 @@ cmd_mcp() {
 	[ $# -gt 0 ] || die "mcp: needs 'enable [origin]', 'disable' or 'login'"
 	_mcp_sub=$1
 	shift
+	[ "$_mcp_sub" = "login" ] || no_update_runs
 	case "$_mcp_sub" in
 	enable) mcp_enable "$@" ;;
 	disable) mcp_disable "$@" ;;
@@ -4135,6 +4163,7 @@ SIGN_IN_PROBE='fetch("http://127.0.0.1:8080/api/auth/get-session").then(async (r
 # Writes VAR=true|false, then reads the file back: exactly one line, holding the
 # value just written, or nothing restarts.
 set_switch() {
+	no_update_runs
 	_ss_cmd=$1
 	_ss_var=$2
 	_ss_value=$3
