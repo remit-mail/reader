@@ -103,6 +103,7 @@ export const readConnectedCalendar = async (
 	const hadChange = new Set<string>();
 	const unreadable = new Set<string>();
 	let needsFullRead = false;
+	let sawDelete = false;
 	let calendar = started;
 	let writes: CalendarWrite[] = [];
 	let size = 0;
@@ -296,14 +297,17 @@ export const readConnectedCalendar = async (
 			else byEvent.set(eventId, [part]);
 		}
 		// Written first, so each event is looked up as this read left it.
-		if (writes.length > 0) await commit();
-		// Once another read stored something, no commit of this one can land.
-		const { subscriptionFetchedAt } = await calendarCollection.get(
-			accountConfigId,
-			calendarId,
-		);
-		if (subscriptionFetchedAt !== calendar.subscriptionFetchedAt) {
-			throw new CalendarOvertakenError();
+		if (writes.length > 0) {
+			await commit();
+		} else {
+			// Once another read stored something, no commit of this one can land.
+			const { subscriptionFetchedAt } = await calendarCollection.get(
+				accountConfigId,
+				calendarId,
+			);
+			if (subscriptionFetchedAt !== calendar.subscriptionFetchedAt) {
+				throw new CalendarOvertakenError();
+			}
 		}
 		const changes = await listOpenChanges();
 		const events = await pMap(
@@ -320,6 +324,14 @@ export const readConnectedCalendar = async (
 		}
 	};
 
+	/** Its event isn't in remit any more, so no page shows that it was deleted. */
+	const isDeleteWaiting = async (): Promise<boolean> =>
+		[...(await listOpenChanges()).values()].some(
+			({ kind, state }) =>
+				kind === CalendarChangeKind.Delete &&
+				state === CalendarChangeState.Pending,
+		);
+
 	/** The stored calendar in pages. An event that is deleted meanwhile moves no other. */
 	async function* storedEvents(): AsyncGenerator<CalendarObjectItem> {
 		let after = "";
@@ -328,20 +340,14 @@ export const readConnectedCalendar = async (
 				after,
 				limit: STORED_AT_ONCE,
 			});
+			// Asked at once: a delete that is taken back brings its event back later.
+			sawDelete ||= await isDeleteWaiting();
 			yield* page;
 			const last = page.at(-1);
 			if (!last || page.length < STORED_AT_ONCE) return;
 			after = last.calendarObjectId;
 		}
 	}
-
-	/** Its event isn't in remit any more, so no page shows that it was deleted. */
-	const isDeleteWaiting = async (): Promise<boolean> =>
-		[...(await listOpenChanges()).values()].some(
-			({ kind, state }) =>
-				kind === CalendarChangeKind.Delete &&
-				state === CalendarChangeState.Pending,
-		);
 
 	/** Only after a full read: takes out of remit what the provider didn't list. */
 	const takeOutUnlisted = async (): Promise<void> => {
@@ -423,8 +429,7 @@ export const readConnectedCalendar = async (
 		if (needsFullRead) break;
 		if (isFull) await takeOutUnlisted();
 		const isAllStored =
-			![...seen.values()].some((one) => one.isLeftAlone) &&
-			!(isFull && (await isDeleteWaiting()));
+			!sawDelete && ![...seen.values()].some((one) => one.isLeftAlone);
 		const { size: failed } = unreadable;
 		await commit({
 			...(isAllStored && { syncCursor: change.cursor }),

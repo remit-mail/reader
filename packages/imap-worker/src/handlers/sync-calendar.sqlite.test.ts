@@ -512,10 +512,10 @@ describe("a read of a whole calendar in pages", () => {
 		provider.expireCursors();
 	});
 
-	/** Counts the events of each page, and runs `between` before the second. */
+	/** Counts the events of each page, and runs each of `between` after the next. */
 	const watchPages = (
 		t: TestContext,
-		between: () => Promise<void> = async () => {},
+		...between: (() => Promise<void>)[]
 	): number[] => {
 		const { calendarObject } = w.client.calendarStore.repos;
 		const list = calendarObject.listInIdOrder.bind(calendarObject);
@@ -524,7 +524,7 @@ describe("a read of a whole calendar in pages", () => {
 			calendarObject,
 			"listInIdOrder",
 			async (...args: Parameters<typeof list>) => {
-				if (pages.length === 1) await between();
+				await between[pages.length - 1]?.();
 				const page = await list(...args);
 				pages.push(page.length);
 				return page;
@@ -570,19 +570,20 @@ describe("a read of a whole calendar in pages", () => {
 		assert.deepEqual(await summaries(), [...names, sent, made].sort());
 	});
 
-	for (const [how, write, afterwards] of [
+	for (const [how, ...writes] of [
 		[
 			"written",
 			async (name: string) => {
 				await changeInRemit(name, (await storedAs(name)).icalData);
 				await settle(name);
 			},
-			async () => {},
 		],
-		["deleted for a while", deleteWithChange, settle],
+		["deleted for a while", deleteWithChange],
+		["deleted and brought back", deleteWithChange, settle],
 	] as const) {
 		it(`reads an event again that was ${how} between two pages`, async (t) => {
-			const [gone = "", daily = ""] = names.slice(-2);
+			// Both are on the second page of three.
+			const [gone = "", daily = ""] = names.slice(300, 302);
 			provider.put(daily, planning(daily, DAILY, `SUMMARY:${daily}`));
 			provider.put(
 				daily,
@@ -593,13 +594,18 @@ describe("a read of a whole calendar in pages", () => {
 			provider.forget(daily, DAY_2);
 			provider.forget(gone);
 			provider.expireCursors();
-			watchPages(t, async () => {
-				for (const name of [gone, daily]) await write(name);
-			});
+			watchPages(
+				t,
+				...writes.map((write) => async () => {
+					for (const name of [gone, daily]) await write(name);
+				}),
+			);
 
 			await run(job());
 			assert.equal((await row()).syncCursor, "");
-			for (const name of [gone, daily]) await afterwards(name);
+			for (const name of [gone, daily]) {
+				if (await changeOf(name)) await settle(name);
+			}
 			await run(job());
 
 			assert.notEqual((await row()).syncCursor, "");
