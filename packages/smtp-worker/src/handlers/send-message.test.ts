@@ -911,6 +911,32 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		provider: "google",
 	};
 
+	it("keeps that an earlier send may have arrived, however the next one ends", async (t) => {
+		for (const authResponse of ["454 4.7.0 Later\r\n", "535 5.7.8 No\r\n"]) {
+			const a = await arrange(w, { account: anyProviderAccount });
+			const sendOn = async (options: FakeSmtpOptions) => {
+				const server = await startFakeSmtp(options);
+				t.after(server.close);
+				const ctx = { ...w.ctx, getSocket: socketTo(server.port) };
+				for (let count = 1; count <= MAX_ATTEMPTS; count += 1)
+					await handleSendMessage(a.event, ctx, count).catch(() => {});
+				return outboxRow(w, a);
+			};
+			const first = await sendOn({ dropAfterData: true });
+			assert.equal(first.status, OutboxMessageStatus.unfiled);
+			assert.ok(first.mayHaveArrivedAt);
+			await w.repos.outboxMessage.update(a.accountConfigId, a.outboxMessageId, {
+				status: OutboxMessageStatus.queued,
+				lastError: null,
+			});
+
+			const next = await sendOn({ authResponse });
+
+			assert.ok(next.lastError);
+			assert.notEqual(next.status, OutboxMessageStatus.unfiled);
+			assert.equal(next.mayHaveArrivedAt, first.mayHaveArrivedAt);
+		}
+	});
 	it("says what went out only when the server files a copy by itself", async () => {
 		for (const [account, filesCopy] of [
 			[anyProviderAccount, true],
@@ -1081,32 +1107,6 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
-	it("keeps that an earlier send may have arrived, however the next one ends", async (t) => {
-		for (const authResponse of ["454 4.7.0 Later\r\n", "535 5.7.8 No\r\n"]) {
-			const a = await arrange(w, { account: anyProviderAccount });
-			const sendOn = async (options: FakeSmtpOptions) => {
-				const server = await startFakeSmtp(options);
-				t.after(server.close);
-				const ctx = { ...w.ctx, getSocket: socketTo(server.port) };
-				for (let count = 1; count <= MAX_ATTEMPTS; count += 1)
-					await handleSendMessage(a.event, ctx, count).catch(() => {});
-				return outboxRow(w, a);
-			};
-			const first = await sendOn({ dropAfterData: true });
-			assert.equal(first.status, OutboxMessageStatus.unfiled);
-			assert.ok(first.mayHaveArrivedAt);
-			await w.repos.outboxMessage.update(a.accountConfigId, a.outboxMessageId, {
-				status: OutboxMessageStatus.queued,
-				lastError: null,
-			});
-
-			const next = await sendOn({ authResponse });
-
-			assert.ok(next.lastError);
-			assert.notEqual(next.status, OutboxMessageStatus.unfiled);
-			assert.equal(next.mayHaveArrivedAt, first.mayHaveArrivedAt);
-		}
-	});
 
 	it("rethrows a password account's SMTP auth refusal while resolving, leaving the account alone", async () => {
 		const a = await arrange(w);
