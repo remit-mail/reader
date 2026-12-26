@@ -12,6 +12,8 @@ import { deriveAddressId, deriveCopyMessageId } from "@remit/data-ports/id";
 import {
 	CanonicalMailboxRole,
 	MessageClassificationState,
+	MessageStatus,
+	MessageSyncStatus,
 	SenderOverride,
 	SenderTrust,
 } from "@remit/domain-enums";
@@ -964,6 +966,32 @@ describe("copying a message", () => {
 			(await store.message.listAllByMailbox(archive.mailboxId)).length,
 			1,
 		);
+	});
+
+	it("takes the copy back when a delete marks the original while the copy is written", async () => {
+		await world();
+		const original = await source();
+		beforeNext(store.message, "copyMessage", () =>
+			store.message.transitionPlacement(
+				original,
+				{ status: MessageStatus.active },
+				{
+					status: MessageStatus.deleting,
+					syncStatus: MessageSyncStatus.pending,
+				},
+			),
+		);
+
+		await assert.rejects(
+			copy([original], archive),
+			MessagePlacementUnsettledError,
+		);
+
+		assert.deepEqual(
+			await store.message.listAllByMailbox(archive.mailboxId),
+			[],
+		);
+		assert.equal(queue.length, 0);
 	});
 
 	it("adds no third row when the destination folder syncs the copy", async () => {

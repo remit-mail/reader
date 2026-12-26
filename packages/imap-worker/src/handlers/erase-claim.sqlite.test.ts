@@ -7,7 +7,6 @@
  */
 
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
@@ -163,7 +162,7 @@ const deliver = async (
 	a: Arranged,
 	event: StrandedPlacementEvent,
 ): Promise<void> => {
-	const stamped = { ...event, eventId: randomUUID(), timestamp: Date.now() };
+	const stamped = { ...event, eventId: "redriven", timestamp: Date.now() };
 	if (event.type === "MESSAGE_DELETE") {
 		await handleMessageDelete(stamped as MessageDeleteEvent, a.w.ctx(), 1);
 	}
@@ -484,7 +483,10 @@ describe("an erase that was cut off", () => {
 		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
 
 		assert.equal(await tryMoveOut(a), undefined);
-		for (const erase of await redrive(a)) await deliver(a, erase);
+		const redriven = await redrive(a);
+		const claimed = await a.w.row(a.message.messageId);
+		assert.equal(claimed?.syncStatus, MessageSyncStatus.synced);
+		for (const erase of redriven) await deliver(a, erase);
 
 		assert.deepEqual(a.w.imap.uids("Trash"), []);
 		assert.equal(await a.w.row(a.message.messageId), undefined);

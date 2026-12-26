@@ -123,6 +123,22 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listUnsettledCopies searches the unnumbered rows of each folder", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listUnsettledCopies(["folder"]),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
+			],
+		);
+	});
+
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {
 		const plan = queryPlan(
 			sqlite,
