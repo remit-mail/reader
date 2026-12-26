@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setTimeout as answerAfter } from "node:timers/promises";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import {
 	MailboxCursorState,
@@ -206,12 +207,18 @@ describe("a folder with nothing new", () => {
 		Object.assign(session, {
 			_state: "authenticated",
 			client: {
-				status: async () => ({ messages: 1, uidNext: 2, uidValidity: 1n }),
-				mailboxOpen: async (path: string) => {
+				status: () =>
+					answerAfter(20, { messages: 1, uidNext: 2, uidValidity: 1n }),
+				mailboxOpen: (path: string) => {
 					open = path;
-					return { path, delimiter: "/", uidValidity: 1n, exists: 1 };
+					return answerAfter(20, {
+						path,
+						delimiter: "/",
+						uidValidity: 1n,
+						exists: 1,
+					});
 				},
-				search: async () => marked[open],
+				search: () => answerAfter(20, marked[open]),
 			},
 		});
 
