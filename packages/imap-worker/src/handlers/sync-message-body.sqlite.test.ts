@@ -10,6 +10,7 @@ import {
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterScope,
+	FilterState,
 	MailboxCursorState,
 	MailboxSpecialUse,
 	MessageStatus,
@@ -222,6 +223,85 @@ describe("a body batch whose filter files mail while the queue is refusing", () 
 				"queued",
 			);
 		}
+	});
+});
+
+describe("a body batch whose filter rules cannot be read", () => {
+	const lastAttempt = defaultImapWorkerConfig.attempts.body;
+
+	const arrange = async () => {
+		const { w, travel, first, second, event } = await arrangeFiling();
+		const label = await w.client.label.create({
+			accountConfigId: w.account.accountConfigId,
+			name: "Friends",
+		});
+		const [filter] = await w.client.filter.listByAccountAndState(
+			w.account.accountConfigId,
+			FilterState.Active,
+		);
+		await w.client.filter.update(w.account.accountConfigId, filter.filterId, {
+			actionLabelId: label.labelId,
+		});
+		const broken = async () => {
+			throw new Error("the database is away");
+		};
+		const attempt = (
+			receiveCount: number,
+			overrides: Partial<World["client"]> = {},
+		) =>
+			syncMessageBody(
+				event,
+				w.ctx({ client: { ...w.client, ...overrides } }),
+				receiveCount,
+			);
+		const stateOf = async ({ messageId }: SeededMessage) => {
+			const row = await w.row(messageId);
+			const labels = await w.client.messageLabel.listByMessageId(messageId);
+			return {
+				hasBody: row?.bodyStorageKey !== undefined,
+				isFiled: row?.mailboxId === travel.mailboxId,
+				isLabelled: labels.some(({ labelId }) => labelId === label.labelId),
+			};
+		};
+		return {
+			attempt,
+			states: async () => [await stateOf(first), await stateOf(second)],
+			// The rules themselves, and the folder that a rule files into.
+			breaks: {
+				rules: {
+					filter: Object.create(w.client.filter, {
+						listByAccountAndState: { value: broken },
+					}),
+				},
+				folder: {
+					mailbox: Object.create(w.client.mailbox, {
+						resolveAccountId: { value: broken },
+					}),
+				},
+			},
+		};
+	};
+
+	const APPLIED = { hasBody: true, isFiled: true, isLabelled: true };
+	const WITHOUT_RULES = { hasBody: true, isFiled: false, isLabelled: false };
+
+	for (const read of ["rules", "folder"] as const) {
+		it(`applies them on the next try, when the read of the ${read} broke`, async () => {
+			const { attempt, states, breaks } = await arrange();
+
+			await assert.rejects(attempt(1, breaks[read]), /the database is away/);
+			await attempt(2);
+
+			assert.deepEqual(await states(), [APPLIED, APPLIED]);
+		});
+	}
+
+	it("stores every body without them on the last try", async () => {
+		const { attempt, states, breaks } = await arrange();
+
+		await attempt(lastAttempt, breaks.rules);
+
+		assert.deepEqual(await states(), [WITHOUT_RULES, WITHOUT_RULES]);
 	});
 });
 

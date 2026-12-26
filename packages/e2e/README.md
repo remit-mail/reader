@@ -58,11 +58,11 @@ deployment keeps this port on the compose network.
 
 The source stack also tells the suite where its SQLite files are
 (`E2E_DATABASE_DIR`). What is still stored after its owner is gone is on no
-public surface, so `src/database.ts` opens the files read-only and looks for an
-ID in every column of every table. Only the last test of
-`account-lifecycle.spec.ts` uses it. On the image stack the files are inside a
-volume, and that test is skipped by name. Nothing else in the suite reaches past
-the public surface.
+public surface, so `src/database.ts` opens the files read-only. The last test of
+`account-lifecycle.spec.ts` looks for an ID in every column of every table, and
+`config-transfer.spec.ts` reads the copy that an import keeps of its file. On the
+image stack the files are inside a volume, and a test that needs them is skipped
+by name. Nothing else in the suite reaches past the public surface.
 
 What the source stack does not have is the packaged edge: no Caddy, no APISIX.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.

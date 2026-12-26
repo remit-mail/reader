@@ -91,6 +91,9 @@ const ACCOUNT_HAS_CORRESPONDED = `(
  * sighting: the mark cannot be earned. Silence is not the same as "every
  * message is live mail" — read that way, one move would restore every address
  * the sweep had withheld.
+ *
+ * Live mail is looked for before Junk. Most addresses are on live mail, so that
+ * look ends at one of their first mails, and few of them were ever in Junk.
  */
 const withholdable = (
 	roles: JunkRoleMailboxes,
@@ -104,13 +107,13 @@ const withholdable = (
 		sql: `NOT ${flagIsSet(JUNK_ONLY_FLAG)}
 	AND NOT ${ACCOUNT_HAS_CORRESPONDED}
 	AND NOT ${moved.sql}
-	AND ${sightingWhere(` AND ${inJunk.sql}`)}
-	AND NOT ${sightingWhere(` AND NOT ${inJunk.sql} AND NOT ${inTrash.sql}`)}`,
+	AND NOT ${sightingWhere(` AND NOT ${inJunk.sql} AND NOT ${inTrash.sql}`)}
+	AND ${sightingWhere(` AND ${inJunk.sql}`)}`,
 		params: [
 			...moved.params,
 			...inJunk.params,
-			...inJunk.params,
 			...inTrash.params,
+			...inJunk.params,
 		],
 	};
 };
