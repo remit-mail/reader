@@ -1122,6 +1122,12 @@ export class MessageMoveService {
 			(await this.messageService.transitionPlacement(newMessageId, waiting, {
 				syncStatus: MessageSyncStatus.failed,
 			})) !== undefined;
+		// With its row in the list, and only while no other request claimed it.
+		const takeBack = () =>
+			this.messageService.deleteIfPlacement(newMessageId, {
+				...waiting,
+				syncStatus: MessageSyncStatus.pending,
+			});
 
 		// An erase of the source, or a delete of either folder, that was marked by
 		// now may not have seen this copy (`sourcesOfWaitingCopies`,
@@ -1136,12 +1142,7 @@ export class MessageMoveService {
 			),
 		);
 		if (!isKept || source?.status !== MessageStatus.active || !areStaying) {
-			if (copyRow.created) {
-				await this.messageService.deleteIfPlacement(newMessageId, {
-					...waiting,
-					syncStatus: MessageSyncStatus.pending,
-				});
-			}
+			if (copyRow.created) await takeBack();
 			this.refusePlacement(sourceMessage, accountId);
 		}
 
@@ -1151,7 +1152,7 @@ export class MessageMoveService {
 			messageId,
 		);
 
-		const copyListing = await this.threadMessageService.create({
+		await this.threadMessageService.create({
 			accountConfigId: sourceThreadMessage.accountConfigId,
 			threadId: sourceThreadMessage.threadId,
 			messageId: newMessageId,
@@ -1204,18 +1205,7 @@ export class MessageMoveService {
 
 		await this.enqueueEvent(event).catch((fault: unknown) =>
 			handBackThenThrow(fault, async () => {
-				await this.threadMessageService.deleteMany([
-					{
-						accountConfigId: copyListing.accountConfigId,
-						threadMessageId: copyListing.threadMessageId,
-					},
-				]);
-				if (!copyRow.created) return;
-				await this.messageService.deleteIfPlacement(newMessageId, {
-					status: MessageStatus.moving,
-					mailboxId: destinationMailboxId,
-					uid: 0,
-				});
+				if (copyRow.created) await takeBack();
 			}),
 		);
 

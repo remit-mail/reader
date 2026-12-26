@@ -966,6 +966,41 @@ describe("copying a message", () => {
 		);
 	});
 
+	it("takes the copy back when the queue refuses it, and leaves nothing in the list", async () => {
+		await world();
+		const original = await source();
+		capture.answer(async () => {
+			throw new Error("queue down");
+		});
+
+		await assert.rejects(copy([original], archive), /queue down/);
+
+		const copyId = deriveCopyMessageId(original, archive.mailboxId);
+		assert.deepEqual(
+			await store.message.listAllByMailbox(archive.mailboxId),
+			[],
+		);
+		assert.deepEqual(await threads(copyId), []);
+	});
+
+	it("keeps the copy that a second request asked for when the queue refuses the first", async () => {
+		await world();
+		const original = await source();
+		let isFirst = true;
+		capture.answer(async () => {
+			if (!isFirst) return;
+			isFirst = false;
+			await copy([original], archive);
+			throw new Error("queue down");
+		});
+
+		await assert.rejects(copy([original], archive), /queue down/);
+
+		const copyId = deriveCopyMessageId(original, archive.mailboxId);
+		assert.equal((await row(copyId)).status, "moving");
+		assert.equal((await threads(copyId)).length, 1);
+	});
+
 	it("adds no third row when the destination folder syncs the copy", async () => {
 		await world();
 		const original = await source();
