@@ -728,14 +728,10 @@ const saveEdit = async (
 		collection.accountConfigId,
 		sends,
 		commit,
-		async (error) =>
-			error instanceof CalendarOvertakenError ||
+		() =>
 			deps.calendarObject
 				.find(collection.calendarId, resourceIdOf(writes[0]))
-				.then(
-					(found) => found?.etag === object?.etag,
-					() => false,
-				),
+				.then((found) => found?.etag === object?.etag),
 	);
 	return { ok: true, value: { written: saved, sends: queued } };
 };
