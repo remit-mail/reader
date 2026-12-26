@@ -539,7 +539,7 @@ restore_owner_mode() {
 	# shellcheck disable=SC2086 # "uid gid [mode]" is split into fields on purpose
 	set -- $2
 	[ -n "${1:-}" ] && [ -n "${2:-}" ] || return 0
-	chown "$1:$2" "$_rom_path" 2>/dev/null || true
+	chown -h "$1:$2" "$_rom_path" 2>/dev/null || true
 	if [ -n "${3:-}" ]; then
 		chmod "$3" "$_rom_path" 2>/dev/null || true
 	fi

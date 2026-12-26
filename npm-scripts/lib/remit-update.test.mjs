@@ -3269,7 +3269,7 @@ esac
 		for (const file of ["breadcrumb", "run.json"]) {
 			assert.match(
 				given,
-				new RegExp(`^4242:4343 ${update}/${file}\\.\\d+\\.tmp$`, "m"),
+				new RegExp(`^-h 4242:4343 ${update}/${file}\\.\\d+\\.tmp$`, "m"),
 			);
 		}
 		assert.equal(statSync(join(update, "run.json")).mode & 0o777, 0o600);
@@ -4582,7 +4582,7 @@ describe("set_var preserves .env ownership (reader#273)", () => {
 		assert.ok(chown, `no chown emitted:\n${box.ownerLines.join("\n")}`);
 		// The captured owner, applied to the temp file — never the live .env, so
 		// the restore happens before the atomic rename.
-		assert.equal(chown, `chown ${uid}:${gid} ${box.envPath}.tmp`);
+		assert.equal(chown, `chown -h ${uid}:${gid} ${box.envPath}.tmp`);
 	});
 
 	it("restores the original mode onto the replacement", () => {
