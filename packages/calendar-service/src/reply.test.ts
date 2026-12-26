@@ -4,7 +4,7 @@ import { overridesBySlot } from "./expand.js";
 import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
-import { provisionDefaultCalendar } from "./put.js";
+import { deleteCalendarObjectWrite, provisionDefaultCalendar } from "./put.js";
 import { recordCalendarReply, replyOvertakes } from "./reply.js";
 import { buildSchedulingMessage } from "./scheduling.js";
 import { CalendarWork } from "./work.js";
@@ -365,7 +365,13 @@ describe("recordCalendarReply", () => {
 			recurrenceId: "",
 			collectionTimezone: "UTC",
 		});
-		await store.commit([{ ...object, kind: "DeleteObject" }]);
+		await store.commit([
+			deleteCalendarObjectWrite({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				calendarId: object.calendarId,
+				calendarObjectId: object.calendarObjectId,
+			}),
+		]);
 
 		assert.equal(await record(store, icalData), "OwnInvitation");
 		assert.equal(
