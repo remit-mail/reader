@@ -13,12 +13,13 @@ import type {
 	OutboxMessageItem,
 	OutboxSchedulingPartItem,
 } from "@remit/data-ports";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { CalendarInviteMethod, OutboxMessageStatus } from "@remit/domain-enums";
 import type { OutboxQueueService } from "@remit/mailbox-service";
 
 export type SchedulingOutbox = Pick<
 	OutboxQueueService,
-	"storeScheduled" | "sendScheduled" | "dropScheduled"
+	"storeScheduled" | "sendScheduled" | "dropScheduled" | "inCalendarTurn"
 >;
 
 interface EventMailDeps {
@@ -172,65 +173,71 @@ const send = async (
  * saved has sent none. They take the place of earlier messages to the same
  * guests that never went out.
  *
- * `isUnsaved` tells whether the event is still as it was after `save` failed.
- * Only then the messages go. Otherwise the event may be saved after all, and the
- * same edit again sends them.
+ * `isAsRead` tells whether the event is still as it was read. When it isn't,
+ * nothing is stored. After `save` failed the messages go only when it is.
+ * Otherwise the event may be saved after all, and the same edit again sends them.
  */
-export const saveAndSend = async <T>(
+export const saveAndSend = <T>(
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
 	sends: Sends,
 	save: () => Promise<T>,
-	isUnsaved: (error: unknown) => Promise<boolean>,
-): Promise<{ saved: T; sends: CalendarSchedulingSend[] }> => {
-	const messages = await messagesOf(deps, accountConfigId, sends);
-	const parts = messages.map(({ part }) => part);
-	const overtaken = await overtakenBy(deps, accountConfigId, parts);
-	const rows = await deps.outbox.storeScheduled(messages);
-	const saved = await save().catch(async (error: unknown) => {
-		if (await isUnsaved(error)) {
-			await deps.outbox.dropScheduled(
-				accountConfigId,
-				rows.map((row) => row.outboxMessageId),
-			);
-		}
-		throw error;
+	isAsRead: () => Promise<boolean>,
+): Promise<{ saved: T; sends: CalendarSchedulingSend[] }> =>
+	deps.outbox.inCalendarTurn(accountConfigId, async () => {
+		if (!(await isAsRead())) throw new CalendarOvertakenError();
+		const messages = await messagesOf(deps, accountConfigId, sends);
+		const parts = messages.map(({ part }) => part);
+		const overtaken = await overtakenBy(deps, accountConfigId, parts);
+		const rows = await deps.outbox.storeScheduled(messages);
+		const saved = await save().catch(async (error: unknown) => {
+			if (
+				error instanceof CalendarOvertakenError ||
+				(await isAsRead().catch(() => false))
+			) {
+				await deps.outbox.dropScheduled(
+					accountConfigId,
+					rows.map((row) => row.outboxMessageId),
+				);
+			}
+			throw error;
+		});
+		await deps.outbox.dropScheduled(accountConfigId, overtaken);
+		return {
+			saved,
+			sends: await send(
+				deps,
+				rows.map((row, index) => ({ row, part: parts[index] })),
+			),
+		};
 	});
-	await deps.outbox.dropScheduled(accountConfigId, overtaken);
-	return {
-		saved,
-		sends: await send(
-			deps,
-			rows.map((row, index) => ({ row, part: parts[index] })),
-		),
-	};
-};
 
 /**
  * Queues the stored messages about an event that never went out and are still
  * owed. Of messages that tell a guest the same, only the last one stays.
  */
-export const sendUnsent = async (
+export const sendUnsent = (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
 	calendarObjectId: string,
 	isOwed: (part: Part) => boolean | Promise<boolean>,
-): Promise<CalendarSchedulingSend[]> => {
-	const owed = new Map<string, EventMail>();
-	const overtaken: string[] = [];
-	for (const mail of await unsentAbout(
-		deps,
-		accountConfigId,
-		calendarObjectId,
-	)) {
-		const { part } = mail;
-		if (!(await isOwed(part))) continue;
-		const subject = await messageSubjectOf(part.icalData);
-		const key = `${part.recipient} ${subject}`;
-		const earlier = owed.get(key);
-		if (earlier) overtaken.push(earlier.row.outboxMessageId);
-		owed.set(key, mail);
-	}
-	await deps.outbox.dropScheduled(accountConfigId, overtaken);
-	return send(deps, [...owed.values()]);
-};
+): Promise<CalendarSchedulingSend[]> =>
+	deps.outbox.inCalendarTurn(accountConfigId, async () => {
+		const owed = new Map<string, EventMail>();
+		const overtaken: string[] = [];
+		for (const mail of await unsentAbout(
+			deps,
+			accountConfigId,
+			calendarObjectId,
+		)) {
+			const { part } = mail;
+			if (!(await isOwed(part))) continue;
+			const subject = await messageSubjectOf(part.icalData);
+			const key = `${part.recipient} ${subject}`;
+			const earlier = owed.get(key);
+			if (earlier) overtaken.push(earlier.row.outboxMessageId);
+			owed.set(key, mail);
+		}
+		await deps.outbox.dropScheduled(accountConfigId, overtaken);
+		return send(deps, [...owed.values()]);
+	});

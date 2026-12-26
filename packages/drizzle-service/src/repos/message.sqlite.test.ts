@@ -9,6 +9,7 @@ import {
 } from "../id.js";
 import { messageDataSchema } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
+import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
@@ -18,7 +19,12 @@ import type { MessagePlacementMoveRepo } from "./i4-message-placement-move.js";
 import type { DrizzleMessageRepository } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
-const SCHEMA = { ...messageDataSchema, threadMessages: threadMessageTable };
+const SCHEMA = {
+	...messageDataSchema,
+	threadMessages: threadMessageTable,
+	calendarSuggestions: calendarSuggestionTable,
+	messageLabels: messageLabelTable,
+};
 
 // Runs the ported message repo against a real node:sqlite database
 // (RFC 036 D1). Exercises the SQLite-specific seams: the batched delete, the
@@ -276,24 +282,91 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 		});
 
 		test("keeps the row when its placement no longer matches what was read", async () => {
-			const deleted = await repo.deleteIfPlacement(GONE_ID, {
-				mailboxId: MAILBOX_ID,
-				uid: 8,
-			});
+			const deleted = await repo.deleteIfPlacement(
+				GONE_ID,
+				{
+					mailboxId: MAILBOX_ID,
+					uid: 8,
+				},
+				"MayReturn",
+			);
 
 			assert.equal(deleted, false);
 			assert.equal((await repo.get(GONE_ID)).uid, 9);
 		});
 
 		test("deletes the row while its placement still matches", async () => {
-			const deleted = await repo.deleteIfPlacement(GONE_ID, {
-				mailboxId: MAILBOX_ID,
-				uid: 9,
-			});
+			const deleted = await repo.deleteIfPlacement(
+				GONE_ID,
+				{
+					mailboxId: MAILBOX_ID,
+					uid: 9,
+				},
+				"MayReturn",
+			);
 
 			assert.equal(deleted, true);
 			await assert.rejects(() => repo.get(GONE_ID));
 		});
+	});
+
+	describe("claimForErase", () => {
+		const TRASH_ID = "00000000-0000-0000-2222-0000000000e0";
+		const ELSEWHERE_ID = "00000000-0000-0000-2222-0000000000e1";
+		const LISTED_ID = "00000000-0000-0000-2222-0000000000e2";
+		const SECOND_ID = "00000000-0000-0000-2222-0000000000e3";
+		const MARKED = {
+			mailboxId: TRASH_ID,
+			uid: 30,
+			status: "deleting",
+		} as const;
+
+		const claim = async (second: Partial<CreateMessageInput>) => {
+			await repo.deleteMany([LISTED_ID, SECOND_ID], "MayReturn");
+			const listed = await repo.create({
+				...BASE_INPUT,
+				...MARKED,
+				messageId: LISTED_ID,
+			});
+			await repo.create({
+				...BASE_INPUT,
+				...MARKED,
+				...second,
+				messageId: SECOND_ID,
+			});
+			const claimed = await repo.claimForErase(TRASH_ID, [listed]);
+			return claimed.map((row) => row.messageId);
+		};
+
+		test("takes the row of a mail beside another mail", async () => {
+			assert.deepEqual(await claim({ uid: 31 }), [LISTED_ID]);
+			const { status, syncStatus, abandonedMutation } =
+				await repo.get(LISTED_ID);
+			assert.deepEqual(
+				{ status, syncStatus, abandonedMutation },
+				{
+					status: "deleting",
+					syncStatus: "synced",
+					abandonedMutation: "delete",
+				},
+			);
+		});
+
+		for (const [name, second] of Object.entries({
+			"stands in the folder": { status: "active" },
+			"is marked but not listed": {},
+			"is on its way out": {
+				status: "moving",
+				syncStatus: "pending",
+				mailboxId: ELSEWHERE_ID,
+				originalMailboxId: TRASH_ID,
+				originalUid: 30,
+			},
+		} satisfies Record<string, Partial<CreateMessageInput>>)) {
+			test(`takes nothing while a second row of the mail ${name}`, async () => {
+				assert.deepEqual(await claim(second), []);
+			});
+		}
 	});
 
 	describe("the marker of a move", () => {
@@ -319,7 +392,7 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			await seedMarked(erased);
 			await seedMarked(kept);
 
-			await repo.deleteMany([erased]);
+			await repo.deleteMany([erased], "MayReturn");
 
 			assert.equal(await markers.find(erased), null);
 			assert.ok(await markers.find(kept));
@@ -329,10 +402,10 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			const messageId = "00000000-0000-0000-2222-000000000013";
 			await seedMarked(messageId, { uid: 9 });
 
-			await repo.deleteIfPlacement(messageId, { uid: 8 });
+			await repo.deleteIfPlacement(messageId, { uid: 8 }, "MayReturn");
 			assert.ok(await markers.find(messageId));
 
-			await repo.deleteIfPlacement(messageId, { uid: 9 });
+			await repo.deleteIfPlacement(messageId, { uid: 9 }, "MayReturn");
 			assert.equal(await markers.find(messageId), null);
 		});
 
@@ -393,7 +466,7 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			await seedChanged(erased);
 			await seedChanged(kept);
 
-			await repo.deleteMany([erased]);
+			await repo.deleteMany([erased], "MayReturn");
 
 			assert.deepEqual(await waiting(erased), []);
 			assert.deepEqual(await waiting(kept), FLAGS);
@@ -403,16 +476,16 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			const messageId = "00000000-0000-0000-2222-000000000023";
 			await seedChanged(messageId, { uid: 23 });
 
-			await repo.deleteIfPlacement(messageId, { uid: 22 });
+			await repo.deleteIfPlacement(messageId, { uid: 22 }, "MayReturn");
 			assert.deepEqual(await waiting(messageId), FLAGS);
 
-			await repo.deleteIfPlacement(messageId, { uid: 23 });
+			await repo.deleteIfPlacement(messageId, { uid: 23 }, "MayReturn");
 			assert.deepEqual(await waiting(messageId), []);
 		});
 	});
 
 	test("delete removes the message", async () => {
-		await repo.delete(MESSAGE_ID);
+		await repo.delete(MESSAGE_ID, "MayReturn");
 		await assert.rejects(() => repo.get(MESSAGE_ID));
 	});
 

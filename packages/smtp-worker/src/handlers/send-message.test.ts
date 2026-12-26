@@ -199,8 +199,7 @@ const outboxRow = (w: World, a: Arranged) =>
 	w.repos.outboxMessage.get(a.accountConfigId, a.outboxMessageId);
 
 /** The messages the server took in whole. */
-const mailsTaken = (w: World): number =>
-	w.smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length;
+const mailsTaken = (w: World): number => w.smtp.mails.length;
 
 /** Several slices long, and no slice looks like another. */
 const LARGE_FILE = Buffer.from(
@@ -612,17 +611,13 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		},
 	});
 
+	/** The context of another process on the same storage. */
+	const elsewhere = (): SendMessageContext => ({ ...w.ctx, turns: new Map() });
+
 	const failingResult = (): SendMessageContext =>
 		withOutbox({
-			updateIfUnchanged: async (accountConfigId, read, input) => {
-				if (input.status === OutboxMessageStatus.sent) {
-					throw new Error("database is locked");
-				}
-				return w.repos.outboxMessage.updateIfUnchanged(
-					accountConfigId,
-					read,
-					input,
-				);
+			updateIfClaimed: async () => {
+				throw new Error("database is locked");
 			},
 		});
 
@@ -730,6 +725,76 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
+	it("has the last word on its own send, whatever arrives in another process meanwhile", async () => {
+		const a = await arrange(w);
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: async (request, callback) => {
+					await handleSendMessage(a.event, elsewhere(), MAX_ATTEMPTS);
+					await handleDeadSendMessage(a.event, elsewhere());
+					const { status, lastError } = await outboxRow(w, a);
+					assert.equal(status, OutboxMessageStatus.unfiled);
+					assert.match(String(lastError), /may already have been delivered/);
+					w.ctx.getSocket(request, callback);
+				},
+			},
+			1,
+		);
+
+		assert.equal(mailsTaken(w), 1);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.sent);
+		assert.equal(row.lastError, undefined);
+		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
+	});
+
+	it("says `failed` for what did not leave when a delivery in another process ended the job meanwhile", async () => {
+		const a = await arrange(w);
+		const refused = await closedPort();
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: async (request, callback) => {
+					await handleSendMessage(a.event, elsewhere(), 2);
+					socketTo(refused)(request, callback);
+				},
+			},
+			1,
+		);
+
+		assert.equal(mailsTaken(w), 0);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.match(String(row.lastError), /ECONNREFUSED/);
+	});
+
+	it("keeps its job when it loses the row to a delivery that is sending", async () => {
+		const a = await arrange(w, {
+			account: { connectionState: ConnectionState.ReauthRequired },
+		});
+		const claimedMeanwhile = withOutbox({
+			updateIfUnchanged: async (accountConfigId, read, input) => {
+				await w.repos.outboxMessage.updateIfUnchanged(accountConfigId, read, {
+					status: OutboxMessageStatus.sending,
+				});
+				return w.repos.outboxMessage.updateIfUnchanged(
+					accountConfigId,
+					read,
+					input,
+				);
+			},
+		});
+
+		await assert.rejects(() => handleSendMessage(a.event, claimedMeanwhile, 2));
+
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sending);
+	});
+
 	it("sends on a later delivery what certainly did not leave", async () => {
 		const a = await arrange(w);
 
@@ -748,27 +813,115 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
-	it("does not overwrite a row that was settled during its send", async () => {
+	for (const status of [
+		OutboxMessageStatus.draft,
+		OutboxMessageStatus.queued,
+		OutboxMessageStatus.sending,
+	]) {
+		it(`stops a send that lost its claim, and leaves the row at \`${status}\``, async () => {
+			const a = await arrange(w);
+
+			await handleSendMessage(
+				a.event,
+				{
+					...w.ctx,
+					getSocket: async (request, callback) => {
+						await w.repos.outboxMessage.update(
+							a.accountConfigId,
+							a.outboxMessageId,
+							{ status },
+						);
+						w.ctx.getSocket(request, callback);
+					},
+				},
+				1,
+			);
+
+			assert.equal(w.requests.length, 1);
+			assert.equal(mailsTaken(w), 0);
+			assert.equal((await outboxRow(w, a)).status, status);
+			assert.deepEqual(w.queue.sent, []);
+		});
+	}
+
+	it("stops a send whose message was discarded meanwhile", async () => {
 		const a = await arrange(w);
 
 		await handleSendMessage(
 			a.event,
 			{
 				...w.ctx,
-				getSocket: (request, callback) => {
-					w.repos.outboxMessage
-						.update(a.accountConfigId, a.outboxMessageId, {
-							status: OutboxMessageStatus.unfiled,
-						})
-						.then(() => w.ctx.getSocket(request, callback));
+				getSocket: async (request, callback) => {
+					await w.repos.outboxMessage.delete(
+						a.accountConfigId,
+						a.outboxMessageId,
+					);
+					w.ctx.getSocket(request, callback);
 				},
 			},
 			1,
 		);
 
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.unfiled);
+		assert.equal(mailsTaken(w), 0);
 		assert.deepEqual(w.queue.sent, []);
+	});
+
+	describe("when the claim can't be read before the end of the message", () => {
+		/** The storage answers until the message is on its way. */
+		const unreadable = (
+			more: Parameters<typeof withOutbox>[0] = {},
+		): SendMessageContext =>
+			withOutbox({
+				get: (async (accountConfigId: string, outboxMessageId: string) => {
+					if (w.requests.length > 0) throw new Error("database is locked");
+					return w.repos.outboxMessage.get(accountConfigId, outboxMessageId);
+				}) as SendMessageContext["ports"]["outboxMessage"]["get"],
+				...more,
+			});
+
+		it("sends on the next delivery", async () => {
+			const a = await arrange(w);
+
+			await assert.rejects(
+				() => handleSendMessage(a.event, unreadable(), 1),
+				/database is locked/,
+			);
+
+			assert.equal(mailsTaken(w), 0);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+			await handleSendMessage(a.event, w.ctx, 2);
+			assert.equal(mailsTaken(w), 1);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		});
+
+		it("says that it was not sent when no delivery is left", async () => {
+			const a = await arrange(w);
+
+			await handleSendMessage(a.event, unreadable(), MAX_ATTEMPTS);
+
+			assert.equal(mailsTaken(w), 0);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, OutboxMessageStatus.failed);
+			assert.match(String(row.lastError), /was not sent/);
+		});
+
+		it("says that it may have been sent when the storage took no write either", async () => {
+			const a = await arrange(w);
+			const down = unreadable({
+				updateIfUnchanged: async (...args) => {
+					if (w.requests.length > 0) throw new Error("database is locked");
+					return w.repos.outboxMessage.updateIfUnchanged(...args);
+				},
+			});
+
+			await assert.rejects(() => handleSendMessage(a.event, down, 1));
+			await handleSendMessage(a.event, w.ctx, 2);
+
+			assert.equal(mailsTaken(w), 0);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, OutboxMessageStatus.unfiled);
+			assert.match(String(row.lastError), /may already have been delivered/);
+		});
 	});
 
 	it("does not send a message that was edited after it was read", async () => {
@@ -893,6 +1046,127 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
 		await assertBlockedOnReauth(w, a);
 	});
+
+	it("blocks the message until the person signs in, when the account has no sign-in any more", async () => {
+		const a = await arrange(w, {
+			account: { ...oauthAccount, oauthRefreshTokenHash: undefined },
+		});
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		assert.deepEqual(w.requests, []);
+		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
+		await assertBlockedOnReauth(w, a);
+	});
+
+	it("sends with the app password of an account whose calendar sign-in ended", async () => {
+		const a = await arrange(w, { account: { provider: "google" } });
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		assert.deepEqual(w.tokenRequests, []);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
+	for (const [what, refusesLogin] of [
+		["the old sign-in had ended", false],
+		["the server refused the old sign-in", true],
+	] as const) {
+		it(`sends once with the new sign-in when ${what}`, async (t) => {
+			const a = await arrange(w, { account: oauthAccount });
+			const tokensOf: string[] = [];
+			const signInAgain = () =>
+				w.repos.account.update(a.accountId, {
+					oauthRefreshTokenHash: storedSecret("newer"),
+					connectionState: ConnectionState.NotAuthenticated,
+				});
+			const { getSocket } = w.ctx;
+			const refusing = await startFakeSmtp({
+				authResponse: "535 5.7.8 Token rejected\r\n",
+			});
+			t.after(() => refusing.close());
+
+			await handleSendMessage(
+				a.event,
+				{
+					...w.ctx,
+					tokenService: {
+						getAccessToken: async ({ refreshToken }) => {
+							tokensOf.push(refreshToken);
+							if (refreshToken !== "newer" && !refusesLogin) {
+								await signInAgain();
+								throw new RefreshTokenError({
+									kind: "reauth-required",
+									code: "invalid_grant",
+								});
+							}
+							return { accessToken: "a", expiresAt: 0, grantedScopes: [] };
+						},
+					},
+					getSocket: (request, callback) => {
+						if (tokensOf.includes("newer")) return getSocket(request, callback);
+						signInAgain().then(() => {
+							const connection = net.connect(refusing.port, "127.0.0.1", () =>
+								callback(null, { connection }),
+							);
+						});
+					},
+				},
+				MAX_ATTEMPTS,
+			);
+
+			assert.deepEqual(tokensOf, ["refresh-token", "newer"]);
+			assert.equal(mailsTaken(w), 1);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+			const account = await accountRow(w, a);
+			assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
+			assert.equal(account.oauthRefreshTokenHash, storedSecret("newer"));
+		});
+	}
+
+	for (const [what, sendsAgain, status] of [
+		["another process ended the job", false, OutboxMessageStatus.failed],
+		["the person sent it again", true, OutboxMessageStatus.sent],
+	] as const) {
+		it(`leaves the row at \`${status}\` when the old sign-in is refused after ${what}`, async (t) => {
+			const a = await arrange(w, { account: oauthAccount });
+			const refusing = await startFakeSmtp({
+				authResponse: "535 5.7.8 Token rejected\r\n",
+			});
+			t.after(() => refusing.close());
+			const deliverElsewhere = () =>
+				handleSendMessage(a.event, { ...w.ctx, turns: new Map() }, 2);
+
+			await handleSendMessage(
+				a.event,
+				{
+					...w.ctx,
+					getSocket: async (request, callback) => {
+						await deliverElsewhere();
+						await w.repos.account.update(a.accountId, {
+							oauthRefreshTokenHash: storedSecret("newer"),
+						});
+						if (sendsAgain) {
+							await w.repos.outboxMessage.update(
+								a.accountConfigId,
+								a.outboxMessageId,
+								{ status: OutboxMessageStatus.queued },
+							);
+							await deliverElsewhere();
+						}
+						socketTo(refusing.port)(request, callback);
+					},
+				},
+				1,
+			);
+
+			assert.equal(refusing.authCommands.length, 1);
+			assert.equal(mailsTaken(w), sendsAgain ? 1 : 0);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, status);
+			if (!sendsAgain) assert.match(String(row.lastError), /was not sent/);
+		});
+	}
 
 	it("settles `blocked` and never retries for an account storing no credential (issue #1120)", async () => {
 		const a = await arrange(w, { account: { passwordHash: undefined } });
@@ -1058,13 +1332,43 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
+	it("blocks the message when the server refuses a sign-in that this job renewed", async () => {
+		w.close();
+		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
+		const a = await arrange(w, { account: oauthAccount });
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				tokenService: {
+					getAccessToken: async () => ({
+						accessToken: "access-token",
+						expiresAt: 0,
+						grantedScopes: [],
+						refreshToken: "renewed",
+					}),
+				},
+			},
+			1,
+		);
+
+		assert.equal(w.requests.length, 1);
+		const account = await accountRow(w, a);
+		assert.equal(account.connectionState, "reauth_required");
+		assert.equal(account.oauthRefreshTokenHash, storedSecret("renewed"));
+		await assertBlockedOnReauth(w, a);
+	});
+
 	it("flips the connection state before it settles the row", async () => {
 		const a = await arrange(w, { account: oauthAccount });
 		const writes: string[] = [];
 		const account = Object.create(w.repos.account);
-		account.update = (...args: Parameters<typeof w.repos.account.update>) => {
-			writes.push("connectionState");
-			return w.repos.account.update(...args);
+		account.updateSignIn = (
+			...args: Parameters<typeof w.repos.account.updateSignIn>
+		) => {
+			if (args[2].connectionState) writes.push("connectionState");
+			return w.repos.account.updateSignIn(...args);
 		};
 		const outboxMessage = Object.create(w.repos.outboxMessage);
 		outboxMessage.updateIfUnchanged = (

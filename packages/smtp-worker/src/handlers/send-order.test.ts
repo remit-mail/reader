@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { ConnectionState, OutboxMessageStatus } from "@remit/domain-enums";
+import {
+	AccountAuthType,
+	ConnectionState,
+	OutboxMessageStatus,
+} from "@remit/domain-enums";
 import {
 	createSqliteRepositories,
 	messageObjectsInMemory,
@@ -14,6 +19,7 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
+import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -151,9 +157,9 @@ const openWorld = async () => {
 		},
 		row: async (): Promise<OutboxMessageItem | undefined> =>
 			(await repos.outboxMessage.listByAccount(account.accountId)).items[0],
+		port: smtp.port,
 		/** The messages the server took in whole. */
-		mails: (): number =>
-			smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length,
+		mails: (): number => smtp.mails.length,
 		close: () => {
 			smtp.close();
 			store.close();
@@ -505,6 +511,99 @@ describe("a job that was ordered on a row that has changed since", () => {
 	});
 });
 
+describe("a mail that may have arrived, when the queue gives an error on sending it again", () => {
+	const REASON = "It may already have been delivered.";
+	const mayHaveArrived = async (): Promise<string> => {
+		const { outboxMessageId } = await w.service().createDraft(message());
+		await w.repos.outboxMessage.update(ACCOUNT_CONFIG_ID, outboxMessageId, {
+			status: OutboxMessageStatus.unfiled,
+			lastError: REASON,
+		});
+		return outboxMessageId;
+	};
+	const failingSend = async (id: string, isTaken: boolean): Promise<void> => {
+		let isTold = false;
+		const service = w.service(async () => {
+			if (isTold) return;
+			isTold = true;
+			if (!isTaken) w.jobs.pop();
+			throw new Error("no answer from the queue");
+		});
+		await assert.rejects(
+			service.send(ACCOUNT_CONFIG_ID, id),
+			/no answer from the queue/,
+		);
+	};
+	const deliverToTwoWorkers = async (): Promise<void> => {
+		const jobs = [...w.jobs];
+		await Promise.allSettled(
+			[...jobs, ...jobs].map((job) => handleSendMessage(job, w.ctx, 1)),
+		);
+		await w.deliver();
+	};
+	const others: Record<
+		string,
+		[(id: string) => Promise<unknown>, OutboxMessageItem["status"]]
+	> = {
+		send: [
+			(id) => w.service().send(ACCOUNT_CONFIG_ID, id),
+			OutboxMessageStatus.unfiled,
+		],
+		edit: [
+			(id) => w.service().updateDraft(ACCOUNT_CONFIG_ID, id, { subject: "Hi" }),
+			OutboxMessageStatus.draft,
+		],
+	};
+
+	for (const isTaken of [false, true]) {
+		const queue = isTaken ? "took the job" : "refused the job";
+
+		it(`still says so, and only the person can send it, when the queue ${queue}`, async () => {
+			const id = await mayHaveArrived();
+
+			await failingSend(id, isTaken);
+			await deliverToTwoWorkers();
+
+			assert.equal(w.mails(), 0);
+			const row = await w.row();
+			assert.equal(row?.status, OutboxMessageStatus.unfiled);
+			assert.equal(row?.lastError, REASON);
+			await assert.rejects(
+				w.service().send(ACCOUNT_CONFIG_ID, id, "Refuse"),
+				/may already have arrived/,
+			);
+			await w.service().send(ACCOUNT_CONFIG_ID, id);
+			await deliverToTwoWorkers();
+			assert.equal(w.mails(), 1);
+			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+		});
+
+		for (const [name, [other, status]] of Object.entries(others)) {
+			it(`sends nothing by itself when another ${name} read it before the queue ${queue}`, async (t) => {
+				const id = await mayHaveArrived();
+				const { outboxMessage } = w.repos;
+				const get = outboxMessage.get.bind(outboxMessage);
+				t.mock.method(
+					outboxMessage,
+					"get",
+					async (accountConfigId: string, outboxMessageId: string) => {
+						const read = await get(accountConfigId, outboxMessageId);
+						await failingSend(id, isTaken);
+						return read;
+					},
+					{ times: 1 },
+				);
+
+				await other(id);
+				await deliverToTwoWorkers();
+
+				assert.equal(w.mails(), 0);
+				assert.equal((await w.row())?.status, status);
+			});
+		}
+	}
+});
+
 describe("a mail that an older version left on queued", () => {
 	const press = async (outboxMessageId: string): Promise<void> => {
 		const service = w.service();
@@ -617,4 +716,137 @@ describe("a mail that an older version left on queued", () => {
 		);
 		assert.equal(w.mails(), 1);
 	});
+});
+
+describe("a person who signs in again in the middle of a send", () => {
+	const signIn = (refreshToken: string) =>
+		w.repos.account.update(w.account.accountId, {
+			authType: AccountAuthType.OauthMicrosoft,
+			connectionState: ConnectionState.NotAuthenticated,
+			oauthRefreshTokenHash: JSON.stringify(
+				serializeEncryptedPayload(sealed(refreshToken)),
+			),
+		});
+	const signInAgain = async () => {
+		await signIn("new");
+		await w.service().sendWaitingForPassword(w.account.accountId);
+	};
+
+	/** A send worker that does `meanwhile` right after its call number `step`. */
+	const worker = (
+		oldSignIn: "works" | "is refused" | "has ended",
+		refusingPort: number,
+		step = 0,
+		meanwhile: () => Promise<void> = async () => {},
+	) => {
+		const calls = { count: 0 };
+		const counted =
+			<A extends unknown[], R>(call: (...args: A) => R) =>
+			async (...args: A): Promise<Awaited<R>> => {
+				const answer = await call(...args);
+				calls.count += 1;
+				if (calls.count === step) await meanwhile();
+				return answer;
+			};
+		const stepping = <T extends object>(target: T): T =>
+			new Proxy(target, {
+				get: (_, key) => {
+					const member = Reflect.get(target, key);
+					return typeof member === "function"
+						? counted(member.bind(target))
+						: member;
+				},
+			});
+		let token = "";
+		const connect = counted(() => {
+			const isRefused = token === "old" && oldSignIn === "is refused";
+			return net.connect(isRefused ? refusingPort : w.port, "127.0.0.1");
+		});
+		const ctx: SendMessageContext = {
+			...w.ctx,
+			ports: {
+				...w.repos,
+				account: stepping(w.repos.account),
+				outboxMessage: stepping(w.repos.outboxMessage),
+			},
+			messageManagement: stepping(w.ctx.messageManagement),
+			providers: providersFromEnv({}),
+			tokenService: {
+				getAccessToken: counted(async ({ refreshToken }) => {
+					token = refreshToken;
+					if (token === "old" && oldSignIn === "has ended") {
+						throw new RefreshTokenError({
+							kind: "reauth-required",
+							code: "invalid_grant",
+						});
+					}
+					return { accessToken: token, expiresAt: 0, grantedScopes: [] };
+				}),
+			},
+			getSocket: async (_request, callback) => {
+				callback(null, { connection: await connect() });
+			},
+		};
+		return { ctx, calls };
+	};
+
+	for (const oldSignIn of ["works", "is refused", "has ended"] as const) {
+		for (const other of ["the same", "another"] as const) {
+			it(`gets the mail once from any step on, when the old sign-in ${oldSignIn} and ${other} process has the job too`, async (t) => {
+				const refusing = await startFakeSmtp({
+					authResponse: "535 5.7.8 Token rejected\r\n",
+				});
+				t.after(() => refusing.close());
+				const { ctx } = worker(oldSignIn, refusing.port);
+				const deliverAll = async () => {
+					for (const job of w.jobs.splice(0)) {
+						await handleSendMessage(job, ctx, 2);
+						await handleDeadSendMessage(job, ctx);
+					}
+				};
+				let endedByItself = 0;
+
+				for (let step = 1, reached = true; reached; step += 1) {
+					const before = w.mails();
+					await signIn("old");
+					const { outboxMessageId } = await w
+						.service()
+						.createAndSend(message());
+					const [job] = w.jobs;
+					assert.ok(job);
+					const row = () =>
+						w.repos.outboxMessage.get(ACCOUNT_CONFIG_ID, outboxMessageId);
+					const later: Promise<void>[] = [];
+					const first = worker(oldSignIn, refusing.port, step, async () => {
+						await signInAgain();
+						if (other === "another") {
+							await handleSendMessage(job, { ...ctx, turns: new Map() }, 2);
+						} else {
+							later.push(handleSendMessage(job, ctx, 2));
+						}
+					});
+
+					// It throws when the other process took the row, and comes back.
+					await handleSendMessage(job, first.ctx, 1).catch(() => {});
+					await Promise.all(later);
+					await deliverAll();
+
+					reached = first.calls.count >= step;
+					const { status, lastError } = await row();
+					if (status === OutboxMessageStatus.sent) {
+						endedByItself += 1;
+					} else {
+						assert.match(String(lastError), /was not sent|to be reconnected/);
+						assert.equal(w.mails(), before, `step ${step}`);
+						await signInAgain();
+						await w.service().send(ACCOUNT_CONFIG_ID, outboxMessageId);
+						await deliverAll();
+					}
+					assert.equal((await row()).status, OutboxMessageStatus.sent);
+					assert.equal(w.mails(), before + 1, `step ${step}`);
+				}
+				assert.ok(endedByItself > 0);
+			});
+		}
+	}
 });

@@ -283,6 +283,47 @@ const commit = async (...writes: CalendarWrite[]): Promise<void> => {
 	]);
 };
 
+/** The person's answer to the change that waits for them. */
+const answer = async (
+	eventId: string,
+	keep: "Mine" | "Theirs",
+	changeId?: string,
+): Promise<Answer> =>
+	api("CalendarEventChangeOperations_resolveCalendarChange", {
+		params: { calendarObjectId: idOf(eventId) },
+		requestBody: {
+			changeId: changeId ?? (await openChange(eventId)).changeId,
+			keep,
+		},
+	});
+
+/** Keeps the person's version, and runs the job of it. */
+const keepMine = async (eventId: string): Promise<Answer> => {
+	const answered = await answer(eventId, "Mine");
+	await send();
+	return answered;
+};
+
+const waiting = async (): Promise<Record<string, unknown>[]> => {
+	const { items } = await api(
+		"CalendarChangeOperations_listOpenCalendarChanges",
+		{},
+	);
+	return items as Record<string, unknown>[];
+};
+
+/** The person's version of an event, as its question shows it. */
+const versionInQuestion = async (eventId: string): Promise<string> => {
+	const { change } = await api(
+		"CalendarEventDetailOperations_getCalendarEvent",
+		{
+			params: { calendarObjectId: idOf(eventId) },
+			query: { calendarId: calendar.calendarId },
+		},
+	);
+	return String((change as { icalData?: string }).icalData);
+};
+
 /** What the calendar shows: each start with its title. */
 const shown = async (): Promise<string[]> =>
 	(
@@ -501,9 +542,10 @@ describe("a change that reaches Google", () => {
 			}),
 		);
 
-		await assert.rejects(send(), /only the person's own delete/);
+		await send();
 
-		assert.deepEqual(await writes(), []);
+		const { status, summary } = await atGoogle(id);
+		assert.deepEqual([status, summary], ["confirmed", "Retro"]);
 	});
 });
 
@@ -899,6 +941,23 @@ describe("a new event that is saved again with its own id", () => {
 		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
 	});
 
+	it("doesn't go over an event of somebody else with that id", async () => {
+		await google.addEvent(HOME, { id: eventId, summary: "Theirs", ...NOON });
+		await save();
+		await send();
+
+		await assertAsked(
+			eventId,
+			CalendarChangeState.Conflict,
+			/already at Google/,
+		);
+		assert.equal((await atGoogle(eventId)).summary, "Theirs");
+		assert.deepEqual(await writes(), []);
+		await keepMine(eventId);
+		assert.equal((await atGoogle(eventId)).summary, "Lunch");
+		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+	});
+
 	describe("after it was deleted", () => {
 		/** Both clocks go on, as when the person comes back later. */
 		const pass = async (seconds: number) => {
@@ -1023,6 +1082,61 @@ describe("a new event that is saved again with its own id", () => {
 			await save({ recurrenceRule: "FREQ=DAILY;COUNT=3" });
 			await asks();
 		});
+
+		for (const lost of ["LoseAnswer", "LoseRequest"] as const) {
+			it(`is made again once when the person keeps it after a ${lost}`, async () => {
+				await deleted();
+				await pass(HOUR);
+				await save();
+				await google.failNext({ method: "PUT", with: lost });
+				await assert.rejects(send(DELIVERIES));
+				assert.equal((await openChange(eventId)).state, "Unconfirmed");
+				const answered = await keepMine(eventId);
+
+				assert.equal(answered.resourceName, eventId);
+				await assertBack("Lunch");
+			});
+
+			it(`is deleted again when the person drops it after a ${lost}`, async () => {
+				await deleted();
+				const before = await mails();
+				await pass(HOUR);
+				await save();
+				await google.failNext({ method: "PUT", with: lost });
+				await assert.rejects(send(DELIVERIES));
+				await answer(eventId, "Theirs");
+				await send();
+				await read();
+
+				assert.equal((await atGoogle(eventId)).status, "cancelled");
+				assert.deepEqual(await shown(), []);
+				assert.deepEqual(await mails(), before);
+				await assertDone(eventId);
+			});
+		}
+
+		for (const [name, seconds, input] of [
+			["minutes after the delete", 60, {}],
+			["as a series", HOUR, { recurrenceRule: "FREQ=DAILY;COUNT=3" }],
+		] as const) {
+			it(`gets a new id when the person keeps one that was made ${name}`, async () => {
+				await deleted();
+				await pass(seconds);
+				await save(input);
+				await asks();
+				const before = await mails();
+				const made = String((await keepMine(eventId)).resourceName);
+
+				assert.notEqual(made, eventId);
+				assert.equal((await atGoogle(eventId)).status, "cancelled");
+				assert.equal((await atGoogle(made)).status, "confirmed");
+				assert.deepEqual(await mails(), [...before, `Invitation ${GUEST}`]);
+				assert.equal(await changeOf(eventId), null);
+				await assertDone(made);
+				await read();
+				assert.equal((await shown()).length, name === "as a series" ? 3 : 1);
+			});
+		}
 
 		it("isn't made again from a database that was put back to before the delete", async () => {
 			await save();
@@ -1383,13 +1497,140 @@ describe("a change that waits for the person", () => {
 		await assertDone(id);
 	});
 
+	describe("because Google takes a new event and refuses its guests", () => {
+		const refuseGuests = () =>
+			google.failNext({
+				method: "PATCH",
+				with: { status: 400, reason: "invalid" },
+			});
+		const isRefused = async (eventId: string): Promise<CalendarChangeItem> => {
+			const change = await assertAsked(
+				eventId,
+				CalendarChangeState.Refused,
+				/^Google said: /,
+			);
+			assert.equal(change.attempt, undefined);
+			assert.match(await versionInQuestion(eventId), /ATTENDEE.*mailto:guest/);
+			assert.equal((await atGoogle(eventId)).attendees, undefined);
+			assert.deepEqual(await mails(), []);
+			return change;
+		};
+		const refused = async (): Promise<string> => {
+			const id = await create(guests(GUEST));
+			await refuseGuests();
+			await send();
+			return id;
+		};
+
+		it("says why, and shows the event as Google has it", async () => {
+			const id = await refused();
+
+			const { changeId } = await isRefused(id);
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 400"]);
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+			assert.doesNotMatch((await inRemit(id))?.icalData ?? "", /ATTENDEE/);
+			await read();
+			assert.equal((await isRefused(id)).changeId, changeId);
+		});
+
+		it("invites them once to the same event when the person keeps them", async () => {
+			const id = await refused();
+			await refuseGuests();
+			await keepMine(id);
+			await isRefused(id);
+			await keepMine(id);
+
+			assert.deepEqual(await writes(), [
+				"POST 200",
+				"PATCH 400",
+				"PATCH 400",
+				"PATCH 200",
+			]);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+			await read();
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+		});
+
+		it("keeps the event without them when the person drops them", async () => {
+			const id = await refused();
+			await answer(id, "Theirs");
+			await read();
+
+			assert.equal(await changeOf(id), null);
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 400"]);
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+			assert.deepEqual(await mails(), []);
+		});
+
+		it("says why too when the answer about the event got lost", async () => {
+			const id = await create(guests(GUEST));
+			await google.failNext({ method: "POST", with: "LoseAnswer" });
+			await assert.rejects(send());
+			await refuseGuests();
+			await send(2);
+
+			await isRefused(id);
+			assert.deepEqual(await writes(), ["POST LoseAnswer", "PATCH 400"]);
+		});
+
+		it("still invites them when only a repeat of the event was refused", async () => {
+			const id = await create(guests(GUEST));
+			beforeWrite = async (request) => {
+				beforeWrite = nothing;
+				await provider().provider.calendar?.write(accessToken, request);
+				return { kind: "Refused", reason: "Google said: no" };
+			};
+			await send();
+
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 200"]);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+		});
+
+		it("sends them again when their answer got lost and an older job's was no", async () => {
+			const id = await create(guests(GUEST));
+			beforeWrite = async () => {
+				beforeWrite = nothing;
+				await google.failNext({ method: "PATCH", with: "LoseRequest" });
+				await assert.rejects(send(2));
+				return { kind: "Refused", reason: "Google said: no" };
+			};
+			await send();
+
+			assert.deepEqual(await writes(), [
+				"POST 200",
+				"PATCH LoseRequest",
+				"PATCH 200",
+			]);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+		});
+
+		it("can't tell while Google is only too busy for them", async () => {
+			const id = await create(guests(GUEST));
+			await google.failNext({
+				method: "PATCH",
+				with: { status: 403, reason: "rateLimitExceeded" },
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			await assertAsked(id, CalendarChangeState.Unconfirmed, /didn't answer/);
+
+			await keepMine(id);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			assert.equal((await writes()).filter((w) => w === "POST 200").length, 1);
+			await assertDone(id);
+		});
+	});
+
 	it("asks about an event that can't be read, also when it's a delete", async () => {
 		const id = await arrived(DAILY);
 		await remove(id);
 		await google.changeEvent(HOME, id, UNKNOWN_ZONE);
 		await send();
 
-		await assertAsked(id, CalendarChangeState.Conflict, /can't read this/);
+		await assertAsked(id, CalendarChangeState.Unconfirmed, /can't read this/);
 		assert.deepEqual(await writes(), []);
 		assert.equal((await shown()).length, 5);
 	});
@@ -1412,7 +1653,7 @@ describe("a change that waits for the person", () => {
 			assert.deepEqual(await shown(), ["09-01T09:00 Planning"]);
 			assert.match(change.icalData, /Retro/);
 
-			await sendAgain(id);
+			await keepMine(id);
 			assert.deepEqual(await writes(), ["PATCH 200"]);
 			assert.deepEqual(await mails(), [`Update ${GUEST}`]);
 			await assertDone(id);
@@ -1430,7 +1671,7 @@ describe("a change that waits for the person", () => {
 			await google.changeEvent(HOME, id, { summary: "Planning" });
 			assert.equal((await openChange(id)).state, "Unconfirmed");
 
-			await sendAgain(id);
+			await keepMine(id);
 			assert.equal((await writes()).length, 1);
 			assert.deepEqual(await mails(), [`Update ${GUEST}`]);
 			await assertDone(id);
@@ -1459,7 +1700,7 @@ describe("a change that waits for the person", () => {
 			assert.match(baseIcalData, /SUMMARY:Lunch/);
 			assert.equal(attempt, undefined);
 
-			await sendAgain(id);
+			await keepMine(id);
 			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
 			await assertDone(id);
 		});
@@ -1482,7 +1723,7 @@ describe("a change that waits for the person", () => {
 			await sendUntilGivenUp();
 
 			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
-			await sendAgain(id);
+			await keepMine(id);
 			await assertDone(id);
 			assert.deepEqual(await shown(), []);
 			assert.deepEqual(await mails(), []);
@@ -1559,34 +1800,6 @@ const eventWrite = async (
 	return prepared.value;
 };
 
-/**
- * The person's order to send a change again, as task 20 of the issue gives it:
- * the calendar shows the person's version again, and the attempt stays.
- */
-const sendAgain = async (eventId: string): Promise<void> => {
-	const change = await openChange(eventId);
-	const { accountConfigId, calendarId, calendarObjectId, icalData } = change;
-	const changeId = `${change.changeId}-again`;
-	const pending = {
-		...change,
-		changeId,
-		state: "Pending",
-		reason: "",
-	} as const;
-	await commit(
-		change.kind === "Delete"
-			? {
-					kind: "DeleteObject",
-					accountConfigId,
-					calendarId,
-					calendarObjectId,
-				}
-			: await eventWrite(change, icalData),
-		putChange(pending),
-	);
-	await deliver({ ...lastJob(), changeId });
-};
-
 describe("a calendar where somebody else uses remit too", () => {
 	/** Their remit has an account of its own, and signs its writes with it. */
 	const theyRename = async (eventId: string, summary: string) => {
@@ -1658,9 +1871,7 @@ describe("a change that waits for a sign-in or a calendar", () => {
 			await turnOff();
 			await send(DELIVERIES);
 			const { client, log } = jobContext();
-			if (name !== "the sign-in ended") {
-				await leaveChangeUnconfirmed(client, lastJob(), log);
-			}
+			await leaveChangeUnconfirmed(client, lastJob(), log);
 
 			assert.equal((await openChange(id)).state, "Pending");
 			assert.deepEqual(await writes(), []);
@@ -1751,4 +1962,595 @@ describe("a database that was put back to an earlier moment", () => {
 		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
 		await assertDone(id);
 	});
+});
+
+describe("the person's answer", () => {
+	const conflict = async (event: object = {}, query = {}): Promise<string> => {
+		const id = await arrived({ location: "Room 1", ...event });
+		await update(id, { summary: "Mine" }, query);
+		await google.changeEvent(HOME, dateOf(id, query), {
+			summary: "Theirs",
+			location: "Room 2",
+		});
+		await send();
+		return id;
+	};
+	const dateOf = (id: string, query: object): string =>
+		"recurrenceId" in query ? `${id}_20260902T090000Z` : id;
+
+	for (const [name, event, query, about] of [
+		["an event", {}, {}, ""],
+		["one date", DAILY, on(DAY_2), " This is about this date only."],
+		["a series", DAILY, {}, " This is about every date."],
+	] as const) {
+		it(`sends the person's version of ${name}, with what only Google changed`, async () => {
+			const id = await conflict(
+				{ ...event, attendees: [{ email: GUEST }] },
+				query,
+			);
+			const { reason } = await openChange(id);
+			assert.equal(reason, `This event also changed at Google.${about}`);
+			const version = await versionInQuestion(id);
+			assert.match(version, /SUMMARY:Mine/);
+			assert.match(version, /LOCATION:Room 2/);
+
+			await answer(id, "Mine");
+			assert.match((await inRemit(id))?.icalData ?? "", /SUMMARY:Mine/);
+			await send();
+
+			const { summary, location } = await atGoogle(dateOf(id, query));
+			assert.deepEqual([summary, location], ["Mine", "Room 2"]);
+			assert.deepEqual(await mails(), [`Update ${GUEST}`]);
+			await assertDone(id);
+			await read();
+			const dates = (await shown()).filter((date) => date.endsWith("Mine"));
+			assert.equal(dates.length, name === "a series" ? 5 : 1);
+		});
+
+		it(`drops the person's version of ${name}`, async () => {
+			const id = await conflict(event, query);
+			const before = await shown();
+			await answer(id, "Theirs");
+
+			assert.equal(await changeOf(id), null);
+			await read();
+			assert.deepEqual(await shown(), before);
+			assert.ok(before.some((date) => date.endsWith("Theirs")));
+			assert.deepEqual(await writes(), []);
+		});
+	}
+
+	it("counts once, also when it comes late", async () => {
+		const id = await conflict();
+		const { changeId } = await openChange(id);
+		await answer(id, "Mine");
+		for (const keep of ["Mine", "Theirs"] as const) {
+			await assert.rejects(answer(id, keep, changeId), /change_replaced/);
+		}
+		await send();
+		await assert.rejects(answer(id, "Theirs", changeId), /change_replaced/);
+		assert.equal((await atGoogle(id)).summary, "Mine");
+		assert.deepEqual(await writes(), ["PATCH 200"]);
+	});
+
+	it("doesn't land on a version that came in after the person looked", async () => {
+		const id = await conflict({ attendees: [{ email: GUEST }] });
+		const { changeId } = await openChange(id);
+		await google.changeEvent(HOME, id, {
+			attendees: [{ email: GUEST, responseStatus: "accepted" }],
+		});
+		await read();
+		assert.equal((await openChange(id)).changeId, changeId);
+
+		await google.changeEvent(HOME, id, { summary: "Newer" });
+		await read();
+		await assert.rejects(answer(id, "Mine", changeId), /change_replaced/);
+		await keepMine(id);
+		assert.equal((await atGoogle(id)).summary, "Mine");
+	});
+
+	describe("about an answer to somebody else's invitation", () => {
+		const own = async (id: string) =>
+			(await atGoogle(id)).attendees?.find(({ email }) => email === OWN)
+				?.responseStatus;
+		const accepted = async (): Promise<string> => {
+			const id = await arrived({
+				organizer: { email: OTHER },
+				attendees: [{ email: OTHER }, { email: OWN }],
+			});
+			await update(id, { answer: "Accepted" });
+			await google.failNext({
+				path: "/events",
+				with: "LoseRequest",
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			return id;
+		};
+
+		it("makes no copy of an event that was called off after the person looked", async () => {
+			const id = await accepted();
+			const { changeId } = await openChange(id);
+			await google.deleteEvent(HOME, id);
+			await read();
+
+			assert.equal((await openChange(id)).baseIcalData, "");
+			await assert.rejects(answer(id, "Mine", changeId), /change_replaced/);
+			assert.deepEqual(await writes(), []);
+
+			const asked = (await openChange(id)).changeId;
+			await google.changeEvent(HOME, id, { status: "confirmed" });
+			await read();
+			assert.notEqual((await openChange(id)).baseIcalData, "");
+			await assert.rejects(answer(id, "Theirs", asked), /change_replaced/);
+		});
+
+		it("doesn't go over an answer that the person gave at Google after it", async () => {
+			const id = await accepted();
+			const { changeId } = await openChange(id);
+			await google.changeEvent(HOME, id, {
+				attendees: [
+					{ email: OTHER },
+					{ email: OWN, responseStatus: "declined" },
+				],
+			});
+			await read();
+
+			await assert.rejects(answer(id, "Mine", changeId), /change_replaced/);
+			assert.equal(await own(id), "declined");
+			await keepMine(id);
+			assert.equal(await own(id), "accepted");
+			await assertDone(id);
+		});
+	});
+
+	it("asks again when Google's version changes while the answer is on its way", async () => {
+		const id = await conflict();
+		await answer(id, "Mine");
+		await google.changeEvent(HOME, id, { summary: "Newer" });
+		await send();
+
+		await assertAsked(id, CalendarChangeState.Conflict, /also changed/);
+		assert.equal((await inRemit(id))?.summary, "Newer");
+		assert.deepEqual(await writes(), []);
+	});
+
+	it("keeps the first change when the person edits on after it", async () => {
+		const id = await conflict();
+		await answer(id, "Mine");
+		await update(id, { location: "Room 9" });
+		await send();
+
+		const { summary, location } = await atGoogle(id);
+		assert.deepEqual([summary, location], ["Mine", "Room 9"]);
+		assert.deepEqual(await writes(), ["PATCH 200"]);
+	});
+
+	describe("about an event that Google deleted", () => {
+		const deleted = async (event: object = {}, query = {}) => {
+			const id = await arrived({ attendees: [{ email: GUEST }], ...event });
+			await update(id, { summary: "Mine" }, query);
+			await google.deleteEvent(HOME, dateOf(id, query));
+			await send();
+			const change = await openChange(id);
+			assert.equal(change.state, "Conflict");
+			assert.match(change.reason, /^You had changed it here\./);
+			assert.equal(change.baseIcalData, "");
+			return id;
+		};
+
+		it("makes a new one, once", async () => {
+			const id = await deleted();
+			const before = (await mails()).length;
+			const made = String((await answer(id, "Mine")).resourceName);
+			assert.notEqual(made, id);
+			assert.equal(await inRemit(id), null);
+			await send();
+			await send();
+
+			assert.equal((await atGoogle(made)).summary, "Mine");
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 200"]);
+			assert.deepEqual((await mails()).slice(before), [`Invitation ${GUEST}`]);
+			await assertDone(made);
+			await read();
+			assert.deepEqual(await shown(), ["09-01T09:00 Mine"]);
+		});
+
+		it("makes one date of a series an event of its own", async () => {
+			const id = await deleted(DAILY, on(DAY_2));
+			const made = String((await keepMine(id)).resourceName);
+
+			const { summary, recurrence } = await atGoogle(made);
+			assert.deepEqual([summary, recurrence], ["Mine", undefined]);
+			await assertDone(made);
+			await read();
+			assert.deepEqual(await shown(), [
+				"09-01T09:00 Planning",
+				"09-02T09:00 Mine",
+				"09-03T09:00 Planning",
+				"09-04T09:00 Planning",
+				"09-05T09:00 Planning",
+			]);
+		});
+
+		it("invites nobody to a copy of somebody else's event", async () => {
+			const id = await arrived({
+				organizer: { email: OTHER },
+				attendees: [{ email: OTHER }, { email: GUEST }, { email: OWN }],
+			});
+			await update(id, { answer: "Accepted" });
+			await google.deleteEvent(HOME, id);
+			await send();
+			const before = await mails();
+			const made = String((await keepMine(id)).resourceName);
+
+			assert.equal((await atGoogle(made)).attendees, undefined);
+			assert.deepEqual(await mails(), before);
+		});
+
+		it("doesn't make a series again that would lose a changed date", async () => {
+			const id = await arrived(DAILY);
+			await google.changeEvent(HOME, `${id}_20260902T090000Z`, {
+				summary: "Later",
+			});
+			await read();
+			await update(id, { location: "Room 4" });
+			await google.deleteEvent(HOME, id);
+			await send();
+			const before = await shown();
+
+			await assert.rejects(answer(id, "Mine"), /series_has_changed_dates/);
+			assert.deepEqual(await shown(), before);
+			assert.ok(await changeOf(id));
+		});
+
+		it("takes it off the calendar when the person drops it", async () => {
+			const id = await deleted();
+			const answered = await answer(id, "Theirs");
+
+			assert.equal(answered.statusCode, 204);
+			assert.deepEqual(await shown(), []);
+			assert.equal(await changeOf(id), null);
+			assert.deepEqual(await writes(), []);
+		});
+
+		for (const [keep, left] of [
+			["Mine", ["09-02T09:00 Mine"]],
+			["Theirs", []],
+		] as const) {
+			it(`takes a series off too that went with one date of it, for ${keep}`, async () => {
+				const id = await arrived(DAILY);
+				await update(id, { summary: "Mine" }, on(DAY_2));
+				await google.deleteEvent(HOME, id);
+				await send();
+				await read();
+				await answer(id, keep);
+				await send();
+				await read();
+
+				assert.deepEqual(await shown(), left);
+			});
+		}
+
+		it("makes it again when it went after a change that didn't get there", async () => {
+			const id = await arrived();
+			await update(id, { summary: "Mine" });
+			await google.failNext({ method: "PATCH", with: "LoseRequest" });
+			await assert.rejects(send(DELIVERIES));
+			await google.deleteEvent(HOME, id);
+			await read();
+			const made = String((await keepMine(id)).resourceName);
+
+			assert.notEqual(made, id);
+			assert.equal((await atGoogle(made)).summary, "Mine");
+			assert.deepEqual(await shown(), ["09-01T09:00 Mine"]);
+		});
+
+		it("is asked with that reason when a read finds it", async () => {
+			const id = await conflict(DAILY);
+			await google.deleteEvent(HOME, id);
+			await read();
+
+			const { state, reason, baseIcalData } = await openChange(id);
+			assert.deepEqual(
+				[state, reason, baseIcalData],
+				["Conflict", "You had changed it here. This is about every date.", ""],
+			);
+			assert.equal((await shown()).length, 5);
+		});
+	});
+
+	describe("about a delete", () => {
+		for (const [name, event, query] of [
+			["an event", {}, {}],
+			["one date", DAILY, on(DAY_2)],
+		] as const) {
+			const changedMeanwhile = async () => {
+				const id = await arrived({ ...event, attendees: [{ email: GUEST }] });
+				await remove(id, {}, query);
+				await google.changeEvent(HOME, dateOf(id, query), {
+					summary: "Theirs",
+				});
+				await send();
+				await assertAsked(
+					id,
+					CalendarChangeState.Conflict,
+					/^You see Google's/,
+				);
+				return id;
+			};
+
+			it(`deletes ${name} that changed at Google when the person says so`, async () => {
+				const id = await changedMeanwhile();
+				await keepMine(id);
+
+				assert.equal((await atGoogle(dateOf(id, query))).status, "cancelled");
+				assert.deepEqual(await mails(), [`Cancellation ${GUEST}`]);
+				await assertDone(id);
+				await read();
+				assert.equal((await shown()).length, name === "an event" ? 0 : 4);
+			});
+
+			it(`keeps ${name} that changed at Google when the person says so`, async () => {
+				const id = await changedMeanwhile();
+				await answer(id, "Theirs");
+				await read();
+
+				assert.deepEqual(await writes(), []);
+				assert.ok((await shown()).some((date) => date.endsWith("Theirs")));
+				assert.equal(await changeOf(id), null);
+			});
+
+			it(`never repeats the delete of ${name} that the person took back`, async () => {
+				const id = await arrived({ ...event, attendees: [{ email: GUEST }] });
+				const before = await shown();
+				await remove(id, {}, query);
+				await google.failNext({ method: "PATCH", with: "LoseRequest" });
+				await assert.rejects(send(DELIVERIES));
+				assert.match(
+					(await openChange(id)).reason,
+					/^Google didn't answer when you deleted it\./,
+				);
+				await read();
+				await answer(id, "Theirs");
+				await send();
+
+				assert.deepEqual(await writes(), ["PATCH LoseRequest"]);
+				await assertDone(id);
+				await read();
+				assert.deepEqual(await shown(), before);
+				assert.deepEqual(await mails(), []);
+				// The date goes along with its series again.
+				await google.changeEvent(HOME, id, { summary: "Renamed" });
+				await read();
+				const renamed = before.map((date) =>
+					date.replace("Planning", "Renamed"),
+				);
+				assert.deepEqual(await shown(), renamed);
+			});
+
+			it(`still has ${name} when the delete had arrived that the person took back`, async () => {
+				const id = await arrived({ ...event, attendees: [{ email: GUEST }] });
+				const before = await shown();
+				await remove(id, {}, query);
+				await google.failNext({ method: "PATCH", with: "LoseAnswer" });
+				await assert.rejects(send(DELIVERIES));
+				await answer(id, "Theirs");
+				await send();
+
+				await assertAsked(id, CalendarChangeState.Conflict, /did arrive/);
+				await read();
+				assert.deepEqual(await shown(), before);
+				const made = String((await keepMine(id)).resourceName);
+				await assertDone(made);
+				await read();
+				assert.deepEqual(await shown(), before);
+				assert.deepEqual(await mails(), [
+					`Cancellation ${GUEST}`,
+					`Invitation ${GUEST}`,
+				]);
+			});
+		}
+	});
+
+	describe("about a change that didn't get there", () => {
+		it("drops a changed event", async () => {
+			const id = await arrived();
+			await update(id, { summary: "Retro" });
+			await google.failNext({ method: "PATCH", with: "LoseRequest" });
+			await assert.rejects(send(DELIVERIES));
+			await answer(id, "Theirs");
+			await read();
+
+			assert.equal(await changeOf(id), null);
+			assert.deepEqual(await shown(), ["09-01T09:00 Planning"]);
+		});
+
+		it("drops a new event that Google never had", async () => {
+			const id = await create(guests(GUEST));
+			await google.failNext({
+				path: "/events",
+				with: "LoseRequest",
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			const { reason } = await openChange(id);
+			assert.equal(reason, "Google didn't answer. Only you can see it.");
+			const { statusCode } = await answer(id, "Theirs");
+
+			assert.equal(statusCode, 204);
+			assert.equal(await changeOf(id), null);
+			assert.deepEqual(await shown(), []);
+			assert.deepEqual(await writes(), []);
+		});
+
+		it("takes a new event back out that had arrived, and mails nobody", async () => {
+			const id = await create(guests(GUEST));
+			await google.failNext({ method: "POST", with: "LoseAnswer" });
+			await assert.rejects(send(DELIVERIES));
+			await answer(id, "Theirs");
+			await send();
+			await read();
+
+			assert.equal((await atGoogle(id)).status, "cancelled");
+			assert.deepEqual(await shown(), []);
+			assert.deepEqual(await mails(), []);
+			await assertDone(id);
+		});
+
+		it("keeps a new event whose delete didn't get there", async () => {
+			const id = await create();
+			await google.failNext({ method: "POST", with: "LoseRequest" });
+			await assert.rejects(send());
+			await remove(id);
+			await google.failNext({
+				path: "/events",
+				with: "LoseRequest",
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			await answer(id, "Theirs");
+			await send();
+
+			assert.equal((await atGoogle(id)).summary, "Lunch");
+			await assertDone(id);
+			await read();
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+		});
+
+		it("asks before it goes over a change of Google's in the same place", async () => {
+			const id = await arrived();
+			await update(id, { summary: "Mine" });
+			await google.failNext({
+				path: "/events",
+				with: "LoseRequest",
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			await google.changeEvent(HOME, id, { summary: "Theirs" });
+			await keepMine(id);
+
+			await assertAsked(id, CalendarChangeState.Conflict, /also changed/);
+			assert.deepEqual(await writes(), []);
+			await keepMine(id);
+			assert.equal((await atGoogle(id)).summary, "Mine");
+		});
+	});
+
+	it("goes on top of what the calendar shows, also after Google refused it", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Mine" });
+		await google.failNext({
+			method: "PATCH",
+			with: { status: 403, reason: "requiredAccessLevel" },
+		});
+		await send();
+		const { state, attempt } = await openChange(id);
+		assert.deepEqual([state, attempt], ["Refused", undefined]);
+		await google.changeEvent(HOME, id, { summary: "Theirs", location: "Hall" });
+		await read();
+		assert.equal((await inRemit(id))?.summary, "Theirs");
+		await keepMine(id);
+
+		const { summary, location } = await atGoogle(id);
+		assert.deepEqual([summary, location], ["Mine", "Hall"]);
+		await assertDone(id);
+	});
+
+	it("sends a change again that nobody can tell about, and says what that can do", async () => {
+		const id = await arrived({ attendees: [{ email: GUEST }] });
+		await update(id, { summary: "Retro" });
+		await google.failNext({ method: "PATCH", with: "LoseRequest" });
+		await assert.rejects(send());
+		await google.changeEvent(HOME, id, { location: "Room 2" });
+		await send(2);
+		assert.equal(
+			(await openChange(id)).reason,
+			"Google's answer got lost, so Remit can't tell if your change arrived. If you keep yours, your guests may get a second mail.",
+		);
+		await keepMine(id);
+
+		const { summary, location } = await atGoogle(id);
+		assert.deepEqual([summary, location], ["Retro", "Room 2"]);
+		assert.deepEqual(await mails(), [`Update ${GUEST}`]);
+		await assertDone(id);
+	});
+
+	it("drops a change that Google refused, also in a calendar that can't be changed", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Mine" });
+		await google.failNext({
+			method: "PATCH",
+			with: { status: 403, reason: "requiredAccessLevel" },
+		});
+		await send();
+		const { accountConfigId } = w.account;
+		await commit({
+			kind: "UpdateCollection",
+			accountConfigId,
+			calendarId: calendar.calendarId,
+			patch: { readOnly: true },
+		});
+
+		await assert.rejects(answer(id, "Mine"), /read_only_calendar/);
+		await answer(id, "Theirs");
+		assert.equal(await changeOf(id), null);
+		assert.deepEqual(await shown(), ["09-01T09:00 Planning"]);
+	});
+
+	it("makes a kept event once, also when the database was put back after it", async () => {
+		const id = await arrived({ attendees: [{ email: GUEST }] });
+		await update(id, { summary: "Mine" });
+		await google.deleteEvent(HOME, id);
+		await send();
+		const object = await inRemit(id);
+		const change = await openChange(id);
+		assert.ok(object);
+		const made = String((await keepMine(id)).resourceName);
+		const [sent, mailed] = [await writes(), await mails()];
+
+		await commit(await eventWrite(change, object.icalData), putChange(change));
+		const again = await answer(id, "Mine");
+		await send();
+		assert.equal(again.resourceName, made);
+		assert.deepEqual([await writes(), await mails()], [sent, mailed]);
+		assert.deepEqual(await shown(), ["09-01T09:00 Mine"]);
+	});
+
+	it("is in the list with its next date, and not while its calendar is off", async () => {
+		const id = await conflict(DAILY, on(DAY_2));
+		const [item, ...others] = await waiting();
+		assert.deepEqual(others, []);
+		assert.equal(item?.calendarObjectId, idOf(id));
+		assert.equal(item?.summary, "Theirs");
+		assert.equal(item?.start, "2026-09-02T11:00:00+02:00");
+		const { change } = item as { change: Record<string, unknown> };
+		assert.equal(change.state, "Conflict");
+		assert.equal(change.atProvider, true);
+		assert.equal("icalData" in change, false);
+
+		await turn(false);
+		assert.deepEqual(await waiting(), []);
+		await turn(true);
+		await answer(id, "Mine");
+		assert.deepEqual(await waiting(), []);
+	});
+
+	for (const [name, count, start] of [
+		["is over", 5, "2026-01-05"],
+		["goes on", 0, new Date().toISOString().slice(0, 10)],
+	] as const) {
+		it(`shows the right date of a whole series that ${name}`, async () => {
+			const id = await conflict({
+				start: { dateTime: "2026-01-01T09:00:00Z", timeZone: "UTC" },
+				end: { dateTime: "2026-01-01T23:00:00Z", timeZone: "UTC" },
+				recurrence: [`RRULE:FREQ=DAILY${count ? `;COUNT=${count}` : ""}`],
+			});
+			const [item] = await waiting();
+			assert.equal(item?.calendarObjectId, idOf(id));
+			const date = String(item?.start).slice(0, 10);
+			if (count) assert.equal(date, start);
+			else assert.ok(date >= start);
+		});
+	}
 });

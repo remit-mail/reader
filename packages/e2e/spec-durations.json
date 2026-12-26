@@ -42,6 +42,7 @@
 	"desktop-select-all-matching.spec.ts": 5.5,
 	"detail-routes.spec.ts": 71.7,
 	"draft-in-two-tabs.spec.ts": 50.7,
+	"erased-mail.spec.ts": 15,
 	"external-move-in.spec.ts": 5.4,
 	"first-run.spec.ts": 3.5,
 	"folder-lifecycle.spec.ts": 31.6,
@@ -112,5 +113,5 @@
 	"toolbar-controls.spec.ts": 7.5,
 	"unified-inbox-filter.spec.ts": 3.1,
 	"unified-inbox-selection.spec.ts": 11.6,
-	"vanished-mail.spec.ts": 15
+	"vanished-mail.spec.ts": 25
 }

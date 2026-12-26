@@ -17,6 +17,7 @@ import {
 	type SyncMessageBodyEvent,
 	TEXT_IS_LATE_AFTER_MS,
 } from "@remit/mailbox-service";
+import { shownConnection } from "@remit/mailbox-service/account-credentials";
 import {
 	isStorageNotFoundError,
 	type StorageService,
@@ -207,10 +208,11 @@ async function* filesOfCopy(
 	const syncsMail = new Set(
 		accounts
 			.filter(
-				({ syncedServices, connectionState, syncPhase }) =>
-					syncedServices.includes(AccountService.Mail) &&
-					connectionState !== ConnectionState.ReauthRequired &&
-					syncPhase !== SyncPhase.error,
+				(account) =>
+					account.syncedServices.includes(AccountService.Mail) &&
+					shownConnection(account).connectionState !==
+						ConnectionState.ReauthRequired &&
+					account.syncPhase !== SyncPhase.error,
 			)
 			.map(({ accountId }) => accountId),
 	);

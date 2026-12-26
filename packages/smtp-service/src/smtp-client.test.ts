@@ -250,6 +250,76 @@ describe("sendMail", () => {
 		assert.equal(server.received.length, 0);
 	});
 
+	it("waits before the end of the message, and ends it when it may", async () => {
+		const server = await spawn();
+		let before = "";
+
+		const result = await sendMail(
+			configFor(server.port),
+			testMessage,
+			undefined,
+			async () => {
+				while (!server.received.join("").includes("Body"))
+					await new Promise((resolve) => setImmediate(resolve));
+				before = server.received.join("");
+			},
+		);
+
+		assert.equal(result.success, true);
+		assert.doesNotMatch(before, /\r\n\.\r\n/);
+		assert.match(server.received.join(""), /\r\n\.\r\n$/);
+	});
+
+	it("sends no end when it may not, and rejects with that reason", async () => {
+		const server = await spawn();
+		const reason = new Error("not any more");
+
+		await assert.rejects(
+			() =>
+				sendMail(configFor(server.port), testMessage, undefined, () =>
+					Promise.reject(reason),
+				),
+			(error: unknown) => error === reason,
+		);
+
+		assert.doesNotMatch(server.received.join(""), /\r\n\.\r\n/);
+	});
+
+	it("sends no end once the connection is gone, also when the answer comes later", async () => {
+		const server = await spawn();
+		let socket: net.Socket | undefined;
+		let answer = () => {};
+
+		await assert.rejects(
+			() =>
+				sendMail(
+					{
+						...configFor(server.port),
+						getSocket: (_request, callback) => {
+							const connection = net.connect(server.port, "127.0.0.1", () =>
+								callback(null, { connection }),
+							);
+							socket = connection;
+						},
+					},
+					testMessage,
+					undefined,
+					() => {
+						socket?.destroy();
+						return new Promise<void>((resolve) => {
+							answer = resolve;
+						});
+					},
+				),
+			(error: unknown) =>
+				error instanceof SmtpConnectionError && !error.afterData,
+		);
+		answer();
+		await new Promise((resolve) => setImmediate(resolve));
+
+		assert.doesNotMatch(server.received.join(""), /\r\n\.\r\n/);
+	});
+
 	it("marks a drop after the whole message was written as after data", async () => {
 		const server = await spawn({ dropAfterData: true });
 

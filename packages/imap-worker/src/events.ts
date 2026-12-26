@@ -1,3 +1,4 @@
+import type { AcceptedSend } from "@remit/data-ports";
 import type {
 	CalendarJobEvent,
 	PushCalendarChangeEvent,
@@ -40,6 +41,12 @@ export interface SyncMessagesEvent extends BaseEvent {
 	type: "SYNC_MESSAGES";
 	mailboxId: string;
 	fullSync?: boolean; // If true, ignore lastSyncUid
+	/**
+	 * Set on the round that a round sends after itself when mail had left its
+	 * folder. The account's other folders come first in the line, so by then a mail
+	 * that was only moved has been followed.
+	 */
+	isSecondLook?: boolean;
 }
 
 /**
@@ -120,6 +127,11 @@ export interface AppendSentMessageEvent extends BaseEvent {
 	type: "APPEND_SENT_MESSAGE";
 	outboxMessageId: string;
 	/**
+	 * What the mail server said to the send. The job is queued before the row says
+	 * `sent`, so its handler writes that too. A job from before the field has none.
+	 */
+	accepted?: AcceptedSend;
+	/**
 	 * `contentHashOf` the mail as it went out, over `SENT_COPY_HEADERS`, when the
 	 * server that took it files a copy in Sent by itself. Then that copy is looked for, and none is stored.
 	 */
@@ -136,11 +148,27 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * Without a marker it asks for a search: a row whose move or delete was given
  * back, because another program took the mail, is looked for in every folder
  * (#1972). For any other row it does nothing.
+ *
+ * With `departedFrom` it is about every mail that left that folder without Remit
+ * (#1819), and `messageId` is one of them. A version that doesn't know the field
+ * finds no marker for that mail and ends the job.
+ *
+ * `isErase` says that the person asked to erase this mail for good. Its labels
+ * then don't keep the row when another row lists a copy.
+ *
+ * `soughtBefore`, together with `departedFrom`, makes it the second look for the
+ * mails that had these UIDs there, and for no other: a search found them nowhere,
+ * and that was no proof yet. A folder never gives a UID out twice, so a mail that
+ * came back and left again isn't one of them. The first delivery only waits, so
+ * that the server's search can catch up.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
 	accountConfigId: string;
 	messageId: string;
+	departedFrom?: string;
+	isErase?: boolean;
+	soughtBefore?: number[];
 }
 
 /**

@@ -413,6 +413,232 @@ describe("which folders a round enqueues", () => {
 	});
 });
 
+const jobFor = (world: World, mailboxId: string): SyncMessagesEvent => ({
+	type: "SYNC_MESSAGES",
+	eventId: "other-job",
+	timestamp: Date.now(),
+	accountId: world.account.accountId,
+	mailboxId,
+});
+
+const progress = async (world: World) => {
+	const { syncPhase, mailboxCountSynced, mailboxCountTotal } =
+		await world.client.account.get(world.account.accountId);
+	return {
+		syncPhase,
+		outstanding: (mailboxCountTotal ?? 0) - (mailboxCountSynced ?? 0),
+	};
+};
+
+describe("a folder that a round counts as done from its start", () => {
+	const roundForArchive = async (
+		t: TestContext,
+		explicitRequest: boolean,
+		beforeRound: (world: World) => Promise<void> = async () => {},
+	): Promise<World> => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		await beforeRound(world);
+		const { mailboxLock } = world.client;
+		const slowed: typeof mailboxLock = Object.create(mailboxLock);
+		slowed.listByAccount = async (accountId) => {
+			t.mock.timers.tick(1000);
+			return mailboxLock.listByAccount(accountId);
+		};
+		await syncMailboxes(
+			{ ...discoveryEvent(world.account.accountId), explicitRequest },
+			world.ctx({ client: { ...world.client, mailboxLock: slowed } }),
+		);
+		assert.deepEqual(await enqueuedPaths(world), ["Archive"]);
+		t.mock.timers.tick(1000);
+		return world;
+	};
+
+	const assertSentCountsOnce = async (world: World): Promise<void> => {
+		const sent = await folderAt(world, "Sent");
+		await syncMessages(jobFor(world, sent.mailboxId), world.ctx());
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
+		await runQueuedFolderJobs(world);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	};
+
+	it("is not counted again by a later job when it had nothing new", async (t) => {
+		const world = await roundForArchive(t, true, async ({ imap }) => {
+			imap.deliver("Archive", mail("<new@example.com>"));
+		});
+
+		await assertSentCountsOnce(world);
+	});
+
+	it("is not counted again by a later job when it was synced only just before", async (t) => {
+		const world = await roundForArchive(t, false, async (world) => {
+			const { accountId } = world.account;
+			const archive = await folderAt(world, "Archive");
+			await world.client.account.update(accountId, { lastSyncAt: 1 });
+			await world.client.mailbox.update(accountId, archive.mailboxId, {
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			});
+			world.imap.deliver("Archive", mail("<new@example.com>"));
+			world.imap.deliver("Sent", mail("<fresh@example.com>"));
+		});
+
+		await assertSentCountsOnce(world);
+	});
+});
+
+describe("a folder that is already being synced when a round begins", () => {
+	/** Runs a folder's job, and lets a new round begin once it opens the folder. */
+	const beginRoundDuringJobOf = async (
+		t: TestContext,
+		world: World,
+		mailboxId: string,
+	): Promise<void> => {
+		let began = false;
+		const pool = world.connectVia(() => {
+			const connection = world.imap.connection();
+			const { openBox } = connection;
+			connection.openBox = async (...box) => {
+				if (!began) {
+					began = true;
+					t.mock.timers.tick(1000);
+					await syncMailboxes(
+						discoveryEvent(world.account.accountId),
+						world.ctx(),
+					);
+					t.mock.timers.tick(1000);
+				}
+				return openBox(...box);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+		await syncMessages(jobFor(world, mailboxId), world.ctx({ pool }));
+	};
+
+	it("is counted by the round's own job when the round asked for it", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		const inbox = await folderAt(world, "INBOX");
+		world.imap.deliver("INBOX", mail("<new@example.com>"));
+
+		await beginRoundDuringJobOf(t, world, inbox.mailboxId);
+
+		assert.deepEqual(await enqueuedPaths(world), ["INBOX"]);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_inbox,
+			outstanding: 1,
+		});
+		await runQueuedFolderJobs(world);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	});
+
+	it("is not counted again when the round had nothing to ask for in it", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		const sent = await folderAt(world, "Sent");
+		await world.client.account.update(world.account.accountId, {
+			lastSyncAt: Date.now(),
+		});
+		await world.sync(sent.mailboxId);
+		world.imap.deliver("Archive", mail("<new@example.com>"));
+
+		await beginRoundDuringJobOf(t, world, sent.mailboxId);
+
+		assert.deepEqual(await enqueuedPaths(world), ["Archive"]);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
+		const { initialSyncCompletedAt, lastMessageSyncAt } = await folderAt(
+			world,
+			"Sent",
+		);
+		assert.ok((initialSyncCompletedAt ?? 0) >= lastMessageSyncAt);
+		await syncMessages(jobFor(world, sent.mailboxId), world.ctx());
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
+		await runQueuedFolderJobs(world);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	});
+
+	it("is counted when the round begins just before its job marks it as done", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		const inbox = await folderAt(world, "INBOX");
+		world.imap.deliver("INBOX", mail("<new@example.com>"));
+		const { account } = world.client;
+		const slowed: typeof account = Object.create(account);
+		let began = false;
+		slowed.get = (async (accountId: string) => {
+			const read = await account.get(accountId);
+			const { lastMessageSyncAt } = await folderAt(world, "INBOX");
+			if (!began && lastMessageSyncAt > inbox.lastMessageSyncAt) {
+				began = true;
+				t.mock.timers.tick(1000);
+				await syncMailboxes(discoveryEvent(accountId), world.ctx());
+				t.mock.timers.tick(1000);
+			}
+			return read;
+		}) as typeof account.get;
+
+		await syncMessages(
+			jobFor(world, inbox.mailboxId),
+			world.ctx({ client: { ...world.client, account: slowed } }),
+		);
+		assert.deepEqual(await enqueuedPaths(world), ["INBOX"]);
+		await runQueuedFolderJobs(world);
+
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	});
+
+	it("is counted when its job ends while the round still prepares", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		const inbox = await folderAt(world, "INBOX");
+		world.imap.deliver("INBOX", mail("<new@example.com>"));
+		const { mailboxLock } = world.client;
+		const slowed: typeof mailboxLock = Object.create(mailboxLock);
+		slowed.listByAccount = async (accountId) => {
+			const locks = await mailboxLock.listByAccount(accountId);
+			t.mock.timers.tick(1000);
+			await syncMessages(jobFor(world, inbox.mailboxId), world.ctx());
+			t.mock.timers.tick(1000);
+			return locks;
+		};
+
+		await syncMailboxes(
+			discoveryEvent(world.account.accountId),
+			world.ctx({ client: { ...world.client, mailboxLock: slowed } }),
+		);
+		await runQueuedFolderJobs(world);
+
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	});
+});
+
 describe("flag pushes the server does not have yet", () => {
 	const markers = async (world: World, messageIds: string[]) => {
 		const { mailboxId } = await folderAt(world, "INBOX");

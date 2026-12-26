@@ -37,10 +37,10 @@ import {
 	orderServices,
 	type ProviderList,
 	providerByKey,
-	RefreshTokenError,
 } from "@remit/mail-oauth-service";
 import {
 	folderInAccount,
+	hasSignInEnded,
 	hasStoredCredential,
 	ownedAccount,
 	resolveConnectionCredentials,
@@ -244,16 +244,18 @@ export const triggerCalendarSyncSafe = async (
 	);
 };
 
+const SIGN_IN_AGAIN: TestConnectionResponse = {
+	imapSuccess: false,
+	imapError: "reauth_required",
+	smtpSuccess: undefined,
+};
+
 /**
  * Test connectivity for an account that signs in with a provider.
  *
  * Mints an access token from the stored refresh token via
  * resolveConnectionCredentials (the single authType branch), then runs the
  * IMAP — and, when configured, SMTP — connection tests with those credentials.
- *
- * A revoked / expired refresh token surfaces as RefreshTokenError; the
- * reauth-required case is mapped to the distinct `reauth_required` error code
- * so the UI can route the user into the OAuth re-auth flow.
  */
 const testOAuthConnection = async (
 	providers: ProviderList,
@@ -266,35 +268,15 @@ const testOAuthConnection = async (
 	try {
 		resolution = await resolveConnectionCredentials(existingAccount, {
 			secrets,
-			tokenService: createAccessTokenService(providers),
-			persistRotatedToken: async (id, encryptedHash, updatedAt) => {
-				await account.update(id, {
-					oauthRefreshTokenHash: encryptedHash,
-					oauthTokenUpdatedAt: updatedAt,
-				});
-			},
+			tokenService: createAccessTokenService(providers, logger),
+			accounts: account,
 		});
 	} catch (err) {
-		if (
-			err instanceof RefreshTokenError &&
-			err.error.kind === "reauth-required"
-		) {
-			return {
-				imapSuccess: false,
-				imapError: "reauth_required",
-				smtpSuccess: undefined,
-			};
-		}
+		if (hasSignInEnded(err)) return SIGN_IN_AGAIN;
 		throw err;
 	}
 
-	if (resolution.status === "missing") {
-		return {
-			imapSuccess: false,
-			imapError: "oauth_not_configured",
-			smtpSuccess: undefined,
-		};
-	}
+	if (resolution.status === "missing") return SIGN_IN_AGAIN;
 	return testMailLogins(
 		mailTransports,
 		existingAccount,

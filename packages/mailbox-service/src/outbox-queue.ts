@@ -21,6 +21,7 @@ import {
 import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
 import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
+import { inTurn } from "./in-turn.js";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import { isOpenForWork } from "./outbox-status.js";
 
@@ -210,14 +211,16 @@ const GONE_WHILE_SENDING_MESSAGE =
  * drops that event. `failed` says why the message did not go out, and the user
  * can edit and send it by hand (#933); a `draft` would say nothing.
  *
- * `blocked` names a cause the enqueue did not change, so a row that came from
- * there goes back to it.
+ * `blocked` names a cause the enqueue did not change, and `unfiled` says that the
+ * message may have arrived, which is still so. A row that came from there goes
+ * back to it and keeps its reason.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
 ): OutboxMessageItem["status"] =>
-	priorStatus === OutboxMessageStatus.blocked
-		? OutboxMessageStatus.blocked
+	priorStatus === OutboxMessageStatus.blocked ||
+	priorStatus === OutboxMessageStatus.unfiled
+		? priorStatus
 		: OutboxMessageStatus.failed;
 
 /**
@@ -248,6 +251,7 @@ export class OutboxQueueService {
 	private accountService: IAccountRepository;
 	private queue: QueueProducer<SendMessageEvent>;
 	private log: OutboxQueueLogger;
+	private readonly calendarTurns = new Map<string, Promise<unknown>>();
 
 	constructor(config: OutboxQueueConfig) {
 		this.outboxMessageService = config.outboxMessageService;
@@ -561,6 +565,12 @@ export class OutboxQueueService {
 				part,
 			})),
 		);
+
+	/** Runs the work on the calendar messages of one person one after the other. */
+	inCalendarTurn = <T>(
+		accountConfigId: string,
+		work: () => Promise<T>,
+	): Promise<T> => inTurn(this.calendarTurns, accountConfigId, work);
 
 	/**
 	 * Queues stored calendar messages, each once.

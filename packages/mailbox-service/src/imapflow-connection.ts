@@ -11,6 +11,7 @@ import type { ImapFlow, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
+	ErasedMail,
 	FlatMailboxInfo,
 	FolderIdentityRead,
 	ImapAddress,
@@ -1402,9 +1403,9 @@ export class ImapFlowConnection {
 	 * followed by UID EXPUNGE, or by EXPUNGE without UIDPLUS.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns Number of messages deleted
+	 * @returns The UIDs that were deleted, and which of them were not marked before
 	 */
-	deleteMessages = async (uids: number[]): Promise<number> => {
+	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1417,14 +1418,16 @@ export class ImapFlowConnection {
 		}
 
 		if (uids.length === 0) {
-			return 0;
+			return { erased: [], unmarked: [] };
 		}
 
+		await this.refreshBox(client);
 		const held = await this.search([["UID", uids.join(",")]]);
-		if (held.length === 0) return 0;
+		if (held.length === 0) return { erased: [], unmarked: [] };
 		if (await this.erasesOthers(client, held)) {
 			throw new OtherMailMarkedError(currentMailbox);
 		}
+		const unmarked = await this.search(["UNDELETED", ["UID", held.join(",")]]);
 
 		// What the server still holds decides, not the answer: imapflow answers
 		// `false` for a refusal and for a lost connection alike, and Dovecot
@@ -1432,7 +1435,7 @@ export class ImapFlowConnection {
 		await client.messageDelete(held.join(","), { uid: true });
 		const left = await this.search([["UID", held.join(",")]]);
 		if (left.length > 0) throw new ExpungeRefusedError(currentMailbox);
-		return held.length;
+		return { erased: held, unmarked };
 	};
 
 	/**
@@ -1442,13 +1445,18 @@ export class ImapFlowConnection {
 	 * \Deleted count is not part of imapflow's typed STATUS query (there is no
 	 * IMAP4rev2 STATUS=DELETED in the API), so it is derived by selecting the
 	 * mailbox read-only and running SEARCH \Deleted — a projection re-read from
-	 * the server, never a locally computed value.
+	 * the server, never a locally computed value. A connection has one open
+	 * mailbox, so two of these must not run at once on it.
 	 *
 	 * @param mailboxPath - Full path to the mailbox
 	 * @returns Mailbox status including unseen and deleted counts
 	 */
-	getMailboxStatus = async (mailboxPath: string): Promise<ImapMailboxStatus> =>
-		statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath);
+	getMailboxStatus = async (
+		mailboxPath: string,
+	): Promise<ImapMailboxStatus> => ({
+		...statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath),
+		deletedCount: await this.countDeleted(mailboxPath),
+	});
 
 	/**
 	 * Take in what other sessions did to the open mailbox. Until then Dovecot
@@ -1521,8 +1529,6 @@ export class ImapFlowConnection {
 		});
 		if (status === false) return { outcome: "Refused" };
 
-		const deletedCount = await this.countDeleted(mailboxPath);
-
 		return {
 			outcome: "Read",
 			status: {
@@ -1532,7 +1538,6 @@ export class ImapFlowConnection {
 				uidNext: status.uidNext ?? 0,
 				uidValidity: Number(status.uidValidity ?? 0),
 				highestModseq: (status.highestModseq ?? 0n).toString(),
-				deletedCount,
 			},
 		};
 	};

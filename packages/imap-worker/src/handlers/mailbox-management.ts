@@ -262,8 +262,8 @@ const deleteChange = (
 		confirmedCount: event.confirmedCount,
 	};
 	return {
-		attempt: (service, getConnection) =>
-			service.syncDelete(accountId, mailboxId, folder, getConnection),
+		attempt: (service, getConnection, account) =>
+			service.syncDelete(account, mailboxId, folder, getConnection),
 		recordFailure: (reason) =>
 			serviceOf(ctx).failDelete(accountId, mailboxId, reason),
 	};

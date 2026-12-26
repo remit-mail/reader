@@ -741,11 +741,14 @@ describe("ImapFlowConnection.openBox on a connection reused across operations", 
 });
 
 describe("ImapFlowConnection.deleteMessages", () => {
+	const done = { next: () => {}, response: { command: "OK" } };
+
 	/** `holds` answers each SEARCH in turn. */
 	const deleting = (...holds: Array<number[] | false>) => {
 		const erased: string[] = [];
 		const connection = buildConnectionWithClient({
 			capabilities: new Map([["UIDPLUS", true]]),
+			exec: async () => done,
 			search: async () => holds.shift(),
 			messageDelete: async (range: string) => {
 				erased.push(range);
@@ -757,20 +760,48 @@ describe("ImapFlowConnection.deleteMessages", () => {
 		return { connection, erased };
 	};
 
-	it("counts what the mailbox still held", async () => {
-		const { connection, erased } = deleting([7], []);
+	it("answers the mail that the mailbox still held, and which of it was not marked", async () => {
+		const { connection, erased } = deleting([7, 8], [8], []);
 
-		assert.equal(await connection.deleteMessages([5, 7]), 1);
-		assert.deepEqual(erased, ["7"]);
-		assert.equal(await deleting([]).connection.deleteMessages([5]), 0);
+		assert.deepEqual(await connection.deleteMessages([5, 7, 8]), {
+			erased: [7, 8],
+			unmarked: [8],
+		});
+		assert.deepEqual(erased, ["7,8"]);
+		assert.deepEqual(await deleting([]).connection.deleteMessages([5]), {
+			erased: [],
+			unmarked: [],
+		});
 	});
 
 	it("takes an erase as done only when the server no longer holds the mail", async () => {
-		const refused = deleting([5], [5]).connection;
+		const refused = deleting([5], [5], [5]).connection;
 		await assert.rejects(refused.deleteMessages([5]), ExpungeRefusedError);
 
-		const unknown = deleting([5], false).connection;
+		const unknown = deleting([5], [5], false).connection;
 		await assert.rejects(unknown.deleteMessages([5]), /SEARCH failed/);
+	});
+
+	it("does not take mail as erased that another program took since the folder was opened", async () => {
+		let known = [5];
+		const connection = buildConnectionWithClient({
+			exec: async () => {
+				known = [];
+				return done;
+			},
+			search: async () => known,
+			messageDelete: async () => {
+				known = [];
+			},
+		});
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "Trash",
+		});
+
+		assert.deepEqual(await connection.deleteMessages([5]), {
+			erased: [],
+			unmarked: [],
+		});
 	});
 });
 

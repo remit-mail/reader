@@ -6,6 +6,7 @@ import {
 	type MessageItem,
 	NOT_CHECKED,
 	type PlacementPredicate,
+	type RemovedMail,
 	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
@@ -16,7 +17,11 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
-import { MailboxSyncStatus, SyncWarningStage } from "@remit/domain-enums";
+import {
+	CalendarSuggestionState,
+	MailboxSyncStatus,
+	SyncWarningStage,
+} from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -32,6 +37,7 @@ import {
 	lt,
 	ne,
 	not,
+	notInArray,
 	or,
 	type SQL,
 	sql,
@@ -72,6 +78,7 @@ import {
 import { quarantineTable } from "../schema/quarantine.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
+import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
 import {
@@ -345,7 +352,7 @@ const lacksSource = and(
  * The row's UID is one of its own folder, not of the folder it is moving out of,
  * and not one of a folder nobody knows.
  */
-const ownsItsUid = and(
+export const ownsItsUid = and(
 	not(lacksSource),
 	or(
 		isNull(messageTable.originalUid),
@@ -405,6 +412,7 @@ const toMailFacts = (
 });
 
 const RENUMBER_BATCH_SIZE = 500;
+const MAIL_ERASE_BATCH_SIZE = 500;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
 	eq(messageTable.mailboxId, junkMailboxId),
@@ -988,8 +996,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
-	async delete(messageId: string): Promise<void> {
-		await this.deleteMany([messageId]);
+	async delete(messageId: string, mail: RemovedMail): Promise<void> {
+		await this.deleteMany([messageId], mail);
 	}
 
 	private isPlaced(messageId: string, expected: PlacementPredicate): SQL {
@@ -1009,9 +1017,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	async deleteIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
+		mail: RemovedMail,
 	): Promise<boolean> {
 		const placed = this.isPlaced(messageId, expected);
-		return (await this.removeMessages([messageId], () => placed)) > 0;
+		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
 	}
 
 	async deleteManyIfPlacement(
@@ -1034,16 +1043,58 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			);
 		await this.removeMessages(
 			placements.map((placement) => placement.messageId),
+			"MayReturn",
 			(column) => inArray(column, placed),
 		);
 	}
 
-	async deleteMany(messageIds: string[]): Promise<void> {
-		await this.removeMessages(messageIds);
+	async deleteMany(messageIds: string[], mail: RemovedMail): Promise<void> {
+		await this.removeMessages(messageIds, mail);
+	}
+
+	/**
+	 * What people and filters put on a mail, or answered to it. The listing leads
+	 * to the account of an invitation, so this goes before the listing does. The
+	 * `+` keeps SQLite on the index by message: by state, it would read every
+	 * waiting invitation of the account.
+	 */
+	private deleteTraces(
+		messageIds: readonly string[],
+		mail: RemovedMail,
+		guard?: SubtreeGuard,
+	): SqliteBatchItem[] {
+		const invitations = this.db.delete(calendarSuggestionTable).where(
+			and(
+				sql`(${calendarSuggestionTable.accountConfigId}, ${calendarSuggestionTable.messageId}) in ${this.db
+					.select({
+						accountConfigId: threadMessageTable.accountConfigId,
+						messageId: threadMessageTable.messageId,
+					})
+					.from(threadMessageTable)
+					.where(inList(threadMessageTable.messageId, messageIds))}`,
+				mail === "Gone"
+					? undefined
+					: sql`+${calendarSuggestionTable.state} = ${CalendarSuggestionState.Pending}`,
+				guard?.(calendarSuggestionTable.messageId),
+			),
+		);
+		if (mail === "MayReturn") return [invitations];
+		return [
+			invitations,
+			this.db
+				.delete(messageLabelTable)
+				.where(
+					and(
+						inList(messageLabelTable.messageId, messageIds),
+						guard?.(messageLabelTable.messageId),
+					),
+				),
+		];
 	}
 
 	private async removeMessages(
 		messageIds: readonly string[],
+		mail: RemovedMail,
 		guard?: SubtreeGuard,
 	): Promise<number> {
 		let removedCount = 0;
@@ -1056,6 +1107,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
+				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
 					.where(
@@ -1257,16 +1309,33 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.limit(limit);
 	}
 
-	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {
+	async listAllInOrLeaving(
+		mailboxId: string,
+		uid?: number,
+	): Promise<MessageItem[]> {
+		const named = uid === undefined ? undefined : eq(messageTable.uid, uid);
 		// One OR over both halves reads every message; each half has an index.
 		const rows = await unionAll(
 			this.db
 				.select()
 				.from(messageTable)
-				.where(eq(messageTable.mailboxId, mailboxId)),
-			this.db.select().from(messageTable).where(isLeaving(mailboxId)),
+				.where(and(eq(messageTable.mailboxId, mailboxId), named)),
+			this.db
+				.select()
+				.from(messageTable)
+				.where(and(isLeaving(mailboxId), named)),
 		);
 		return rows.map(toMessageItem);
+	}
+
+	async listUids(mailboxId: string): Promise<number[]> {
+		const rows = await this.db
+			.select({ uid: messageTable.uid })
+			.from(messageTable)
+			.where(
+				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, 0)),
+			);
+		return rows.map(({ uid }) => uid);
 	}
 
 	async hasPlacementOnTheWay(mailboxId: string): Promise<boolean> {
@@ -1304,6 +1373,62 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		return rows.map(toMessageItem);
+	}
+
+	async claimForErase(
+		mailboxId: string,
+		rows: Parameters<IMessageRepository["claimForErase"]>[1],
+	): Promise<MessageItem[]> {
+		const rowsByUid = new Map<number, (typeof rows)[number][]>();
+		for (const row of rows) {
+			rowsByUid.set(row.uid, [...(rowsByUid.get(row.uid) ?? []), row]);
+		}
+		const claimed: MessageItem[] = [];
+		// By UID, so that all rows of one mail are in one statement.
+		for (const batch of chunk([...rowsByUid.keys()], MAIL_ERASE_BATCH_SIZE)) {
+			const isAsRead = and(
+				eq(messageTable.status, "deleting"),
+				pairInList(
+					messageTable.messageId,
+					messageTable.updatedAt,
+					batch
+						.flatMap((uid) => rowsByUid.get(uid) ?? [])
+						.map((row) => [row.messageId, row.updatedAt] as const),
+				),
+			) as SQL;
+			const uidsOfOthers = (stands: SQL | undefined) =>
+				this.db
+					.select({ uid: messageTable.uid })
+					.from(messageTable)
+					.where(
+						and(
+							stands,
+							inList(messageTable.uid, batch),
+							ne(messageTable.status, "deleted"),
+							not(isAsRead),
+						),
+					);
+			const won = await this.db
+				.update(messageTable)
+				.set({
+					syncStatus: "synced",
+					abandonedMutation: "delete",
+					updatedAt: Date.now(),
+				})
+				.where(
+					and(
+						eq(messageTable.mailboxId, mailboxId),
+						inList(messageTable.uid, batch),
+						ownsItsUid,
+						isAsRead,
+						notInArray(messageTable.uid, uidsOfOthers(standsIn(mailboxId))),
+						notInArray(messageTable.uid, uidsOfOthers(isLeaving(mailboxId))),
+					),
+				)
+				.returning();
+			claimed.push(...won.map(toMessageItem));
+		}
+		return claimed;
 	}
 
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {

@@ -1,7 +1,10 @@
 import {
 	APPENDED_UID_NONE,
 	APPENDED_UID_UNREPORTED,
+	type IOutboxMessageRepository,
 	isSentCopyFiled,
+	type OutboxMessageItem,
+	sentResult,
 } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
@@ -44,6 +47,49 @@ interface Filing {
 	giveUp: (error?: unknown) => Promise<void>;
 }
 
+/**
+ * The row at `sent` that a job for Sent is about, or null when there is nothing
+ * left to file.
+ *
+ * The job is queued before the row says `sent`, and the send can be cut off in
+ * between. So the job carries the result, and writes it as long as the row is of
+ * that send and has none. The person can have edited the mail since, or sent it
+ * again. Then the job is about another mail than the row, and does nothing.
+ *
+ * The row can also be gone: an earlier delivery deleted it, or the boot repair
+ * dropped it on the strength of a recorded uid. Then the work is done.
+ */
+export const readSentMessage = async (
+	outboxMessage: Pick<IOutboxMessageRepository, "get" | "updateIfClaimed">,
+	accountConfigId: string,
+	{
+		outboxMessageId,
+		accepted,
+		filedContentHash,
+	}: Pick<
+		AppendSentMessageEvent,
+		"outboxMessageId" | "accepted" | "filedContentHash"
+	>,
+): Promise<OutboxMessageItem | null> => {
+	const stored =
+		accepted &&
+		(await outboxMessage.updateIfClaimed(
+			accountConfigId,
+			outboxMessageId,
+			accepted.claimedAt,
+			sentResult(accepted, filedContentHash !== undefined),
+		));
+	if (stored) return stored;
+	const row = await outboxMessage
+		.get(accountConfigId, outboxMessageId)
+		.catch((error: unknown) => {
+			if (isNotFoundError(error)) return null;
+			throw error;
+		});
+	if (row?.status !== OutboxMessageStatus.sent) return null;
+	return accepted && row.claimedAt !== accepted.claimedAt ? null : row;
+};
+
 export const handleAppendSentMessage = async (
 	event: AppendSentMessageEvent,
 	ctx: ProcessContext,
@@ -68,27 +114,15 @@ export const handleAppendSentMessage = async (
 		return;
 	}
 
-	// A row this event names can be gone by the time the event is redelivered:
-	// its own last attempt deleted it, or the boot repair dropped it on the
-	// strength of a recorded uid. Either way the work is done, and re-throwing
-	// the same NotFoundError on every redelivery only dead-letters it.
-	const outbox = await outboxMessageService
-		.get(account.accountConfigId, outboxMessageId)
-		.catch((error: unknown) => {
-			if (isNotFoundError(error)) return null;
-			throw error;
-		});
+	const outbox = await readSentMessage(
+		outboxMessageService,
+		account.accountConfigId,
+		event,
+	);
 	if (!outbox) {
-		log.warn(
-			{ accountId, outboxMessageId },
-			"Skipping APPEND_SENT_MESSAGE: the outbox row is already gone",
-		);
-		return;
-	}
-	if (outbox.status !== OutboxMessageStatus.sent) {
 		log.info(
-			{ outboxMessageId, status: outbox.status },
-			"Outbox message not in sent status, skipping APPEND",
+			{ accountId, outboxMessageId },
+			"Skipping APPEND_SENT_MESSAGE: the outbox row is gone, or no longer of this send",
 		);
 		return;
 	}

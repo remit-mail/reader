@@ -26,7 +26,7 @@ import type { MessageMoveEvent, SyncMessagesEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import { requestSearch } from "./departed-message.js";
 
 type EmitSyncMessages = (
 	event: Omit<SyncMessagesEvent, "eventId" | "timestamp">,
@@ -361,11 +361,15 @@ export const handleMessageMove = async (
 	// earlier attempt may have landed, so the destination is synced: that lists
 	// the mail if it is there.
 	if (source.kind === "gone") {
-		const reconciled = await messageService.deleteIfPlacement(messageId, {
-			status: message.status,
-			mailboxId: message.mailboxId,
-			uid: message.uid,
-		});
+		const reconciled = await messageService.deleteIfPlacement(
+			messageId,
+			{
+				status: message.status,
+				mailboxId: message.mailboxId,
+				uid: message.uid,
+			},
+			"MayReturn",
+		);
 		log.warn(
 			{
 				metric: "message_move_source_gone",
@@ -612,24 +616,12 @@ export const handleMessageMove = async (
 							// A cursor rebuild could not tell which mail is the row's own, so
 							// no command can name it.
 							if (uid === 0) {
-								const search = {
-									connection: rawConnection,
-									mailboxService,
-									findMail,
-								};
-								if (await mayStillExist(search, accountId)) {
-									await handBackToSource(
-										MessageSyncStatus.abandoned,
-										{ alert: "message_move_unproven" },
-										"a cursor rebuild left the row without a UID",
-									);
-								} else {
-									await messageService.deleteIfPlacement(messageId, {
-										status: message.status,
-										mailboxId: message.mailboxId,
-										uid,
-									});
-								}
+								await handBackToSource(
+									MessageSyncStatus.abandoned,
+									{ alert: "message_move_unproven" },
+									"a cursor rebuild left the row without a UID",
+									"Search",
+								);
 								return;
 							}
 
