@@ -1221,6 +1221,7 @@ export const answerRefusal = (error: { code: string; message: string }) => {
 		case "EtagMismatch":
 			return preconditionFailed(error.message);
 		case "ChangeOpen":
+		case "ChangeReplaced":
 			return conflict(error);
 		default:
 			return badRequest(error);
