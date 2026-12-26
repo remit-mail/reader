@@ -88,6 +88,8 @@ export interface IMessageRepository {
 	 * taking out of it, as one read: a row that settles meanwhile is never missed.
 	 */
 	listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]>;
+	/** The UID of every row that names this folder, also one that is still on its way in or out. */
+	listUids(mailboxId: string): Promise<number[]>;
 	/**
 	 * Whether a move, copy or delete of our own that has not settled takes a mail
 	 * into or out of this folder. Does not see a copy that is still to be made of
