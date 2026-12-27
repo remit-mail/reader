@@ -1084,6 +1084,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		}: Parameters<IMessageRepository["listWithoutText"]>[0],
 		{
 			lateAfterMs,
+			ownJobLostAfterMs,
 			limit,
 		}: Parameters<IMessageRepository["listWithoutText"]>[1],
 	): ReturnType<IMessageRepository["listWithoutText"]> {
@@ -1143,6 +1144,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					isNull(messageTable.bodyStorageKey),
 					eq(messageTable.status, "active"),
 					gt(messageTable.uid, 0),
+					or(
+						lt(messageTable.internalDate, before),
+						lt(messageTable.createdAt, Date.now() - ownJobLostAfterMs),
+					),
 					eq(mailboxTable.mailboxId, messageTable.mailboxId),
 					eq(mailboxTable.accountId, accountId),
 					inArray(mailboxTable.syncStatus, ["synced", "failed"]),

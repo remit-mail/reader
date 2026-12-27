@@ -159,7 +159,7 @@ describe("message lookups without sqlite_stat1", () => {
 			await selectsIssuedDuring(() =>
 				repos.message.listWithoutText(
 					{ accountConfigId: "config", accountId: "account" },
-					{ lateAfterMs: 1, limit: 200 },
+					{ lateAfterMs: 1, ownJobLostAfterMs: 1, limit: 200 },
 				),
 			),
 		);
