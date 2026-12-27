@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { MailboxSyncStatus } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import {
@@ -210,5 +211,78 @@ describe("finding the row of a sighted mail", () => {
 			found.map(({ messageId, folderIsGone }) => ({ messageId, folderIsGone })),
 			[{ messageId: "mine", folderIsGone: true }],
 		);
+	});
+
+	test("deleteOnceEmpty hides a folder until none of its mail has a row, and gives its path free", async () => {
+		const accountId = "account-1";
+		const folder = async (fullPath: string) => {
+			const created = await repos.mailbox.create({
+				accountId,
+				namespacePrefix: "",
+				hierarchyDelimiter: "/",
+				fullPath,
+				uidValidity: 7,
+				uidNext: 1,
+				highestModseq: "0",
+				messageCount: 0,
+				unseenCount: 0,
+				deletedCount: 0,
+				totalSize: 0,
+				lastSyncUid: 0,
+				highWaterMarkUid: 0,
+				lastMessageSyncAt: 0,
+				statusRefused: false,
+			});
+			assert.equal(created.outcome, "Created");
+			return created.mailbox.mailboxId;
+		};
+		const waiting = async () =>
+			(
+				await repos.mailbox.findBySyncStatus(accountId, MailboxSyncStatus.gone)
+			).map(({ mailboxId }) => mailboxId);
+		const mailboxId = await folder("projects");
+		folders.projects = mailboxId;
+		await store("standing", "projects", 40, SENT + 40);
+		await store("on its way", "projects", 41, SENT + 41);
+		await repos.message.transitionPlacement(
+			"on its way",
+			{ status: "active" },
+			{
+				status: "moving",
+				mailboxId: folders.archive,
+				originalMailboxId: mailboxId,
+				originalUid: 41,
+			},
+		);
+
+		await repos.mailbox.deleteOnceEmpty(accountId, mailboxId);
+
+		assert.deepEqual(await waiting(), [mailboxId]);
+		await assert.rejects(repos.mailbox.get(accountId, mailboxId), {
+			name: "NotFoundError",
+		});
+		assert.equal(await repos.mailbox.findByPath(accountId, "projects"), null);
+		assert.ok(
+			(await repos.mailbox.listAllByAccount(accountId)).every(
+				(listed) => listed.mailboxId !== mailboxId,
+			),
+		);
+		const [found] = await repos.message.listIdentityCandidates(
+			CONFIG,
+			accountId,
+			[SENT + 40],
+			[],
+		);
+		assert.equal(found.messageId, "standing");
+		assert.equal(found.folderIsGone, true);
+		assert.notEqual(await folder("projects"), mailboxId);
+
+		await repos.message.delete("standing", "MayReturn");
+		await repos.mailbox.deleteOnceEmpty(accountId, mailboxId);
+		assert.deepEqual(await waiting(), [mailboxId], "a move can still end here");
+
+		await repos.message.delete("on its way", "MayReturn");
+		await repos.mailbox.deleteOnceEmpty(accountId, mailboxId);
+		assert.deepEqual(await waiting(), []);
 	});
 });
