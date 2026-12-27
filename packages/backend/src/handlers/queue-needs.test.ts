@@ -32,6 +32,6 @@ export const outboxSendRegistersWithSmtp: Registers<
 > = true;
 
 export const messageReadNeedsReadPathQueues: Registers<
-	"sync",
+	"body",
 	"MessageOperations_describeMessage"
 > = false;

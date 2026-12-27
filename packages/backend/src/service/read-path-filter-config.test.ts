@@ -129,7 +129,6 @@ const repositoriesWithFilter = (
 			incrementInboundCount: async () => {},
 		},
 		envelope: { listBodyParts: async () => [] },
-		placementMove: {},
 		outboxAttachment: {},
 		mailboxSpecialUse: {
 			findJunkMailbox: async () => null,
@@ -177,7 +176,6 @@ const readBodyThroughClient = async (
 			sync: recordingQueue().fifo,
 			accountFanout: recordingQueue(),
 			smtp: recordingQueue(),
-			messageManagement: recordingQueue(),
 			body: recordingQueue(),
 			calendar: recordingQueue(),
 		},

@@ -1976,7 +1976,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	): Promise<boolean> {
 		return this.relist(
 			messageId,
-			{ movedByRemit: false, status: "active", abandonedMutation: notMade },
+			{
+				movedByRemit: false,
+				status: "active",
+				abandonedMutation: notMade,
+				originalMailboxId: null,
+			},
 			{
 				mailboxId: sql`(select ${messageTable.mailboxId} from ${messageTable} where ${messageTable.messageId} = ${messageId})`,
 				isDeleted: false,
@@ -2006,7 +2011,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		mail: MoveReason & {
 			status: "active" | SQL;
 			abandonedMutation?: "none" | "move" | "delete";
-			originalMailboxId?: string;
+			originalMailboxId?: string | null;
 		},
 		listing: { mailboxId: string | SQL; isDeleted?: boolean },
 		as: SQL,

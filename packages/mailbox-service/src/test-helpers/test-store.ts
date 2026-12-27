@@ -12,7 +12,10 @@ import type {
 } from "@remit/data-ports";
 import { DEFAULT_SPAM_PIPELINE } from "@remit/data-ports";
 import { base36uuid } from "@remit/data-ports/id";
-import type { RecordingQueue } from "@remit/data-ports/recording-queue";
+import {
+	type RecordingQueue,
+	recordingQueue,
+} from "@remit/data-ports/recording-queue";
 import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
 import {
 	createSqliteRepositories,
@@ -28,8 +31,8 @@ import {
 import type { ProviderList } from "@remit/mail-oauth-service";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
+import { type MoveMails, moveMails } from "../change-mail.js";
 import { MessageSyncService } from "../message-sync.js";
-import { PlacementMoveService } from "../placement-move.js";
 import type { SpamConfig } from "../spam/index.js";
 import { RescanService } from "../spam/rescan.js";
 import { SyncWarningService } from "../sync-warning.js";
@@ -229,6 +232,41 @@ export const seedMessage = async (
 	return { message, threadMessage };
 };
 
+/** `moveMails` as the client has it. */
+export const moverFor =
+	(
+		store: Pick<Store, "message" | "mailbox">,
+		queue: Pick<RecordingQueue, "fifo"> = recordingQueue(),
+	): MoveMails =>
+	(...move) =>
+		moveMails(
+			{ message: store.message, mailbox: store.mailbox, queue: queue.fifo },
+			...move,
+		);
+
+/** The mail, with the folder that lists it. */
+export const listedMail = async (
+	store: Store,
+	messageId: string,
+): Promise<MessageItem> => {
+	const [place] = await store.message.placesOf([messageId]);
+	const row = await store.message.get(messageId);
+	return { ...row, mailboxId: place?.listedIn ?? row.mailboxId };
+};
+
+/** What the job of a move writes once the server has the mail in the folder that lists it. */
+export const settleMove = async (
+	store: Store,
+	messageId: string,
+	uid?: number,
+): Promise<void> => {
+	const [place] = await store.message.placesOf([messageId]);
+	await store.message.saveMoved(messageId, place, {
+		mailboxId: place.listedIn,
+		uid: uid ?? place.uid + 100,
+	});
+};
+
 export const silentLog = {
 	info: () => {},
 	warn: () => {},
@@ -286,14 +324,7 @@ export const rescanServiceFor = (
 		},
 		placement: {
 			mailboxSpecialUseService: store.mailboxSpecialUse,
-			placementMoveService: new PlacementMoveService({
-				messageService: store.message,
-				markerService: store.placementMove,
-				addressService: store.address,
-				mailboxSpecialUseService: store.mailboxSpecialUse,
-				mailboxService: store.mailbox,
-				queue,
-			}),
+			moveMails: moverFor(store, queue),
 			junkRescueService: store.junkRescue,
 			log: silentLog,
 		},

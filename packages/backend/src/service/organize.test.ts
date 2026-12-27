@@ -100,6 +100,8 @@ const filterItem = (over: Partial<FilterItem> = {}): FilterItem => ({
 const trackingClient = (
 	seed: {
 		activeFilters?: FilterItem[];
+		/** The mail that can't have a label. */
+		withoutLabel?: string;
 		threadMessages?: Record<
 			string,
 			{ fromEmail?: string; fromName?: string; subject?: string }
@@ -109,6 +111,7 @@ const trackingClient = (
 	const labeled: Array<{ messageId: string; labelId: string }> = [];
 	let filterWrites = 0;
 	let filterReads = 0;
+	const moves: Array<{ messageId: string; destinationMailboxId: string }> = [];
 	const activeFilters = seed.activeFilters ?? [];
 	const threadMessages = seed.threadMessages ?? {};
 	const client = {
@@ -124,12 +127,24 @@ const trackingClient = (
 					undefined,
 					"back-apply must never attribute a filter",
 				);
+				if (input.messageId === seed.withoutLabel) throw new Error("No label");
 				labeled.push({ messageId: input.messageId, labelId: input.labelId });
 				return {} as never;
 			},
 		},
 		message: {
-			get: async (messageId: string) => ({ messageId, mailboxId: "mbox-src" }),
+			placesOf: async (messageIds: string[]) =>
+				messageIds.map((messageId) => ({ messageId, listedIn: "mbox-src" })),
+		},
+		moveMails: async (
+			_accountId: string,
+			messageIds: string[],
+			{ to }: { to: string },
+		) => {
+			for (const messageId of messageIds) {
+				moves.push({ messageId, destinationMailboxId: to });
+			}
+			return messageIds;
 		},
 		mailbox: {
 			resolveAccountId: async () => "acct-1",
@@ -163,32 +178,9 @@ const trackingClient = (
 	return {
 		client,
 		labeled,
+		moves,
 		filterWrites: () => filterWrites,
 		filterReads: () => filterReads,
-	};
-};
-
-/** A stand-in for the placement mover that records which moves it is asked for. */
-const trackingMoveService = () => {
-	const moves: Array<{
-		messageId: string;
-		destinationMailboxId: string;
-	}> = [];
-	return {
-		moveService: {
-			moveSideBySide: (
-				_accountConfigId: string,
-				mails: readonly string[],
-				filingOf: (mail: string) => Promise<[string, string]>,
-			) =>
-				Promise.allSettled(
-					mails.map(async (mail) => {
-						const [messageId, destinationMailboxId] = await filingOf(mail);
-						moves.push({ messageId, destinationMailboxId });
-					}),
-				),
-		} as unknown as import("@remit/mailbox-service").PlacementMoveService,
-		moves,
 	};
 };
 
@@ -332,10 +324,7 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 
 		const tracked = trackingClient();
 		const result = await applyOrganize(
-			{
-				client: tracked.client,
-				moveService: trackingMoveService().moveService,
-			},
+			tracked.client,
 			ACCOUNT_CONFIG_ID,
 			applied.messageIds,
 			p,
@@ -354,7 +343,7 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 		assert.equal(tracked.filterWrites(), 0, "no Filter row is ever created");
 	});
 
-	it("moves every match through the wired move service and writes zero Filter rows", async () => {
+	it("moves every match and writes zero Filter rows", async () => {
 		const p = reservations({ actionMailboxId: "mbox-target" });
 
 		const { messageIds: matched } = await matchAccepted(
@@ -363,9 +352,8 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 			p,
 		);
 		const tracked = trackingClient();
-		const mover = trackingMoveService();
 		const result = await applyOrganize(
-			{ client: tracked.client, moveService: mover.moveService },
+			tracked.client,
 			ACCOUNT_CONFIG_ID,
 			matched,
 			p,
@@ -374,12 +362,12 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 		assert.equal(result.applied, matching.length);
 		assert.equal(result.failed, 0);
 		assert.deepEqual(
-			mover.moves.map((m) => m.messageId).sort(),
+			tracked.moves.map((m) => m.messageId).sort(),
 			matching,
 			"every matched message is moved once",
 		);
 		assert.ok(
-			mover.moves.every((m) => m.destinationMailboxId === "mbox-target"),
+			tracked.moves.every((m) => m.destinationMailboxId === "mbox-target"),
 			"every move targets the requested mailbox",
 		);
 		assert.equal(
@@ -402,9 +390,8 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 			p,
 		);
 		const tracked = trackingClient();
-		const mover = trackingMoveService();
 		const result = await applyOrganize(
-			{ client: tracked.client, moveService: mover.moveService },
+			tracked.client,
 			ACCOUNT_CONFIG_ID,
 			matched,
 			p,
@@ -416,10 +403,27 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 			{ messageId: "msg-1", labelId: "lbl-1" },
 		]);
 		assert.deepEqual(
-			mover.moves.map((m) => m.messageId),
+			tracked.moves.map((m) => m.messageId),
 			["msg-1"],
 		);
 	});
+});
+
+it("leaves a mail that can't have its label where it is, and goes on", async () => {
+	const tracked = trackingClient({ withoutLabel: "msg-1" });
+
+	const result = await applyOrganize(
+		tracked.client,
+		ACCOUNT_CONFIG_ID,
+		["msg-1", "msg-2"],
+		reservations({ actionLabelId: "lbl-1", actionMailboxId: "mbox-target" }),
+	);
+
+	assert.deepEqual(result, { applied: 1, failed: 1, failures: ["No label"] });
+	assert.deepEqual(
+		tracked.moves.map(({ messageId }) => messageId),
+		["msg-2"],
+	);
 });
 
 /**
@@ -456,28 +460,27 @@ describe("a user-initiated apply outranks every standing filter (reader #497)", 
 				picked.map((id) => [id, { subject: "Dinner reservation" }]),
 			),
 		});
-		const mover = trackingMoveService();
 		const result = await applyOrganize(
-			{ client: tracked.client, moveService: mover.moveService },
+			tracked.client,
 			ACCOUNT_CONFIG_ID,
 			matched,
 			p,
 		);
 
 		assert.deepEqual(
-			mover.moves.map((move) => move.messageId).sort(),
+			tracked.moves.map((move) => move.messageId).sort(),
 			picked,
 			"every hand-picked message moves",
 		);
 		assert.ok(
-			mover.moves.every(
+			tracked.moves.every(
 				(move) => move.destinationMailboxId === "mbox-projects",
 			),
 			"the destination is the one the user picked, not the standing filter's",
 		);
 		assert.equal(
 			result.applied,
-			mover.moves.length,
+			tracked.moves.length,
 			"the reported count equals the moves that actually happened",
 		);
 		assert.equal(result.failed, 0);
@@ -544,10 +547,7 @@ describe("matchOrganize with ListId and FromDomain clauses", () => {
 
 		const tracked = trackingClient();
 		const result = await applyOrganize(
-			{
-				client: tracked.client,
-				moveService: trackingMoveService().moveService,
-			},
+			tracked.client,
 			ACCOUNT_CONFIG_ID,
 			applied.messageIds,
 			p,

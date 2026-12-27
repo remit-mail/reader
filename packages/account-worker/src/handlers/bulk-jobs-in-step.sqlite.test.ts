@@ -23,11 +23,9 @@ import {
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
+import { backApplyNeverSpam, endLostChanges } from "@remit/mailbox-service";
 import {
-	backApplyNeverSpam,
-	PlacementMoveService,
-} from "@remit/mailbox-service";
-import {
+	moverFor,
 	openStore,
 	type Store,
 	seedAccount,
@@ -152,7 +150,7 @@ const seed = async (
 interface Host {
 	remote: RemoteStores;
 	queue: RecordingQueue;
-	client: RemitClient<"messageManagement">;
+	client: RemitClient<"sync">;
 }
 
 /** A job's side of the databases, and a queue that answers unevenly too. */
@@ -164,16 +162,20 @@ const hostOver = (file: string, queue = recordingQueue()): Host => {
 		await remote.unevenWait();
 		return answer;
 	};
+	const stores = composeSqliteRepositories(
+		remote.stores,
+		messageObjectsInMemory(),
+	);
+	const fifo: RecordingQueue["fifo"] = {
+		kind: "Fifo",
+		send: (message) => answered(() => queue.fifo.send(message)),
+		sendBatch: (messages) => answered(() => queue.fifo.sendBatch(messages)),
+	};
 	const client = {
-		...composeSqliteRepositories(remote.stores, messageObjectsInMemory()),
-		queues: {
-			messageManagement: {
-				kind: queue.kind,
-				send: (message) => answered(() => queue.send(message)),
-				sendBatch: (messages) => answered(() => queue.sendBatch(messages)),
-			} satisfies RemitClient<"messageManagement">["queues"]["messageManagement"],
-		},
-	} as unknown as RemitClient<"messageManagement">;
+		...stores,
+		queues: { sync: fifo },
+		moveMails: moverFor(stores, { fifo }),
+	} as unknown as RemitClient<"sync">;
 	return { remote, queue, client };
 };
 
@@ -217,14 +219,7 @@ const outOfSpam: Job = async ({ client }, { account }) => {
 			addressService: client.address,
 			mailboxSpecialUseService: client.mailboxSpecialUse,
 			messageService: client.message,
-			placementMoveService: new PlacementMoveService({
-				messageService: client.message,
-				markerService: client.placementMove,
-				addressService: client.address,
-				mailboxSpecialUseService: client.mailboxSpecialUse,
-				mailboxService: client.mailbox,
-				queue: client.queues.messageManagement,
-			}),
+			moveMails: client.moveMails,
 			fanoutQueue: recordingQueue(),
 		},
 		{
@@ -237,13 +232,25 @@ const outOfSpam: Job = async ({ client }, { account }) => {
 	);
 };
 
+const sendLost = ({ client }: Host, { account, junk }: Seeded) =>
+	endLostChanges(
+		{
+			message: client.message,
+			mailbox: client.mailbox,
+			queue: client.queues.sync,
+		},
+		account.accountId,
+		[junk.mailboxId],
+		Date.now(),
+	);
+
 const copyOf = (seeded: Seeded): Seeded => {
 	const file = newFile();
 	copyFileSync(seeded.file, file);
 	return { ...seeded, file };
 };
 
-/** Where each mail is, which pushes a run that stopped still owes, and what the jobs say. */
+/** Where each mail is and what the jobs say. */
 const look = async ({ file, account, mails, jobs }: Seeded) => {
 	const store = await openLocal(file);
 	const placed = [];
@@ -257,10 +264,10 @@ const look = async ({ file, account, mails, jobs }: Seeded) => {
 		placed.push({
 			messageId,
 			mailboxId: row.mailboxId,
+			uid: row.uid,
 			listedIn: listing.mailboxId,
-			from: { mailboxId: row.originalMailboxId, uid: row.originalUid },
+			from: row.originalMailboxId,
 			labels: (await store.messageLabel.listByMessageId(messageId)).length,
-			marker: (await store.placementMove.find(messageId))?.state,
 		});
 	}
 	const { organizeJobRequest } = store;
@@ -368,12 +375,13 @@ describe("a bulk job that moves mail and runs again", () => {
 		const { placed, states } = await look(seeded);
 		if (followed) assert.equal(states[followed], "Complete", when);
 		assert.deepEqual(
-			placed.map(({ marker: _marker, ...mail }) => mail),
+			placed,
 			seeded.mails.map((messageId, index) => ({
 				messageId,
-				mailboxId: to.mailboxId,
+				mailboxId: from.mailboxId,
+				uid: index + 1,
 				listedIn: to.mailboxId,
-				from: { mailboxId: from.mailboxId, uid: index + 1 },
+				from: from.mailboxId,
 				labels,
 			})),
 			when,
@@ -397,19 +405,17 @@ describe("a bulk job that moves mail and runs again", () => {
 					job(first, run).then(() => true),
 				]);
 				first.remote.close();
-				const pushed = pushedOn(queue);
-				for (const { messageId, marker } of (await look(run)).placed) {
-					if (marker !== "queued") continue;
-					assert.ok(pushed.has(messageId), `${when}: queued without a push`);
-				}
 
 				const second = hostOver(run.file, queue);
 				await job(second, run);
+				// Only a job with a row knows that it was cut off. For the other the
+				// scheduler sends what was lost.
+				if (!kind.followed) await sendLost(second, run);
 				second.remote.close();
 
 				await assertFinished(run, kind, queue, when);
 			}
-			assert.ok(steps > 30, `only ${steps} steps`);
+			assert.ok(steps > 15, `only ${steps} steps`);
 		});
 
 		it(`finishes ${name} when the queue refused a batch and a part of the next`, async () => {
@@ -418,27 +424,29 @@ describe("a bulk job that moves mail and runs again", () => {
 			let batches = 0;
 			const refusing: RecordingQueue = {
 				...queue,
-				sendBatch: async (messages) => {
-					batches += 1;
-					if (batches === 1) throw new Error("The queue is away");
-					const refused = new Set(batches === 2 ? [0, 3] : []);
-					await queue.sendBatch(messages.filter((_, at) => !refused.has(at)));
-					return { refused };
+				fifo: {
+					...queue.fifo,
+					sendBatch: async (messages) => {
+						batches += 1;
+						if (batches === 1) throw new Error("The queue is away");
+						const refused = new Set(batches === 2 ? [0, 3] : []);
+						await queue.fifo.sendBatch(
+							messages.filter((_, at) => !refused.has(at)),
+						);
+						return { refused };
+					},
 				},
 			};
-			const first = hostOver(run.file, refusing);
-			await job(first, run).catch((error: unknown) => {
-				assert.match(String(error), /The queue is away/);
-			});
-			first.remote.close();
-			const states = (await look(run)).placed.map(({ marker }) => marker);
-			assert.equal(states.filter((state) => state === "pending").length, 12);
-			assert.equal(states.filter((state) => state === "queued").length, 10);
-			assert.equal(pushedOn(queue).size, 10);
+			for (const fault of [/The queue is away/, /refused the move of 2/]) {
+				const host = hostOver(run.file, refusing);
+				await assert.rejects(job(host, run), fault);
+				host.remote.close();
+			}
+			assert.equal(pushedOn(queue).size, 8);
 
-			const second = hostOver(run.file, queue);
-			await job(second, run);
-			second.remote.close();
+			const last = hostOver(run.file, refusing);
+			await job(last, run);
+			last.remote.close();
 
 			await assertFinished(run, kind, queue, "after the refusals");
 		});

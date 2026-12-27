@@ -7,7 +7,6 @@ import {
 	type FilterItem,
 	filterRuleFromClauses,
 } from "@remit/data-ports";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
 	ConnectionState,
@@ -18,8 +17,8 @@ import {
 	FilterState,
 } from "@remit/domain-enums";
 import { getDomain } from "tldts";
-import { PlacementMoveService } from "../placement-move.js";
 import {
+	moverFor,
 	openStore,
 	type Store,
 	seedAccount,
@@ -87,14 +86,7 @@ const pipeline = () =>
 			messageLabelService: store.messageLabel,
 			mailboxService: store.mailbox,
 			labelMailboxService: store.labelMailbox,
-			placementMoveService: new PlacementMoveService({
-				messageService: store.message,
-				markerService: store.placementMove,
-				addressService: store.address,
-				mailboxSpecialUseService: store.mailboxSpecialUse,
-				mailboxService: store.mailbox,
-				queue: recordingQueue(),
-			}),
+			moveMails: moverFor(store),
 		},
 		{ info: () => {}, error: () => {} },
 	);

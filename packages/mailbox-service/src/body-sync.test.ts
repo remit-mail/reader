@@ -45,12 +45,13 @@ import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { guardConnectionCursor } from "./mailbox-cursor.js";
-import { PlacementMoveService } from "./placement-move.js";
 import { QuarantineService } from "./quarantine.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
+	listedMail,
 	messageAtUid,
+	moverFor,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
@@ -193,14 +194,7 @@ interface Wiring {
 
 const bodySync = (wiring: Wiring = {}): BodySyncService => {
 	const { store } = world;
-	const placementMoveService = new PlacementMoveService({
-		messageService: store.message,
-		markerService: store.placementMove,
-		addressService: store.address,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		mailboxService: store.mailbox,
-		queue: world.queue,
-	});
+	const moveMails = moverFor(store, world.queue);
 	const flagQueueService = new FlagQueueService({
 		messageFlagService: store.messageFlag,
 		threadMessageService: store.threadMessage,
@@ -223,7 +217,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 		wiring.placement
 			? {
 					mailboxSpecialUseService: store.mailboxSpecialUse,
-					placementMoveService,
+					moveMails,
 					junkRescueService: store.junkRescue,
 				}
 			: undefined,
@@ -233,7 +227,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 					messageLabelService: store.messageLabel,
 					mailboxService: store.mailbox,
 					labelMailboxService: store.labelMailbox,
-					placementMoveService,
+					moveMails,
 				}
 			: undefined,
 		wiring.quarantine
@@ -345,7 +339,7 @@ const flagSender = async (email: string, flags: AddressFlags) => {
 	);
 };
 
-const messageRow = (messageId: string) => world.store.message.get(messageId);
+const messageRow = (messageId: string) => listedMail(world.store, messageId);
 
 const threadRows = (messageId: string) =>
 	world.store.threadMessage.findAllByMessageId(
@@ -597,13 +591,9 @@ describe("placement follows the sender's flags", () => {
 		assert.equal(row.mailboxId, world.junk.mailboxId);
 		assert.equal(row.movedByRemit, true);
 		assert.ok(row.placementDecidedAt);
-		assert.equal(
-			(await world.store.placementMove.find(messageId))?.state,
-			"queued",
-		);
 		assert.deepEqual(
 			world.queue.sent.map((event) => event.body.type),
-			["PLACEMENT_MOVE_PUSH"],
+			["MOVE_MAIL"],
 		);
 	});
 
@@ -616,7 +606,7 @@ describe("placement follows the sender's flags", () => {
 			(await messageRow(messageId)).mailboxId,
 			world.inbox.mailboxId,
 		);
-		assert.equal(await world.store.placementMove.find(messageId), null);
+		assert.deepEqual(world.queue.sent, []);
 	});
 
 	it("rescues from Junk when vip was set after blocked", async () => {

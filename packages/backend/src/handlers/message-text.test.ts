@@ -82,7 +82,6 @@ const mailIn = async (
 				sync: queue.fifo,
 				accountFanout: queue,
 				smtp: queue,
-				messageManagement: queue,
 				body: queue,
 				calendar: queue,
 			},

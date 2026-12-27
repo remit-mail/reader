@@ -36,7 +36,6 @@ import {
 	CLASSIFIER_LABELS,
 	outsideClassificationName,
 } from "./classifier/index.js";
-import { PlacementMoveService } from "./placement-move.js";
 import { readSenderPlacement } from "./sender-placement.js";
 import { SyncWarningService } from "./sync-warning.js";
 import {
@@ -52,7 +51,9 @@ import {
 	startStubHttpServer,
 } from "./test-helpers/stub-http-server.js";
 import {
+	listedMail,
 	messageAtUid,
+	moverFor,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
@@ -196,14 +197,7 @@ const bodySync = (
 	spamProviders: ProviderList = async () => [],
 ): BodySyncService => {
 	const { store } = world;
-	const placementMoveService = new PlacementMoveService({
-		messageService: store.message,
-		markerService: store.placementMove,
-		addressService: store.address,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		mailboxService: store.mailbox,
-		queue: world.queue,
-	});
+	const moveMails = moverFor(store, world.queue);
 	return new BodySyncService(
 		store.message,
 		world.storage,
@@ -218,7 +212,7 @@ const bodySync = (
 		placement
 			? {
 					mailboxSpecialUseService: store.mailboxSpecialUse,
-					placementMoveService,
+					moveMails,
 					junkRescueService: store.junkRescue,
 				}
 			: undefined,
@@ -228,7 +222,7 @@ const bodySync = (
 					messageLabelService: store.messageLabel,
 					mailboxService: store.mailbox,
 					labelMailboxService: store.labelMailbox,
-					placementMoveService,
+					moveMails,
 				}
 			: undefined,
 		undefined,
@@ -345,7 +339,7 @@ describe("body sync with a saved classification provider", () => {
 
 		await sync(bodySync(), [messageId]);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(world.provider.requests.length, 0);
 		assert.equal(row.category, expected);
 		assert.equal(row.classificationState, MessageClassificationState.Examined);
@@ -370,7 +364,7 @@ describe("body sync with a saved classification provider", () => {
 
 		assert.equal(result.syncedCount, 1);
 		assert.equal(world.provider.requests.length, 1);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.category, "newsletter");
 		assert.equal(row.classificationState, MessageClassificationState.Examined);
 		const threads = await world.store.threadMessage.findAllByMessageId(
@@ -434,7 +428,7 @@ describe("body sync with a saved classification provider", () => {
 
 		await sync(bodySync(), [messageId]);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.category, "coldOutreach");
 		assert.equal(row.classifierScores.length, CLASSIFIER_LABELS.length);
 		assert.deepEqual(
@@ -485,7 +479,7 @@ describe("body sync with a saved classification provider", () => {
 			assert.equal(world.provider.requests.length, 0);
 			assert.deepEqual(world.warnings, [broken.warning]);
 			for (const messageId of messageIds) {
-				const row = await world.store.message.get(messageId);
+				const row = await listedMail(world.store, messageId);
 				assert.equal(row.category, expected);
 				assert.equal(
 					row.classificationState,
@@ -505,7 +499,7 @@ describe("body sync with a saved classification provider", () => {
 
 		assert.equal(result.syncedCount, 1);
 		assert.deepEqual([...result.faults, ...result.failedMessageIds], []);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.category, expected);
 		assert.equal(row.classificationState, MessageClassificationState.Examined);
 		assert.ok(row.bodyStorageKey);
@@ -536,7 +530,7 @@ describe("body sync with a saved classification provider", () => {
 
 		await sync(bodySync(), [messageId]);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.mailboxId, world.junk.mailboxId);
 		assert.equal(row.movedByRemit, true);
 		assert.equal(row.category, expected);
@@ -552,7 +546,7 @@ describe("body sync with a saved classification provider", () => {
 
 		await sync(bodySync(), [messageId]);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.mailboxId, world.inbox.mailboxId);
 	});
 
@@ -580,7 +574,7 @@ describe("body sync with a saved classification provider", () => {
 
 		await sync(bodySync(), [messageId]);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(world.provider.requests.length, 1);
 		assert.equal(row.mailboxId, world.inbox.mailboxId);
 		assert.equal(row.category, expected);
@@ -620,7 +614,7 @@ describe("body sync with a filter on the classifier's answer", () => {
 		await sync(bodySync(true, true), [messageId]);
 
 		assert.equal(world.provider.requests.length, 1);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.filterMove?.destinationMailboxId, prospects.mailboxId);
 	});
 
@@ -637,7 +631,7 @@ describe("body sync with a filter on the classifier's answer", () => {
 		await sync(bodySync(true, true), [messageId]);
 
 		assert.equal(world.provider.requests.length, 0);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.filterMove?.destinationMailboxId, clients.mailboxId);
 	});
 
@@ -740,7 +734,7 @@ const CALIBRATED: SpamPipeline = [
 ];
 
 const assertMovedToInbox = async (messageId: string): Promise<void> => {
-	const row = await world.store.message.get(messageId);
+	const row = await listedMail(world.store, messageId);
 	assert.equal(row.mailboxId, world.inbox.mailboxId);
 	assert.equal(row.movedByRemit, true);
 	assert.equal(row.placementVerdict?.action, PlacementAction.MoveToInbox);
@@ -748,7 +742,7 @@ const assertMovedToInbox = async (messageId: string): Promise<void> => {
 };
 
 const assertKeptInJunk = async (messageId: string): Promise<void> => {
-	const row = await world.store.message.get(messageId);
+	const row = await listedMail(world.store, messageId);
 	assert.equal(row.mailboxId, world.junk.mailboxId);
 	assert.notEqual(row.movedByRemit, true);
 	assert.equal(row.placementVerdict?.action, PlacementAction.MoveToJunk);
@@ -756,7 +750,7 @@ const assertKeptInJunk = async (messageId: string): Promise<void> => {
 };
 
 const assertLeftInJunk = async (messageId: string): Promise<void> => {
-	const row = await world.store.message.get(messageId);
+	const row = await listedMail(world.store, messageId);
 	assert.equal(row.mailboxId, world.junk.mailboxId);
 	assert.notEqual(row.movedByRemit, true);
 };
@@ -790,7 +784,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 		await sync(bodySync(false), [messageId], world.junk);
 
 		await assertMovedToInbox(messageId);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.deepEqual(row.spamVerdict, {
 			state: "ScreenedOut",
 			screen: { rule: "Newsletter" },
@@ -842,7 +836,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 
 			for (const messageId of messageIds) {
 				await assertLeftInJunk(messageId);
-				const row = await world.store.message.get(messageId);
+				const row = await listedMail(world.store, messageId);
 				assert.equal(row.spamVerdict?.state, "Checked");
 				assert.equal(row.authResult?.bodyOrigin?.imapHost, imapHost);
 				assert.equal(row.authResult?.dmarc, undefined);
@@ -856,7 +850,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 		await sync(bodySync(false), [messageId], world.junk);
 
 		await assertLeftInJunk(messageId);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.spamVerdict?.state, "Checked");
 	});
 
@@ -939,7 +933,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 			for (let i = 0; i < 4; i++) {
 				const messageId = await arrive(raw);
 				await sync(service, [messageId]);
-				const row = await world.store.message.get(messageId);
+				const row = await listedMail(world.store, messageId);
 				assert.equal(row.mailboxId, world.junk.mailboxId);
 				assert.equal(row.movedByRemit, true);
 			}
@@ -973,7 +967,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 		await sync(bodySync(false, false, CALIBRATED), [messageId], world.junk);
 
 		await assertMovedToInbox(messageId);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.spamVerdict?.state, "Checked");
 	});
 
@@ -1029,7 +1023,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 
 		await assertMovedToInbox(backlog);
 		await assertMovedToInbox(arrival);
-		const row = await world.store.message.get(backlog);
+		const row = await listedMail(world.store, backlog);
 		assert.deepEqual(row.spamVerdict, {
 			state: "ScreenedOut",
 			screen: { rule: "Newsletter" },
@@ -1067,7 +1061,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 
 			await sync(bodySync(false), [messageId], world.junk);
 
-			const row = await world.store.message.get(messageId);
+			const row = await listedMail(world.store, messageId);
 			assert.equal(row.mailboxId, world.junk.mailboxId);
 			assert.equal(row.placementVerdict, undefined);
 		});
@@ -1139,7 +1133,7 @@ describe("body sync under the daily classification limit", () => {
 			(await world.store.message.get(atLimit)).category,
 			"newsletter",
 		);
-		const row = await world.store.message.get(overLimit);
+		const row = await listedMail(world.store, overLimit);
 		assert.equal(row.category, expected);
 		assert.equal(row.classificationState, MessageClassificationState.Examined);
 		assert.deepEqual(await storedCalls(world.account.accountId), {
@@ -1219,7 +1213,7 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 		await sync(bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, gmail), [
 			messageId,
 		]);
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.mailboxId, world.inbox.mailboxId);
 		assert.equal(row.placementVerdict?.dryRun, true);
 		assert.deepEqual(await labelNames(messageId), [label]);
@@ -1231,7 +1225,12 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 		await world.store.message.transitionPlacement(
 			messageId,
 			{ status, mailboxId, uid },
-			{ status, mailboxId: folder.mailboxId, uid },
+			{
+				status,
+				mailboxId: folder.mailboxId,
+				uid,
+				listedAt: { mailboxId: folder.mailboxId, uid },
+			},
 		);
 	};
 
@@ -1302,7 +1301,7 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 			{ name: "Rspamd", url: await closedPortBaseUrl() },
 		]);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.spamVerdict?.state, "Failed");
 		assert.equal(row.placementVerdict?.dryRun, true);
 		assert.deepEqual(await labelNames(messageId), ["Spam"]);

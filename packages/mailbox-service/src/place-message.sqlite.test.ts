@@ -11,9 +11,10 @@ import { parseMessageBody } from "./body-parse.js";
 import { contentHashOf } from "./content-hash.js";
 import type { JunkExit } from "./heuristics/classifyPlacement.js";
 import { type PlaceMessageResult, placeMessage } from "./place-message.js";
-import { PlacementMoveService } from "./placement-move.js";
 import { eml } from "./test-helpers/fake-imap.js";
 import {
+	listedMail,
+	moverFor,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
@@ -54,14 +55,7 @@ const placeFromJunk = async (
 	const result = await placeMessage(
 		{
 			mailboxSpecialUseService: store.mailboxSpecialUse,
-			placementMoveService: new PlacementMoveService({
-				messageService: store.message,
-				markerService: store.placementMove,
-				addressService: store.address,
-				mailboxSpecialUseService: store.mailboxSpecialUse,
-				mailboxService: store.mailbox,
-				queue,
-			}),
+			moveMails: moverFor(store, queue),
 			junkRescueService: store.junkRescue,
 			log: silentLog,
 		},
@@ -88,7 +82,7 @@ const placeFromJunk = async (
 			now: 1,
 		},
 	);
-	const { mailboxId } = await store.message.get(message.messageId);
+	const { mailboxId } = await listedMail(store, message.messageId);
 	return { mailboxId, result };
 };
 

@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { filterRuleFromClauses } from "@remit/data-ports";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterScope,
 	FilterState,
 } from "@remit/domain-enums";
-import { PlacementMoveService } from "../placement-move.js";
 import {
+	moverFor,
 	openStore,
 	type Store,
 	seedAccount,
@@ -50,14 +49,7 @@ const repos = (): FilterConfigDeps => ({
 	messageLabelService: store.messageLabel,
 	mailboxService: store.mailbox,
 	labelMailboxService: store.labelMailbox,
-	placementMoveService: new PlacementMoveService({
-		messageService: store.message,
-		markerService: store.placementMove,
-		addressService: store.address,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		mailboxService: store.mailbox,
-		queue: recordingQueue(),
-	}),
+	moveMails: moverFor(store),
 });
 
 const message: FilterMessage = {

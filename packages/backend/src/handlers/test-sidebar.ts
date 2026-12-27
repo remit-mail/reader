@@ -58,7 +58,6 @@ const PAGE_PLAN = [
 	"SEARCH message_label USING INDEX message_label_by_label_id (account_config_id=? AND label_id=?)",
 	"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
 	"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
-	"SEARCH message_placement_move USING INDEX message_placement_move_by_account_id (account_id=?)",
 	"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
 	"SEARCH message_flag_push USING INDEX message_flag_push_by_account_id (account_id=?)",
 	"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
@@ -341,16 +340,6 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				internalDate: NOW,
 			});
 			const erased = await seedMail(config, work);
-			// The second marker is of a mail that was erased, and counts for nothing.
-			for (const messageId of [moving, base36uuid()]) {
-				await repos.placementMove.put({
-					messageId,
-					accountId,
-					accountConfigId: config,
-					sourceMailboxId: inbox,
-					destinationMailboxId: work,
-				});
-			}
 			for (const { messageId, flagName } of [
 				{ messageId: moving, flagName: MessageSystemFlag.Seen },
 				{ messageId: moving, flagName: MessageSystemFlag.Flagged },
@@ -406,7 +395,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			const inboxRow = items.find(
 				(row) => !isLabel(row) && row.mailboxId === inbox,
 			) as SidebarFolderRow;
-			assert.deepEqual([inboxRow.messageCount, inboxRow.unseenCount], [9, 4]);
+			assert.deepEqual([inboxRow.messageCount, inboxRow.unseenCount], [10, 4]);
 		});
 
 		test("the pages of a large sidebar return every row once, in order", async () => {
