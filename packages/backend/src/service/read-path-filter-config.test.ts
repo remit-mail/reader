@@ -16,7 +16,6 @@ import {
 	filterRuleFromClauses,
 	type UpdateMessageInput,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	FilterClauseField,
@@ -123,9 +122,7 @@ const repositoriesWithFilter = (
 			update: async () => {},
 		},
 		address: {
-			getAddress: async () => {
-				throw new NotFoundError("Address not found");
-			},
+			getAddress: async () => [],
 			incrementInboundCount: async () => {},
 		},
 		envelope: { listBodyParts: async () => [] },

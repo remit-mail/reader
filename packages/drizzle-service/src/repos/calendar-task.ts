@@ -3,10 +3,10 @@ import type {
 	ICalendarTaskRepository,
 	PutCalendarTaskInput,
 } from "@remit/data-ports";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarTaskId } from "@remit/data-ports/id";
 import { and, asc, eq, gte, lt } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
-import { NotFoundError } from "../error.js";
 import { calendarTaskTable } from "../schema.js";
 import { insertWhere } from "./sighted-mail.js";
 import { calendarExists } from "./still-there.js";
@@ -32,10 +32,16 @@ const rowToTask = (
 	updatedAt: row.updatedAt,
 });
 
+const isAsRead = ({ calendarTaskId, etag }: CalendarTaskItem) =>
+	and(
+		eq(calendarTaskTable.calendarTaskId, calendarTaskId),
+		eq(calendarTaskTable.etag, etag),
+	);
+
 export class CalendarTaskRepo implements ICalendarTaskRepository {
 	constructor(private db: DB) {}
 
-	async put(input: PutCalendarTaskInput): Promise<CalendarTaskItem> {
+	async create(input: PutCalendarTaskInput): Promise<CalendarTaskItem> {
 		const now = Date.now();
 		const calendarTaskId = deriveCalendarTaskId(
 			input.calendarId,
@@ -47,13 +53,22 @@ export class CalendarTaskRepo implements ICalendarTaskRepository {
 			[{ ...input, calendarTaskId, createdAt: now, updatedAt: now }],
 			calendarExists(this.db, input.calendarId),
 		)
-			.onConflictDoUpdate({
-				target: calendarTaskTable.calendarTaskId,
-				set: { ...input, updatedAt: now },
-			})
+			.onConflictDoNothing({ target: calendarTaskTable.calendarTaskId })
 			.returning();
-		if (!row)
-			throw new NotFoundError(`Calendar not found: ${input.calendarId}`);
+		if (!row) throw new CalendarOvertakenError();
+		return rowToTask(row);
+	}
+
+	async replace(
+		read: CalendarTaskItem,
+		input: PutCalendarTaskInput,
+	): Promise<CalendarTaskItem> {
+		const [row] = await this.db
+			.update(calendarTaskTable)
+			.set({ ...input, updatedAt: Date.now() })
+			.where(isAsRead(read))
+			.returning();
+		if (!row) throw new CalendarOvertakenError();
 		return rowToTask(row);
 	}
 
@@ -73,15 +88,12 @@ export class CalendarTaskRepo implements ICalendarTaskRepository {
 		return row ? rowToTask(row) : null;
 	}
 
-	async delete(calendarId: string, calendarTaskId: string): Promise<void> {
-		await this.db
+	async delete(read: CalendarTaskItem): Promise<void> {
+		const [row] = await this.db
 			.delete(calendarTaskTable)
-			.where(
-				and(
-					eq(calendarTaskTable.calendarId, calendarId),
-					eq(calendarTaskTable.calendarTaskId, calendarTaskId),
-				),
-			);
+			.where(isAsRead(read))
+			.returning();
+		if (!row) throw new CalendarOvertakenError();
 	}
 
 	async listByDueRange(

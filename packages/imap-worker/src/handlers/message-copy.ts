@@ -8,6 +8,7 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	lacksSource,
 	MailboxCursorPausedError,
 	type MailSearch,
 	mailFinderFor,
@@ -113,10 +114,10 @@ export const handleMessageCopy = async (
 	// server confirmed it. A redelivery reaching here would COPY the message a
 	// second time, and COPY has no source-side effect to make that a no-op.
 	//
-	// `moving` specifically, not the shared unsettled predicate: the question is
-	// whether THIS copy is still outstanding, and a `deleting` row is somebody
-	// else's work — reading it as unsettled is what would let the second COPY
-	// through.
+	// `lacksSource`, not the shared unsettled predicate: the question is whether
+	// THIS copy is still outstanding. A `deleting` row, and a `moving` one that left
+	// a folder, is somebody else's work — reading it as unsettled is what would let
+	// the second COPY through.
 	const copyPlacement = {
 		status: copyRow.status,
 		mailboxId: copyRow.mailboxId,
@@ -132,7 +133,7 @@ export const handleMessageCopy = async (
 		await tellChangeUndone(ctx.client, account);
 		return isRemoved;
 	};
-	if (copyRow.status !== MessageStatus.moving) {
+	if (!lacksSource(copyRow)) {
 		log.info(
 			{ accountId, newMessageId, uid: copyRow.uid, status: copyRow.status },
 			"Skipping MESSAGE_COPY: the copy already settled against confirmed IMAP state",

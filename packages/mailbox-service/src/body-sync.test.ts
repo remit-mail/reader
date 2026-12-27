@@ -1219,6 +1219,99 @@ describe("body sync and the quarantine", () => {
 	});
 });
 
+describe("the choices for a sender whose domain has special letters", () => {
+	const PUNY = "info@xn--bcher-kva.example";
+	const FROM_PUNY = eml({ From: `Shop <${PUNY}>` });
+
+	it("files a blocked sender's mail to Junk", async () => {
+		await flagSender(PUNY, { blocked: { value: true, setAt: 1 } });
+		const messageId = await arrive(FROM_PUNY);
+
+		await sync(bodySync({ placement: true }), [messageId]);
+
+		assert.equal((await messageRow(messageId)).mailboxId, world.junk.mailboxId);
+	});
+
+	it("applies the category and the unsubscribe choice", async () => {
+		await flagSender(PUNY, {
+			category: { value: MessageCategory.social, setAt: 1 },
+			unsubscribed: { value: true, setAt: 1 },
+		});
+		const messageId = await arrive(FROM_PUNY);
+
+		await sync(bodySync({ unsubscribe: true }), [messageId]);
+
+		const [thread] = await threadRows(messageId);
+		assert.equal(thread.category, MessageCategory.social);
+		assert.equal(thread.isRead, true);
+	});
+});
+
+describe("counting the sender of a stored mail", () => {
+	const inboundCounts = async (email: string): Promise<number[]> => {
+		const { accountConfigId } = world.account;
+		const rows = await world.store.address.getAddress(accountConfigId, [
+			deriveAddressId(accountConfigId, email),
+		]);
+		return rows.map(({ inboundCount }) => inboundCount);
+	};
+
+	it("counts a sender whose domain the mail server spells in ASCII", async () => {
+		const messageId = await arrive(
+			eml({ From: "Shop <info@xn--bcher-kva.example>" }),
+		);
+
+		const result = await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(result.faults, []);
+		assert.deepEqual(await inboundCounts("info@xn--bcher-kva.example"), [1]);
+	});
+
+	it("counts the sender as the text spells it when both spellings have a row", async () => {
+		await flagSender("info@bücher.example", {});
+		const messageId = await arrive(
+			eml({ From: "Shop <info@xn--bcher-kva.example>" }),
+		);
+
+		await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(await inboundCounts("info@bücher.example"), [1]);
+		assert.deepEqual(await inboundCounts("info@xn--bcher-kva.example"), [0]);
+	});
+
+	it("does not count a sender whose domain only looks like the one in the text", async () => {
+		await flagSender("info@bank.example", {});
+		const messageId = await arrive(
+			eml({ From: "Bank <info@ｂａｎｋ.example>" }),
+		);
+
+		await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(await inboundCounts("info@bank.example"), [0]);
+	});
+
+	it("leaves out a sender that the address book does not take", async () => {
+		const messageId = await arrive(eml({ From: "cron <root@server>" }));
+
+		const { text } = await read(bodySync(), messageId);
+
+		assert.equal(text, "body");
+		assert.deepEqual(await inboundCounts("root@server"), []);
+	});
+
+	it("keeps the mail stored when the count fails", async (t) => {
+		const messageId = await arrive(FROM_SOMEONE);
+		t.mock.method(world.store.address, "incrementInboundCount", async () => {
+			throw new Error("database is locked");
+		});
+
+		const result = await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(result.faults, []);
+		assert.deepEqual(result.syncedMessageIds, [messageId]);
+	});
+});
+
 describe("mail-derived calendar suggestions", () => {
 	const suggestions = (messageId: string) =>
 		world.store.calendarSuggestion.listByMessage(

@@ -4,9 +4,8 @@ import type {
 	ThreadMessageItem,
 	UpdateMessageInput,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
-import { deriveAddressId } from "@remit/data-ports/id";
 import type { ParsedMail } from "mailparser";
+import { findSender } from "./find-sender.js";
 import {
 	type AuthenticationEvidence,
 	classifyByHeaders,
@@ -23,7 +22,8 @@ type ThreadMessageCategory = ThreadMessageItem["category"];
  * The From address the classifier reads, when there is one to read. Shared by
  * every path that classifies or counts a sender (body-sync's classification,
  * inbound counter and placement signals, and the classification backfill) so
- * they all read the same address off the same bytes.
+ * they all read the same address off the same bytes, and `findSender` finds its
+ * row for all of them.
  */
 export const extractPrimaryFromEmail = (parsed: ParsedMail): string | null => {
 	const from = parsed.from;
@@ -31,30 +31,6 @@ export const extractPrimaryFromEmail = (parsed: ParsedMail): string | null => {
 	const address = from.value[0]?.address;
 	if (!address) return null;
 	return address.toLowerCase();
-};
-
-/**
- * The one-sided half of `Address.flags.category` (issue #299, RFC 039
- * Decision 3): a real value here overrides `classifyByHeaders` outright.
- * Only a genuinely-absent Address is "no override" — any other failure
- * (throttle, infra) propagates, because this feeds the write-once
- * `Message.category` at the moment it is decided, where a masked infra
- * failure would silently classify by headers when the user asked for
- * something else.
- */
-const resolveCategoryOverride = async (
-	addressService: Pick<IAddressRepository, "getAddress">,
-	accountConfigId: string,
-	fromEmail: string,
-): Promise<ThreadMessageCategory | undefined> => {
-	try {
-		const addressId = deriveAddressId(accountConfigId, fromEmail);
-		const address = await addressService.getAddress(accountConfigId, addressId);
-		return address.flags?.category?.value;
-	} catch (err) {
-		if (!(err instanceof NotFoundError)) throw err;
-		return undefined;
-	}
 };
 
 export interface ParsedMessageClassification {
@@ -97,9 +73,10 @@ export const classifyParsedMessage = async (
 	const hasListUnsubscribe = extractHasListUnsubscribe(parsed);
 
 	const fromEmail = extractPrimaryFromEmail(parsed);
-	const categoryOverride = fromEmail
-		? await resolveCategoryOverride(addressService, accountConfigId, fromEmail)
+	const sender = fromEmail
+		? await findSender(addressService, accountConfigId, fromEmail)
 		: undefined;
+	const categoryOverride = sender?.flags?.category?.value;
 
 	return {
 		fields: {

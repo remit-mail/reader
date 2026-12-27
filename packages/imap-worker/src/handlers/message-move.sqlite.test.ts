@@ -9,6 +9,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import { REFUSED_SYNC_STATUS } from "@remit/mailbox-service";
 import type { MessageMoveEvent, PlacementMovePushEvent } from "../events.js";
 import {
 	mail,
@@ -153,7 +154,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 		assert.equal(row?.abandonedMutation, MessageMutation.move);
 		assert.equal(
 			logged(a.w, "alert", "message_move_unknown_schema_version"),
@@ -298,7 +299,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 		assert.equal(row?.abandonedMutation, MessageMutation.move);
 		assert.equal(
 			logged(a.w, "alert", "message_move_paused_placement_unproven"),
@@ -345,7 +346,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 	});
 
 	it("asks no folder about a redelivered paused move of a mail with nothing to search by", async () => {
@@ -357,7 +358,7 @@ describe("a message move", () => {
 		assert.deepEqual(a.w.imap.log, []);
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 	});
 
 	// Nothing says whether the server rewrote the mail on arrival or another

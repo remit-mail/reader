@@ -2,11 +2,10 @@ import type {
 	IAddressRepository,
 	IThreadMessageRepository,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
-import { deriveAddressId } from "@remit/data-ports/id";
 import { SenderOverride, SenderTrust } from "@remit/domain-enums";
 import type { ParsedMail } from "mailparser";
 import { extractPrimaryFromEmail } from "./classify-message.js";
+import { findSender } from "./find-sender.js";
 import { resolveSenderPlacement } from "./heuristics/classifyPlacement.js";
 
 export interface SenderPlacement {
@@ -45,15 +44,7 @@ const readSenderPlacementSignals = async (
 	accountConfigId: string,
 	fromEmail: string,
 ): Promise<SenderPlacementSignals> => {
-	// A genuinely-absent address means "no signals". Any other failure
-	// (AccessDenied, throttle, infra) must NOT be silently downgraded — let it
-	// crash so the placement decision isn't made on bad data.
-	const address = await addressService
-		.getAddress(accountConfigId, deriveAddressId(accountConfigId, fromEmail))
-		.catch((error: unknown) => {
-			if (error instanceof NotFoundError) return undefined;
-			throw error;
-		});
+	const address = await findSender(addressService, accountConfigId, fromEmail);
 	const flags = address?.flags;
 	const standing = {
 		blocked: flags?.blocked?.value === true,

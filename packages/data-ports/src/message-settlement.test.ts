@@ -117,6 +117,32 @@ describe("abandonedMutationOf", () => {
 		);
 	});
 
+	test("a refused change is said on a row that is ordinary otherwise", () => {
+		for (const mutation of [MessageMutation.move, MessageMutation.delete]) {
+			assert.equal(
+				abandonedMutationOf(
+					row({
+						syncStatus: MessageSyncStatus.pending,
+						abandonedMutation: mutation,
+					}),
+				),
+				mutation,
+			);
+		}
+	});
+
+	test("a mail that a cut-off erase may have taken says nothing", () => {
+		assert.equal(
+			abandonedMutationOf(
+				row({
+					syncStatus: MessageSyncStatus.synced,
+					abandonedMutation: MessageMutation.delete,
+				}),
+			),
+			MessageMutation.none,
+		);
+	});
+
 	/**
 	 * A move or delete that exhausted its retries is repaired against IMAP and
 	 * now carries the give-up (#1098, #1005). What still lands on `synced` is a

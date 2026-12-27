@@ -25,10 +25,12 @@ import {
 	isCursorRebuildNeeded,
 	isGivenBack,
 	isMessageGoneFromOpenMailbox,
+	isRefused,
 	isStoredMailAt,
 	MailboxCursorPausedError,
 	mailFinderFor,
 	OtherMailMarkedError,
+	REFUSED_SYNC_STATUS,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -180,16 +182,21 @@ export const handleMessageDelete = async (
 					uid === ownErase.uid
 				: true;
 	// As in MESSAGE_MOVE: an earlier attempt gave the row back, and may have
-	// stopped before it asked for the search.
+	// stopped before it asked for the search or told the app.
 	if (
-		isGivenBack(message) &&
 		message.abandonedMutation === MessageMutation.delete &&
 		message.mailboxId === mailboxId
 	) {
-		await requestSearch(emit, account, messageId, {
-			isErase: operation === "permanent_delete",
-		});
-		return;
+		if (isGivenBack(message)) {
+			await requestSearch(emit, account, messageId, {
+				isErase: operation === "permanent_delete",
+			});
+			return;
+		}
+		if (isRefused(message)) {
+			await tellChangeUndone(ctx.client, account);
+			return;
+		}
 	}
 
 	if (!isOutstanding) {
@@ -296,11 +303,11 @@ export const handleMessageDelete = async (
 	// one that destroyed mail in the service, and an unrecoverable EXPUNGE is
 	// not a default. Abandoning hands the row back where the server still has
 	// it: an invisible failure on a row the user cannot see is the shape of the
-	// incident this whole change is about. The row carries `abandoned` — the
-	// give-up value, not the transient one a redelivery follows (R3) — because
+	// incident this whole change is about. The row says that it was
+	// refused, and not `failed`, which a redelivery follows (R3), because
 	// the product refused something the user asked for and nothing is coming.
 	const abandonDelete = (reason: string, alert: string): Promise<void> =>
-		handBackDelete(MessageSyncStatus.abandoned, { alert }, reason);
+		handBackDelete(REFUSED_SYNC_STATUS, { alert }, reason);
 
 	/**
 	 * Trash is gone, and an earlier attempt can have moved the mail before that. So
@@ -320,7 +327,7 @@ export const handleMessageDelete = async (
 		next?: "Search",
 	): Promise<void> => {
 		await handBackDelete(
-			next ? MessageSyncStatus.failed : MessageSyncStatus.abandoned,
+			next ? MessageSyncStatus.failed : REFUSED_SYNC_STATUS,
 			{ metric },
 			reason,
 			next,
@@ -492,13 +499,13 @@ export const handleMessageDelete = async (
 			: { kind: "at-source" };
 
 		// Settling an unproven sighting in Trash hands Empty Trash a stranger's uid.
-		// The row goes back on the source pair carrying `abandoned`: that is the set
+		// The row goes back on the source pair as refused: that is the set
 		// the source's own cursor rebuild walks and adjudicates by envelope, which
 		// is the reconcile path (R2) Trash — not paused, no rebuild coming — does
 		// not have.
 		if (placement.kind === "unproven") {
 			await handBackDelete(
-				MessageSyncStatus.abandoned,
+				REFUSED_SYNC_STATUS,
 				{ alert: "message_delete_paused_placement_unproven" },
 				placement.reason,
 			);
@@ -588,7 +595,7 @@ export const handleMessageDelete = async (
 
 	if (operation === "permanent_delete" && event.uidValidity === undefined) {
 		await handBackDelete(
-			MessageSyncStatus.abandoned,
+			REFUSED_SYNC_STATUS,
 			{ metric: "message_delete_unidentifiable" },
 			"the event names no UIDVALIDITY, so its uid names no mail",
 		);
@@ -925,7 +932,7 @@ export const handleMessageDelete = async (
 						metrics.imapFailure("MESSAGE_DELETE_EXHAUSTED", "other", 1);
 						await handBackDelete(
 							error instanceof ExpungeRefusedError
-								? MessageSyncStatus.abandoned
+								? REFUSED_SYNC_STATUS
 								: MessageSyncStatus.failed,
 							{ alert: "message_delete_failed" },
 							`Delete retry exhausted: ${errorMessage}`,

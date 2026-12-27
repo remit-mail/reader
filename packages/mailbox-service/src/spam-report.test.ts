@@ -345,6 +345,24 @@ describe("SpamReportService.notSpam", () => {
 		assert.equal(flags.blocked, undefined);
 	});
 
+	it("lifts a block that stands on the other spelling of the sender's domain", async () => {
+		const decoded = "info@bücher.example";
+		await store.address.upsertAddress({
+			addressId: deriveAddressId(account.accountConfigId, decoded),
+			accountConfigId: account.accountConfigId,
+			localPart: "info",
+			domain: "bücher.example",
+			normalizedEmail: decoded,
+			normalizedCompound: decoded,
+			flags: { blocked: { value: true, setAt: 1 } },
+		});
+		const messageId = await arrive(inbox, "Shop <info@xn--bcher-kva.example>");
+
+		await undo(messageId);
+
+		assert.equal((await sender(decoded)).flags.blocked, undefined);
+	});
+
 	it("leaves the message in the Inbox on a second press", async () => {
 		const messageId = await arrive(junk);
 

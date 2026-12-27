@@ -16,7 +16,10 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { PlacementMoveService } from "@remit/mailbox-service";
+import {
+	PlacementMoveService,
+	REFUSED_SYNC_STATUS,
+} from "@remit/mailbox-service";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type {
 	MessageCopyEvent,
@@ -727,7 +730,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		assert.deepEqual(a.w.imap.uids("Trash"), [a.message.uid]);
 		assert.deepEqual(await placementOf(a), {
 			...backIn(a, a.trash),
-			syncStatus: MessageSyncStatus.abandoned,
+			syncStatus: REFUSED_SYNC_STATUS,
 		});
 	});
 
@@ -896,6 +899,20 @@ describe("a uid-0 copy whose event is gone", () => {
 		await redriveCopy(a);
 
 		assert.equal((await a.w.row(copyId))?.uid, landedUid);
+	});
+
+	it("makes a second copy whose first one moved on", async () => {
+		const a = await arrange();
+		const firstId = await strandCopy(a);
+		await a.w.client.message.updateUid(firstId, 7, a.inbox.mailboxId);
+		const secondId = await strandCopy(a);
+		assert.notEqual(secondId, firstId);
+
+		await redriveCopy(a);
+
+		const second = await a.w.row(secondId);
+		assert.equal(second?.status, MessageStatus.active);
+		assert.deepEqual(a.w.imap.uids(a.notifications.fullPath), [second?.uid]);
 	});
 
 	it("removes a copy whose source was deleted", async () => {

@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { domainToASCII } from "node:url";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
@@ -101,8 +102,13 @@ const toAddresses = (
 	(value?.value ?? [])
 		.filter((entry) => entry.address)
 		.map((entry) => {
-			const [mailbox, host] = (entry.address ?? "").split("@");
-			return { name: entry.name || undefined, mailbox, host };
+			const [mailbox, host = ""] = (entry.address ?? "").split("@");
+			// A server answers the domain as the header spells it; mailparser decodes it.
+			return {
+				name: entry.name || undefined,
+				mailbox,
+				host: domainToASCII(host),
+			};
 		});
 
 const single = <T>(value: T | T[] | undefined): T | undefined =>

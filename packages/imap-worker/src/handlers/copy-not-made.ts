@@ -4,14 +4,18 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { restoreSourcePlacement } from "@remit/mailbox-service";
+import {
+	REFUSED_SYNC_STATUS,
+	restoreSourcePlacement,
+} from "@remit/mailbox-service";
 
 /**
  * Says on the original that a copy of it was not made.
  *
  * Only `abandonedMutation` is written. A copy says nothing about where its original
  * is, so `syncStatus` stays what it was, and a sync goes on as before. A move that is
- * under way keeps the mark (`updateUid`). An original whose own move, delete or erase
+ * under way keeps the mark (`updateUid`). It replaces that of a move or delete that was
+ * refused, or whose search ended in doubt. An original whose own move, delete or erase
  * has no answer yet keeps saying that, because the search depends on it.
  *
  * A delete for good that waits behind the copy was asked for by a person who counted
@@ -36,7 +40,7 @@ export const showCopyNotMade = async (
 			messageId,
 			{
 				status: MessageStatus.active,
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: [MessageSyncStatus.abandoned, REFUSED_SYNC_STATUS],
 			},
 			mark,
 		));

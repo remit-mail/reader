@@ -19,11 +19,13 @@ export type MessageSettlementFields = Pick<
 /**
  * Which mutation gave up on this row, and `none` where none did.
  *
- * Two pairs are the gate, and both are written only when the row is put back in its
- * folder (docs/architecture/imap-mutations.md R3): `abandoned` when the mail server
- * has answered, and `active` + `failed` while no search has answered yet. A transient
- * attempt writes `failed` too, on a row that is still `moving` or `deleting`, and that
- * says nothing. Every settle overwrites the gate, and the settle in `updateUid` clears
+ * Three pairs are the gate, and all are written only when the row is put back in its
+ * folder (docs/architecture/imap-mutations.md R3): `active` + `pending` when the change
+ * was refused, `active` + `failed` while no search has answered yet, and `abandoned`
+ * when a search ended in doubt. A transient attempt writes `failed` too, on a row that
+ * is still `moving` or `deleting`, and that says nothing. On `active` + `synced`,
+ * `delete` marks a mail that a cut-off erase may have taken, and that is no give-up.
+ * Every settle overwrites the gate, and the settle in `updateUid` clears
  * `abandonedMutation` alongside it.
  *
  * `abandonedMutation` behind that gate says WHICH mutation, which the row
@@ -53,7 +55,7 @@ export const abandonedMutationOf = (
 ): MessageItem["abandonedMutation"] =>
 	message.syncStatus === MessageSyncStatus.abandoned ||
 	(message.status === MessageStatus.active &&
-		(message.syncStatus === MessageSyncStatus.failed ||
+		(message.syncStatus !== MessageSyncStatus.synced ||
 			message.abandonedMutation === MessageMutation.copy))
 		? message.abandonedMutation
 		: MessageMutation.none;

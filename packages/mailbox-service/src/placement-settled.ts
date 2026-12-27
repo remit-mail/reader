@@ -1,5 +1,5 @@
 import type { IMessageRepository, MessageItem } from "@remit/data-ports";
-import { deriveCopyMessageId } from "@remit/data-ports/id";
+import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -33,9 +33,9 @@ export const isPlacementUnsettled = (
 	message.status === MessageStatus.deleting;
 
 /**
- * Whether a move, a delete or a search was given up on this row, with an answer
- * (`isGivenUp`) or while the search has none yet (`failed`). Its UID may have left
- * the folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
+ * Whether a move, a delete or a search was given up on this row while nobody knows
+ * where the mail is: the search ended in doubt (`isGivenUp`) or has no answer yet
+ * (`failed`). Its UID may have left the folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
  * may say that the mail is gone.
  */
 export const isGivenBack = (
@@ -46,14 +46,32 @@ export const isGivenBack = (
 		message.syncStatus === MessageSyncStatus.failed);
 
 /**
- * Whether a row that was given back has its answer: the server refused, the mail is
- * still in its folder, or a search ended in doubt. No sync asks for it again.
+ * Whether the search for a row that was given back ended in doubt. No sync asks for
+ * it again.
  */
 export const isGivenUp = (
 	message: Pick<MessageItem, "status" | "syncStatus">,
 ): boolean =>
 	message.status === MessageStatus.active &&
 	message.syncStatus === MessageSyncStatus.abandoned;
+
+/**
+ * The `syncStatus` of a row whose move or delete was refused. It is the one of an
+ * ordinary mail, because the row is one: its mail is in the folder, and when another
+ * program takes it later, a sync and the search treat it like any other. Only
+ * `abandonedMutation` says that the change was not made. A change that a rebuild of the
+ * folder interrupted has it too when nothing proves where the mail is, and not
+ * `failed`, which the search takes for a mail that was found gone.
+ */
+export const REFUSED_SYNC_STATUS = MessageSyncStatus.pending;
+
+export const isRefused = (
+	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
+): boolean =>
+	message.status === MessageStatus.active &&
+	message.syncStatus === REFUSED_SYNC_STATUS &&
+	(message.abandonedMutation === MessageMutation.move ||
+		message.abandonedMutation === MessageMutation.delete);
 
 /**
  * Whether a permanent delete of this one message is what the row waits for.
@@ -168,8 +186,8 @@ export const awaitsMoveBetween = (
 
 /**
  * Which of these messages the server still has to make a copy of, so that an
- * erase would lose the copy. The id of a copy derives from its source and its
- * folder, so the row of the copy says which message it is made from.
+ * erase would lose the copy. The id of a copy is one of `deriveCopyMessageIds` of its
+ * source and its folder, so the row of the copy says which message it is made from.
  *
  * An erase marks its message first and asks this after. `copyMessage` stores the
  * copy first and looks at the mark after. So one of the two sees the other.
@@ -194,7 +212,9 @@ const sourcesOf = (
 	return new Set(
 		messageIds.filter((messageId) =>
 			folders.some((mailboxId) =>
-				copyIds.has(deriveCopyMessageId(messageId, mailboxId)),
+				deriveCopyMessageIds(messageId, mailboxId).some((id) =>
+					copyIds.has(id),
+				),
 			),
 		),
 	);
@@ -215,7 +235,7 @@ export const bindsForeignUid = (
  * succeed and the settle ceiling is exactly what it is for (imap-mutations R3).
  * It also includes a row that has no uid in any folder, such as a fresh copy.
  *
- * There is no give-up member, because a give-up cannot reach here: `abandoned`
+ * There is no give-up member, because a give-up cannot reach here: it
  * is written only alongside `status: active` (a hand-back) or `deleted` (a copy
  * that never existed), and the row it leaves names a placement the server
  * confirmed — so it binds `consistent` and no dependent mutation is refused on

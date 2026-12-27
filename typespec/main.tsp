@@ -992,7 +992,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off.")
+    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off. Refused (400 `series_has_changed_dates`) when you save again with the same `eventId` after a change with the `scope` `Following`. Change the event with `updateCalendarEvent` then.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")
@@ -1305,6 +1305,7 @@ namespace RemitApi {
       | CalendarTaskResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 
@@ -1323,7 +1324,7 @@ namespace RemitApi {
       calendarId?: UUID,
     ): CalendarTaskResponse | NotFoundError | UnauthorizedError;
 
-    @doc("Change a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is saved (412).")
+    @doc("Change a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is saved (412). When other changes of the task land at the same moment, nothing is saved either (409), and you can send the same change again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Change a task. A field you leave out stays as it is.")
@@ -1347,10 +1348,11 @@ namespace RemitApi {
       | CalendarTaskResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | PreconditionFailedError
       | UnauthorizedError;
 
-    @doc("Delete a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is deleted (412).")
+    @doc("Delete a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is deleted (412). When other changes of the task land at the same moment, nothing is deleted either (409), and you can send the same delete again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Delete a task.")
@@ -1371,6 +1373,7 @@ namespace RemitApi {
     ):
       | CalendarNoContent
       | NotFoundError
+      | ConflictError
       | PreconditionFailedError
       | UnauthorizedError;
   }
