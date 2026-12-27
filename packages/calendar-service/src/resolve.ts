@@ -223,23 +223,14 @@ export const planConnectedAnswer = async ({
 	const shown = await shownPartOf(open, object, timezone);
 
 	if (isDelete) {
-		const write = await eventWith(shown, "Cancelled");
-		if (baseIcalData !== "" || attempt) {
-			const base = baseIcalData && shown;
-			const what = { kind: CalendarChangeKind.Delete, icalData: "" };
-			return goesOut({ ...what, baseIcalData: base }, write);
-		}
-		if (!write.ok) return write;
-		return {
-			ok: true,
-			value: {
-				// The series can be gone too, and only a full read sees that.
-				writes: [...guards, write.value, drop, ...(isDate ? [readInFull] : [])],
-				calendarObjectId:
-					write.value.kind === "PutObject" ? calendarObjectId : null,
-				sent: null,
+		return goesOut(
+			{
+				kind: CalendarChangeKind.Delete,
+				icalData: "",
+				baseIcalData: baseIcalData && shown,
 			},
-		};
+			await eventWith(shown, "Cancelled"),
+		);
 	}
 
 	if (open.state === CalendarChangeState.Conflict && baseIcalData === "") {
