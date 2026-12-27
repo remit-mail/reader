@@ -2,8 +2,9 @@ namespace RemitImap;
 
 @doc("""
   Which mutation a message's placement gave up on. Read it only on an `active`
-  row whose `syncStatus` is `abandoned`, or `failed` while no search has an
-  answer yet — outside that it is `none` and says nothing,
+  row whose `syncStatus` isn't `synced`: `pending` when the change was refused,
+  `failed` while no search has an answer yet, and `abandoned` when a search
+  ended in doubt — outside that it says nothing about a give-up,
   except for `copy`, which counts on every `active` row,
   the way `originalUid` says nothing once a placement has settled
   (`docs/architecture/imap-mutations.md` R3).

@@ -9,7 +9,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { contentHashOf } from "@remit/mailbox-service";
+import { contentHashOf, REFUSED_SYNC_STATUS } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
@@ -137,7 +137,7 @@ const sync = (a: Arranged, mailboxId: string) =>
 /** Back in the folder it was deleted from, visible, with the "Not deleted" mark. */
 const assertNotDeleted = async (
 	a: Arranged,
-	syncStatus: string = MessageSyncStatus.abandoned,
+	syncStatus: string = REFUSED_SYNC_STATUS,
 ): Promise<void> => {
 	const row = await a.w.row(a.messageId);
 	assert.equal(row?.status, MessageStatus.active);
@@ -370,7 +370,7 @@ describe("a move to Trash", () => {
 		assert.equal(a.w.imap.connections, 0);
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 	});
 });
 
@@ -398,6 +398,29 @@ describe("a permanent delete", () => {
 		await assertNotDeleted(a);
 		assert.ok(await a.w.undoneAt());
 	});
+
+	// The first sync notices the new UIDVALIDITY, and the second renumbers the row.
+	for (const [when, syncs] of [
+		["before a sync noticed", 0],
+		["while it waits for its rebuild", 1],
+		["after its rebuild", 2],
+	] as const) {
+		it(`says that nothing was deleted when the folder was made anew, ${when}`, async () => {
+			const a = await arrange({ permanent: true });
+			a.w.imap.setUidValidity("INBOX", 2);
+			for (let i = 0; i < syncs; i += 1) await a.w.sync(a.inboxId);
+
+			await run(a);
+
+			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+			assert.ok(await a.w.undoneAt());
+			await assertNotDeleted(a);
+
+			await a.w.sync(a.inboxId);
+			await a.w.sync(a.inboxId);
+			await assertNotDeleted(a);
+		});
+	}
 
 	it("gives the mail back while a copy of it still has to be made", async () => {
 		const w = await store.world();
@@ -993,7 +1016,7 @@ describe("a permanent delete", () => {
 		assert.equal(a.w.imap.connections, 0);
 		const givenBack = await a.w.row(a.messageId);
 		assert.equal(givenBack?.status, MessageStatus.active);
-		assert.equal(givenBack?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(givenBack?.syncStatus, REFUSED_SYNC_STATUS);
 		await sync(a, a.inboxId);
 		await sync(a, a.inboxId);
 		await listedAt(a);

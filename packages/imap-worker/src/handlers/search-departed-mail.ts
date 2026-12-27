@@ -83,7 +83,8 @@ const HANDOVERS_PER_SEARCH = 300;
  * When a server's search can be behind the mail, that takes a second look at that
  * very mail, in an event that says which mails had the first one. The app is told
  * after the second. When the server can hold mail that it doesn't show, only a mail
- * that the person moved or deleted goes. When another row lists a copy, the labels
+ * that a move or delete by the person found gone goes. One that was refused
+ * (`isRefused`) is like any other mail here. When another row lists a copy, the labels
  * of the row go to that copy in the step that removes the row (`copyForLabels`), and
  * the row stays when no copy is shown to be the same mail. When the person asked to
  * erase this very mail for good, also in an Empty Trash that was cut off, the row
@@ -356,6 +357,7 @@ const search = async (
 			if (
 				!isSourceGone &&
 				!isOwn(row) &&
+				isGivenBack(row) &&
 				row.abandonedMutation === MessageMutation.delete
 			) {
 				// Only the job of that delete knows whether it was for good. When its search

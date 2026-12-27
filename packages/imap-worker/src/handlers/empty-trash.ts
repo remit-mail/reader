@@ -19,6 +19,7 @@ import {
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
 	mayBeErased,
+	REFUSED_SYNC_STATUS,
 	recognisedUids,
 	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
@@ -47,7 +48,7 @@ const UNTOUCHED: HandedBackAs = {
 };
 
 const NOT_DELETED: HandedBackAs = {
-	syncStatus: MessageSyncStatus.abandoned,
+	syncStatus: REFUSED_SYNC_STATUS,
 	abandonedMutation: MessageMutation.delete,
 };
 
@@ -104,9 +105,7 @@ export const handleEmptyTrash = async (
 	// `emptyTrash` hides the rows it marks, and until this event is done only a
 	// hand-back shows them again. It loses to a sweep that has claimed the row to
 	// erase its mail. A caller passes a claimed row only when the server has
-	// answered: the mail is gone from Trash, or it may not be erased. Not
-	// `failed`: the mail is intact, and saying otherwise about a whole folder is a
-	// lie.
+	// answered: the mail is gone from Trash, or it may not be erased.
 	const handBackMarkedRows = async (
 		rows: readonly MessageItem[],
 		handedBackAs = UNTOUCHED,
@@ -183,13 +182,12 @@ export const handleEmptyTrash = async (
 		reason: string,
 		alert: string,
 		context: Record<string, unknown> = {},
-		handedBackAs = UNTOUCHED,
 	): Promise<void> => {
 		log.error({ alert, accountId, trashMailboxId, ...context }, reason);
 		const rows = await messageService.listAllByMailbox(trashMailboxId);
 		await handBackMarkedRows(
 			rows.filter((row) => !isBeingErased(row)),
-			handedBackAs,
+			NOT_DELETED,
 		);
 		await tellChangeUndone(ctx.client, account);
 	};
@@ -428,10 +426,9 @@ export const handleEmptyTrash = async (
 							cursorState: MailboxCursorState.cursor_invalid,
 						});
 					}
-					const revertedCount = await handBackMarkedRows([
-						...notOnServer,
-						...unprovenRows,
-					]);
+					const revertedCount =
+						(await handBackMarkedRows(notOnServer)) +
+						(await handBackMarkedRows(unprovenRows, NOT_DELETED));
 					if (unprovenRows.length > 0) {
 						await emitMailboxResync(emitFrom(ctx), {
 							accountId,
@@ -459,7 +456,6 @@ export const handleEmptyTrash = async (
 							"Abandoned empty trash: the mail server would not erase the mail",
 							"empty_trash_refused",
 							{ error: error.message },
-							NOT_DELETED,
 						);
 						return;
 					}

@@ -3,8 +3,8 @@ import {
 	buildSchedulingMessage,
 	messageSubjectOf,
 	type SchedulingSends,
-	schedulingBody,
 	schedulingSubject,
+	whenInWords,
 } from "@remit/calendar-service";
 import {
 	type AccountItem,
@@ -51,8 +51,10 @@ const messagesOf = (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
 	{ from, plans }: Sends,
-) =>
-	Promise.all(
+) => {
+	/** By event: every guest gets the same one, and a long series takes a while. */
+	const texts = new Map<string, Promise<string>>();
+	return Promise.all(
 		plans.map(async (plan) => {
 			const message = await buildSchedulingMessage(plan.icalData, {
 				method: plan.method,
@@ -66,6 +68,10 @@ const messagesOf = (
 				message.summary,
 				plan.answer,
 			);
+			const text =
+				texts.get(plan.icalData) ??
+				whenInWords(message.icalData, plan.collectionTimezone);
+			texts.set(plan.icalData, text);
 			return {
 				message: {
 					accountId: from.accountId,
@@ -73,7 +79,7 @@ const messagesOf = (
 					fromAddress: from.email,
 					toAddresses: [plan.recipient.email],
 					subject,
-					textBody: schedulingBody(subject, message.icalData),
+					textBody: `${subject}\n${await text}`,
 				},
 				part: {
 					calendarObjectId: plan.calendarObjectId,
@@ -85,6 +91,7 @@ const messagesOf = (
 			};
 		}),
 	);
+};
 
 /** The mails about an event that are in the outbox. */
 export const mailsAbout = async (

@@ -147,12 +147,6 @@ export interface SchedulingSends<A> {
 	plans: SchedulingSendPlan[];
 }
 
-/** The plain-text body a scheduling message carries beside its calendar part. */
-export const schedulingBody = (subject: string, icalData: string): string => {
-	const start = /\r?\nDTSTART[^:]*:([^\r\n]+)/.exec(icalData)?.[1] ?? "";
-	return start === "" ? `${subject}\n` : `${subject}\nWhen: ${start}\n`;
-};
-
 const requests = (
 	guests: readonly CalendarPerson[],
 	resource: { calendarObjectId: string; icalData: string },
