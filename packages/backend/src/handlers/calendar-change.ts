@@ -65,12 +65,12 @@ const nextDateOf = async (
 /** The date that a change is about, also when its event is gone. */
 const changedDateOf = async (
 	{ timezone }: CalendarCollectionItem,
-	object: CalendarObjectItem | null,
-	change: CalendarChangeItem,
-): Promise<Occurrence> => {
-	const part = await parseEventPart(
-		change.baseIcalData || object?.icalData || "",
-	);
+	{ baseIcalData, icalData }: CalendarChangeItem,
+): Promise<Occurrence | null> => {
+	const text = baseIcalData || icalData;
+	// A new event that was deleted again before the provider had it.
+	if (text === "") return null;
+	const part = await parseEventPart(text);
 	if (!part.ok) {
 		throw new Error(`a stored change can't be read: ${part.error.code}`);
 	}
@@ -107,11 +107,13 @@ const listChanges = async (
 		const calendar = calendars.get(calendarId);
 		if (!calendar) continue;
 		const object = await deps.calendarObject.find(calendarId, calendarObjectId);
-		const { startAt, summary } =
+		const date =
 			(change.recurrenceId === "" &&
 				object &&
 				(await nextDateOf(deps, calendar, object))) ||
-			(await changedDateOf(calendar, object, change));
+			(await changedDateOf(calendar, change));
+		if (!date) continue;
+		const { startAt, summary } = date;
 		items.push({
 			calendarObjectId,
 			calendarId,

@@ -102,7 +102,6 @@ const buildServer = (
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),
-			principal.scopes.includes(MCP_CALENDAR_SCOPE),
 		);
 	}
 	if (

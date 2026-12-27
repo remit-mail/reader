@@ -566,8 +566,8 @@ const readWritten = async (
 };
 
 /**
- * Commits an edit as one write set. A split is two resources, and half of one is a series the user sees
- * twice or not at all.
+ * Commits an edit as one write set. A split is two resources, and half of one is
+ * a series the user sees twice or not at all.
  *
  * The commit holds only while the event is the one that was read. So of two
  * tries at the same edit one is saved, and the other reads the event again.

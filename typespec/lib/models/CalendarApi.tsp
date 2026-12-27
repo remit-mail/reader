@@ -168,7 +168,6 @@ model CalendarEventInstance {
 
   @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
   organizedElsewhere?: boolean;
-
 }
 
 @doc("""
@@ -249,7 +248,6 @@ model CalendarEventResponse {
 
   @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
   organizedElsewhere?: boolean;
-
 }
 
 @doc("What deleting an event sent: one cancellation per guest when the reader organizes it, nothing otherwise.")

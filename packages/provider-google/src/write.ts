@@ -217,7 +217,7 @@ export const googleCalendarWriter = (
 		}
 		for (let tries = 1; tries <= 2; tries += 1) {
 			const theirs = isInvitation
-				? await findInvitation(token, mine?.iCalUID ?? "", "")
+				? await findInvitation(token, mine?.iCalUID ?? "")
 				: await readPart(token, at);
 			if (theirs?.state === "Unreadable") {
 				return refused("Remit can't read this event at Google.");
@@ -238,10 +238,11 @@ export const googleCalendarWriter = (
 			const has = valuesOf(fromICalendar(theirs.icalData), at.calendarId);
 			let body: Fields = { status: "cancelled" };
 			const own = `guest ${calendarAddressOf(at.calendarId)}`;
-			// An invitation starts from the open question.
-			const before = isInvitation
-				? new Map(has).set(own, "needsAction")
-				: valuesOf(fromICalendar(was), at.calendarId);
+			// The first answer to an invitation starts from the open question.
+			const before =
+				was === ""
+					? new Map(has).set(own, "needsAction")
+					: valuesOf(fromICalendar(was), at.calendarId);
 			if (mine) {
 				const wants = valuesOf(mine, at.calendarId);
 				const changed = isInvitation ? [own] : differing(before, wants);

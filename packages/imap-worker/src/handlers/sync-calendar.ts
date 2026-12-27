@@ -209,7 +209,7 @@ const syncOneCalendar = async (
 		await askForReports(calendar, ctx, signIn, token);
 	}
 	while (calendar) {
-		const { remoteCalendarId, syncCursor } = calendar;
+		const { remoteCalendarId } = calendar;
 		const outcome = await readConnectedCalendar(
 			{
 				store: ctx.client.calendarStore,

@@ -117,7 +117,7 @@ const account = (): Promise<AccountItem> =>
 	w.client.account.get(w.account.accountId);
 
 const signInState = async () =>
-	toAccountSignIn(await account(), [listed], 0, {
+	toAccountSignIn(await account(), [listed], {
 		settings: [],
 		baseUrl: undefined,
 	})?.state;

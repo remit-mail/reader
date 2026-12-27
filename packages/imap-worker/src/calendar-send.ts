@@ -153,7 +153,8 @@ export const putChangeBack = async (
 	refusal?: Pick<Refusal, "reason" | "part">,
 ): Promise<void> => {
 	await settle(client, address, async (open) => {
-		const { change, calendar, signIn } = open;
+		const { change, calendar, object, signIn } = open;
+		const { accountConfigId, calendarObjectId } = change;
 		const why =
 			refusal?.reason ??
 			(!signIn
@@ -171,11 +172,16 @@ export const putChangeBack = async (
 			: part === null && change.recurrenceId === ""
 				? null
 				: atProvider(open);
+		// A new event that was deleted again is gone on both sides.
+		if (base === null && !object) {
+			return [{ kind: "DeleteChange", accountConfigId, calendarObjectId }];
+		}
 		const { attempt: _, ...rest } = change;
 		return [
 			putChange({
 				...rest,
 				state: CalendarChangeState.PutBack,
+				icalData: object?.icalData ?? "",
 				reason: why.slice(0, REASON_MAX_LENGTH),
 			}),
 			stored(await eventWrite(calendar, change.resourceName, base)),
@@ -184,18 +190,24 @@ export const putChangeBack = async (
 	});
 };
 
+/** What a job sent of a change. */
+interface Sent extends Pick<CalendarChangeItem, "changeId" | "recurrenceId"> {
+	icalData: string;
+}
+
 /** Stores what the provider has now, and takes the change of this job away. */
 const takeOver = async (
 	client: CalendarChangeClient,
 	open: OpenChange,
-	{ changeId }: ChangeAddress,
+	{ changeId, recurrenceId, icalData: sent }: Sent,
 	part: RemotePart | null,
-	sent: string,
 ): Promise<CalendarWrite[]> => {
 	const { change, calendar, object } = open;
 	const { accountConfigId, calendarId, calendarObjectId } = change;
 	const { calendarChange, calendarObject } = client.calendarStore.repos;
-	const { recurrenceId, resourceName } = change;
+	const { resourceName } = change;
+	const isDone = change.changeId === changeId;
+	const { attempt: _, ...newer } = change;
 	const at = { calendarId: "", eventId: resourceName, recurrenceId };
 	const parts = [part ?? { at, state: "Cancelled" as const, icalData: "" }];
 	const eventId = part?.at.eventId ?? resourceName;
@@ -203,6 +215,8 @@ const takeOver = async (
 		stored(await mergeEventParts(base, parts, calendar.timezone));
 
 	if (eventId !== resourceName) {
+		// Another answer was given meanwhile, and goes out the same way.
+		if (!isDone) return [putChange({ ...newer, baseIcalData: sent })];
 		// The invitation stood in for this event until the provider found it.
 		const id = deriveCalendarObjectId(calendarId, eventId);
 		const event = {
@@ -226,17 +240,22 @@ const takeOver = async (
 	}
 	const { icalData, needsFullRead } = await merge(atProvider(open));
 	const dates = needsFullRead ? [fullRead(open)] : [];
-	if (change.changeId === changeId) {
+	if (isDone) {
 		return [
 			stored(await eventWrite(calendar, resourceName, icalData)),
 			{ kind: "DeleteChange", accountConfigId, calendarObjectId },
 			...dates,
 		];
 	}
-	// A newer edit was made meanwhile. It starts from what this job sent.
-	const { attempt: _, ...newer } = change;
+	// A newer edit was made meanwhile. One of the same part starts from what this
+	// job sent, and any other is a delete of the whole event.
+	const isSamePart = change.recurrenceId === recurrenceId;
 	return [
-		putChange({ ...newer, baseIcalData: sent, icalData: icalData ?? "" }),
+		putChange({
+			...newer,
+			...(isSamePart && { baseIcalData: sent }),
+			icalData: icalData ?? "",
+		}),
 		...dates,
 	];
 };
@@ -318,7 +337,7 @@ export const sendOpenChange = async (
 		await putChangeBack(client, address, result);
 	} else {
 		await settle(client, address, (now) =>
-			takeOver(client, now, address, result.part, icalData),
+			takeOver(client, now, { changeId, recurrenceId, icalData }, result.part),
 		);
 	}
 	return calendarId;
