@@ -14,7 +14,6 @@
  * here and would not make it safe against a real endpoint.
  */
 import { randomUUID } from "node:crypto";
-import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import { type AccountSyncStatus, type ApiClient, waitFor } from "./api.js";
 import { queueApi } from "./env.js";
 
@@ -173,41 +172,22 @@ export const leaveFolderOpen = async (
 	});
 };
 
-/**
- * The MESSAGE_DELETE envelope, as `TrashService.deleteMessages` writes it
- * and `handleMessageDelete` reads it (`packages/imap-worker/src/events.ts`).
- * Restated here for the same reason the append envelope above is, and kept
- * honest the same way: an envelope the worker cannot recognise abandons the
- * delete and shows up as an alert, and one it cannot handle exhausts its budget
- * into `remit-mailboxes-dlq.fifo`.
- *
- * `uid` is the SOURCE folder's uid, which is what the API records at the moment
- * it enqueues — the whole point of a redelivery being dangerous is that the uid
- * no longer names anything once the move has landed.
- */
-export interface MessageDeleteEnvelope {
+/** The ERASE_MAIL job of a folder, as `eraseMails` sends it. */
+export const enqueueEraseMail = async (job: {
 	accountId: string;
-	messageId: string;
 	mailboxId: string;
-	uid: number;
-	destinationMailboxId: string;
-}
-
-export const enqueueMessageDelete = async (
-	envelope: MessageDeleteEnvelope,
-): Promise<void> => {
+	uidValidity: number;
+}): Promise<void> => {
 	const eventId = randomUUID();
 	await sqs("SendMessage", {
 		QueueName: MAILBOXES_QUEUE,
-		MessageGroupId: envelope.accountId,
+		MessageGroupId: job.accountId,
 		MessageDeduplicationId: eventId,
 		MessageBody: JSON.stringify({
-			type: "MESSAGE_DELETE",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+			type: "ERASE_MAIL",
 			eventId,
 			timestamp: Date.now(),
-			operation: "move_to_trash",
-			...envelope,
+			...job,
 		}),
 	});
 };

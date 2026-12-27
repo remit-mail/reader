@@ -234,6 +234,7 @@ export interface IMessageRepository {
 	/**
 	 * The mail is no longer where its row says, and the server didn't say more. So no
 	 * change waits any more, and the rounds of the folders find the mail or remove it.
+	 * Until then its labels and its answers stay.
 	 */
 	leaveToRounds(place: MailPlace): Promise<void>;
 	/**

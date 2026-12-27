@@ -315,6 +315,7 @@ describe("a mail that comes back keeps its label and its answer", () => {
 	it("when another program takes it out of Trash while Trash is emptied", async () => {
 		const a = await arrange("Trash");
 		await emptyTrash(a, () => moveElsewhere(a, "Trash", "Archive"));
+		await a.w.syncQueued();
 		await assertReturns(a, a.folders.Archive);
 	});
 

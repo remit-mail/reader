@@ -117,6 +117,7 @@ it("a deleted message shows in Trash at once, also when it is opened", async (t)
 		account,
 		inbox,
 		1,
+		{ message: { bodyStorageKey: "stored" } },
 	);
 
 	const { successCount, messages } = await postDelete({
@@ -354,11 +355,11 @@ describe("POST /messages/move", () => {
 			]),
 		);
 		assert.deepEqual(await store.message.get(messageId), trashed);
-		const moved = await store.message.get(archived.messageId);
-		assert.equal(moved.mailboxId, inbox.mailboxId);
+		const [moved] = await store.message.placesOf([archived.messageId]);
+		assert.equal(moved?.listedIn, inbox.mailboxId);
 		assert.deepEqual(
-			queue.sent.map(({ body }) => [body.messageId, body.sourceMailboxId]),
-			[[archived.messageId, archive.mailboxId]],
+			queue.sent.map(({ body }) => body.messageId),
+			[archived.messageId],
 		);
 	});
 

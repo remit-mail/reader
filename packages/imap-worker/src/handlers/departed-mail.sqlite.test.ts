@@ -329,7 +329,8 @@ describe("a round that misses a mail", () => {
 
 		await round(w, work, [moving.messageId]);
 
-		assert.equal((await w.row(moving.messageId))?.mailboxId, work.mailboxId);
+		const [listing] = await w.threadRows(moving.messageId);
+		assert.equal(listing?.mailboxId, work.mailboxId);
 	});
 
 	it("keeps a mail without a UID while its folder has a mail that can't be read", async () => {

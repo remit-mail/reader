@@ -408,7 +408,7 @@ describe("one way to erase mail", () => {
 		const m = await s.w.unnamedMessage(s.trash);
 		const other = await s.w.unnamedMessage(s.trash, "another");
 		s.w.imap.expunge("Trash", other.uid);
-		s.w.imap.deliver("Trash", unnamedMail("a third"), { uid: other.uid });
+		s.w.imap.deliver("Trash", unnamedMail("a longer one"), { uid: other.uid });
 		await s.erase(s.trash, m, other);
 		await s.settle();
 		assert.deepEqual(s.w.imap.uids("Trash"), [other.uid]);
