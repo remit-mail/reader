@@ -41,10 +41,7 @@ import { tellChangeUndone } from "../change-undone.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
-import type {
-	SyncMailboxesEvent,
-	SyncMessagesEvent,
-} from "../events.js";
+import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";

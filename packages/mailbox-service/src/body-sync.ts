@@ -127,9 +127,9 @@ import {
 const BUDGET_UNIT_BYTES = 64 * 1024;
 
 /**
- * How long after a mail came in its text still counts as coming with it. An account
- * sync asks again for a text that is missing after this. The person can have seen the
- * mail by then, so it stays in the folder where it is and keeps its read state.
+ * How long after a mail came in its text still counts as coming with it. The person
+ * can have seen the mail after this, so it stays in the folder where it is and keeps
+ * its read state.
  */
 export const TEXT_IS_LATE_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -360,8 +360,7 @@ const arrivalOf = (
 ): Arrival => ({
 	placement: folder.placement,
 	internalDate: message.internalDate,
-	isChecked:
-		folderSynced(folder) || message.internalDate > folder.createdAt,
+	isChecked: folderSynced(folder) || message.internalDate > folder.createdAt,
 	folderCreatedAt: folder.createdAt,
 	textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
 });

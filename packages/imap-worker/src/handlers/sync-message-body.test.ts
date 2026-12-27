@@ -117,6 +117,7 @@ describe("batchSyncedMessages — one batch == one ranged fetch", () => {
 		Array.from({ length: count }, (_, i) => ({
 			messageId: `msg-${i}`,
 			uid: i + 1,
+			internalDate: 1,
 		}));
 
 	test("packs up to 200 messages into a single batch", () => {
@@ -138,9 +139,9 @@ describe("batchSyncedMessages — one batch == one ranged fetch", () => {
 		const batches = batchSyncedMessages(makeSynced(3), 200);
 
 		assert.deepEqual(batches[0], [
-			{ messageId: "msg-0", uid: 1 },
-			{ messageId: "msg-1", uid: 2 },
-			{ messageId: "msg-2", uid: 3 },
+			{ messageId: "msg-0", uid: 1, internalDate: 1 },
+			{ messageId: "msg-1", uid: 2, internalDate: 1 },
+			{ messageId: "msg-2", uid: 3, internalDate: 1 },
 		]);
 	});
 

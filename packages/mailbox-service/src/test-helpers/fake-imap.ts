@@ -146,6 +146,7 @@ export class FakeImapServer {
 	private readonly folders = new Map<string, Folder>();
 	private modseq = 2n;
 	private nextUidValidity = 1000;
+	private readonly startedAt = Date.now();
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
@@ -222,7 +223,7 @@ export class FakeImapServer {
 			flags: new Set(options.flags ?? []),
 			modseq: this.bumpModseq(folder),
 			internalDate:
-				options.internalDate ?? new Date(1_700_000_000_000 + uid * 1000),
+				options.internalDate ?? new Date(this.startedAt + uid * 1000),
 			bodyStructure: options.bodyStructure,
 		});
 		return uid;

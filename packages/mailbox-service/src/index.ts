@@ -33,10 +33,10 @@ export {
 	type ConnectionGetter,
 	extractSnippet,
 	type FetchBodyResult,
+	isOldMail,
 	type PlacementConfig,
 	type QuarantineConfig,
 	type SyncBodiesResult,
-	isOldMail,
 	TEXT_IS_LATE_AFTER_MS,
 } from "./body-sync.js";
 export {
