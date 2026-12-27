@@ -111,7 +111,7 @@ describe("finding the row of a sighted mail", () => {
 		);
 	});
 
-	test("listUids and listActivePlacements leave out a row that has the UID of the folder it left", async () => {
+	test("listUids and listActivePlacements leave out a row that a delete waits on, and one with the UID of the folder it left", async () => {
 		await store("listed", "inbox", 120, SENT + 120);
 		await store("in doubt", "inbox", 121, SENT + 121);
 		await repos.message.transitionPlacement(
@@ -119,22 +119,22 @@ describe("finding the row of a sighted mail", () => {
 			{ status: "active" },
 			{ syncStatus: "abandoned" },
 		);
-		for (const [uid, status] of [
-			[122, "moving"],
-			[123, "active"],
-		] as const) {
-			await store(`left as ${status}`, "archive", uid, SENT + uid);
-			await repos.message.transitionPlacement(
-				`left as ${status}`,
-				{ status: "active" },
-				{
-					status,
-					mailboxId: folders.inbox,
-					originalMailboxId: folders.archive,
-					originalUid: uid,
-				},
-			);
-		}
+		await store("being deleted", "inbox", 122, SENT + 122);
+		await repos.message.transitionPlacement(
+			"being deleted",
+			{ status: "active" },
+			{ status: "deleting" },
+		);
+		await store("moved in", "archive", 123, SENT + 123);
+		await repos.message.transitionPlacement(
+			"moved in",
+			{ status: "active" },
+			{
+				mailboxId: folders.inbox,
+				originalMailboxId: folders.archive,
+				originalUid: 123,
+			},
+		);
 
 		assert.deepEqual(
 			await repos.message.listUids(folders.inbox, 119, 10),
