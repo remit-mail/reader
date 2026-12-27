@@ -300,12 +300,13 @@ Metrics live on their own `victoriametrics_data` volume and are never backed up.
 ## Queue failures: the dead-letter queues
 
 Every worker queue in `queues.json` has a dead-letter queue (`<queue>-dlq`,
-`maxReceiveCount = 3`, and 4 on `remit-mailboxes.fifo`). A message a worker's
-handler keeps failing to process is delivered that many times, then quarantined
-in the DLQ. A worker holds a job for 5 minutes, so a failed one is tried again 5
-and 10 minutes after the first time. On `remit-mailboxes.fifo` the later jobs of
-the account wait for it, so there a job that fails for the first time is tried
-again after 1 minute, and after that every 5 minutes. `remit update` installs
+`maxReceiveCount = 3`, and 4 on `remit-mailboxes.fifo` and
+`remit-messages.fifo`). A message a worker's handler keeps failing to process is
+delivered that many times, then quarantined in the DLQ. A worker holds a job for
+5 minutes, so a failed one is tried again 5 and 10 minutes after the first time.
+On those two queues the later jobs of the account wait for it, so there a job
+that fails for the first time is tried again after 1 minute, and after that every
+5 minutes. `remit update` installs
 the release's `queues.json` and starts the queue on it, so a changed limit is
 live after the update. The first start of each release does the redrive below
 once for each of its DLQs, so work a fixed bug stranded gets another try with no
