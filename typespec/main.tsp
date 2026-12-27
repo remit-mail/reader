@@ -1239,6 +1239,17 @@ namespace RemitApi {
     @route("/classification-provider")
     op clearClassificationProvider(): UserSettingsResponse | UnauthorizedError;
 
+    @doc("Connect OpenRouter as your classification provider, with the code of a sign-in there. Turns classification on. Answers with every setting as it now stands. Refused with 400 `open_router_refused` when OpenRouter doesn't accept the code, and with 400 `open_router_unreachable` when it gives no key. After a refusal nothing has changed.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("Signing in at OpenRouter proves who you are, so it stays on the screen.")
+    @post
+    @route("/classification-provider/openrouter")
+    op connectOpenRouter(@body input: ConnectOpenRouterInput):
+      | UserSettingsResponse
+      | ValidationError
+      | UnauthorizedError;
+
     @doc("Try a classification provider on one built-in sample message, and show the label it gives or what went wrong. The provider doesn't have to be saved. An empty key uses the key saved for the same base URL. Nothing is saved, and the try doesn't count toward a daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")

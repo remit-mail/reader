@@ -135,15 +135,9 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				by as never,
 			)) as unknown as Answer;
 
-		const somebody = async (): Promise<{
-			by: Caller;
-			calendar: string;
-			account: string;
-		}> => {
-			const sub = base36uuid();
-			const accountConfigId = deriveAccountConfigId(sub);
-			await client.accountConfig.create({ accountConfigId, userId: sub });
-			const account = await client.account.create({
+		const addMailbox = (accountConfigId: string, id?: string) =>
+			client.account.create({
+				accountId: id,
 				accountConfigId,
 				username: OWN,
 				email: OWN,
@@ -156,6 +150,16 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				isActive: true,
 				connectionState: ConnectionState.Authenticated,
 			});
+
+		const somebody = async (): Promise<{
+			by: Caller;
+			calendar: string;
+			account: string;
+		}> => {
+			const sub = base36uuid();
+			const accountConfigId = deriveAccountConfigId(sub);
+			await client.accountConfig.create({ accountConfigId, userId: sub });
+			const account = await addMailbox(accountConfigId);
 			const { outboxMessage, calendarStore } = client;
 			const openQueue = () =>
 				new OutboxQueueService({
@@ -560,6 +564,16 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			await create({ eventId, attendees: [] })();
 			await deliver();
 			assert.deepEqual(mails.sort(), [`Cancel ${ANNA}`, `Cancel ${BEN}`]);
+		});
+
+		it("still changes an event when its organizer's mailbox was removed and added again", async () => {
+			await create()();
+			const [event] = await events();
+			await client.account.markRemoved(accountId, 1);
+			// After the removed one in the order in which the rows are read.
+			await addMailbox(caller.identity.accountConfigId, "z".repeat(25));
+			const { statusCode } = await update(event, { summary: "Late lunch" })();
+			assert.equal(statusCode, undefined);
 		});
 
 		it("doesn't mix up two people who use the same id", async () => {
