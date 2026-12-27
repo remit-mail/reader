@@ -142,6 +142,11 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 					{ uid: 2 },
 					mail,
 				);
+				await repos.message.deleteErased(
+					"inbox",
+					[{ messageId, uid: 2 }],
+					mail,
+				);
 
 				assert.equal(isRemoved, false);
 				assert.deepEqual(await leftOf(messageId), EVERYTHING);
