@@ -86,6 +86,7 @@ export const googleProvider = ({
 	};
 
 	const callCalendar = googleCaller(overrides.calendarApi);
+	const reader = googleCalendarReader(callCalendar);
 	const imap = overrides.imapServer ?? IMAP_SERVER;
 
 	return {
@@ -142,8 +143,9 @@ export const googleProvider = ({
 				sameMailbox: sameGoogleMailbox,
 			},
 			calendar: {
-				...googleCalendarReader(callCalendar),
-				...googleCalendarWriter(callCalendar),
+				listCalendars: reader.listCalendars,
+				readChanges: reader.readChanges,
+				...googleCalendarWriter(reader, callCalendar),
 				...googleCalendarReports(callCalendar),
 			},
 			mailServer: {

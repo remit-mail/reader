@@ -428,7 +428,6 @@ export class MemoryCalendarStore implements ICalendarStore {
 			calendarChange: {
 				find: async () => null,
 				list: async () => [],
-				countByAccount: async () => new Map(),
 			},
 		};
 	}

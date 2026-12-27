@@ -67,7 +67,6 @@ const isMailSignInEnded = (account: AccountItem): boolean =>
 export const toAccountSignIn = (
 	account: AccountItem,
 	listed: readonly ListedProvider[],
-	openChanges: number,
 	classification: {
 		settings: readonly ClassificationSettingRow[];
 		baseUrl: string | undefined;
@@ -98,7 +97,6 @@ export const toAccountSignIn = (
 					classification.baseUrl,
 				)
 			: OutsideClassification.NotNeeded,
-		openChanges,
 	};
 };
 

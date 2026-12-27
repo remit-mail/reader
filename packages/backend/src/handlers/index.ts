@@ -7,11 +7,7 @@ import type {
 	PublicOperationHandler,
 	PublicOperationIds,
 } from "../types.js";
-import {
-	AccountDetailOperations,
-	AccountOpenChangeOperations,
-	AccountOperations,
-} from "./account.js";
+import { AccountDetailOperations, AccountOperations } from "./account.js";
 import {
 	AccountSignInOperations,
 	MicrosoftOAuthOperations,
@@ -84,7 +80,6 @@ export const handlers = {
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,
 	...OAuthOperations,
-	...AccountOpenChangeOperations,
 	...AccountSignInOperations,
 	...MailboxOperations,
 	...MailboxDetailOperations,

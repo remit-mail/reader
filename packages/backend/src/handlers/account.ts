@@ -1,5 +1,4 @@
 import type {
-	AccountOpenChangesResponse,
 	AccountResponse,
 	CreateAccountInput,
 	DeleteAccountResponse,
@@ -15,11 +14,9 @@ import {
 	triggerAccountSyncSafe,
 	updateAccountFor,
 } from "../service/account-operations.js";
-import { listOpenChangesFor } from "../service/open-changes.js";
 import type { QueueName } from "../service/queues.js";
 import type {
 	AccountDetailOperationIds,
-	AccountOpenChangeOperationIds,
 	AccountOperationIds,
 	HandlerContext,
 	OperationHandler,
@@ -83,21 +80,4 @@ export const AccountDetailOperations = {
 } satisfies Record<
 	AccountDetailOperationIds,
 	OperationHandler<AccountDetailOperationIds, QueueName>
->;
-
-export const AccountOpenChangeOperations = {
-	AccountOpenChangeOperations_listAccountOpenChanges: async (
-		context: Context,
-		ctx: HandlerContext,
-	): Promise<AccountOpenChangesResponse> => {
-		const { accountId } = context.request.params as { accountId: string };
-		return listOpenChangesFor(
-			ctx.client,
-			ctx.identity.accountConfigId,
-			accountId,
-		);
-	},
-} satisfies Record<
-	AccountOpenChangeOperationIds,
-	OperationHandler<AccountOpenChangeOperationIds, QueueName>
 >;

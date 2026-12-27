@@ -109,38 +109,30 @@ const accountResponseFor = async (
 	client: RemitClient<never>,
 	account: AccountItem,
 ): Promise<AccountResponse> => {
-	const { accountSetting, mailbox, calendarStore, providers } = client;
+	const { accountSetting, mailbox, providers } = client;
 	const { accountConfigId, accountId } = account;
-	const [
-		signature,
-		overrides,
-		folderAppointments,
-		openChanges,
-		settings,
-		service,
-		listed,
-	] = await Promise.all([
-		loadSignatureForAccount(accountSetting, accountConfigId, accountId),
-		loadAccountOverrides(accountSetting, accountConfigId, accountId),
-		resolveAccountFolderAppointments(
-			{ mailbox, accountSetting },
-			accountConfigId,
-			accountId,
-		),
-		calendarStore.repos.calendarChange.countByAccount(accountConfigId),
-		accountSetting.getMany(
-			[accountConfigId],
-			[outsideClassificationName(accountId)],
-		),
-		readResolvedClassification(client, accountConfigId),
-		providers(),
-	]);
+	const [signature, overrides, folderAppointments, settings, service, listed] =
+		await Promise.all([
+			loadSignatureForAccount(accountSetting, accountConfigId, accountId),
+			loadAccountOverrides(accountSetting, accountConfigId, accountId),
+			resolveAccountFolderAppointments(
+				{ mailbox, accountSetting },
+				accountConfigId,
+				accountId,
+			),
+			accountSetting.getMany(
+				[accountConfigId],
+				[outsideClassificationName(accountId)],
+			),
+			readResolvedClassification(client, accountConfigId),
+			providers(),
+		]);
 	return toAccountResponse(
 		account,
 		signature,
 		overrides,
 		folderAppointments,
-		toAccountSignIn(account, listed, openChanges.get(accountId) ?? 0, {
+		toAccountSignIn(account, listed, {
 			settings,
 			baseUrl: serviceAddressOf(service),
 		}),

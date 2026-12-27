@@ -414,9 +414,6 @@ model AccountSignIn {
   grantedServices: AccountService[];
 
   outsideClassification: OutsideClassification;
-
-  @doc("How many calendar changes are on their way to the provider. `listAccountOpenChanges` says which.")
-  openChanges: int32;
 }
 
 @doc("Account configuration response")

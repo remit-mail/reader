@@ -102,7 +102,6 @@ export class MadeUpProvider {
 				at: { calendarId: "", eventId, recurrenceId },
 				...is,
 				version: String(this.#clock),
-				writtenBy: {},
 				original: null,
 			},
 			changedAt: this.#clock,
@@ -156,14 +155,7 @@ export class MadeUpProvider {
 			listCalendars: async () => this.list,
 			readChanges: (_token, calendarId, cursor) =>
 				this.#readChanges(calendarId, cursor),
-			readPart: () => {
-				throw new Error("a read asks for no single part");
-			},
-			findInvitation: () => {
-				throw new Error("a read looks for no invitation");
-			},
-			writtenByOf: () => ({}),
-			write: () => {
+			save: () => {
 				throw new Error("a read writes nothing at the provider");
 			},
 			watch: async (_token, calendarId, request) => {

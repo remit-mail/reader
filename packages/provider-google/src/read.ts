@@ -4,7 +4,6 @@ import {
 	toUtcIso,
 } from "@remit/calendar-service";
 import type {
-	AccountProvider,
 	PartAddress,
 	RemoteCalendar,
 	RemoteChange,
@@ -161,12 +160,7 @@ const originalStartsOf = (
  * The reading half of Google's calendar part. A call that Google refuses throws
  * `GoogleError`.
  */
-export const googleCalendarReader = (
-	call = googleCaller(),
-): Pick<
-	NonNullable<AccountProvider["calendar"]>,
-	"listCalendars" | "readChanges" | "readPart" | "findInvitation"
-> => {
+export const googleCalendarReader = (call = googleCaller()) => {
 	/** Every page asks with the same parameters, because Google wants that. */
 	async function* pages<T extends Page>(
 		token: string,
@@ -344,3 +338,5 @@ export const googleCalendarReader = (
 
 	return { listCalendars, readChanges, readPart, findInvitation };
 };
+
+export type GoogleReader = ReturnType<typeof googleCalendarReader>;

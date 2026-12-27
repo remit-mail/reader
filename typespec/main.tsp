@@ -49,24 +49,11 @@ namespace RemitApi {
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
     @delete
     op deleteMe(
-      @doc("Has no effect: calendar changes that are still on their way are erased with or without it.")
-      @query(#{ explode: true })
-      changesConfirmation?: string,
-
       @body body: DeleteMeInput,
     ):
       | DeleteAccountConfigResponse
       | ValidationError
-      | OpenChangesConflict
       | UnauthorizedError;
-
-    @doc("List the calendar changes of all mail accounts of the current user that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the user deletes themselves. Ask the user with this list, then hand its `confirmation` to `deleteMe`. Changes nothing.")
-    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
-    @extension("x-remit-scope", "calendar")
-    @notTool("It belongs to deleting yourself, which stays on the screen.")
-    @get
-    @route("/open-changes")
-    op listMyOpenChanges(): AccountOpenChangesResponse | UnauthorizedError;
 
     @doc("List senders you often have mail with who aren't VIP yet, at most 10. The ones with the most mail and answers come first (`replyCount` + `inboundCount`), and then the ones who wrote last (`lastInboundAt`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
@@ -1080,26 +1067,6 @@ namespace RemitApi {
     op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
   }
 
-  @route("/calendar-events/{calendarObjectId}/change")
-  namespace CalendarEventChangeOperations {
-    @doc("Do something with a change in a connected calendar that was put back. `Mine` sends your version again, and `Theirs` only takes the change off the list. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the change of the event is no longer the one in `changeId`, or is on its way.")
-    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
-    @extension("x-remit-scope", "calendar")
-    @commandName("events changes resolve")
-    @toolEffect(ToolEffect.Destroy)
-    @post
-    op resolveCalendarChange(
-      @path calendarObjectId: UUID,
-      @body input: ResolveCalendarChangeInput,
-    ):
-      | CalendarEventResponse
-      | CalendarNoContent
-      | ValidationError
-      | NotFoundError
-      | ConflictError
-      | UnauthorizedError;
-  }
-
   @route("/calendar-notifications/{provider}")
   namespace CalendarNotificationOperations {
     // The exact path of a provider goes into `PUBLIC_ROUTES` in
@@ -1567,20 +1534,6 @@ namespace RemitApi {
       | SignInStartAgainPage;
   }
 
-  @route("/accounts/{accountId}/open-changes")
-  namespace AccountOpenChangeOperations {
-    @doc("List the calendar changes of an account that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the account goes, or its sign-in. Ask the user with this list, then hand its `confirmation` to `disconnectSignIn` or `deleteAccount`. Changes nothing.")
-    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
-    @extension("x-remit-scope", "calendar")
-    @extension("x-remit-tool", "delete_account disconnect_sign_in")
-    @commandName("accounts open-changes")
-    @get
-    op listAccountOpenChanges(@path accountId: UUID):
-      | AccountOpenChangesResponse
-      | NotFoundError
-      | UnauthorizedError;
-  }
-
   @route("/accounts/{accountId}/sign-in")
   namespace AccountSignInOperations {
     @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, with the changes that have not reached the provider, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
@@ -1591,15 +1544,9 @@ namespace RemitApi {
     @delete
     op disconnectSignIn(
       @path accountId: UUID,
-
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user saw. It can be anything: changes that are still on their way are erased in any case. A program with a token always has to send it, or the answer is 400. `remit` fills it in itself.")
-      @extension("x-remit-token-required", true)
-      @query(#{ explode: true })
-      confirmation?: string,
     ):
       | AccountResponse
       | ValidationError
-      | OpenChangesConflict
       | NotFoundError
       | UnauthorizedError;
   }
@@ -1639,14 +1586,9 @@ namespace RemitApi {
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
-
-      @doc("Has no effect: calendar changes that are still on their way are erased with or without it.")
-      @query(#{ explode: true })
-      changesConfirmation?: string,
     ):
       | DeleteAccountResponse
       | ValidationError
-      | OpenChangesConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
