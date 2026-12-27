@@ -350,6 +350,22 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 			return { status: 200, body: queryResponseNoResult(action, requestId) };
 		}
 
+		if (action === "ChangeMessageVisibility") {
+			const receiptHandle = params.get("ReceiptHandle");
+			const visibilityTimeout = params.get("VisibilityTimeout");
+			if (!receiptHandle || visibilityTimeout === null) {
+				throw new InvalidRequestError(
+					"ChangeMessageVisibility requires ReceiptHandle and VisibilityTimeout",
+				);
+			}
+			store.changeVisibility(
+				queueName,
+				receiptHandle,
+				Number(visibilityTimeout),
+			);
+			return { status: 200, body: queryResponseNoResult(action, requestId) };
+		}
+
 		if (action === "PurgeQueue") {
 			store.purgeQueue(queueName);
 			return { status: 200, body: queryResponseNoResult(action, requestId) };

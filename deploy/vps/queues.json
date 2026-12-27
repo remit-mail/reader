@@ -5,7 +5,7 @@
 			"name": "remit-mailboxes.fifo",
 			"fifo": true,
 			"visibilityTimeoutSeconds": 60,
-			"deadLetter": { "name": "remit-mailboxes-dlq.fifo", "maxReceiveCount": 3 }
+			"deadLetter": { "name": "remit-mailboxes-dlq.fifo", "maxReceiveCount": 4 }
 		},
 		{
 			"name": "remit-messages.fifo",

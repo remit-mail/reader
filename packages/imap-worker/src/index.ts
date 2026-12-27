@@ -8,6 +8,8 @@ import { installNodeLogger, withTelemetry } from "@remit/logger-lambda/node";
 import type { SQSBatchResponse, SQSEvent, SQSHandler } from "aws-lambda";
 import { env } from "expect-env";
 import { isBodySyncEnabled } from "./body-sync-gate.js";
+import { withTriesOfQueue } from "./config-env.js";
+import type { ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { imapFailureKind } from "./failure-kind.js";
 import { lambdaProcessContext } from "./lambda-context.js";
@@ -23,6 +25,17 @@ const bodySyncParameterName = env.BODY_SYNC_ENABLED_PARAMETER_NAME;
 const isPausedBodySync = async (event: WorkerEvent): Promise<boolean> =>
 	event.type === "SYNC_MESSAGE_BODY" &&
 	!(await isBodySyncEnabled(bodySyncParameterName, log));
+
+const contextFor = async (
+	queue: string,
+	ctx: ProcessContext,
+): Promise<ProcessContext> =>
+	queue === queueNameFromEventSource(env.SQS_QUEUE_URL_MAILBOXES)
+		? {
+				...ctx,
+				config: withTriesOfQueue(ctx.config, await deliveryLimitOf(queue)),
+			}
+		: ctx;
 
 /**
  * Parse SQS's `ApproximateReceiveCount` record attribute (1 on first
@@ -64,9 +77,12 @@ export const handler: SQSHandler = withTelemetry(
 
 			const queue = queueNameFromEventSource(record.eventSourceARN);
 			const opStart = Date.now();
-			const failed = await processEvent(imapEvent, ctx, receiveCount, () =>
-				deliveryLimitOf(queue),
-			)
+			const failed = await contextFor(queue, ctx)
+				.then((jobCtx) =>
+					processEvent(imapEvent, jobCtx, receiveCount, () =>
+						deliveryLimitOf(queue),
+					),
+				)
 				.then(() => {
 					recordQueueEvent({
 						queue,

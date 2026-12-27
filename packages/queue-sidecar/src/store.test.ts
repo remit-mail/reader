@@ -254,6 +254,23 @@ describe("QueueStore", () => {
 		assert.equal(redelivered[0].receiveCount, 2);
 	});
 
+	it("leaves a message alone that another worker received meanwhile", () => {
+		store.sendMessage({ queueName: "jobs", body: "x", now: 0 });
+		const receive = (now: number) =>
+			store.receiveMessages({
+				queueName: "jobs",
+				maxMessages: 1,
+				visibilityTimeoutSeconds: 5,
+				now,
+			});
+		const [slow] = receive(0);
+		assert.equal(receive(6_000).length, 1);
+
+		store.changeVisibility("jobs", slow.receiptHandle, 0, 7_000);
+
+		assert.equal(receive(7_000).length, 0);
+	});
+
 	it("moves a message to the DLQ after maxReceiveCount deliveries", () => {
 		let now = 1_000;
 		store.sendMessage({ queueName: "jobs", body: "poison", now });

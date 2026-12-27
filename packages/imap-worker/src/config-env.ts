@@ -67,6 +67,25 @@ export const imapWorkerConfigFromEnv = (
 	};
 };
 
+/**
+ * The mailbox queue tries a job once more than the other queues do. A move, copy,
+ * delete or flag change settles on its last try, so it has to count to that one.
+ * The same jobs can come from another queue, and there the usual budget holds.
+ */
+export const withTriesOfQueue = (
+	config: ImapWorkerConfig,
+	tries: number,
+): ImapWorkerConfig => ({
+	...config,
+	attempts: {
+		...config.attempts,
+		flagPush: tries,
+		messageMove: tries,
+		messageDelete: tries,
+		messageCopy: tries,
+	},
+});
+
 export const poolOptionsFromEnv = (
 	env: NodeJS.ProcessEnv,
 ): ConnectionPoolOptions => {
