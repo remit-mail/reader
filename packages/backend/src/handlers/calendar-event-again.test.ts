@@ -526,6 +526,12 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			return other.calendarId;
 		};
 
+		const moveTo = (resourceName: string, calendar: string): Try =>
+			create({
+				eventId: resourceName.replace(".ics", ""),
+				calendarId: calendar,
+			});
+
 		it("moves the event when the second try is for another calendar, and invites every guest once", async () => {
 			const other = await another();
 			await afterEveryError(async (failing, check) => {
@@ -691,6 +697,53 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				await remove(event)();
 				await deliver();
 				mails = [];
+			}
+		});
+
+		it("loses nothing that happens to an event while it moves", async () => {
+			const other = await another();
+			const third = await another({ urlSegment: "third" });
+			const invitedAnew = [
+				`Request ${ANNA}`,
+				`Request ${BEN}`,
+				`Request ${CLEO}`,
+			];
+			const answer =
+				({ icalUid }: Answer): Try =>
+				async () => {
+					await recordCalendarReply(client.calendarStore, {
+						accountConfigId: caller.identity.accountConfigId,
+						selfAddresses: [OWN],
+						icalData: answerOf(ANNA, icalUid, ""),
+					});
+					return {} as Answer;
+				};
+			for (const [what, meanwhile, expected] of [
+				["answer", answer, []],
+				["move", ({ resourceName }) => moveTo(resourceName, third), []],
+				["delete", remove, [...CANCELLED, ...invitedAnew]],
+			] as [string, (event: Answer) => Try, string[]][]) {
+				const first = await create({ eventId: anEventId() })();
+				await deliver();
+				mails = [];
+
+				await overlapping(
+					"save",
+					moveTo(first.resourceName, other),
+					meanwhile(first),
+				);
+
+				const [event, ...others] = await events();
+				assert.deepEqual([event.calendarId, others], [other, []], what);
+				assert.equal(event.icalUid === first.icalUid, what !== "delete", what);
+				assert.equal(
+					event.icalData.includes("PARTSTAT=ACCEPTED"),
+					what === "answer",
+					what,
+				);
+				assert.deepEqual(mails.sort(), expected, what);
+				await remove(event)();
+				await deliver();
 			}
 		});
 

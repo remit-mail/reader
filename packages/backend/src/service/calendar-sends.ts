@@ -139,9 +139,9 @@ const isReply = ({ method }: Part): boolean =>
 
 /**
  * Whether a guest who gets `next` has no use for `earlier`, which is about the
- * same event or an older one under its id. A cancellation stays when `next` is about a newer
- * event under that id, because the guest still has the older one. An answer
- * stays when `next` answers for another date.
+ * same event or an older one under its id. A cancellation of an older one stays,
+ * because the guest still has that event. An answer stays when `next` answers
+ * for another date.
  */
 const isOvertaken = async (earlier: Part, next: Part): Promise<boolean> =>
 	earlier.recipient === next.recipient &&
