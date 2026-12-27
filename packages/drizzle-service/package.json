@@ -42,7 +42,6 @@
     "fix": "biome check --write src"
   },
   "devDependencies": {
-    "@remit/calendar-service": "*",
     "drizzle-kit": "1.0.0-rc.5",
     "miniflare": "^5.20261217.1",
     "tsx": "*"
