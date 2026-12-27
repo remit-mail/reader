@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import {
+	acceptCalendarSuggestion,
+	recordCalendarSuggestion,
+} from "@remit/calendar-service";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import type {
 	APIGatewayProxyEvent,
@@ -677,6 +681,80 @@ describe("GET /calendar-free-busy", () => {
 		assert.deepEqual(busy.items, [
 			{ start: "2026-09-07T09:00:00+00:00", end: "2026-09-07T11:00:00+00:00" },
 		]);
+	});
+
+	it("tells an accepted invitation from a meeting that overlaps it", async () => {
+		const { caller } = anAccount();
+		const { accountConfigId } = caller.identity;
+		const calendarId = await defaultCalendarId(caller);
+		const receive = async (sequence: number, room: string) => {
+			const recorded = await recordCalendarSuggestion(
+				client.calendarSuggestion,
+				{
+					accountConfigId,
+					messageId: `msg-planning-${sequence}`,
+					bodyPartId: "part-1",
+					source: "IcalendarPart",
+					timezone: "UTC",
+					icalData: [
+						"BEGIN:VCALENDAR",
+						"VERSION:2.0",
+						"METHOD:REQUEST",
+						"BEGIN:VEVENT",
+						"UID:planning@example.com",
+						`SEQUENCE:${sequence}`,
+						"DTSTART:20260907T090000Z",
+						"DTEND:20260907T100000Z",
+						"SUMMARY:Planning",
+						`LOCATION:${room}`,
+						"END:VEVENT",
+						"END:VCALENDAR",
+						"",
+					].join("\r\n"),
+				},
+			);
+			assert.ok(recorded.ok);
+			return recorded.value.suggestion;
+		};
+		const accepted = await acceptCalendarSuggestion(client.calendarStore, {
+			accountConfigId,
+			calendarId,
+			suggestion: await receive(0, "Room 1"),
+			attendee: "user@example.com",
+			answer: "Accepted",
+		});
+		assert.ok(accepted.ok);
+		await seedEvent(caller, {
+			calendarId,
+			summary: "Dentist",
+			start: "2026-09-07T09:30:00Z",
+			end: "2026-09-07T11:00:00Z",
+		});
+		const newer = await receive(1, "Room 2");
+
+		const busy = (await listFreeBusy(
+			contextOf({ query: WINDOW }),
+			caller,
+		)) as unknown as {
+			items: Span[];
+			events: Array<Span & { icalUid: string }>;
+		};
+
+		assert.deepEqual(busy.items, [
+			{ start: "2026-09-07T09:00:00+00:00", end: "2026-09-07T11:00:00+00:00" },
+		]);
+		assert.equal(busy.events.length, 2);
+		assert.deepEqual(
+			busy.events
+				.filter(({ icalUid }) => icalUid !== newer.icalUid)
+				.map(({ start, end }) => ({ start, end })),
+			[
+				{
+					start: "2026-09-07T09:30:00+00:00",
+					end: "2026-09-07T11:00:00+00:00",
+				},
+			],
+		);
 	});
 
 	it("renders every span with an explicit +00:00 offset", async () => {

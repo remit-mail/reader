@@ -221,13 +221,14 @@ export {
 	waitingInvitationName,
 } from "./waiting-invitation.js";
 export {
+	type BusyEvent,
 	type BusySpan,
 	CALENDAR_WINDOW_LOOKBACK_DAYS,
 	type CalendarInstance,
 	type CalendarWindow,
 	type CalendarWindowRepositories,
 	isBusy,
-	listBusySpans,
+	listBusyEvents,
 	listCalendarInstances,
 	listObjectInstances,
 	mergeBusySpans,
