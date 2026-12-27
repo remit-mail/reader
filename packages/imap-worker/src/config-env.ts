@@ -62,6 +62,7 @@ export const imapWorkerConfigFromEnv = (
 		mailboxFreshnessMs: resolveMailboxFreshnessMs(env),
 		// The queue of folder changes and folder syncs is a FIFO queue.
 		folderChangeOutlivesMs: 0,
+		isDepartedMailSearched: true,
 		workerVersion: workerVersion(),
 	};
 };

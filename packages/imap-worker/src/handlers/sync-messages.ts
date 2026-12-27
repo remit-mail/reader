@@ -381,7 +381,10 @@ const syncMailboxMessages = async (
 		);
 		return {
 			...round,
-			gone: round.hasMore ? undefined : await departedSince(connection),
+			gone:
+				round.hasMore || !config.isDepartedMailSearched
+					? undefined
+					: await departedSince(connection),
 		};
 	})().finally(() => borrowed.release());
 	await lease.renew();

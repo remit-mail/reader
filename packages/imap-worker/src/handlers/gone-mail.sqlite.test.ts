@@ -951,6 +951,81 @@ describe("a mail that left its folder without Remit", () => {
 	});
 });
 
+describe("while a host has the search for departed mail off", () => {
+	const off = (w: World): ProcessContext => {
+		const ctx = w.ctx();
+		return {
+			...ctx,
+			config: { ...ctx.config, isDepartedMailSearched: false },
+		};
+	};
+
+	it("no round asks for it and every row stays, until it is on again", async () => {
+		const { w, inbox, drain } = await arrange();
+		const kept = await w.message(inbox);
+		const left = [await w.message(inbox), await w.message(inbox)];
+		await w.sync(inbox.mailboxId);
+		w.imap.expunge("INBOX", left[0].uid);
+		await secondRound(w, inbox, off(w));
+		w.imap.expunge("INBOX", left[1].uid);
+		w.imap.renumber("INBOX", 777);
+		// The first round sees the new numbers, the second gives them to the rows.
+		for (let round = 0; round < 3; round += 1) {
+			await secondRound(w, inbox, off(w));
+		}
+
+		assert.deepEqual(await drain(off(w)), []);
+		for (const { messageId } of left) {
+			assert.equal((await w.row(messageId))?.uid, 0);
+			assert.equal((await w.threadRows(messageId)).length, 1);
+		}
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		for (const { messageId } of left) {
+			assert.equal(await w.row(messageId), undefined);
+		}
+		assert.ok(await w.row(kept.messageId));
+	});
+
+	it("a mail that the user deleted comes back, and the app is told", async () => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const erased = await w.message(inbox);
+		w.imap.expunge("INBOX", erased.uid);
+		await w.client.messageMove.deleteMessage(
+			w.account.accountConfigId,
+			erased.messageId,
+			w.account.accountId,
+		);
+
+		const searches = (await drain(off(w))).filter(
+			(type) => type === "PLACEMENT_MOVE_PUSH",
+		);
+
+		assert.equal(searches.length, 1);
+		assert.deepEqual(await placeOf(w, erased), [inbox.mailboxId, erased.uid]);
+		assert.ok(await w.undoneAt());
+	});
+
+	it("a search that was sent before ends, also at its second look", async () => {
+		const { w, inbox } = await arrange();
+		const { messageId, uid } = await w.message(inbox);
+		w.imap.expunge("INBOX", uid);
+		await requestSearch(emitFrom(w.ctx()), w.account, messageId, {
+			departedFrom: inbox.mailboxId,
+			soughtBefore: [{ messageId, uid }],
+		});
+
+		await push(w, 1, off(w));
+		await push(w, 2, off(w));
+
+		assert.ok(await w.row(messageId));
+		assert.ok(await w.undoneAt());
+	});
+});
+
 describe("a mail without a Message-ID that left its folder without Remit", () => {
 	it("goes when every mail in every folder was read and none can be it", async () => {
 		const { w, inbox, archive, drain } = await arrange();
