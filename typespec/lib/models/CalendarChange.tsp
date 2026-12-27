@@ -69,7 +69,7 @@ model CalendarChange {
   @visibility(Lifecycle.Read)
   baseIcalData: string = "";
 
-  @doc("The whole event as the provider has it. Empty when the provider has none. What the person left is in the event itself.")
+  @doc("The whole event as the provider has it. Empty when the provider has none. What the person left is in the event itself, and here once the change was put back.")
   @visibility(Lifecycle.Read)
   icalData: string = "";
 

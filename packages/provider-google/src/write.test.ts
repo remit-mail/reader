@@ -463,7 +463,7 @@ describe("an answer to an invitation that Remit has no event of", () => {
 
 	it("changes the person's own line in the event that Google hides", async () => {
 		const { google, answer, mails } = await world();
-		await google.addEvent(HOME, invited, { hidden: true });
+		await google.addEvent(HOME, invited as object, { hidden: true });
 		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
 
 		await assert.rejects(answer(invited), AnswerLostError);
@@ -479,7 +479,8 @@ describe("an answer to an invitation that Remit has no event of", () => {
 	it("is refused when Google hasn't got it, or not for this person", async () => {
 		const { google, answer, writes } = await world();
 		assert.match(refusal(await answer(invited)), /doesn't have this/);
-		await google.addEvent(HOME, { ...invited, attendees: [host] });
+		const others: object = { ...invited, attendees: [host] };
+		await google.addEvent(HOME, others);
 		assert.match(refusal(await answer(invited)), /guest list/);
 		assert.deepEqual(await writes(), []);
 	});
