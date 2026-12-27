@@ -570,7 +570,6 @@ export const composeReadPathServices = (
 			threadMessage: core.threadMessage,
 			storage: core.storage,
 			spam: core.spam,
-			maxMailTextBytes: core.maxMailTextBytes,
 			classifier: classifierConfig,
 			placement: {
 				mailboxSpecialUseService: core.mailboxSpecialUse,

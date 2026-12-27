@@ -276,7 +276,6 @@ export const rescanServiceFor = (
 		threadMessage: store.threadMessage,
 		storage,
 		spam,
-		maxMailTextBytes: Number.POSITIVE_INFINITY,
 		classifier: {
 			account: store.account,
 			providers,

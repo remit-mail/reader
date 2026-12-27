@@ -73,8 +73,6 @@ export interface RescanDeps {
 		Pick<IThreadMessageRepository, "findByMessageId">;
 	storage: Pick<StorageService, "retrieve">;
 	spam: SpamConfig;
-	/** How much text of one mail the host takes. */
-	maxMailTextBytes: number;
 	classifier: ClassifierConfig;
 	placement: PlaceMessageDeps & {
 		mailboxSpecialUseService: Parameters<typeof resolveFolderRoleMailboxes>[0];
@@ -227,7 +225,7 @@ export class RescanService {
 			return failed(messageId, RescanFailureCode.NotFound);
 		}
 		const raw = await deps.storage.retrieve(message.bodyStorageKey);
-		const parsed = await parseMessageBody(raw, deps.maxMailTextBytes);
+		const parsed = await parseMessageBody(raw, Number.POSITIVE_INFINITY);
 		const { accountConfigId } = account;
 		const sender = await readMailSenderPlacement(
 			deps.address,

@@ -106,7 +106,7 @@ const BYTE_COST = 4;
 
 export const tooLargeForHost = () =>
 	new UnrecoverableBodyError(
-		"This message is too large for this server: reading its text takes more memory than the server has for it.",
+		"This message is too large for this server to show. You can still open it in another mail app.",
 	);
 
 type BodyClient = RemitClient<"sync" | "messageManagement" | "body">;
