@@ -33,35 +33,23 @@ export const isPlacementUnsettled = (
 	message.status === MessageStatus.deleting;
 
 /**
- * Whether a move, a delete or a search was given up on this row while nobody knows
- * where the mail is: the search ended in doubt (`isGivenUp`) or has no answer yet
- * (`failed`). Its UID may have left the folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
- * may say that the mail is gone.
+ * Whether a move, a delete or a filing gave up on this row while nobody knows where
+ * the mail is. Its UID may have left the folder. The rounds of both folders settle
+ * it: the mail takes the row along to where it arrived, with its labels, or the row
+ * goes. An earlier version wrote `abandoned` for it.
  */
 export const isGivenBack = (
 	message: Pick<MessageItem, "status" | "syncStatus">,
 ): boolean =>
-	isGivenUp(message) ||
-	(message.status === MessageStatus.active &&
-		message.syncStatus === MessageSyncStatus.failed);
-
-/**
- * Whether the search for a row that was given back ended in doubt. No sync asks for
- * it again.
- */
-export const isGivenUp = (
-	message: Pick<MessageItem, "status" | "syncStatus">,
-): boolean =>
 	message.status === MessageStatus.active &&
-	message.syncStatus === MessageSyncStatus.abandoned;
+	(message.syncStatus === MessageSyncStatus.failed ||
+		message.syncStatus === MessageSyncStatus.abandoned);
 
 /**
  * The `syncStatus` of a row whose move or delete was refused. It is the one of an
  * ordinary mail, because the row is one: its mail is in the folder, and when another
- * program takes it later, a sync and the search treat it like any other. Only
- * `abandonedMutation` says that the change was not made. A change that a rebuild of the
- * folder interrupted has it too when nothing proves where the mail is, and not
- * `failed`, which the search takes for a mail that was found gone.
+ * program takes it later, a sync treats it like any other. Only
+ * `abandonedMutation` says that the change was not made.
  */
 export const REFUSED_SYNC_STATUS = MessageSyncStatus.pending;
 
@@ -94,19 +82,6 @@ export const isBeingErased = (
 	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
 ): boolean =>
 	awaitsOwnErase(message) && message.syncStatus === MessageSyncStatus.synced;
-
-/**
- * Whether an erase of this mail began and nobody knows how it ended. A job claimed
- * the row (`isBeingErased`), or found the mail gone from the folder after that and
- * put the row back in the list. The person said yes to the erase, so a search that
- * finds the mail nowhere removes the row, also one with labels. A row that follows
- * its mail, or that a new move or delete takes, is no longer one of these.
- */
-export const mayBeErased = (
-	message: Pick<MessageItem, "syncStatus" | "abandonedMutation">,
-): boolean =>
-	message.syncStatus === MessageSyncStatus.synced &&
-	message.abandonedMutation === MessageMutation.delete;
 
 /**
  * Whether the row's `uid` belongs to a folder other than the one `mailboxId`

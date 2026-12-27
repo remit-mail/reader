@@ -496,10 +496,9 @@ namespace RemitApi {
       @doc("Permanently delete the mail in the folder with it. Default: false")
       @query(#{ explode: true })
       @harmlessWhen(false)
-      @needsPerson
       permanent?: boolean = false,
 
-      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @minValue(0)
       @query(#{ explode: true })
@@ -1239,6 +1238,17 @@ namespace RemitApi {
     @route("/classification-provider")
     op clearClassificationProvider(): UserSettingsResponse | UnauthorizedError;
 
+    @doc("Connect OpenRouter as your classification provider, with the code of a sign-in there. Turns classification on. Answers with every setting as it now stands. Refused with 400 `open_router_refused` when OpenRouter doesn't accept the code, and with 400 `open_router_unreachable` when it gives no key. After a refusal nothing has changed.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("Signing in at OpenRouter proves who you are, so it stays on the screen.")
+    @post
+    @route("/classification-provider/openrouter")
+    op connectOpenRouter(@body input: ConnectOpenRouterInput):
+      | UserSettingsResponse
+      | ValidationError
+      | UnauthorizedError;
+
     @doc("Try a classification provider on one built-in sample message, and show the label it gives or what went wrong. The provider doesn't have to be saved. An empty key uses the key saved for the same base URL. Nothing is saved, and the try doesn't count toward a daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
@@ -1639,7 +1649,7 @@ namespace RemitApi {
     op disconnectSignIn(
       @path accountId: UUID,
 
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
@@ -1682,12 +1692,12 @@ namespace RemitApi {
     op deleteAccount(
       @path accountId: UUID,
 
-      @doc("The email address of the account, as the user saw it in the question. With another address nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The email address of the account, as the user saw it in the question. With another address nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
 
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in itself.")
       @query(#{ explode: true })
       changesConfirmation?: string,
     ):
@@ -2293,7 +2303,7 @@ namespace RemitApi {
     op deleteMessages(
       @body input: DeleteMessagesInput,
 
-      @doc("The number of messages to erase, as the user saw it in the question. Only read with `permanent`. When the request has another number of messages, nothing is erased and the answer is 400. With it only messages that are in Trash are erased, and the others count in `failureCount`. A program with a token has to send it with `permanent`, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The number of messages to erase, as the user saw it in the question. Only read with `permanent`. When the request has another number of messages, nothing is erased and the answer is 400. With it only messages that are in Trash are erased, and the others count in `failureCount`. A program with a token has to send it with `permanent`, or the answer is 400. `remit` fills it in itself, unless the body comes from standard input.")
       @extension("x-remit-token-required-with", "permanent")
       @minValue(0)
       @query(#{ explode: true })

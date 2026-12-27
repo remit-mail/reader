@@ -41,7 +41,6 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { requestSearch } from "./departed-message.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
 import { giveBackDelete } from "./give-back-delete.js";
 import { keepFolder } from "./keep-folder.js";
@@ -182,22 +181,35 @@ export const handleMessageDelete = async (
 					message.mailboxId === mailboxId &&
 					uid === ownErase.uid
 				: true;
-	// As in MESSAGE_MOVE: an earlier attempt gave the row back, and may have
-	// stopped before it asked for the search or told the app.
-	if (
-		message.abandonedMutation === MessageMutation.delete &&
-		message.mailboxId === mailboxId
-	) {
-		if (isGivenBack(message)) {
-			await requestSearch(emit, account, messageId, {
-				isErase: operation === "permanent_delete",
+	/**
+	 * Re-read the folders this delete touched. A move to trash has two; a
+	 * permanent delete has only the source, and it is owed one just as much:
+	 * the mail may have left it, and only a sync says where it is. SYNC_MESSAGES
+	 * on a mailbox whose cursor is not normal routes to the rebuild, which lists
+	 * a row again that had lost its place (`message-sync.ts`).
+	 */
+	const emitSettleResync = async (): Promise<void> => {
+		if (destinationMailboxId) {
+			await emitMoveResync(emit, {
+				accountId,
+				sourceMailboxId: mailboxId,
+				destinationMailboxId,
 			});
 			return;
 		}
-		if (isRefused(message)) {
-			await tellChangeUndone(ctx.client, account);
-			return;
-		}
+		await emitMailboxResync(emit, { accountId, mailboxId });
+	};
+
+	// As in MESSAGE_MOVE: an earlier attempt gave the row back, and may have
+	// stopped before it told the app or asked for the rounds.
+	if (
+		message.abandonedMutation === MessageMutation.delete &&
+		message.mailboxId === mailboxId &&
+		(isGivenBack(message) || isRefused(message))
+	) {
+		await tellChangeUndone(ctx.client, account);
+		await emitSettleResync();
+		return;
 	}
 
 	if (!isOutstanding) {
@@ -219,25 +231,6 @@ export const handleMessageDelete = async (
 	const findMail = mailFinderFor(mailDeps, account, messageId);
 
 	/**
-	 * Re-read the folders this delete touched. A move to trash has two; a
-	 * permanent delete has only the source, and it is owed one just as much:
-	 * the mail may have left it, and only a sync says where it is. SYNC_MESSAGES
-	 * on a mailbox whose cursor is not normal routes to the rebuild, which lists
-	 * a row again that had lost its place (`message-sync.ts`).
-	 */
-	const emitSettleResync = async (): Promise<void> => {
-		if (destinationMailboxId) {
-			await emitMoveResync(emit, {
-				accountId,
-				sourceMailboxId: mailboxId,
-				destinationMailboxId,
-			});
-			return;
-		}
-		await emitMailboxResync(emit, { accountId, mailboxId });
-	};
-
-	/**
 	 * Undo the optimistic local delete, for every reason this handler has to
 	 * give one up, and say so exactly once. The verdict differs — a refused
 	 * event is a failure the row carries, a paused cursor is a mutation the
@@ -249,14 +242,12 @@ export const handleMessageDelete = async (
 	 * calls never-a-fault: the user's delete was silently dropped, worth
 	 * counting and not worth waking anyone for.
 	 *
-	 * `next` is what the app hears it from: this hand-back, or the end of the
-	 * search that asks the other folders where the mail is.
+	 * `failed` says that the delete may have arrived, as in MESSAGE_MOVE.
 	 */
 	const handBackDelete = async (
 		syncStatus: MessageItem["syncStatus"],
 		signal: { alert: string } | { metric: string },
 		reason: string,
-		next: "TellApp" | "Search" = "TellApp",
 	): Promise<void> => {
 		if (operation !== "permanent_delete") {
 			await keepFolder(mailboxService, accountId, mailboxId);
@@ -291,13 +282,7 @@ export const handleMessageDelete = async (
 		}
 
 		if (outcome === "superseded") return;
-		if (next === "TellApp") {
-			await tellChangeUndone(ctx.client, account);
-			return;
-		}
-		await requestSearch(emit, account, messageId, {
-			isErase: operation === "permanent_delete",
-		});
+		await tellChangeUndone(ctx.client, account);
 	};
 
 	// Only an operation that explicitly says so destroys mail. The event is
@@ -314,28 +299,16 @@ export const handleMessageDelete = async (
 		handBackDelete(REFUSED_SYNC_STATUS, { alert }, reason);
 
 	/**
-	 * Trash is gone, and an earlier attempt can have moved the mail before that. So
-	 * the search says whether the mail left, and the row waits for its answer.
-	 */
-	const giveUpWithoutTrash = (reason: string, alert: string): Promise<void> =>
-		handBackDelete(MessageSyncStatus.failed, { alert }, reason, "Search");
-
-	/**
 	 * Give up a delete without touching the mail: it goes back to its folder and
-	 * shows there as not deleted. Where it is by now is for sync to say, or for the
-	 * search when it left its folder (R2, reconcile).
+	 * shows there as not deleted. Where it is by now is for sync to say (R2,
+	 * reconcile).
 	 */
 	const refuseDelete = async (
 		metric: string,
 		reason: string,
-		next?: "Search",
+		syncStatus: MessageItem["syncStatus"] = REFUSED_SYNC_STATUS,
 	): Promise<void> => {
-		await handBackDelete(
-			next ? MessageSyncStatus.failed : REFUSED_SYNC_STATUS,
-			{ metric },
-			reason,
-			next,
-		);
+		await handBackDelete(syncStatus, { metric }, reason);
 		await emitSettleResync();
 	};
 
@@ -503,22 +476,21 @@ export const handleMessageDelete = async (
 			: { kind: "at-source" };
 
 		// Settling an unproven sighting in Trash hands Empty Trash a stranger's uid.
-		// The row goes back on the source pair as refused: that is the set
+		// The row goes back on the source pair: that is the set
 		// the source's own cursor rebuild walks and adjudicates by envelope, which
 		// is the reconcile path (R2) Trash — not paused, no rebuild coming — does
 		// not have.
 		if (placement.kind === "unproven") {
 			await handBackDelete(
-				REFUSED_SYNC_STATUS,
+				MessageSyncStatus.failed,
 				{ alert: "message_delete_paused_placement_unproven" },
 				placement.reason,
 			);
 		} else {
-			// `gone` lands here with `at-source`: the source pair is the set the
-			// rebuild walks, and a row it cannot match against a fresh envelope
-			// snapshot is one it has searched for.
 			await handBackDelete(
-				MessageSyncStatus.synced,
+				placement.kind === "gone"
+					? MessageSyncStatus.failed
+					: MessageSyncStatus.synced,
 				{ metric: "message_delete_dropped_on_pause" },
 				`source mailbox cursor paused, placement ${placement.kind}`,
 			);
@@ -530,8 +502,8 @@ export const handleMessageDelete = async (
 	/**
 	 * Settle a move to Trash that the server did not confirm, by asking it where
 	 * the mail is. The answer ends the job, for the reasons `settleUnconfirmed` of
-	 * MESSAGE_MOVE gives: the source first and selected again, then Trash, and with
-	 * the mail in neither a search outside the account's line.
+	 * MESSAGE_MOVE gives: the source first and selected again, then Trash. With the
+	 * mail in neither, the rounds of both folders settle the row.
 	 *
 	 * It takes the guarded handle for the source and the raw one for Trash: a
 	 * `guardConnectionCursor` wrap checks every `openBox` against the snapshot of
@@ -565,7 +537,6 @@ export const handleMessageDelete = async (
 				? { metric: "message_delete_departed" }
 				: { alert: "message_delete_unproven" },
 			"the message left its source, and Trash does not show it",
-			"Search",
 		);
 		await emitSettleResync();
 	};
@@ -622,9 +593,11 @@ export const handleMessageDelete = async (
 						)
 					: undefined;
 			if (destination?.kind === "gone") {
-				await giveUpWithoutTrash(
+				// An earlier attempt can have moved the mail before Trash went.
+				await handBackDelete(
+					MessageSyncStatus.failed,
+					{ alert: "message_delete_destination_gone" },
 					"Refused to delete: the destination mailbox no longer exists (deleted)",
-					"message_delete_destination_gone",
 				);
 				await emitMailboxResync(emit, { accountId, mailboxId });
 				return;
@@ -721,7 +694,7 @@ export const handleMessageDelete = async (
 						await refuseDelete(
 							"message_delete_without_uid",
 							"a cursor rebuild left the row without a UID",
-							"Search",
+							MessageSyncStatus.failed,
 						);
 					} else if (
 						operation === "move_to_trash" &&
@@ -859,7 +832,7 @@ export const handleMessageDelete = async (
 							await refuseDelete(
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
-								"Search",
+								MessageSyncStatus.failed,
 							);
 							await settleOthers(others, box.uidvalidity);
 							return;
@@ -912,10 +885,12 @@ export const handleMessageDelete = async (
 					// real one and hand the name-hint rule two folders to choose
 					// between; the folder picker offers the ones that exist instead.
 					if (errorMessage.includes("TRYCREATE") && destinationMailboxPath) {
-						await giveUpWithoutTrash(
+						await handBackDelete(
+							MessageSyncStatus.failed,
+							{ alert: "message_delete_destination_missing" },
 							"Refused to delete: the destination mailbox does not exist on the server",
-							"message_delete_destination_missing",
 						);
+						await emitSettleResync();
 						return;
 					}
 

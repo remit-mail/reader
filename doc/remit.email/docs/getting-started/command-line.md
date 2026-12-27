@@ -80,7 +80,7 @@ remit trash 3-6                    # the third to the sixth
 remit undo                         # put back what you moved last
 ```
 
-**Erasing for good needs you.** `remit erase` and `remit trash empty` show what goes and ask first. They only work when a person answers in a terminal, so a script can't erase your mail for good. Erased mail never comes back.
+**Erasing for good asks first.** `remit erase` and `remit trash empty` show what goes and wait for your yes. With `--force` they go on without the question. Erased mail never comes back.
 
 ## More commands
 
@@ -132,6 +132,14 @@ export REMIT_TOKEN="the token"
 export REMIT_SERVER="mail.example.com"
 remit search invoice --json
 ```
+
+Some commands ask whether you are sure. A script can't answer, so there such a command stops and does nothing. Add `--force` to go on without the question:
+
+```bash
+remit trash empty --force
+```
+
+If other mail arrives in Trash just before that, nothing is erased and the command ends with an error. Run it again then.
 
 `--json` prints what the server sent, for another program to read. A command that didn't do everything ends with an error, so a script can trust the exit code instead of reading the output. Is your mail server still reachable, for example?
 

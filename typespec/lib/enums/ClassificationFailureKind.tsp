@@ -5,6 +5,9 @@ enum ClassificationFailureKind {
   @doc("The provider answered 401 or 403.")
   Unauthorized: "Unauthorized",
 
+  @doc("The provider answered 402: the account has no credit.")
+  NoCredit: "NoCredit",
+
   @doc("The provider answered 404: it does not know the model.")
   ModelNotFound: "ModelNotFound",
 

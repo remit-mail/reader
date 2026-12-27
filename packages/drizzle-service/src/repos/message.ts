@@ -1042,71 +1042,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageId: string,
 		expected: PlacementPredicate,
 		mail: RemovedMail,
-		copy?: { messageId: string; expected: PlacementPredicate },
 	): Promise<boolean> {
 		const placed = this.isPlaced(messageId, expected);
-		if (!copy) {
-			return (await this.removeMessages([messageId], mail, () => placed)) > 0;
-		}
-		const labels = await this.db
-			.select()
-			.from(messageLabelTable)
-			.where(eq(messageLabelTable.messageId, messageId));
-		const hasAsManyAsRead = (which?: SQL) =>
-			sql`(select count(*) from ${messageLabelTable} where ${and(
-				eq(messageLabelTable.messageId, messageId),
-				which,
-			)}) = ${labels.length}`;
-		// The listing leads to the account of an invitation.
-		const answer = this.db
-			.select({ suggestionId: calendarSuggestionTable.suggestionId })
-			.from(calendarSuggestionTable)
-			.where(
-				and(
-					inArray(
-						calendarSuggestionTable.accountConfigId,
-						this.db
-							.select({ accountConfigId: threadMessageTable.accountConfigId })
-							.from(threadMessageTable)
-							.where(eq(threadMessageTable.messageId, messageId)),
-					),
-					eq(calendarSuggestionTable.messageId, messageId),
-					ne(calendarSuggestionTable.state, CalendarSuggestionState.Pending),
-				),
-			);
-		const guard = and(
-			placed,
-			this.isPlaced(copy.messageId, copy.expected),
-			notExists(answer),
-			hasAsManyAsRead(),
-			hasAsManyAsRead(
-				inList(
-					messageLabelTable.labelId,
-					labels.map(({ labelId }) => labelId),
-				),
-			),
-		) as SQL;
-		const now = Date.now();
-		const labelsOnCopy = insertWhere(
-			this.db,
-			messageLabelTable,
-			labels.map((label) => ({
-				...label,
-				messageLabelId: MessageLabelRepo.deriveId(
-					copy.messageId,
-					label.labelId,
-				),
-				messageId: copy.messageId,
-				createdAt: now,
-				updatedAt: now,
-			})),
-			guard,
-		).onConflictDoNothing();
-		return (
-			(await this.removeMessages([messageId], mail, () => guard, [
-				labelsOnCopy,
-			])) > 0
-		);
+		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
 	}
 
 	async deleteMany(messageIds: string[], mail: RemovedMail): Promise<void> {
@@ -1157,7 +1095,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageIds: readonly string[],
 		mail: RemovedMail,
 		guard?: SubtreeGuard,
-		before: readonly SqliteBatchItem[] = [],
 	): Promise<number> {
 		let removedCount = 0;
 		for (const batch of chunk(messageIds, MAIL_DELETE_BATCH_SIZE)) {
@@ -1169,7 +1106,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
-				...before,
 				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
@@ -1436,7 +1372,11 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.selectDistinct({ uid: messageTable.uid })
 			.from(messageTable)
 			.where(
-				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, after)),
+				and(
+					standsIn(mailboxId),
+					eq(messageTable.status, "active"),
+					gt(messageTable.uid, after),
+				),
 			)
 			.orderBy(messageTable.uid)
 			.limit(limit);
@@ -1580,11 +1520,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 
 	async listActivePlacements(
 		mailboxId: string,
-		uids: readonly number[] | "Any",
-		page?: Parameters<IMessageRepository["listActivePlacements"]>[2],
+		uids: readonly number[],
+		limit: number,
 	): Promise<RowPlacement[]> {
-		const row = sql`${messageTable}.rowid`;
-		const placements = this.db
+		return this.db
 			.select({
 				messageId: messageTable.messageId,
 				mailboxId: messageTable.mailboxId,
@@ -1596,22 +1535,13 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.from(messageTable)
 			.where(
 				and(
-					eq(messageTable.mailboxId, mailboxId),
-					uids === "Any" ? undefined : inList(messageTable.uid, uids),
+					standsIn(mailboxId),
+					inList(messageTable.uid, uids),
 					eq(messageTable.status, "active"),
-					ne(messageTable.syncStatus, "abandoned"),
-					ownsItsUid,
-					page?.after
-						? gt(
-								row,
-								sql`(SELECT rowid FROM ${messageTable} WHERE message_id = ${page.after})`,
-							)
-						: undefined,
 				),
-			);
-		return page
-			? placements.orderBy(messageTable.uid, row).limit(page.limit)
-			: placements;
+			)
+			.orderBy(messageTable.uid, sql`${messageTable}.rowid`)
+			.limit(limit);
 	}
 
 	async listIdentityCandidates(
@@ -2013,7 +1943,29 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			);
 		}
 		if (claim.kind === "Move") {
+			// Another program moved it, so its labels go. A move or filing of ours that
+			// gave up can still have arrived, and then this is where it put the mail.
+			const movedElsewhere = exists(
+				this.db
+					.select({ messageId: messageTable.messageId })
+					.from(messageTable)
+					.where(
+						and(
+							eq(messageTable.messageId, messageId),
+							...placementTerms(claim.from),
+							eq(messageTable.status, "active"),
+							notInArray(messageTable.syncStatus, ["failed", "abandoned"]),
+							ne(messageTable.mailboxId, mailboxId),
+							folderIsHere,
+						),
+					),
+			);
 			claims.push(
+				this.db
+					.delete(messageLabelTable)
+					.where(
+						and(eq(messageLabelTable.messageId, messageId), movedElsewhere),
+					),
 				this.db
 					.update(messageTable)
 					.set({

@@ -28,12 +28,17 @@ import {
 } from "./scheduling.js";
 import type { RecurrenceScopeValue, ScopedWrite } from "./scope.js";
 
-type Account = Pick<AccountItem, "accountId" | "email" | "syncedServices">;
+type Account = Pick<
+	AccountItem,
+	"accountId" | "email" | "syncedServices" | "deletedAt"
+>;
 
 /** Whether an account can send: a scheduling message goes out as mail. */
 export const sendsMail = (
-	account: Pick<AccountItem, "syncedServices">,
-): boolean => account.syncedServices.includes(AccountService.Mail);
+	account: Pick<AccountItem, "syncedServices" | "deletedAt">,
+): boolean =>
+	account.deletedAt === undefined &&
+	account.syncedServices.includes(AccountService.Mail);
 
 /**
  * The account invitations go out from by default: the one the reader set, while

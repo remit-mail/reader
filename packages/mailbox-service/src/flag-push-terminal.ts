@@ -33,9 +33,9 @@ export interface ResolveExhaustedFlagPushResult {
  * 1. DEPARTED (expected) — the message is no longer in its folder, confirmed by
  *    {@link isMessageGoneFromOpenMailbox} rather than by a FETCH coming back
  *    empty. One folder can't say whether the mail is gone or in another folder,
- *    so the row and the marker stay, and the caller asks for the search of every
- *    folder. When that finds the mail, a sync round pushes the marker there.
- *    When no folder has it, the marker goes with the row. Routine, no alarm.
+ *    so the row and the marker stay, and the caller asks for a sync of the folder.
+ *    When the mail shows up in another folder, a sync round pushes the marker
+ *    there. Otherwise the marker goes with the row. Routine, no alarm.
  * 2. BROKEN — the server answers and the message still exists, or its folder
  *    does not open, but the flag push keeps failing. The caller undoes the
  *    change, so the person sees that the server didn't take it. Logged with an

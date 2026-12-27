@@ -630,7 +630,6 @@ model DeleteMessagesInput {
     Without it a message already in Trash stays there and counts in `failureCount`.
     """)
   @harmlessWhen(false)
-  @needsPerson
   permanent?: boolean = false;
 
   @doc("""

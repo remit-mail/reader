@@ -56,6 +56,21 @@ describe("participationOf", () => {
 		assert.equal(participationOf(parsed.master, SELF), "Organizer");
 	});
 
+	it("reads guests without an organizer as unscheduled when an account has no address", async () => {
+		const parsed = await read(
+			calendar(
+				...event(
+					"DTSTART:20260907T090000Z",
+					"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.com",
+				),
+			),
+		);
+		assert.equal(
+			participationOf(parsed.master, selfAddressSet(["", "me@example.com"])),
+			"Unscheduled",
+		);
+	});
+
 	it("reads the reader's own PARTSTAT, and a missing one as owed", async () => {
 		for (const [line, expected] of [
 			["ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com", "Accepted"],

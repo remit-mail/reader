@@ -68,7 +68,7 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 			failureCount: 1,
 		});
 
-		// Remit has not seen this move, so only the worker can find it.
+		// Remit has not seen this move.
 		await moveServerMessage(run.imapUser, TRASH, "INBOX", QUEUED_SUBJECT);
 		expect(await erase(QUEUED_SUBJECT)).toEqual({
 			successCount: 1,
@@ -87,7 +87,6 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 			{ timeoutMs: 120_000, what: "the message left in Trash to be erased" },
 		);
 
-		// The same row, so what Remit knew about the message is still there.
 		await api.completeSyncRound(run.accountId);
 		expect(await api.messageIdForSubject(run.inboxId, QUEUED_SUBJECT)).toBe(
 			ids.get(QUEUED_SUBJECT),
@@ -99,8 +98,8 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 		}
 	});
 
-	// A mail without a Message-ID is searched for by its day of arrival, and that is
-	// another one now. So the search does not find it, and does not call it gone.
+	// A mail without a Message-ID is recognised by its text, also when its day of
+	// arrival is another one now.
 	test("keeps a message without a Message-ID that another client filed again on another day", async () => {
 		test.setTimeout(300_000);
 

@@ -219,12 +219,17 @@ export const collectionsForListing = async (
 
 type Organizer = Pick<AccountItem, "accountId" | "email" | "syncedServices">;
 
-/** The account config's accounts: who the reader is, and who can send. */
-const accountsOf = (
+/**
+ * The account config's accounts: who the reader is, and who can send. A removed
+ * one is neither, though its row can still be there.
+ */
+const accountsOf = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 ): Promise<AccountItem[]> =>
-	deps.accounts.listAllByAccountConfig(accountConfigId);
+	(await deps.accounts.listAllByAccountConfig(accountConfigId)).filter(
+		(account) => account.deletedAt === undefined,
+	);
 
 /** Who can organize an event in this calendar and answer one. */
 const organizersIn = async (

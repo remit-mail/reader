@@ -52,6 +52,7 @@ describe("a provider status", () => {
 	for (const [status, kind] of [
 		[401, ClassificationFailureKind.Unauthorized],
 		[403, ClassificationFailureKind.Unauthorized],
+		[402, ClassificationFailureKind.NoCredit],
 		[404, ClassificationFailureKind.ModelNotFound],
 		[429, ClassificationFailureKind.RateLimited],
 		[400, ClassificationFailureKind.Rejected],

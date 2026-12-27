@@ -15,8 +15,8 @@ import {
  * Only `abandonedMutation` is written. A copy says nothing about where its original
  * is, so `syncStatus` stays what it was, and a sync goes on as before. A move that is
  * under way keeps the mark (`updateUid`). It replaces that of a move or delete that was
- * refused, or whose search ended in doubt. An original whose own move, delete or erase
- * has no answer yet keeps saying that, because the search depends on it.
+ * refused. An original whose own move, delete or erase has no answer yet keeps saying
+ * that.
  *
  * A delete for good that waits behind the copy was asked for by a person who counted
  * on the copy, so the original comes back in its folder. One that began keeps its
