@@ -10,21 +10,18 @@ import {
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
-import { MIN_CUT_OFF } from "@remit/mailbox-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import { type EmitEvent, emitFrom } from "../emit.js";
 import type {
 	MessageMoveEvent,
-	PlacementMovePushEvent,
 	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
 } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { handleMessageMove } from "./message-move.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
 import { syncMessages } from "./sync-messages.js";
@@ -466,6 +463,15 @@ describe("a folder that another mail program renamed", () => {
 		);
 	};
 
+	/** To Remit another program moved the mail, so its labels are gone. */
+	const withoutLabels = (listed: Awaited<ReturnType<typeof listedIn>>) =>
+		Object.fromEntries(
+			Object.entries(listed).map(([subject, shown]) => [
+				subject,
+				{ ...shown, names: [] },
+			]),
+		);
+
 	/** Files each mail of the folder as a newsletter, under a label with its subject. */
 	const file = async (world: World, fullPath: string) => {
 		const { accountConfigId } = world.account;
@@ -506,7 +512,7 @@ describe("a folder that another mail program renamed", () => {
 			await round(world);
 		};
 
-		it(`shows its mail with category, label and conversation (renamed ${when} the update)`, async (t) => {
+		it(`shows its mail with category and conversation (renamed ${when} the update)`, async (t) => {
 			const world = await settledWorld(t);
 			world.imap.deliver(
 				"Archive",
@@ -526,7 +532,10 @@ describe("a folder that another mail program renamed", () => {
 
 			await renamed(world);
 
-			assert.deepEqual(await listedIn(world, "Old mail"), before);
+			assert.deepEqual(
+				await listedIn(world, "Old mail"),
+				withoutLabels(before),
+			);
 		});
 
 		it(`gives no mail the label of another one with the same Message-ID (renamed ${when} the update)`, async (t) => {
@@ -543,7 +552,10 @@ describe("a folder that another mail program renamed", () => {
 			await renamed(world);
 
 			assert.deepEqual(await listedIn(world, "INBOX"), inbox);
-			assert.deepEqual(await listedIn(world, "Old mail"), archive);
+			assert.deepEqual(
+				await listedIn(world, "Old mail"),
+				withoutLabels(archive),
+			);
 			assert.deepEqual(archive.one.names, ["one"]);
 			assert.deepEqual(inbox.other.names, ["other"]);
 		});
@@ -1081,48 +1093,6 @@ describe("mail that stayed without its text", () => {
 			await assert.rejects(syncMessageBody(job, world.ctx(), count));
 		}
 		await syncMessageBody(job, world.ctx(), attempts.body);
-		world.imap.deliver("INBOX", mail("<new@example.com>"));
-		await world.sync(mailboxId);
-
-		assert.ok(await world.row(messageId));
-		assert.deepEqual(await jobsForIt(), []);
-	});
-
-	it("is asked for once when it fell below what a large folder shows", async (t) => {
-		const world = await settledWorld(t);
-		const { messageId, mailboxId, uid } = await mailIn(world, "INBOX");
-		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
-			world.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
-		}
-		world.imap.expunge("INBOX", uid);
-		await world.sync(mailboxId);
-		world.queue.sent.length = 0;
-		const { attempts } = world.ctx().config;
-		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-		t.mock.timers.tick(DAY_MS + 1000);
-		// The newer mail has its text, so the one round asks for this mail.
-		for (const row of await world.client.message.listAllByMailbox(mailboxId)) {
-			if (row.messageId === messageId) continue;
-			await world.client.message.update(row.messageId, {
-				bodyStorageKey: "file:///stored",
-			});
-		}
-		const jobsForIt = async () =>
-			(await round(world)).filter((job) => job.messageIds.includes(messageId));
-
-		const [job] = await jobsForIt();
-		for (let count = 1; count < attempts.body; count++) {
-			await assert.rejects(syncMessageBody(job, world.ctx(), count));
-		}
-		await syncMessageBody(job, world.ctx(), attempts.body);
-		const search = world
-			.queued()
-			.find(({ type }) => type === "PLACEMENT_MOVE_PUSH");
-		await handlePlacementMovePush(
-			search as unknown as PlacementMovePushEvent,
-			world.ctx(),
-			1,
-		);
 		world.imap.deliver("INBOX", mail("<new@example.com>"));
 		await world.sync(mailboxId);
 

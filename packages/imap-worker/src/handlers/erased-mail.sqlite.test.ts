@@ -18,7 +18,6 @@ import type {
 	MailboxDeleteEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
-	PlacementMovePushEvent,
 	SyncMessageBodyEvent,
 } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
@@ -26,7 +25,6 @@ import { handleEmptyTrash } from "./empty-trash.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 const { Accepted, Pending } = CalendarSuggestionState;
@@ -215,14 +213,6 @@ const deletePermanently = async (a: Arranged): Promise<void> => {
 	);
 };
 
-/** The newest search that was asked for. It goes over every folder. */
-const search = (w: World, ctx = w.ctx(), receiveCount = 1): Promise<void> =>
-	handlePlacementMovePush(
-		last<PlacementMovePushEvent>(w, "PLACEMENT_MOVE_PUSH"),
-		ctx,
-		receiveCount,
-	);
-
 const deleteFolder = async (
 	{ w, folder }: Arranged,
 	moveMailTo: string | null = null,
@@ -281,8 +271,8 @@ describe("a mail that is gone for good leaves no invitation and no label", () =>
 	});
 });
 
-/** Remit moves a mail that another program took, and searches every folder for it. */
-const moveAndSearch = async ({
+/** Remit moves a mail that another program took, and its folders are read. */
+const moveAndSync = async ({
 	w,
 	folders,
 	folder,
@@ -304,13 +294,13 @@ const moveAndSearch = async ({
 		w.ctx(),
 		1,
 	);
-	await search(w);
+	await w.syncQueued();
 };
 
-describe("a mail that a search finds nowhere", () => {
+describe("a mail that Remit could not move or delete, and that no folder lists", () => {
 	it("comes back with its label and its answer when the server shows it again", async () => {
 		const a = await arrange("INBOX");
-		await moveAndSearch(a);
+		await moveAndSync(a);
 		a.w.imap.deliver("Archive", INVITATION);
 		await assertReturns(a, a.folders.Archive);
 	});
@@ -319,7 +309,7 @@ describe("a mail that a search finds nowhere", () => {
 		const a = await arrange("INBOX");
 		a.w.imap.expunge("INBOX", a.uid);
 		await deletePermanently(a);
-		await search(a.w);
+		await a.w.syncQueued();
 		a.w.imap.deliver("Archive", INVITATION);
 		await assertReturns(a, a.folders.Archive);
 	});
@@ -330,46 +320,29 @@ describe("a mail that a search finds nowhere", () => {
 		await syncWithBodies(a.w, a.folders.Archive);
 		a.w.imap.expunge("INBOX", a.uid);
 		await deletePermanently(a);
-		await search(a.w);
+		await a.w.syncQueued();
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(await leftOf(a.w, a.messageId), {
 			labels: [LABEL],
 			invitations: [Accepted],
 		});
 	});
+});
 
-	it("keeps its row, label and answer when another row lists a copy, and its answer once the label is off", async () => {
-		const a = await arrange("INBOX");
-		a.w.imap.deliver("Archive", INVITATION);
-		const [copy] = await syncWithBodies(a.w, a.folders.Archive);
-		assert.notEqual(copy, a.messageId);
-		await moveAndSearch(a);
-		assert.ok(await a.w.row(a.messageId));
-		assert.deepEqual(await leftOf(a.w, a.messageId), EVERYTHING);
-
-		await a.w.client.messageLabel.remove(a.messageId, LABEL);
-		await moveAndSearch(a);
-		assert.equal(await a.w.row(a.messageId), undefined);
-		assert.deepEqual(await leftOf(a.w, a.messageId), {
-			labels: [],
-			invitations: [Accepted],
-		});
+it("a mail that another program moved keeps its answer and loses its label, also when its old folder is numbered again", async () => {
+	const a = await arrange("INBOX");
+	moveElsewhere(a, "INBOX", "Archive");
+	a.w.imap.renumber("INBOX", 2);
+	await a.w.sync(a.folder.mailboxId);
+	await a.w.sync(a.folder.mailboxId);
+	assert.deepEqual(await syncWithBodies(a.w, a.folders.Archive), [a.messageId]);
+	assert.deepEqual(await leftOf(a.w, a.messageId), {
+		...EVERYTHING,
+		labels: [],
 	});
 });
 
 describe("a mail that comes back keeps its label and its answer", () => {
-	it("when another program moved it and its old folder is numbered again", async () => {
-		const a = await arrange("INBOX");
-		moveElsewhere(a, "INBOX", "Archive");
-		a.w.imap.renumber("INBOX", 2);
-		await a.w.sync(a.folder.mailboxId);
-		await a.w.sync(a.folder.mailboxId);
-		assert.deepEqual(await syncWithBodies(a.w, a.folders.Archive), [
-			a.messageId,
-		]);
-		assert.deepEqual(await leftOf(a.w, a.messageId), EVERYTHING);
-	});
-
 	it("when another program takes it out of Trash while Trash is emptied", async () => {
 		const a = await arrange("Trash");
 		await emptyTrash(a, () => moveElsewhere(a, "Trash", "Archive"));
@@ -397,9 +370,7 @@ describe("a mail that comes back keeps its label and its answer", () => {
 			behind,
 			1,
 		);
-		await search(w, behind);
-		await assert.rejects(search(w, behind), /once more/);
-		await search(w, behind, 2);
+		await w.syncQueued();
 		await assertReturns(a, a.folders.Archive);
 	});
 
