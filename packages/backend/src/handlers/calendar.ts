@@ -520,6 +520,12 @@ export const updateCalendarFor = async (
 	}
 	const rezone =
 		patch.timezone !== undefined && patch.timezone !== current.value.timezone;
+	if (rezone && isConnected(current.value)) {
+		return refuseCalendar(
+			"ConnectedCalendar",
+			`"${current.value.displayName}" is a calendar of a connected account, so its time zone is the one its provider gives it`,
+		);
+	}
 
 	const { repos } = deps.calendarStore;
 	const rewrites: CalendarWrite[] = [];

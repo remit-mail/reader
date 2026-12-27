@@ -8,6 +8,7 @@ import {
 	calendarFeedIsUnmodifiedSince,
 	hashCalendarFeedToken,
 	isCalendarFeedToken,
+	isConnected,
 	mintCalendarFeedToken,
 	readCalendarFeedToken,
 } from "@remit/calendar-service";
@@ -22,6 +23,7 @@ import type {
 	PublicOperationHandler,
 } from "../types.js";
 import {
+	badRequest,
 	type CalendarDeps,
 	type CalendarOutcome,
 	calendarDepsOf,
@@ -53,6 +55,12 @@ export const putCalendarFeedFor = async (
 ): Promise<CalendarOutcome<CalendarFeedResponse>> => {
 	const calendar = await findCalendarFor(deps, accountConfigId, calendarId);
 	if (!calendar.ok) return calendar;
+	if (isConnected(calendar.value)) {
+		return refuseCalendar(
+			"ConnectedCalendar",
+			`"${calendar.value.displayName}" is a calendar of a connected account and cannot have a feed address`,
+		);
+	}
 
 	const secret = mintCalendarFeedToken();
 	const stored = await deps.calendarFeedToken.put({
@@ -235,7 +243,11 @@ export const CalendarFeedDetailOperations: Record<
 		const deps = calendarDepsOf(ctx.client);
 
 		const minted = await putCalendarFeedFor(deps, accountConfigId, calendarId);
-		if (!minted.ok) return notFound(minted.error.message);
+		if (!minted.ok) {
+			return minted.error.code === "NotFound"
+				? notFound(minted.error.message)
+				: badRequest(minted.error);
+		}
 		return minted.value;
 	},
 

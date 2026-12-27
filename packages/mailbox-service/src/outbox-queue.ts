@@ -25,9 +25,9 @@ import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
 import { inTurn } from "./in-turn.js";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import {
-	canArriveTwice,
 	isOpenForWork,
-	outboxReasonOf,
+	type MayHaveArrived,
+	refuseIfItMayHaveArrived,
 } from "./outbox-status.js";
 
 export interface SendMessageEvent {
@@ -168,32 +168,6 @@ const FROM_MAY_HAVE_ARRIVED_MESSAGE =
 
 const CALENDAR_SENDER_MESSAGE =
 	"This is a calendar message, and it can only go out from the account it was made with. Choose that account in From again.";
-
-const MAY_HAVE_ARRIVED_MESSAGE =
-	"This message may already have arrived, so it was not changed or sent again.";
-
-const ASK_THE_PERSON_MESSAGE =
-	"Ask the person it is from: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
-
-/**
- * What to do with a message that may have arrived. The app shows its reason beside
- * the buttons that edit it and send it again. A caller that has not shown it asks
- * for a refusal, decided on the same read its write is conditional on, so a
- * delivery that settles in between is refused too.
- */
-type MayHaveArrived = "Send" | "Refuse";
-
-const refuseIfItMayHaveArrived = (
-	message: OutboxMessageItem,
-	mayHaveArrived: MayHaveArrived,
-): void => {
-	if (!canArriveTwice(message) || mayHaveArrived === "Send") return;
-	throw new ConflictError(
-		[MAY_HAVE_ARRIVED_MESSAGE, outboxReasonOf(message), ASK_THE_PERSON_MESSAGE]
-			.filter(Boolean)
-			.join(" "),
-	);
-};
 
 const CHANGED_WHILE_SENDING_MESSAGE =
 	"This message was changed somewhere else at the same moment, so it was not sent. Send it again.";

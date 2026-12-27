@@ -105,8 +105,39 @@ describe("remit redrive, against the shipped queue definitions", () => {
 		);
 	});
 
-	it("points a sync dead-letter queue at a purge instead", async () => {
+	it("sends the folder changes of the mailbox queue again, and nothing else there", async () => {
+		const jobs = [
+			'{"type":"EMPTY_TRASH"}',
+			'{"type":"MAILBOX_CREATE"}',
+			'{"type":"SYNC_MAILBOXES"}',
+			"not JSON",
+			'{"type":"MAILBOX_RENAME"}',
+			'{"type":"MAILBOX_DELETE"}',
+		];
+		for (const body of jobs) {
+			store.sendMessage({
+				queueName: "remit-mailboxes-dlq.fifo",
+				body,
+				groupId: body,
+				deduplicationId: body,
+			});
+		}
+
 		const result = await cli(["remit-mailboxes-dlq.fifo"]);
+
+		assert.equal(result.code, 0);
+		assert.match(result.out, /Moved 3 message\(s\)/);
+		assert.match(result.out, /Left 3 message\(s\) there .* Purge them/);
+		assert.deepEqual(
+			store
+				.receiveMessages({ queueName: "remit-mailboxes.fifo", maxMessages: 10 })
+				.map((message) => message.body),
+			[jobs[1], jobs[4], jobs[5]],
+		);
+	});
+
+	it("points a sync dead-letter queue at a purge instead", async () => {
+		const result = await cli(["remit-messages-dlq.fifo"]);
 
 		assert.equal(result.code, 2);
 		assert.match(result.err, /Purge it instead/);

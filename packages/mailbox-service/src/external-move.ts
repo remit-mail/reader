@@ -23,7 +23,8 @@ export interface ExternalMoveLogger {
 export interface Departures {
 	/**
 	 * The folder no longer holds the row's UID, so the mail has left it. A row
-	 * that a cursor rebuild left without a UID stands nowhere either.
+	 * that a cursor rebuild left without a UID stands nowhere either, and neither
+	 * does one whose folder is gone.
 	 */
 	departed: Set<string>;
 	/** The folder still holds it, so a sighting elsewhere is another copy. */
@@ -83,7 +84,7 @@ export const confirmDepartures = async (
 	const bySource = new Map<string, IdentityCandidate[]>();
 	for (const row of rows) {
 		if (row.status !== MessageStatus.active) continue;
-		if (row.uid === 0) {
+		if (row.uid === 0 || row.folderIsGone) {
 			departures.departed.add(row.messageId);
 			continue;
 		}

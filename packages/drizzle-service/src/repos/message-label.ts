@@ -5,9 +5,12 @@ import type {
 } from "@remit/data-ports";
 import { and, desc, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { NotFoundError } from "../error.js";
 import { deterministicBase36Id } from "../id.js";
 import { messageLabelTable } from "../schema.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { messageExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -44,22 +47,28 @@ export class MessageLabelRepo implements IMessageLabelRepository {
 			input.labelId,
 		);
 		const appliedByFilterId = input.appliedByFilterId ?? null;
-		const [row] = await this.db
-			.insert(messageLabelTable)
-			.values({
-				messageLabelId,
-				messageId: input.messageId,
-				labelId: input.labelId,
-				accountConfigId: input.accountConfigId,
-				appliedByFilterId,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await insertWhere(
+			this.db,
+			messageLabelTable,
+			[
+				{
+					messageLabelId,
+					messageId: input.messageId,
+					labelId: input.labelId,
+					accountConfigId: input.accountConfigId,
+					appliedByFilterId,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			messageExists(this.db, input.messageId),
+		)
 			.onConflictDoUpdate({
 				target: messageLabelTable.messageLabelId,
 				set: { appliedByFilterId, updatedAt: now },
 			})
 			.returning();
+		if (!row) throw new NotFoundError(`Message not found: ${input.messageId}`);
 		return rowToMessageLabel(row);
 	}
 

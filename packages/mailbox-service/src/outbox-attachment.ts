@@ -30,7 +30,11 @@ import {
 	normalizeAttachmentContentType,
 	sanitizeAttachmentFilename,
 } from "./outbox-attachment-filename.js";
-import { isOpenForWork } from "./outbox-status.js";
+import {
+	isOpenForWork,
+	type MayHaveArrived,
+	refuseIfItMayHaveArrived,
+} from "./outbox-status.js";
 import { whileBytesMove } from "./while-bytes-move.js";
 
 /**
@@ -98,6 +102,7 @@ export type CompleteOutboxAttachmentOutcome =
 export interface MintOutboxAttachmentInput {
 	accountConfigId: string;
 	outboxMessageId: string;
+	mayHaveArrived?: MayHaveArrived;
 	filename: string;
 	contentType: string;
 	sizeBytes: number;
@@ -106,6 +111,7 @@ export interface MintOutboxAttachmentInput {
 export interface StoreInlineOutboxAttachmentInput {
 	accountConfigId: string;
 	outboxMessageId: string;
+	mayHaveArrived?: MayHaveArrived;
 	filename: string;
 	contentType: string;
 	content: Buffer;
@@ -114,6 +120,7 @@ export interface StoreInlineOutboxAttachmentInput {
 export interface CopyOutboxAttachmentInput {
 	accountConfigId: string;
 	outboxMessageId: string;
+	mayHaveArrived?: MayHaveArrived;
 	/** The mail and the part of it that hold the file. The caller owns that mail. */
 	messageId: string;
 	partPath: string;
@@ -129,7 +136,10 @@ export interface RenewOutboxAttachmentInput {
 	outboxAttachmentId: string;
 }
 
-export type CompleteOutboxAttachmentInput = RenewOutboxAttachmentInput;
+export interface CompleteOutboxAttachmentInput
+	extends RenewOutboxAttachmentInput {
+	mayHaveArrived?: MayHaveArrived;
+}
 
 export interface OutboxAttachmentConfig {
 	outboxMessageService: IOutboxMessageRepository;
@@ -183,6 +193,7 @@ export class OutboxAttachmentService {
 	private getWritableDraft = async (
 		accountConfigId: string,
 		outboxMessageId: string,
+		mayHaveArrived: MayHaveArrived = "Send",
 	): Promise<OutboxMessageItem> => {
 		const outbox = await this.outboxMessageService.get(
 			accountConfigId,
@@ -195,6 +206,7 @@ export class OutboxAttachmentService {
 				`This message is already ${outbox.status} and can no longer take an attachment. Start a new message to change it.`,
 			);
 		}
+		refuseIfItMayHaveArrived(outbox, mayHaveArrived);
 
 		return outbox;
 	};
@@ -314,7 +326,12 @@ export class OutboxAttachmentService {
 		input: CopyOutboxAttachmentInput,
 	): Promise<CompleteOutboxAttachmentOutcome> => {
 		const { accountConfigId, outboxMessageId, filename, contentType } = input;
-		await this.getWritableDraft(accountConfigId, outboxMessageId);
+		const { mayHaveArrived } = input;
+		await this.getWritableDraft(
+			accountConfigId,
+			outboxMessageId,
+			mayHaveArrived,
+		);
 		const outboxAttachmentId = deriveCopiedAttachmentId(
 			outboxMessageId,
 			input.messageId,
@@ -365,7 +382,14 @@ export class OutboxAttachmentService {
 			);
 		}
 		const row = await this.reserve(
-			{ accountConfigId, outboxMessageId, filename, contentType, sizeBytes },
+			{
+				accountConfigId,
+				outboxMessageId,
+				mayHaveArrived,
+				filename,
+				contentType,
+				sizeBytes,
+			},
 			outboxAttachmentId,
 		);
 		if ("outcome" in row) return row;
@@ -381,6 +405,7 @@ export class OutboxAttachmentService {
 				return this.complete({
 					accountConfigId,
 					outboxMessageId,
+					mayHaveArrived,
 					outboxAttachmentId,
 				});
 			});
@@ -397,6 +422,7 @@ export class OutboxAttachmentService {
 		const outbox = await this.getWritableDraft(
 			input.accountConfigId,
 			input.outboxMessageId,
+			input.mayHaveArrived,
 		);
 
 		const filename = sanitizeAttachmentFilename(input.filename);
@@ -523,6 +549,7 @@ export class OutboxAttachmentService {
 		const outbox = await this.getWritableDraft(
 			input.accountConfigId,
 			input.outboxMessageId,
+			input.mayHaveArrived,
 		);
 
 		const held = await this.attachments.listByOutboxMessage(

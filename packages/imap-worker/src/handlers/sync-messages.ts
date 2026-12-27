@@ -4,22 +4,22 @@ import type {
 	IMailboxRepository,
 	IMessageRepository,
 	MailboxLease,
-	MessageItem,
 } from "@remit/data-ports";
 import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
-	departedRowsOf,
+	departedOf,
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
-	isGivenBack,
+	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
 	MailConnectionError,
 	type MessageSyncService,
 	type SyncedMessage,
+	unlistedRowsOf,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
@@ -137,6 +137,8 @@ export const syncMessages = async (
 		account,
 		log,
 		async (credentials) => {
+			const borrowed = pool.borrow(account, credentials);
+			let wasConnected = false;
 			// Acquire lock before starting sync operation
 			const { executed } = await mailboxLockService.withMailboxLock(
 				event.mailboxId,
@@ -147,14 +149,16 @@ export const syncMessages = async (
 						await syncMailboxMessages(
 							event,
 							account,
-							pool.borrow(account, credentials),
+							borrowed,
 							lease,
 							{
 								accountService,
 								mailboxService,
 								messageService: ctx.client.message,
-								syncServiceFor: (connection) =>
-									messageSyncServiceFor(ctx, account, connection),
+								syncServiceFor: (connection) => {
+									wasConnected = true;
+									return messageSyncServiceFor(ctx, account, connection);
+								},
 								emit: emitFrom(ctx),
 								metrics,
 								config,
@@ -200,11 +204,18 @@ export const syncMessages = async (
 						// never become the failure that is reported. A read that cannot answer
 						// leaves the round on the loud path below, with the real error and the
 						// state write that goes with it intact.
-						const folderIsGone = await isMailboxMutationInFlight(
-							mailboxService,
-							event.accountId,
-							event.mailboxId,
-						).catch(() => false);
+						//
+						// Another mail program can delete the folder too. Its row is still
+						// there then, and the next round removes it.
+						const folderIsGone =
+							isFolderUnlistedUpstream(err) ||
+							(await isMailboxMutationInFlight(
+								mailboxService,
+								event.accountId,
+								event.mailboxId,
+							).catch(() => false)) ||
+							(wasConnected &&
+								(await isUnlistedNow(event, mailboxService, borrowed)));
 						if (folderIsGone) {
 							log.warn(
 								{
@@ -238,6 +249,30 @@ export const syncMessages = async (
 			}
 		},
 	);
+};
+
+/**
+ * Asks the mail server after a failure whether it still lists the folder. The
+ * failure doesn't always say so: Dovecot closes the connection when the folder
+ * it has open is deleted, and one that is deleted at this moment is still listed.
+ * Only for a sync that had a connection: a server that doesn't answer can take
+ * minutes to fail, and a second wait would outlast the job's time on the queue.
+ */
+const isUnlistedNow = async (
+	{ accountId, mailboxId }: SyncMessagesEvent,
+	mailboxService: IMailboxRepository,
+	borrowed: BorrowedConnection,
+): Promise<boolean> => {
+	try {
+		const { fullPath } = await mailboxService.get(accountId, mailboxId);
+		const connection = await borrowed.getConnection();
+		await connection.readMailboxStatus(fullPath);
+		return false;
+	} catch (error) {
+		return isFolderUnlistedUpstream(error);
+	} finally {
+		await borrowed.release();
+	}
 };
 
 interface SyncDeps {
@@ -308,12 +343,13 @@ const syncMailboxMessages = async (
 
 	// Mail that left the folder is in no list of changes, so what the folder holds
 	// is held against its rows. That waits for the round that has read all else: a
-	// mail that only got another place here has been followed by then.
+	// mail that only got another place here has been followed by then. One mail that
+	// left is enough: the search it asks for looks for the others too.
 	const departedSince = async (
 		connection: IImapConnection,
-	): Promise<MessageItem[]> => {
+	): Promise<string | undefined> => {
 		const synced = await mailboxService.get(account.accountId, mailboxId);
-		if (isCursorRebuildNeeded(synced.cursorState)) return [];
+		if (isCursorRebuildNeeded(synced.cursorState)) return undefined;
 		const guarded = guardConnectionCursor(
 			connection,
 			{ mailboxService },
@@ -321,11 +357,20 @@ const syncMailboxMessages = async (
 			synced,
 		);
 		await guarded.openBox(synced.fullPath, true, true);
-		const rows = await departedRowsOf(guarded, messageService, mailboxId);
-		return rows.filter((row) => !isGivenBack(row));
+		const listed = new Set(await guarded.search(["ALL"]));
+		for await (const rows of unlistedRowsOf(
+			listed,
+			messageService,
+			mailboxId,
+			"Settled",
+		)) {
+			const [gone] = await departedOf(guarded, rows);
+			if (gone) return gone.messageId;
+		}
+		return undefined;
 	};
 
-	const { departed, ...result } = await (async () => {
+	const { gone, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 		const syncService = syncServiceFor(connection);
 		const round = await syncService.syncMessages(
@@ -337,7 +382,7 @@ const syncMailboxMessages = async (
 		);
 		return {
 			...round,
-			departed: round.hasMore ? [] : await departedSince(connection),
+			gone: round.hasMore ? undefined : await departedSince(connection),
 		};
 	})().finally(() => borrowed.release());
 	await lease.renew();
@@ -381,9 +426,8 @@ const syncMailboxMessages = async (
 
 	// A mail that another program moved is followed by the sync of its new folder,
 	// so that goes first: this folder takes one more round behind it.
-	const [gone] = departed;
 	if (gone && event.isSecondLook) {
-		await requestSearch(emit, account, gone.messageId, {
+		await requestSearch(emit, account, gone, {
 			departedFrom: mailboxId,
 		});
 	} else if (gone) {

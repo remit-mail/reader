@@ -23,15 +23,10 @@ import { readIfMatch } from "./calendar-event.js";
 import {
 	completeOutboxAttachment,
 	copyOutboxAttachment,
+	mayHaveArrivedOf,
 	mintOutboxAttachment,
 	renewOutboxAttachment,
 } from "./outbox-attachment.js";
-
-const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
-	(context.request.query as { mayHaveArrived?: boolean }).mayHaveArrived ===
-	false
-		? "Refuse"
-		: "Send";
 
 /** The `updatedAt` of the draft the caller read. No version, or `*`, asks nothing. */
 const readUpdatedAtOf = (context: Context): number | undefined => {
