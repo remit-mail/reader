@@ -66,13 +66,20 @@ export const calendarExists = (db: RepositoryDb, calendarId: string): SQL =>
  */
 export const isFolderHere = ne(mailboxTable.syncStatus, MailboxSyncStatus.gone);
 
-export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
+const folderRow = (db: RepositoryDb, condition: SQL | undefined): SQL =>
 	exists(
 		db
 			.select({ mailboxId: mailboxTable.mailboxId })
 			.from(mailboxTable)
-			.where(eq(mailboxTable.mailboxId, mailboxId)),
+			.where(condition),
 	);
+
+export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
+	folderRow(db, and(eq(mailboxTable.mailboxId, mailboxId), isFolderHere));
+
+/** For a lock: the search for the mail of a folder that is gone holds one. */
+export const folderHasRow = (db: RepositoryDb, mailboxId: string): SQL =>
+	folderRow(db, eq(mailboxTable.mailboxId, mailboxId));
 
 export const messageExists = (db: RepositoryDb, messageId: string): SQL =>
 	exists(

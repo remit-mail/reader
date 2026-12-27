@@ -253,12 +253,7 @@ export class MailboxSyncService {
 					// same predicate the rest of the sweep asks.
 					if (existing && !isFolderMutationInFlight(existing)) {
 						await beforeRemoval(existing);
-						// Remove special-use entries alongside the non-selectable row.
-						await this.specialUseService.deleteByMailboxId(existing.mailboxId);
-						await this.mailboxService.deleteOnceEmpty(
-							account.accountId,
-							existing.mailboxId,
-						);
+						await this.mailboxService.deleteOnceEmpty(existing);
 						this.log.info(
 							{
 								mailboxId: existing.mailboxId,
@@ -365,10 +360,7 @@ export class MailboxSyncService {
 				continue;
 			}
 			await beforeRemoval(existing);
-			await this.mailboxService.deleteOnceEmpty(
-				account.accountId,
-				existing.mailboxId,
-			);
+			await this.mailboxService.deleteOnceEmpty(existing);
 			this.log.info(
 				{
 					mailboxId: existing.mailboxId,

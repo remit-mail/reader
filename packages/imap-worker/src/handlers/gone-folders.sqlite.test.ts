@@ -7,8 +7,15 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import type { MailboxItem } from "@remit/data-ports";
-import { MailboxSyncStatus, MessageCategory } from "@remit/domain-enums";
+import {
+	MailboxSyncStatus,
+	MessageCategory,
+	MessageMutation,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
+import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type {
 	PlacementMovePushEvent,
 	SyncMailboxesEvent,
@@ -20,6 +27,8 @@ import {
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
+import { requestSearch } from "./departed-message.js";
+import { SEARCH_PENDING } from "./gone-folders.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessages } from "./sync-messages.js";
@@ -37,7 +46,7 @@ interface Arranged {
 	projects: MailboxItem;
 	archive: MailboxItem;
 	message: SeededMessage;
-	listFolders: () => Promise<void>;
+	listFolders: (ctx?: ProcessContext) => Promise<void>;
 	/** Runs the jobs that wait, at most `most` of them. */
 	drain: (most?: number) => Promise<void>;
 	/** One sync of the folder list, and all that it puts on the queue. */
@@ -84,7 +93,7 @@ const arrange = async (): Promise<Arranged> => {
 			}
 		}
 	};
-	const listFolders = async (): Promise<void> => {
+	const listFolders = async (ctx = w.ctx()): Promise<void> => {
 		const event: SyncMailboxesEvent = {
 			type: "SYNC_MAILBOXES",
 			explicitRequest: true,
@@ -92,7 +101,7 @@ const arrange = async (): Promise<Arranged> => {
 			timestamp: Date.now(),
 			accountId,
 		};
-		await syncMailboxes(event, w.ctx());
+		await syncMailboxes(event, ctx);
 	};
 	const round = async (): Promise<void> => {
 		await listFolders();
@@ -271,5 +280,133 @@ describe("a folder that another mail program deleted", () => {
 			labels: 1,
 		});
 		assert.deepEqual(await a.hidden(), []);
+	});
+
+	it("asks again for the rest when more mail turns up than one search takes along", async () => {
+		const a = await arrange();
+		const { w, projects, archive } = a;
+		const { accountId } = w.account;
+		const moved = Array.from({ length: 301 }, (_, n) =>
+			mail(`<${n}@example.com>`),
+		);
+		for (const raw of moved) w.imap.deliver("Projects", raw);
+		await a.round();
+		w.imap.removeFolder("Projects");
+		a.onSearch(() => {
+			if (w.imap.uids("Archive").length > 0) return;
+			for (const raw of moved) w.imap.deliver("Archive", raw);
+		});
+
+		for (let rounds = 0; rounds < 3; rounds += 1) await a.round();
+
+		assert.equal(a.searches().length, 2);
+		assert.equal(
+			(await w.client.message.listAllByMailbox(archive.mailboxId)).length,
+			moved.length,
+		);
+		assert.deepEqual(
+			await w.client.message.listAllByMailbox(projects.mailboxId),
+			[],
+		);
+		assert.deepEqual(await a.hidden(), []);
+		assert.deepEqual(await w.client.mailboxLock.listByAccount(accountId), []);
+	});
+
+	it("searches for a filing that was given back right before the folder was hidden", async () => {
+		const a = await arrange();
+		const { w, message } = a;
+		await w.client.message.transitionPlacement(
+			message.messageId,
+			{ status: "active" },
+			{
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.none,
+			},
+		);
+		w.imap.removeFolder("Projects");
+		await a.round();
+		await requestSearch(emitFrom(w.ctx()), w.account, message.messageId);
+		await a.drain();
+
+		await a.round();
+		await a.round();
+
+		assert.equal(await w.row(message.messageId), undefined);
+		assert.deepEqual(await a.hidden(), []);
+	});
+
+	it("starts no second search while part of a second look still waits", async () => {
+		const a = await arrange();
+		const { w, projects, message } = a;
+		const { accountId } = w.account;
+		const { mailboxId } = projects;
+		const other = await w.message(projects);
+		w.imap.removeFolder("Projects");
+		await a.round();
+		await w.client.mailboxLock.tryAcquireLock(
+			mailboxId,
+			SEARCH_PENDING,
+			accountId,
+			mailboxId,
+			60,
+		);
+		const lookAgain = ({ messageId, uid }: SeededMessage) =>
+			handlePlacementMovePush(
+				{
+					type: "PLACEMENT_MOVE_PUSH",
+					eventId: "second look",
+					timestamp: Date.now(),
+					accountId,
+					accountConfigId: w.account.accountConfigId,
+					messageId,
+					departedFrom: mailboxId,
+					soughtBefore: [{ messageId, uid }],
+				},
+				w.ctx(),
+				2,
+			);
+
+		await lookAgain(message);
+		assert.equal(await w.row(message.messageId), undefined);
+		await a.round();
+		assert.deepEqual(a.searches(), []);
+
+		await lookAgain(other);
+		assert.deepEqual(await w.client.mailboxLock.listByAccount(accountId), []);
+		await a.round();
+		assert.deepEqual(await a.hidden(), []);
+	});
+
+	it("asks again after a search that never ended, also where a lock stays until its release", async () => {
+		const a = await arrange();
+		const { w, projects } = a;
+		const { mailboxId } = projects;
+		w.imap.removeFolder("Projects");
+		await a.round();
+		const { mailboxLock } = w.client;
+		await mailboxLock.tryAcquireLock(
+			mailboxId,
+			SEARCH_PENDING,
+			w.account.accountId,
+			mailboxId,
+			-60,
+		);
+		const keepsLocks = new Proxy(mailboxLock, {
+			get: (target, key) => {
+				if (key === "tryAcquireLock") {
+					return async (...lock: Parameters<typeof target.tryAcquireLock>) =>
+						!(await target.get(lock[2], lock[0], lock[1])) &&
+						target.tryAcquireLock(...lock);
+				}
+				const own = Reflect.get(target, key);
+				return typeof own === "function" ? own.bind(target) : own;
+			},
+		});
+
+		await a.listFolders(
+			w.ctx({ client: { ...w.client, mailboxLock: keepsLocks } }),
+		);
+
+		assert.equal(a.searches().length, 1);
 	});
 });

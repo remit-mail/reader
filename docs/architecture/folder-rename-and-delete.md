@@ -185,6 +185,8 @@ The sweep finds that the server no longer has a folder, and no change of ours is
 
 - **To everything else the folder is not there.** Every read of folders leaves a `gone` row out, so it is in no answer, no role and no sync round. Only `findBySyncStatus` gives it, for the search and for the removal of a mailbox.
 - **Its path is free.** Another program can make a new folder with the same name, and `(accountId, fullPath)` is unique. So `fullPath` becomes the id of the row. This is the one state in which `fullPath` is no path (D2).
+- **A change of ours wins.** The sweep judges a folder that it read before it asked the server. So it hides the folder only while that is still at the same path and no change is recorded on it.
+- **A copy that was given up doesn't hold it.** Its row is `deleted` and stands for no mail, so it goes with the folder.
 - **It never comes back.** A folder that shows up at that path is a new folder with a row of its own, and its sync takes along the rows of the mail it holds.
 
 It is a state and not a column or table of its own, because `syncStatus` already says whether a folder can be used, and one store has to answer that.

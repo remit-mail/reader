@@ -483,23 +483,64 @@ export class MailboxRepo implements IMailboxRepository {
 
 	async deleteMany(accountId: string, mailboxIds: string[]): Promise<void> {
 		if (mailboxIds.length === 0) return;
-		const { ofFolders, owned, belongings } = this.belongingsOf(
-			accountId,
-			mailboxIds,
+		const ofFolders = and(
+			eq(mailboxTable.accountId, accountId),
+			inList(mailboxTable.mailboxId, mailboxIds),
 		);
-		const locks = inArray(mailboxLockTable.mailboxId, owned);
 		await this.batch([
-			...belongings,
-			this.db.delete(mailboxLockTable).where(locks),
+			...this.deleteBelongings(ofFolders),
+			this.db
+				.delete(mailboxLockTable)
+				.where(inArray(mailboxLockTable.mailboxId, this.idsOf(ofFolders))),
 			this.db.delete(mailboxTable).where(ofFolders),
 		]);
 	}
 
-	async deleteOnceEmpty(accountId: string, mailboxId: string): Promise<void> {
-		const { ofFolders, owned, belongings } = this.belongingsOf(accountId, [
-			mailboxId,
+	async deleteOnceEmpty({
+		accountId,
+		mailboxId,
+		fullPath,
+	}: Pick<MailboxItem, "accountId" | "mailboxId" | "fullPath">): Promise<void> {
+		// A rename or delete can have been recorded, or be over, since the caller read it.
+		const asRead = and(
+			eq(mailboxTable.accountId, accountId),
+			eq(mailboxTable.mailboxId, mailboxId),
+			eq(mailboxTable.fullPath, fullPath),
+			notInArray(mailboxTable.syncStatus, [
+				MailboxSyncStatus.pending,
+				MailboxSyncStatus.deleting,
+			]),
+		);
+		const hidden = and(
+			eq(mailboxTable.accountId, accountId),
+			eq(mailboxTable.mailboxId, mailboxId),
+			eq(mailboxTable.syncStatus, MailboxSyncStatus.gone),
+		);
+		await this.batch([
+			...this.deleteBelongings(asRead),
+			// The id stands in for the path, which a new folder may take.
+			this.db
+				.update(mailboxTable)
+				.set({
+					...transitionSet(MailboxSyncStatus.gone, { fullPath: mailboxId }),
+					specialUse: null,
+					updatedAt: Date.now(),
+				})
+				.where(asRead),
 		]);
-		const locks = inArray(mailboxLockTable.mailboxId, owned);
+		const givenUp = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.status, "deleted"),
+					inArray(messageTable.mailboxId, this.idsOf(hidden)),
+				),
+			);
+		await this.messages.deleteMany(
+			givenUp.map(({ messageId }) => messageId),
+			"MayReturn",
+		);
 		// One OR over both halves reads every message; each half has an index.
 		const isEmpty = [
 			eq(messageTable.mailboxId, mailboxId),
@@ -512,47 +553,35 @@ export class MailboxRepo implements IMailboxRepository {
 					.where(mail),
 			),
 		);
+		const emptied = and(hidden, ...isEmpty);
 		await this.batch([
-			...belongings,
 			// The search for its mail holds one, so they stay as long as the row does.
-			this.db.delete(mailboxLockTable).where(and(locks, ...isEmpty)),
-			this.db.delete(mailboxTable).where(and(ofFolders, ...isEmpty)),
-			// The id stands in for the path, which a new folder may take.
 			this.db
-				.update(mailboxTable)
-				.set({
-					...transitionSet(MailboxSyncStatus.gone, { fullPath: mailboxId }),
-					specialUse: null,
-					updatedAt: Date.now(),
-				})
-				.where(ofFolders),
+				.delete(mailboxLockTable)
+				.where(inArray(mailboxLockTable.mailboxId, this.idsOf(emptied))),
+			this.db.delete(mailboxTable).where(emptied),
 		]);
 	}
 
-	/** What goes with these folders, whether their rows go or wait for their mail. */
-	private belongingsOf(accountId: string, mailboxIds: string[]) {
-		const ofFolders = and(
-			eq(mailboxTable.accountId, accountId),
-			inList(mailboxTable.mailboxId, mailboxIds),
-		);
-		const owned = this.db
+	private idsOf(ofFolders: SQL | undefined) {
+		return this.db
 			.select({ mailboxId: mailboxTable.mailboxId })
 			.from(mailboxTable)
 			.where(ofFolders);
-		const belongings = [
-			...[mailboxSpecialUseTable, mailboxAttributeTable, mailboxFlagTable].map(
-				(table) => this.db.delete(table).where(inArray(table.mailboxId, owned)),
-			),
+	}
+
+	/** What goes with these folders, whether their rows go or wait for their mail. */
+	private deleteBelongings(ofFolders: SQL | undefined) {
+		return [
+			mailboxSpecialUseTable,
+			mailboxAttributeTable,
+			mailboxFlagTable,
+			syncWarningTable,
+		].map((table) =>
 			this.db
-				.delete(syncWarningTable)
-				.where(
-					and(
-						eq(syncWarningTable.accountId, accountId),
-						inList(syncWarningTable.mailboxId, mailboxIds),
-					),
-				),
-		];
-		return { ofFolders, owned, belongings };
+				.delete(table)
+				.where(inArray(table.mailboxId, this.idsOf(ofFolders))),
+		);
 	}
 
 	async listByAccount(

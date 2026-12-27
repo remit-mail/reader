@@ -43,7 +43,11 @@ import {
 	type Whereabouts,
 	whereaboutsOf,
 } from "./departed-message.js";
-import { endGoneFolderSearch, listGoneFolders } from "./gone-folders.js";
+import {
+	endGoneFolderSearch,
+	listGoneFolders,
+	mailToSearchIn,
+} from "./gone-folders.js";
 import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
@@ -137,15 +141,25 @@ export const searchDepartedMail = async (
 		account.accountId,
 		mailboxId,
 	);
-	// For one mail of a folder that is gone, the search of all its mail is enough.
 	const gone =
-		row.kind === "gone" && departedFrom
-			? await listGoneFolders(ctx.client, account)
-			: [];
+		row.kind === "gone"
+			? (await listGoneFolders(ctx.client, account)).find(
+					(folder) => folder.mailboxId === mailboxId,
+				)
+			: undefined;
+	// The search of all mail of a folder that is gone is enough. It would leave out a
+	// filing that was given back, because nobody asked for that one.
+	if (
+		gone &&
+		!departedFrom &&
+		givenBack?.abandonedMutation === MessageMutation.none
+	) {
+		await ctx.client.message.transitionPlacement(messageId, asRead(givenBack), {
+			syncStatus: MessageSyncStatus.synced,
+		});
+	}
 	const source =
-		row.kind === "present"
-			? row.mailbox
-			: gone.find((folder) => folder.mailboxId === mailboxId);
+		row.kind === "present" ? row.mailbox : departedFrom ? gone : undefined;
 	if (!source) {
 		await tellChangeUndone(ctx.client, account);
 		return;
@@ -312,7 +326,14 @@ const search = async (
 		await addDeparted(some);
 	}
 	const endSearch = async () => {
-		if (isSourceGone) await endGoneFolderSearch(ctx.client, account, mailboxId);
+		if (!isSourceGone) return;
+		// The other parts of a second look may still have their mail to settle.
+		const areOthersWaiting =
+			soughtBefore &&
+			!isMoreLeft &&
+			(await mailToSearchIn(ctx.client, mailboxId));
+		if (!areOthersWaiting)
+			await endGoneFolderSearch(ctx.client, account, mailboxId);
 	};
 	if (rows.size === 0) {
 		await endSearch();

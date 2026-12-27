@@ -138,10 +138,11 @@ export interface IMessageRepository {
 	/**
 	 * Where the `active` rows of {@link listByUids} stand. Any number of rows can
 	 * have the UID 0, so those are read a page at a time: the first `limit` after a row.
+	 * With `Any` every UID counts.
 	 */
 	listActivePlacements(
 		mailboxId: string,
-		uids: readonly number[],
+		uids: readonly number[] | "Any",
 		which: WhichPlacements,
 		page?: { after?: string | undefined; limit: number },
 	): Promise<RowPlacement[]>;

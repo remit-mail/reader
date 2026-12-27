@@ -1467,7 +1467,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 
 	async listActivePlacements(
 		mailboxId: string,
-		uids: readonly number[],
+		uids: readonly number[] | "Any",
 		which: WhichPlacements,
 		page?: Parameters<IMessageRepository["listActivePlacements"]>[3],
 	): Promise<RowPlacement[]> {
@@ -1485,7 +1485,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.where(
 				and(
 					eq(messageTable.mailboxId, mailboxId),
-					inList(messageTable.uid, uids),
+					uids === "Any" ? undefined : inList(messageTable.uid, uids),
 					eq(messageTable.status, "active"),
 					or(
 						ne(messageTable.syncStatus, "abandoned"),

@@ -254,13 +254,42 @@ describe("finding the row of a sighted mail", () => {
 			},
 		);
 
-		await repos.mailbox.deleteOnceEmpty(accountId, mailboxId);
+		// Anything that happened to the folder since it was read wins.
+		await repos.mailbox.deleteOnceEmpty({
+			accountId,
+			mailboxId,
+			fullPath: "its name before a rename",
+		});
+		await repos.mailbox.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.synced],
+			to: MailboxSyncStatus.deleting,
+		});
+		await repos.mailbox.deleteOnceEmpty({
+			accountId,
+			mailboxId,
+			fullPath: "projects",
+		});
+		assert.deepEqual(await waiting(), []);
+		await repos.mailbox.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.deleting],
+			to: MailboxSyncStatus.synced,
+		});
+
+		await repos.mailbox.deleteOnceEmpty({
+			accountId,
+			mailboxId,
+			fullPath: "projects",
+		});
 
 		assert.deepEqual(await waiting(), [mailboxId]);
 		await assert.rejects(repos.mailbox.get(accountId, mailboxId), {
 			name: "NotFoundError",
 		});
 		assert.equal(await repos.mailbox.findByPath(accountId, "projects"), null);
+		await assert.rejects(
+			repos.labelMailbox.put({ labelId: "label", accountId, mailboxId }),
+			{ name: "NotFoundError" },
+		);
 		assert.ok(
 			(await repos.mailbox.listAllByAccount(accountId)).every(
 				(listed) => listed.mailboxId !== mailboxId,
@@ -277,11 +306,30 @@ describe("finding the row of a sighted mail", () => {
 		assert.notEqual(await folder("projects"), mailboxId);
 
 		await repos.message.delete("standing", "MayReturn");
-		await repos.mailbox.deleteOnceEmpty(accountId, mailboxId);
+		await repos.mailbox.deleteOnceEmpty({
+			accountId,
+			mailboxId,
+			fullPath: mailboxId,
+		});
 		assert.deepEqual(await waiting(), [mailboxId], "a move can still end here");
 
 		await repos.message.delete("on its way", "MayReturn");
-		await repos.mailbox.deleteOnceEmpty(accountId, mailboxId);
+		await store("given-up copy", "projects", 42, SENT + 42);
+		await repos.message.transitionPlacement(
+			"given-up copy",
+			{ status: "active" },
+			{
+				status: "deleted",
+				syncStatus: "abandoned",
+				abandonedMutation: "copy",
+			},
+		);
+		await repos.mailbox.deleteOnceEmpty({
+			accountId,
+			mailboxId,
+			fullPath: mailboxId,
+		});
 		assert.deepEqual(await waiting(), []);
+		assert.deepEqual(await repos.message.get(["given-up copy"]), []);
 	});
 });

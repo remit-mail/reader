@@ -1,10 +1,9 @@
 import type { RemitClient } from "@remit/backend/client";
-import type { AccountItem, MailboxItem } from "@remit/data-ports";
+import type { AccountItem, MailboxItem, RowPlacement } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
-	unlistedRowsOf,
 } from "@remit/mailbox-service";
 import type { EmitEvent } from "../emit.js";
 import { requestSearch } from "./departed-message.js";
@@ -12,7 +11,7 @@ import { requestSearch } from "./departed-message.js";
 type Client = Pick<RemitClient, "mailbox" | "mailboxLock" | "message">;
 
 /** The entry in the lock store that says that a search for the mail of a gone folder has yet to end. */
-const SEARCH_PENDING = "GONE_FOLDER_SEARCH_PENDING";
+export const SEARCH_PENDING = "GONE_FOLDER_SEARCH_PENDING";
 
 /** Only for a search that never came to its end. */
 const SEARCH_PENDING_TTL_SECONDS = 60 * 60;
@@ -23,6 +22,15 @@ export const listGoneFolders = (
 	{ accountId }: AccountItem,
 ): Promise<MailboxItem[]> =>
 	mailbox.findBySyncStatus(accountId, MailboxSyncStatus.gone);
+
+/** A mail of this folder that no search has settled yet. */
+export const mailToSearchIn = async (
+	{ message }: Pick<RemitClient, "message">,
+	mailboxId: string,
+): Promise<RowPlacement | undefined> =>
+	(
+		await message.listActivePlacements(mailboxId, "Any", "Asked", { limit: 1 })
+	)[0];
 
 export const endGoneFolderSearch = (
 	{ mailboxLock }: Pick<RemitClient, "mailboxLock">,
@@ -68,18 +76,20 @@ export const searchGoneFolders = async (
 	folders: readonly MailboxItem[],
 ): Promise<void> => {
 	const { accountId } = account;
-	for (const { mailboxId } of gone) {
-		await client.mailbox.deleteOnceEmpty(accountId, mailboxId);
-	}
+	for (const folder of gone) await client.mailbox.deleteOnceEmpty(folder);
 	if (!folders.every(isReadInFull)) return;
 	for (const { mailboxId } of gone) {
-		const { value: rows } = await unlistedRowsOf(
-			new Set(),
-			client.message,
+		const mail = await mailToSearchIn(client, mailboxId);
+		if (!mail) continue;
+		// A host can keep a lock until its release, also when its time is over.
+		const last = await client.mailboxLock.get(
+			accountId,
 			mailboxId,
-			"Asked",
-		).next();
-		if (!rows?.[0]) continue;
+			SEARCH_PENDING,
+		);
+		if (last && last.ttl < Math.floor(Date.now() / 1000)) {
+			await endGoneFolderSearch(client, account, mailboxId);
+		}
 		const isFirst = await client.mailboxLock.tryAcquireLock(
 			mailboxId,
 			SEARCH_PENDING,
@@ -88,7 +98,7 @@ export const searchGoneFolders = async (
 			SEARCH_PENDING_TTL_SECONDS,
 		);
 		if (!isFirst) continue;
-		await requestSearch(emit, account, rows[0].messageId, {
+		await requestSearch(emit, account, mail.messageId, {
 			departedFrom: mailboxId,
 		});
 	}

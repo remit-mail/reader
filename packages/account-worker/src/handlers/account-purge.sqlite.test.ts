@@ -229,7 +229,11 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 
 	it("takes the mail of a folder that the mail server no longer has", async () => {
 		const mailboxId = await mailboxWith("gone-folder", 2);
-		await repos.mailbox.deleteOnceEmpty("gone-folder", mailboxId);
+		await repos.mailbox.deleteOnceEmpty({
+			accountId: "gone-folder",
+			mailboxId,
+			fullPath: "INBOX",
+		});
 		await repos.account.markRemoved("gone-folder", 1);
 		const { container } = await jobsFor("gone-folder");
 
