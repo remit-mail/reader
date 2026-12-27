@@ -25,9 +25,9 @@ mkdir -p "$STORAGE_LOCAL_PATH"
 echo "e2e-dev: starting both dovecots, both mailpits and the Microsoft token stand-in"
 e2e_dev_compose up -d --wait --wait-timeout 120
 
-# CI also runs this stack without the providers (npm-scripts/remove-providers.mjs).
-# The services that answer no URL.
+# The services that answer no URL, so the check further down is all there is.
 quiet=(imap-worker smtp-worker account-worker)
+# It is gone where CI runs the stack without the providers.
 if [ -d "$REPO_ROOT/packages/fake-google" ]; then
 	echo "e2e-dev: starting the stand-in for Google"
 	e2e_dev_start google env PORT="$E2E_GOOGLE_PORT" \
