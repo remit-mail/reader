@@ -124,17 +124,9 @@ export { mergeSenderFlags } from "./find-sender.js";
 export {
 	type FlagPushConfig,
 	type FlagPushEvent,
-	type FlagPushLogger,
 	type FlagPushOperationValue,
 	FlagPushService,
 } from "./flag-push.js";
-export {
-	type FlagPushTerminalOutcome,
-	type ResolveExhaustedFlagPushDeps,
-	type ResolveExhaustedFlagPushInput,
-	type ResolveExhaustedFlagPushResult,
-	resolveExhaustedFlagPushFailure,
-} from "./flag-push-terminal.js";
 export {
 	type FlagQueueConfig,
 	type FlagQueueLogger,

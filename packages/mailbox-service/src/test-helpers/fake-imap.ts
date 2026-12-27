@@ -664,7 +664,7 @@ export class FakeImapConnection implements IImapConnection {
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<{ isMarkedDeleted: boolean }> => {
+	): Promise<void> => {
 		const { selected } = this;
 		this.server.run(
 			"STORE",
@@ -677,7 +677,7 @@ export class FakeImapConnection implements IImapConnection {
 		const stored = folder.messages.get(uid);
 		const isChecked = flagName === "\\Seen" || flagName === "\\Flagged";
 		if (!stored) {
-			if (!isChecked) return { isMarkedDeleted: false };
+			if (!isChecked) return;
 			throw new MailLeftFolderError(`${selected}`, uid);
 		}
 		// As on Dovecot, a STORE that changes nothing leaves the mod-sequences alone.
@@ -686,7 +686,6 @@ export class FakeImapConnection implements IImapConnection {
 			else stored.flags.delete(flagName);
 			stored.modseq = this.server.bumpModseq(folder);
 		}
-		return { isMarkedDeleted: isChecked && stored.flags.has("\\Deleted") };
 	};
 
 	createMailbox = async (

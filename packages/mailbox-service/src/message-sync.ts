@@ -1335,7 +1335,7 @@ export class MessageSyncService {
 	/**
 	 * Bring the MessageFlag records in line with the server for the read
 	 * and star state and the RFC 5788 keywords $Junk / $NotJunk, and the list with
-	 * them. A pending local push wins over the server's known-stale answer.
+	 * them. A change that waits is only in the list, so these follow the server.
 	 * Resolves `false`, with nothing written, when the row no longer stands `at`.
 	 *
 	 * This mailbox is never remit-only — Apple Mail or another IMAP client is
@@ -1357,7 +1357,6 @@ export class MessageSyncService {
 				const present = serverFlags.includes(flagName);
 				if (held.some((flag) => flag.flagName === flagName) === present)
 					continue;
-				if (await this.hasPendingPush(messageId, flagName)) continue;
 				(present ? added : removed).push(flagName);
 			}
 		}

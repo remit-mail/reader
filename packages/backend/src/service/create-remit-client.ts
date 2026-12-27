@@ -434,7 +434,6 @@ export const composeSyncServices = (
 	const flagPushService = new FlagPushService({
 		markerService: core.flagPush,
 		queue: queues.sync,
-		logger,
 	});
 	const messageMove = new MessageMoveService({
 		messageService: core.message,
@@ -450,6 +449,7 @@ export const composeSyncServices = (
 			messageFlagService: core.messageFlag,
 			messageService: core.message,
 			threadMessageService: core.threadMessage,
+			markerService: core.flagPush,
 			flagPushService,
 			logger,
 		}),

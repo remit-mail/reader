@@ -39,6 +39,7 @@ import {
 	isUnsyncableHost,
 	stopWhenRemoved,
 } from "../account-check.js";
+import { tellChangeUndone } from "../change-undone.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
@@ -50,7 +51,6 @@ import type {
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { giveBackMailWaitingIn } from "./give-back-waiting.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
@@ -59,9 +59,8 @@ import { emitMailboxResync } from "./message-move.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
 
-// Bounds concurrent SQS sends while re-arming stuck flag-push markers —
-// markers are expected to be few, but never unbounded (coding-standards.md).
-const FLAG_PUSH_DRAIN_CONCURRENCY = 5;
+/** A line of read and star changes this long doesn't happen, so the job is lost. */
+const FLAG_CHANGE_LOST_MS = 24 * 60 * 60 * 1000;
 
 type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 
@@ -210,7 +209,7 @@ const syncMailboxesForAccount = async (
 	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
-	const { flagPush, flagPushQueue, envelope, mailboxLock } = client;
+	const { envelope, mailboxLock } = client;
 
 	const repairMailboxIds = new Set(
 		await envelope.listStructureRefetchMailboxIds(),
@@ -225,7 +224,7 @@ const syncMailboxesForAccount = async (
 		const connection = await borrowed.getConnection();
 
 		await accountService.markAuthenticated(accountId);
-		await wakeOwedFlagPushes({ flagPush, flagPushQueue }, account, log);
+		await putBackLostFlagChanges(client, account, log);
 
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.discovering_mailboxes,
@@ -422,56 +421,22 @@ const syncMailboxesForAccount = async (
 	await syncGoneFolders();
 };
 
-/**
- * Wake the worker again for the flag pushes the server doesn't have yet: the wake-
- * up never reached the queue or got lost from it, or a worker picked it up and
- * could not settle it. This runs once the server answered, so changes don't pile
- * up in the queue while it is away. Rounds that wait behind each other can send
- * one change more than once, and the later jobs then find it done. Whether a
- * change is too old to go out is for the job to decide, which has the mail at
- * hand. The round does it rather than message sync, because an unchanged folder
- * skips message sync.
- */
-const wakeOwedFlagPushes = async (
-	{
-		flagPush,
-		flagPushQueue,
-	}: Pick<ProcessContext["client"], "flagPush" | "flagPushQueue">,
-	account: AccountItem,
+/** Sync leaves a flag alone while its change waits, so a change without a job would stay for good. */
+const putBackLostFlagChanges = async (
+	client: ProcessContext["client"],
+	account: AccountItem & { accountConfigId: string },
 	log: Logger,
 ): Promise<void> => {
-	const { accountId } = account;
-	const owed = await flagPush.listUnqueuedByAccountId(
-		accountId,
-		Date.now() - FLAG_PUSH_TIME_LIMIT_MS.afterMade,
+	const waiting = await client.flagPush.listByAccountId(account.accountId);
+	const lost = waiting.filter(
+		({ createdAt }) => createdAt < Date.now() - FLAG_CHANGE_LOST_MS,
 	);
-	if (owed.length === 0) return;
+	if (lost.length === 0) return;
 
-	log.info(
-		{ accountId, count: owed.length },
-		"Found flag-push marker(s) the server does not have yet; sending them again",
-	);
-
-	const followedUntil = followedUntilOf(account);
-	await pMap(owed, (marker) => flagPushQueue.wake(marker, followedUntil), {
-		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
-	});
+	log.warn({ count: lost.length }, "Putting back flag changes without a job");
+	for (const change of lost) await client.flagQueue.putBack(change);
+	await tellChangeUndone(client, account);
 };
-
-/**
- * When the round before this one was asked for, if it got to its end. It asked every
- * folder for news after that time, and synced the ones that had some. The account is
- * from before this round changes it. A round that asks no folder, because the account
- * doesn't sync, says that it is complete too, and leaves `lastSyncAt`.
- */
-const followedUntilOf = ({
-	syncPhase,
-	syncRequestedAt = 0,
-	lastSyncAt = 0,
-}: AccountItem): number | undefined =>
-	syncPhase === SyncPhase.complete && lastSyncAt >= syncRequestedAt
-		? syncRequestedAt
-		: undefined;
 
 /**
  * Ask once more for the texts that are still missing long after their mail came in.

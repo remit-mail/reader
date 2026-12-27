@@ -90,59 +90,15 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		);
 	});
 
-	test("markTried keeps the time of the first try, also when a wake-up is sent again", async () => {
-		const put = await repo.put(seedInput());
-		const read = async () => {
-			const found = await repo.find(put.messageId, put.flagName);
-			assert.ok(found);
-			return found;
-		};
-
-		await repo.markWoken(put);
-		assert.equal((await read()).state, "queued");
-		await repo.markTried(put);
-		const first = await read();
-		assert.equal(first.state, "processing");
-
-		await setTimeout(5);
-		await repo.markWoken(first);
-		await repo.markTried(put);
-		assert.deepEqual(await read(), first);
-	});
-
-	test("markWoken leaves a marker alone that a worker had since it was read", async () => {
-		const put = await repo.put(seedInput());
-		await setTimeout(5);
-		await repo.markUntried(put);
-
-		await repo.markWoken(put);
-
-		const found = await repo.find(put.messageId, put.flagName);
-		assert.equal(found?.state, "pending");
-	});
-
-	test("delete and markTried leave a later change of the same flag alone, also one with the same operation", async () => {
+	test("delete leaves a later change of the same flag alone, also one with the same operation", async () => {
 		const input = seedInput();
 		const first = await repo.put(input);
 		await setTimeout(5);
 		const second = await repo.put(input);
 
-		await repo.markTried(first);
 		await repo.delete(first);
 
 		assert.deepEqual(await repo.find(input.messageId, input.flagName), second);
-	});
-
-	test("put resets state back to pending — a fresh flip always starts a new lifecycle", async () => {
-		const input = seedInput();
-		await repo.markTried(await repo.put(input));
-
-		await repo.put(
-			seedInput({ messageId: input.messageId, flagName: input.flagName }),
-		);
-
-		const found = await repo.find(input.messageId, input.flagName);
-		assert.equal(found?.state, "pending");
 	});
 
 	test("put resets createdAt too — a stale createdAt would misread as a stuck deferred marker later", async () => {

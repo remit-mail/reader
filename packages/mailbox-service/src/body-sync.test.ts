@@ -205,6 +205,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 		messageFlagService: store.messageFlag,
 		messageService: store.message,
 		threadMessageService: store.threadMessage,
+		markerService: store.flagPush,
 		flagPushService: new FlagPushService({
 			markerService: store.flagPush,
 			queue: world.queue.fifo,

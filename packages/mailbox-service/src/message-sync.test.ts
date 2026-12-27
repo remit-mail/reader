@@ -115,6 +115,7 @@ const flagQueue = () =>
 		messageFlagService: store.messageFlag,
 		messageService: store.message,
 		threadMessageService: store.threadMessage,
+		markerService: store.flagPush,
 		flagPushService: flagPushService(),
 	});
 
@@ -944,6 +945,7 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			messageFlagService: store.messageFlag,
 			messageService: store.message,
 			threadMessageService: store.threadMessage,
+			markerService: store.flagPush,
 			flagPushService: flagPushService(),
 		});
 		await flags.markAsRead(
@@ -972,6 +974,7 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			messageFlagService: store.messageFlag,
 			messageService: store.message,
 			threadMessageService: store.threadMessage,
+			markerService: store.flagPush,
 			flagPushService: flagPushService(),
 		}).markAsUnread(
 			account.accountConfigId,
