@@ -4004,7 +4004,8 @@ config_json_parses() {
 # command instead of root-owned inside a volume.
 #
 # --no-deps is load-bearing: `compose run` would otherwise start the service's
-# dependencies, and volume-init chowns the data volumes as root — writes, from a command that only reads.
+# dependencies, and volume-init chowns the data volumes as root — writes, from a
+# command that only reads.
 #
 # Written beside the target and renamed, so an export that dies half way through
 # leaves nothing that looks like a configuration file.

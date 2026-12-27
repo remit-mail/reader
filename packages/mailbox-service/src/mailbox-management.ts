@@ -803,9 +803,9 @@ export class MailboxManagementService {
 	};
 
 	/**
-	 * Whether this is the delete the folder waits for, and not one from before it
-	 *. Read directly before mail leaves the folder, because the row can
-	 * change while the delete runs.
+	 * Whether this is the delete the folder waits for, and not one from before
+	 * it. Read directly before mail leaves the folder, because the row can change
+	 * while the delete runs.
 	 */
 	private isAwaitedDelete = async (
 		{ accountId, mailboxId }: MailboxItem,
