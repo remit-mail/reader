@@ -77,7 +77,7 @@ const folderRow = (db: RepositoryDb, condition: SQL | undefined): SQL =>
 export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
 	folderRow(db, and(eq(mailboxTable.mailboxId, mailboxId), isFolderHere));
 
-/** For a lock: the search for the mail of a folder that is gone holds one. */
+/** For a lock: the round of a folder that is gone holds one. */
 export const folderHasRow = (db: RepositoryDb, mailboxId: string): SQL =>
 	folderRow(db, eq(mailboxTable.mailboxId, mailboxId));
 

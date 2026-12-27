@@ -560,7 +560,6 @@ export class MailboxRepo implements IMailboxRepository {
 		);
 		const emptied = and(hidden, ...isEmpty);
 		await this.batch([
-			// The search for its mail holds one, so they stay as long as the row does.
 			this.db
 				.delete(mailboxLockTable)
 				.where(inArray(mailboxLockTable.mailboxId, this.idsOf(emptied))),

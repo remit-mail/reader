@@ -129,7 +129,7 @@ const giveOwnUids = async (
  * Opens the folder, and answers with the UID to send a move or a copy of this row
  * with. The second row of a mail can have none, one that its folder never gave
  * out, or that of another mail. When its mail may have left, a move leaves the other
- * copy alone, and the search for the mail decides (imap-mutations R2). A copy is made
+ * copy alone, and the round of the folder decides (imap-mutations R2). A copy is made
  * from the other one: they are the same. It leaves the mail where it is and writes
  * nothing on this row, so a retry finds the same answer.
  */
@@ -159,7 +159,7 @@ export const ownUidOf = async (
  * the claim takes all rows of a mail or none. It reconciles (imap-mutations R2): a
  * row that waits for a move or a copy, or whose move gave up, keeps its UID for the
  * job that settles it, and `neededUids` has the UID of its mail. So does a row whose
- * mail may have left: the search for that mail settles it.
+ * mail may have left: the round of the folder settles it.
  */
 export const gatherRows = async (
 	folder: OpenFolder,

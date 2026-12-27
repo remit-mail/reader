@@ -1420,9 +1420,7 @@ export class BodySyncService {
 
 	/**
 	 * The mail is not at the row's UID. Only this folder was asked, so the row stays:
-	 * a sync round or the last attempt of the body job has the mail searched for in
-	 * every folder. This read doesn't ask for that itself. The app reads an open mail
-	 * again after each search, and would then start the next one.
+	 * the next sync of the folder settles it.
 	 *
 	 * A row that a move or delete of our own is taking along, or took along during
 	 * this read, answers 409: a later read can succeed.

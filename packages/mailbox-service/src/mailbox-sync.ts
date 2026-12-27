@@ -181,6 +181,7 @@ export class MailboxSyncService {
 			updated: 0,
 			deleted: 0,
 			unsyncedMailboxIds: [],
+			isNewFolderUnread: false,
 		};
 
 		// Get existing mailboxes from database
@@ -333,6 +334,8 @@ export class MailboxSyncService {
 					if (created) {
 						result.created++;
 						result.unsyncedMailboxIds.push(created.mailboxId);
+					} else {
+						result.isNewFolderUnread = true;
 					}
 				}
 			},

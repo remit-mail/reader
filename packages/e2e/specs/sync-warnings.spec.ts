@@ -105,7 +105,7 @@ test.describe("A message whose body fails to sync", () => {
 		await expect(page.getByText("Gave up").first()).toBeVisible();
 
 		await api.completeSyncRound(run.accountId);
-		// The round only misses the message. The search of every folder removes it.
+		// The first round only misses the message. The one after it removes it.
 		const cleared = await waitFor(
 			() => api.listWarnings(),
 			(list) => list.warnings.length === 0,

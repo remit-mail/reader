@@ -42,11 +42,12 @@ export interface SyncMessagesEvent extends BaseEvent {
 	mailboxId: string;
 	fullSync?: boolean; // If true, ignore lastSyncUid
 	/**
-	 * Set on the round that a round sends after itself when mail had left its
-	 * folder. The account's other folders come first in the line, so by then a mail
-	 * that was only moved has been followed.
+	 * The ids of the mails that the round before this one missed on the server. This
+	 * round removes those that are still missing, and a mail that it misses for the
+	 * first time waits for one more round. The rounds of the folders that such a mail
+	 * can have moved to come in between.
 	 */
-	isSecondLook?: boolean;
+	missed?: string[];
 }
 
 /**
@@ -145,34 +146,12 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * time (epic invariant 1), so this event stays valid across any amount of
  * queue delay or an unrelated UIDVALIDITY rebuild (#1272).
  *
- * Without a marker it asks for a search: a row whose move or delete was given
- * back, because another program took the mail, is looked for in every folder
- * (#1972). For any other row it does nothing.
- *
- * With `departedFrom` it is about every mail that left that folder without Remit
- * (#1819), and `messageId` is one of them.
- *
- * `isErase` says that the person asked to erase this mail for good. Its labels
- * then don't keep the row when another row lists a copy.
- *
- * `soughtBefore`, together with `departedFrom`, makes it the second look for the
- * rows that still have these UIDs there, and for no other: a search found their mail
- * nowhere, and that was no proof yet. A folder never gives a UID out twice, so a mail
- * that came back and left again isn't one of them. Rows without a UID share the 0, so
- * each is listed by its id too. The first delivery only waits, so that the server's
- * search can catch up.
- *
- * `isMoreLeft` says that the search before this second look left mail for another
- * round of the folder, and that nothing else asks for it. One search sends it once.
+ * Without a marker there is nothing to do.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
 	accountConfigId: string;
 	messageId: string;
-	departedFrom?: string;
-	isErase?: boolean;
-	soughtBefore?: { messageId: string; uid: number }[];
-	isMoreLeft?: boolean;
 }
 
 /**

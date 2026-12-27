@@ -63,18 +63,6 @@ export interface IMessageRepository {
 		expected: PlacementPredicate,
 		mail: RemovedMail,
 	): Promise<boolean>;
-	/**
-	 * The same, and the copy gets the labels of the row in that commit. A label the
-	 * copy already has stays as it is. Nothing is written unless both rows still
-	 * match, the row has exactly the labels it had when this call read them, and
-	 * nobody answered an invitation in it.
-	 */
-	deleteIfPlacement(
-		messageId: string,
-		expected: PlacementPredicate,
-		mail: "MayReturn",
-		copy: { messageId: string; expected: PlacementPredicate },
-	): Promise<boolean>;
 	listByMailbox(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string },
@@ -120,8 +108,8 @@ export interface IMessageRepository {
 	 */
 	listAllInOrLeaving(mailboxId: string, uid?: number): Promise<MessageItem[]>;
 	/**
-	 * The first `limit` UIDs above `after`, in order, of the rows that name this
-	 * folder, also of one that is still on its way in or out.
+	 * The first `limit` UIDs above `after`, in order, of the `active` rows whose own
+	 * UID is one of this folder.
 	 */
 	listUids(mailboxId: string, after: number, limit: number): Promise<number[]>;
 	/**
@@ -147,8 +135,8 @@ export interface IMessageRepository {
 		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid" | "updatedAt">>,
 	): Promise<MessageItem[]>;
 	/**
-	 * {@link deleteIfPlacement} for the rows of mail that was erased from this
-	 * folder, each only while it still stands there at that UID.
+	 * {@link deleteIfPlacement} for the rows of mail that is no longer in this folder,
+	 * each only while it still stands there at that UID.
 	 */
 	deleteErased(
 		mailboxId: string,
@@ -162,15 +150,13 @@ export interface IMessageRepository {
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
-	 * Where the `active` rows of {@link listByUids} stand, without those that a move, a
-	 * delete or a search gave up on with an answer (`abandoned`). Any number of rows can
-	 * have the UID 0, so those are read a page at a time: the first `limit` after a row.
-	 * With `Any` every UID counts.
+	 * Where the `active` rows of {@link listByUids} stand, lowest UID first. Any number
+	 * of rows can have the UID 0, so this reads the first `limit`.
 	 */
 	listActivePlacements(
 		mailboxId: string,
-		uids: readonly number[] | "Any",
-		page?: { after?: string | undefined; limit: number },
+		uids: readonly number[],
+		limit: number,
 	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold

@@ -6,7 +6,6 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
-	isGivenBack,
 	isMessageGoneFromOpenMailbox,
 	isPlacementUnsettled,
 	MailboxCursorPausedError,
@@ -71,9 +70,8 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   CURRENT marker. One that replaces it during the push is kept, because the
  *   marker is deleted only while it asks for the change that was pushed.
  * - A mail that has left its folder keeps its marker, and this job asks for a sync
- *   of the folder, which has all mail that left searched for. An external delete
- *   supersedes the marker entirely: when no folder has the mail, the search removes
- *   the marker with the row.
+ *   of the folder. An external delete supersedes the marker entirely: that sync
+ *   removes it with the row.
  * - A mail that is marked `\Deleted` keeps its marker until a whole sync round
  *   followed, because another program can have copied it to its new folder.
  *
@@ -291,11 +289,9 @@ export const handleFlagPush = async (
 
 	/**
 	 * The change stays owed: a sync round sends it to the folder where the mail is
-	 * found. The folder's sync asks for the search, and not this job, because one
-	 * sync at a time waits for a folder. So many changes ask for one search.
+	 * found. One sync at a time waits for a folder, so many changes ask for one.
 	 */
 	const syncFolder = async (): Promise<void> => {
-		if (isGivenBack(message)) return;
 		await emitMailboxResync(emitFrom(ctx), {
 			accountId,
 			mailboxId: mailbox.mailboxId,

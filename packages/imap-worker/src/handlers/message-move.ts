@@ -28,7 +28,6 @@ import type { MessageMoveEvent, SyncMessagesEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { requestSearch } from "./departed-message.js";
 import { keepFolder } from "./keep-folder.js";
 import { ownUidOf } from "./second-row.js";
 
@@ -41,6 +40,9 @@ type EmitSyncMessages = (
  * per-folder SYNC_MESSAGES sync. Counts are a projection of IMAP, never mutated
  * locally — the move shifted a message between source and destination, so both
  * folders must refresh through the one-way pipeline.
+ *
+ * The destination goes first: when the mail did arrive there, its row follows it
+ * before the round of the source misses it.
  */
 export const emitMoveResync = async (
 	emit: EmitSyncMessages,
@@ -51,11 +53,9 @@ export const emitMoveResync = async (
 	},
 ): Promise<void> => {
 	const { accountId, sourceMailboxId, destinationMailboxId } = params;
-	await Promise.all(
-		[sourceMailboxId, destinationMailboxId].map((mailboxId) =>
-			emit({ type: "SYNC_MESSAGES", accountId, mailboxId }),
-		),
-	);
+	for (const mailboxId of [destinationMailboxId, sourceMailboxId]) {
+		await emit({ type: "SYNC_MESSAGES", accountId, mailboxId });
+	}
 };
 
 /**
@@ -266,20 +266,20 @@ export const handleMessageMove = async (
 		return;
 	}
 
-	// An earlier attempt gave the row back and may have stopped before it asked for
-	// the search, or told the app. Doing either twice does no harm.
+	// An earlier attempt gave the row back and may have stopped before it told the
+	// app, or asked for the rounds. Doing either twice does no harm.
 	if (
 		message.abandonedMutation === MessageMutation.move &&
-		message.mailboxId === sourceMailboxId
+		message.mailboxId === sourceMailboxId &&
+		(isGivenBack(message) || isRefused(message))
 	) {
-		if (isGivenBack(message)) {
-			await requestSearch(emit, account, messageId);
-			return;
-		}
-		if (isRefused(message)) {
-			await tellChangeUndone(ctx.client, account);
-			return;
-		}
+		await tellChangeUndone(ctx.client, account);
+		await emitMoveResync(emit, {
+			accountId,
+			sourceMailboxId,
+			destinationMailboxId,
+		});
+		return;
 	}
 
 	// This move already settled — `updateUid` cleared `status: moving` once the
@@ -311,14 +311,13 @@ export const handleMessageMove = async (
 	 * not worth waking anyone for. `alert` is the give-up the server did
 	 * not settle, and an operator adjudicates.
 	 *
-	 * `next` is what the app hears it from: this hand-back, or the end of the
-	 * search that asks the other folders where the mail is.
+	 * `failed` says that the move may have arrived. The row then keeps its labels
+	 * when a round of the destination finds the mail there.
 	 */
 	const handBackToSource = async (
 		syncStatus: MessageItem["syncStatus"],
 		signal: { alert: string } | { metric: string },
 		reason: string,
-		next: "TellApp" | "Search" = "TellApp",
 	): Promise<void> => {
 		const context = {
 			...signal,
@@ -360,11 +359,7 @@ export const handleMessageMove = async (
 			},
 		);
 		if (outcome === "superseded") return;
-		if (next === "TellApp") {
-			await tellChangeUndone(ctx.client, account);
-			return;
-		}
-		await requestSearch(emit, account, messageId);
+		await tellChangeUndone(ctx.client, account);
 	};
 
 	// Only a sync can say where the mail of a folder that is gone is now. It finds
@@ -444,15 +439,14 @@ export const handleMessageMove = async (
 				);
 			};
 
-			// An earlier attempt can have moved the mail. The sync of the source asks for
-			// the search when it misses the UID, and a row without one needs it here.
+			// An earlier attempt can have moved the mail.
 			if (destination.kind === "gone") {
-				const isWithoutUid = uid === 0;
 				await handBackToSource(
-					isWithoutUid ? MessageSyncStatus.failed : MessageSyncStatus.synced,
+					receiveCount > 1 || uid === 0
+						? MessageSyncStatus.failed
+						: MessageSyncStatus.synced,
 					{ metric: "message_move_destination_gone" },
 					"destination mailbox no longer exists (deleted)",
-					isWithoutUid ? "Search" : "TellApp",
 				);
 				await emitMailboxResync(emit, {
 					accountId,
@@ -488,7 +482,7 @@ export const handleMessageMove = async (
 			 * answering for a mail that has left. While it holds the mail the MOVE did
 			 * not happen, and every hit at the destination is an older copy (#1122).
 			 * With the mail in neither folder, or nothing to tell, the row goes back
-			 * with its labels, and a job outside the account's line asks every folder.
+			 * with its labels, and the rounds of both folders settle it.
 			 */
 			const settleUnconfirmed = async (): Promise<void> => {
 				const connection = await getGuardedConnection();
@@ -519,7 +513,6 @@ export const handleMessageMove = async (
 						? { metric: "message_move_departed" }
 						: { alert: "message_move_unproven" },
 					"the message left its source, and the destination does not show it",
-					"Search",
 				);
 			};
 
@@ -556,21 +549,20 @@ export const handleMessageMove = async (
 
 				// Settling `moved` on an unproven sighting points the row at mail a
 				// later permanent delete would expunge. The row goes back on the source
-				// pair as refused: that is the set the source's own cursor
+				// pair: that is the set the source's own cursor
 				// rebuild walks and adjudicates by envelope, which is the reconcile path
 				// (R2) the destination — not paused, no rebuild coming — does not have.
 				if (placement.kind === "unproven") {
 					await handBackToSource(
-						REFUSED_SYNC_STATUS,
+						MessageSyncStatus.failed,
 						{ alert: "message_move_paused_placement_unproven" },
 						placement.reason,
 					);
 				} else {
-					// `gone` lands here with `at-source`: the source pair is the set the
-					// rebuild walks, and a row it cannot match against a fresh envelope
-					// snapshot is one it has searched for.
 					await handBackToSource(
-						MessageSyncStatus.synced,
+						placement.kind === "gone"
+							? MessageSyncStatus.failed
+							: MessageSyncStatus.synced,
 						{ metric: "message_move_dropped_on_pause" },
 						`source mailbox cursor paused, placement ${placement.kind}`,
 					);
@@ -627,7 +619,6 @@ export const handleMessageMove = async (
 									MessageSyncStatus.failed,
 									{ alert: "message_move_unproven" },
 									"a cursor rebuild left the row without a UID",
-									"Search",
 								);
 								return;
 							}

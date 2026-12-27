@@ -20,7 +20,7 @@ export interface RestoreSourcePlacementInput {
 	 * What the row records about the mutation that will now never happen.
 	 * `synced` where the row is a faithful projection of the source again and
 	 * nothing was refused. `REFUSED_SYNC_STATUS` where the change was refused, and
-	 * `failed` where no search has said yet where the mail is (imap-mutations R3).
+	 * `failed` where the change may have arrived (imap-mutations R3).
 	 */
 	syncStatus: MessageItem["syncStatus"];
 	/**
