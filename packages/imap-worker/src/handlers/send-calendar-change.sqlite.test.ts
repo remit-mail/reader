@@ -461,6 +461,11 @@ describe("an answer that gets lost", () => {
 			await remove(id);
 			return id;
 		},
+		"a delete of one date": async () => {
+			const id = await arrived({ ...DAILY, attendees: [{ email: GUEST }] });
+			await remove(id, {}, on(DAY_2));
+			return id;
+		},
 	};
 	for (const [what, make] of Object.entries(made)) {
 		for (const lost of ["LoseAnswer", "LoseRequest"] as const) {
@@ -478,6 +483,21 @@ describe("an answer that gets lost", () => {
 			});
 		}
 	}
+
+	it("of a new event still sends what the person changed since", async () => {
+		const id = await create(guests(GUEST));
+		await google.failNext({ method: "POST", with: "LoseAnswer" });
+		await assert.rejects(send());
+		const first = lastJob();
+		await update(id, { summary: "Retro" });
+
+		await deliver(first, 2);
+		await send();
+
+		assert.equal((await atGoogle(id)).summary, "Retro");
+		assert.deepEqual(await writes(), ["POST LoseAnswer", "PATCH 200"]);
+		await assertDone(id);
+	});
 
 	it("doesn't undo what somebody at Google did since", async () => {
 		const id = await arrived();

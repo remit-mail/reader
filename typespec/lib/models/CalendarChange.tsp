@@ -73,7 +73,7 @@ model CalendarChange {
   @visibility(Lifecycle.Read)
   icalData: string = "";
 
-  @doc("Absent when no write is on its way.")
+  @doc("Absent when no write is on its way. It stays on a change that the provider refused.")
   @visibility(Lifecycle.Read)
   attempt?: CalendarChangeAttempt;
 

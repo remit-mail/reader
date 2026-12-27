@@ -273,12 +273,13 @@ export const answerPlaces = async (
 			!collection ||
 			method !== CalendarInviteMethod.Request ||
 			own.some((one) => namesIn(one, icalUid).length > 0) ||
-			// The provider doesn't have it, as an earlier answer found out.
+			// The provider refused an earlier answer, so another one is no use.
 			changes.some(
 				({ change }) =>
 					change.calendarId === collection.calendarId &&
 					change.resourceName === standIn &&
-					change.state === CalendarChangeState.PutBack,
+					change.state === CalendarChangeState.PutBack &&
+					change.attempt !== undefined,
 			)
 		) {
 			return null;

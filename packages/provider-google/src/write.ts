@@ -230,7 +230,7 @@ export const googleCalendarWriter = (
 					);
 				}
 				if (mine) return refused("This event isn't at Google.");
-				return { kind: "Saved", part: null };
+				return { kind: "Saved", part: at.recurrenceId === "" ? null : theirs };
 			}
 			if (isNew && mine) return { kind: "Saved", part: theirs };
 

@@ -553,6 +553,28 @@ describe("an answer that is there before its event", () => {
 		});
 	}
 
+	it("can be given again after one that never got to Google", async () => {
+		const event = await invited({}, true);
+		const card = await mailed();
+		const turn = (subscriptionEnabled: boolean) =>
+			w.client.calendarCollection.update(
+				w.account.accountConfigId,
+				calendar.calendarId,
+				{ subscriptionEnabled },
+			);
+		await accept(card);
+		await turn(false);
+		await send();
+		assert.equal((await changes())[0]?.state, "PutBack");
+		await turn(true);
+
+		await accept(card);
+		await send();
+
+		await assertAnswered(event, card, Accepted);
+		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
+	});
+
 	it("tells the organizer once when Google's answer gets lost", async () => {
 		const event = await invited({}, true);
 		const card = await mailed();

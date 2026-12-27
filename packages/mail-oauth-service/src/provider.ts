@@ -217,7 +217,7 @@ export interface RemoteSave {
 }
 
 export type RemoteSaveResult =
-	/** What the provider has now. Null when the part is gone. */
+	/** What the provider has now. Null when it has no such event or date. */
 	| { kind: "Saved"; part: RemotePart | null }
 	/**
 	 * Why the provider keeps its own version, in words a person can read. `part` is
