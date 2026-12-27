@@ -272,6 +272,15 @@ export class DrizzleCalendarStore implements ICalendarStore {
 					calendarId,
 				);
 				const items: SqliteBatchItem[] = [
+					...(write.isNew
+						? this.statements({
+								kind: "RequireEvent",
+								accountConfigId: write.accountConfigId,
+								calendarObjectId,
+								object: null,
+								change: null,
+							})
+						: []),
 					this.bump(write.accountConfigId, calendarId),
 					this.db
 						.insert(calendarObjectTable)

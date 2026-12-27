@@ -38,6 +38,11 @@ export interface PutCalendarObjectWrite {
 	accountConfigId: string;
 	object: Omit<PutCalendarObjectInput, "syncSequence">;
 	occurrences: CalendarOccurrenceInput[];
+	/**
+	 * Fails the whole commit with a `CalendarOvertakenError` when there is a
+	 * resource under this name already.
+	 */
+	isNew?: boolean;
 }
 
 /**
@@ -47,7 +52,7 @@ export interface PutCalendarObjectWrite {
  * A collection whose timezone changed re-projects every resource this way.
  */
 export interface ReprojectCalendarObjectWrite
-	extends Omit<PutCalendarObjectWrite, "kind"> {
+	extends Omit<PutCalendarObjectWrite, "kind" | "isNew"> {
 	kind: "ReprojectObject";
 	/** The etag the resource carried when it was read; a later edit wins. */
 	readEtag: string;

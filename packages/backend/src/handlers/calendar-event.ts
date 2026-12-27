@@ -68,7 +68,12 @@ import type {
 	RequireEventWrite,
 } from "@remit/data-ports";
 import { CalendarOvertakenError } from "@remit/data-ports/errors";
-import { base36uuid, deriveCalendarObjectId } from "@remit/data-ports/id";
+import {
+	base36uuid,
+	deriveCalendarObjectId,
+	deriveLaterPartId,
+	deriveLaterPartName,
+} from "@remit/data-ports/id";
 import {
 	CalendarChangeKind,
 	CalendarComponentSet,
@@ -487,10 +492,11 @@ const LATER_PART = "later-";
  * an id the caller has never seen.
  *
  * Both halves of a split are prepared before either is written, so a refusal
- * of either one commits nothing: half a split is never stored.
+ * of either one commits nothing: half a split is never stored. The remainder
+ * only goes where nothing is, so it never takes the place of another event.
  */
 const prepareScopedWrite = async (
-	deps: CalendarEventDeps,
+	_deps: CalendarEventDeps,
 	collection: CalendarCollectionItem,
 	object: CalendarObjectItem,
 	write: ScopedWrite,
@@ -516,14 +522,18 @@ const prepareScopedWrite = async (
 	});
 	if (!head.ok) return head;
 	if (write.kind === "Replace") return { ok: true, value: [head.value] };
+	const { uid } = await parsedOrThrow({ ...object, icalData: write.following });
 	const following = await prepareCalendarObject(collection, {
 		accountConfigId,
 		calendarId,
-		resourceName: `${LATER_PART}${deps.newId()}.ics`,
+		resourceName: `${LATER_PART}${deriveLaterPartName(uid)}.ics`,
 		icalData: write.following,
 	});
 	if (!following.ok) return following;
-	return { ok: true, value: [head.value, following.value] };
+	return {
+		ok: true,
+		value: [head.value, { ...following.value, isNew: true }],
+	};
 };
 
 /**
@@ -1118,7 +1128,7 @@ export const updateCalendarEventFor = async (
 			recurrenceId: request.recurrenceId,
 			followingUid: followingUidOf(
 				object.icalUid,
-				`${deps.newId()}@reader.remit`,
+				`${deriveLaterPartId(object, request.recurrenceId)}@reader.remit`,
 			),
 		},
 		patch,

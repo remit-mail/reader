@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { v5 as uuidv5 } from "uuid";
-import type { SyncWarningItem } from "./types.js";
+import type { CalendarObjectItem, SyncWarningItem } from "./types.js";
 
 export const base36FromUUID = (uuid: string): string =>
 	BigInt(`0x${uuid.replace(/-/g, "")}`)
@@ -117,6 +117,28 @@ export const deriveCalendarObjectId = (
 	resourceName: string,
 ): string =>
 	base36uuidv5(`calendarobject:${calendarId}:${resourceName}`, REMIT_NAMESPACE);
+
+/**
+ * What the UID of the later part of a series ends with. Derived, so the same
+ * change of this and following, made again, makes the same later part. Every
+ * write of the event gives it a higher `syncSequence`, and an `etag` can come
+ * back, so a later change never gets the id of an earlier one.
+ */
+export const deriveLaterPartId = (
+	{
+		calendarObjectId,
+		syncSequence,
+	}: Pick<CalendarObjectItem, "calendarObjectId" | "syncSequence">,
+	recurrenceId: string,
+): string =>
+	base36uuidv5(
+		`calendarlaterpart:${calendarObjectId}:${syncSequence}:${Date.parse(recurrenceId)}`,
+		REMIT_NAMESPACE,
+	);
+
+/** What the name of the later part of a series ends with, derived from its UID. */
+export const deriveLaterPartName = (icalUid: string): string =>
+	base36uuidv5(`calendarlaterpartname:${icalUid}`, REMIT_NAMESPACE);
 
 /**
  * Name of the event that takes the place of one the provider deleted, when the
