@@ -42,6 +42,8 @@ export interface CalendarRead {
 	log: Logger;
 	/** When this read was asked for or started, whichever is later. */
 	now: number;
+	/** After a full read in the same job, whose error then stays on the calendar. */
+	followsFullRead: boolean;
 }
 
 /** What this read did with an event so far. */
@@ -91,7 +93,7 @@ const cancelledPart = (eventId: string): RemotePart => ({
  * The cursor is empty by then.
  */
 export const readConnectedCalendar = async (
-	{ store, changesSince, log, now }: CalendarRead,
+	{ store, changesSince, log, now, followsFullRead }: CalendarRead,
 	started: CalendarCollectionItem,
 ): Promise<"Done" | "NeedsFullRead"> => {
 	const { accountConfigId, accountId, calendarId, timezone } = started;
@@ -431,12 +433,14 @@ export const readConnectedCalendar = async (
 		const isAllStored =
 			!sawDelete && ![...seen.values()].some((one) => one.isLeftAlone);
 		const { size: failed } = unreadable;
+		const errorBefore =
+			followsFullRead && !isFull ? started.subscriptionError : "";
 		await commit({
 			...(isAllStored && { syncCursor: change.cursor }),
 			subscriptionCheckedAt: checkedAt,
 			subscriptionError:
-				failed === 0
-					? ""
+				errorBefore || failed === 0
+					? errorBefore
 					: `${failed} ${failed === 1 ? "event" : "events"} could not be read`,
 		});
 		return "Done";
