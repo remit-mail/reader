@@ -48,6 +48,9 @@ const MAILS_PER_SECOND_LOOK = 5000;
 /** Keeps a job far below the time and memory it may take. The next one takes the rest. */
 const MAILS_PER_SEARCH = 5000;
 
+/** The entry in the lock store that says when the last search for a mail that was given back began. */
+const SEARCH_BEGAN = "DEPARTED_MAIL_SEARCH";
+
 const SETTLE_CONCURRENCY = 20;
 
 /** Following a mail takes many steps, one after the other. */
@@ -61,8 +64,8 @@ const FOLLOWS_PER_SEARCH = 300;
  *
  * One search is for many such mails of the folder, because each search asks every
  * folder of the account. When it leaves some, it asks for another round of the
- * folder, which finds them. A job whose row was looked at after the job was sent has
- * nothing left to do.
+ * folder, which finds them. A job whose row a search has written after the job was
+ * sent has nothing left to do.
  *
  * It reconciles (imap-mutations R2) and holds nothing up: it is not in the
  * account's line, and it gives the connection back between its questions. It
@@ -107,7 +110,7 @@ export const searchDepartedMail = async (
 	const wasLookedAt =
 		givenBack !== undefined &&
 		receiveCount === 1 &&
-		givenBack.updatedAt > event.timestamp &&
+		(await wasSearchedFor(ctx, account, givenBack, event.timestamp)) &&
 		!(isErase && (await hasLabels(ctx, givenBack)));
 	const mailboxId =
 		departedFrom ?? (wasLookedAt ? undefined : givenBack?.mailboxId);
@@ -173,6 +176,23 @@ export const searchDepartedMail = async (
 	if (isAnswered) await tellChangeUndone(ctx.client, account);
 };
 
+/**
+ * Whether another search has taken this row in since the job was sent. Other jobs
+ * write a row too, so only a write after such a search began counts. A search takes
+ * in the rows of other mail only when they have a UID and a person moved or deleted
+ * that mail.
+ */
+const wasSearchedFor = async (
+	{ client }: ProcessContext,
+	{ accountId }: AccountItem,
+	{ mailboxId, uid, abandonedMutation, updatedAt }: MessageItem,
+	sentAt: number,
+): Promise<boolean> => {
+	if (uid === 0 || abandonedMutation === MessageMutation.none) return false;
+	const last = await client.mailboxLock.get(accountId, mailboxId, SEARCH_BEGAN);
+	return !!last && last.acquiredAt > sentAt && updatedAt >= last.acquiredAt;
+};
+
 /** What a row must still say when its search ends (R3). */
 const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 	status,
@@ -181,11 +201,14 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 	uid,
 });
 
-/** Resolves `false` when every row still waits for its second look. */
+/**
+ * Resolves `false` when the app has nothing to read yet: the mail that the search is
+ * about still waits for its second look, or every mail does.
+ */
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
-	{ messageId, isErase, soughtBefore }: PlacementMovePushEvent,
+	{ messageId, departedFrom, isErase, soughtBefore }: PlacementMovePushEvent,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
@@ -199,6 +222,25 @@ const search = async (
 	} = ctx.client;
 	const { accountId } = account;
 	const { mailboxId } = source;
+
+	if (departedFrom === undefined) {
+		// It is a note and holds nothing. A host can keep a lock until its release, so
+		// the next search releases it before it writes its own.
+		const { mailboxLock } = ctx.client;
+		await mailboxLock.releaseLock(
+			accountId,
+			mailboxId,
+			SEARCH_BEGAN,
+			mailboxId,
+		);
+		await mailboxLock.tryAcquireLock(
+			mailboxId,
+			SEARCH_BEGAN,
+			accountId,
+			mailboxId,
+			-1,
+		);
+	}
 
 	const askSource = <T>(
 		question: (connection: IImapConnection) => Promise<T>,
@@ -380,7 +422,7 @@ const search = async (
 	if (isMoreLeft && isAnswered) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 	}
-	return isAnswered;
+	return isAnswered && !(givenBack && unproven.includes(givenBack.uid));
 };
 
 const hasLabels = async (
