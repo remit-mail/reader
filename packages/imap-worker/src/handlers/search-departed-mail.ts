@@ -87,12 +87,13 @@ const HANDOVERS_PER_SEARCH = 300;
  * of the row go to that copy in the step that removes the row (`copyForLabels`), and
  * the row stays when no copy is shown to be the same mail. When the person asked to
  * erase this very mail for good, also in an Empty Trash that was cut off, the row
- * goes and no copy gets its labels. A row with an answer to its invitation stays
- * while a copy is listed, unless the person moved or deleted the mail and it has no
- * labels.
- * In every other case the row stays, marked `abandoned`: a move or delete shows as
- * not done, and no later sync round asks for the mail again. A cause that passes,
- * such as a folder that somebody made meanwhile, is tried again first.
+ * goes and no copy gets its labels. Only the job of that delete knows it, so a search
+ * for another mail doesn't write on a labelled row that the person deleted. A row
+ * with an answer to its invitation stays while a copy is listed, unless the person
+ * moved or deleted the mail and it has no labels. In every other case the row stays,
+ * marked `abandoned`: a move or delete shows as not done, and no later sync round
+ * asks for the mail again. A cause that passes, such as a folder that somebody made
+ * meanwhile, is tried again first.
  *
  * A row goes as a mail that may return, also when the person asked to erase it for
  * good: the server can have it and not show it.
@@ -351,8 +352,15 @@ const search = async (
 			if (await hasAnswer(ctx, account, row)) {
 				count.hasCopy += 1;
 				await keep(row);
-			} else if (isOwn(row)) labelled.unshift(row);
-			else labelled.push(row);
+			} else if (isOwn(row)) {
+				labelled.unshift(row);
+			} else if (row.abandonedMutation === MessageMutation.delete) {
+				// Only the job of that delete knows whether it was for good, and it still
+				// searches when nothing is written here.
+				count.hasCopy += 1;
+			} else {
+				labelled.push(row);
+			}
 		} else if (
 			await messageService.deleteIfPlacement(
 				row.messageId,
@@ -520,8 +528,7 @@ const copiesOf = async (
  * The copy that gets the labels of a row whose mail is in no folder: the one that
  * was listed last, of those that the server shows to be this very mail. A mail that
  * another program put somewhere else shows up there after Remit knew the old place.
- * A copy in Trash or Junk counts only when no other row lists one elsewhere, because
- * the label would go when that folder is emptied.
+ * A copy in Trash or Junk counts only when no other row lists one elsewhere.
  *
  * `NotYet` when the copies just went, while one is on its way, or while its folder is
  * being renumbered.

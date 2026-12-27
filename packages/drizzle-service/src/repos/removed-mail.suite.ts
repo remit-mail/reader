@@ -14,6 +14,7 @@ import {
 } from "../sqlite-repositories.js";
 import { savedAccount } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
+import { MessageLabelRepo } from "./message-label.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const { Pending, Accepted, Superseded } = CalendarSuggestionState;
@@ -24,10 +25,27 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 		let stores: SqliteStores;
 		let close: () => Promise<void>;
 		let repos: SqliteRepositories;
+		/** Another writer that lands after the reads of a delete, right before its commit. */
+		let beforeCommit: (() => Promise<unknown>) | undefined;
 
 		before(async () => {
 			({ stores, close } = await open());
-			repos = composeSqliteRepositories(stores, messageObjectsInMemory());
+			const { mail } = stores;
+			repos = composeSqliteRepositories(
+				{
+					...stores,
+					mail: {
+						...mail,
+						batch: async (items) => {
+							const other = beforeCommit;
+							beforeCommit = undefined;
+							await other?.();
+							return mail.batch(items);
+						},
+					},
+				},
+				messageObjectsInMemory(),
+			);
 		});
 
 		after(() => close());
@@ -152,6 +170,103 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				assert.deepEqual(await leftOf(messageId), EVERYTHING);
 			});
 		}
+
+		describe("a row that gives its labels to a copy", () => {
+			const arrange = async () => {
+				const old = await mailIn("inbox", 1, []);
+				const copy = await mailIn("archive", 2, []);
+				const labelsOf = (messageId: string) =>
+					repos.messageLabel.listByMessageId(messageId);
+				const handOver = () =>
+					repos.message.deleteIfPlacement(old, { uid: 1 }, "MayReturn", {
+						messageId: copy,
+						expected: { status: "active", mailboxId: "archive", uid: 2 },
+					});
+				return { old, copy, labelsOf, handOver };
+			};
+
+			test("goes in the step that writes them, and a label the copy had stays as it is", async () => {
+				const { old, copy, labelsOf, handOver } = await arrange();
+				const [own] = await labelsOf(old);
+				const [both] = await labelsOf(copy);
+				await repos.messageLabel.apply({
+					messageId: old,
+					labelId: both.labelId,
+					accountConfigId,
+					appliedByFilterId: "of the old row",
+				});
+				const byFilter = await repos.messageLabel.apply({
+					messageId: old,
+					labelId: randomId(),
+					accountConfigId,
+					appliedByFilterId: "filter",
+				});
+
+				assert.equal(await handOver(), true);
+
+				assert.deepEqual(await repos.message.get([old]), []);
+				const onCopy = new Map(
+					(await labelsOf(copy)).map((label) => [label.labelId, label]),
+				);
+				assert.equal(onCopy.size, 3);
+				assert.deepEqual(onCopy.get(both.labelId), both);
+				assert.equal(
+					onCopy.get(own.labelId)?.messageLabelId,
+					MessageLabelRepo.deriveId(copy, own.labelId),
+				);
+				assert.equal(onCopy.get(byFilter.labelId)?.appliedByFilterId, "filter");
+				assert.equal(
+					(await labelsOf(old)).length,
+					3,
+					"they come back with a mail that returns",
+				);
+			});
+
+			const addLabel = (messageId: string) =>
+				repos.messageLabel.apply({
+					messageId,
+					labelId: randomId(),
+					accountConfigId,
+				});
+			const takeLabelOff = async (messageId: string) => {
+				const [label] = await repos.messageLabel.listByMessageId(messageId);
+				await repos.messageLabel.remove(messageId, label.labelId);
+			};
+			const others: Record<
+				string,
+				(old: string, copy: string) => Promise<unknown>
+			> = {
+				"the old row moved": (old) =>
+					repos.message.transitionPlacement(old, {}, { uid: 9 }),
+				"the copy moved": (_, copy) =>
+					repos.message.transitionPlacement(copy, {}, { uid: 9 }),
+				"the copy is on its way out": (_, copy) =>
+					repos.message.transitionPlacement(copy, {}, { status: "deleting" }),
+				"a label came": addLabel,
+				"a label was taken off": takeLabelOff,
+				"one label took the place of another": async (old) => {
+					await takeLabelOff(old);
+					await addLabel(old);
+				},
+			};
+			for (const [name, other] of Object.entries(others)) {
+				test(`stays and gives nothing when ${name} right before the commit`, async () => {
+					const { old, copy, labelsOf, handOver } = await arrange();
+					const onCopy = await labelsOf(copy);
+					let onOld: unknown;
+					beforeCommit = async () => {
+						await other(old, copy);
+						onOld = await labelsOf(old);
+					};
+
+					assert.equal(await handOver(), false);
+
+					assert.equal((await repos.message.get([old])).length, 1);
+					assert.deepEqual(await labelsOf(old), onOld);
+					assert.deepEqual(await labelsOf(copy), onCopy);
+				});
+			}
+		});
 
 		test("a folder takes the traces of the mail erased with it, not of mail that left or was still arriving", async () => {
 			await savedAccount(stores.app.db, "account");

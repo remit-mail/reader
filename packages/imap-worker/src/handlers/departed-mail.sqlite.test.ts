@@ -447,7 +447,7 @@ describe("the search for a departed mail", () => {
 			await searchedTwice(a);
 		});
 
-		it("while it has labels that a copy with a row of its own doesn't have", async () => {
+		it("while it has labels and the copy with a row of its own is another mail", async () => {
 			const a = await arrange();
 			const { accountConfigId } = a.w.account;
 			const { messageId, messageIdHeader } = a.message;
@@ -460,7 +460,7 @@ describe("the search for a departed mail", () => {
 				messageId,
 				labelId,
 			});
-			a.w.imap.deliver("Projects", mail(messageIdHeader));
+			a.w.imap.deliver("Projects", mail(messageIdHeader, "[LIST] test"));
 			await a.w.sync(a.projects.mailboxId);
 			await giveBack(a);
 
