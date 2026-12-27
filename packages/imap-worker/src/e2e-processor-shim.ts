@@ -130,7 +130,8 @@ if (cluster.isPrimary) {
 	const pollQueue = async (): Promise<void> => {
 		log.info({ maxMessages }, "Worker started, polling...");
 		const giveBack =
-			queueUrl === env.SQS_QUEUE_URL_MAILBOXES
+			queueUrl === env.SQS_QUEUE_URL_MAILBOXES ||
+			queueUrl === env.SQS_QUEUE_URL_MESSAGES
 				? await readEarlyTry(sqs, queueUrl)
 				: undefined;
 

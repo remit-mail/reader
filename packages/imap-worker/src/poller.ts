@@ -43,6 +43,7 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_MESSAGES,
 			handler,
 			functionName: "imap-worker-messages",
+			triesEarly: true,
 		},
 		// Reads of a calendar, and flag jobs that an earlier version left. Apart from
 		// the mail, because the first read of a large calendar at a slow provider can
