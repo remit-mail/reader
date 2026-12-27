@@ -35,7 +35,7 @@ Each night it snapshots each distinct app and mail database file with `VACUUM IN
 
 ## Restore
 
-On a new server, put your saved `.env` in the install directory first, and run the installer. Then follow the same steps.
+On a new server, put your saved `.env` in the install directory first. Then run the installer with the `--origin` and the `--tls-mode` of the old server, because it doesn't take those two from `.env`. After that, follow the same steps. Pick a backup that the old server made: the new one backs up its own empty database as soon as it starts.
 
 1. Decrypt the backup, on the machine that has the key, and copy `remit.db` to the server:
 
