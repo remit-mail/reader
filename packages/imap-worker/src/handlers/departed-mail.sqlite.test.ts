@@ -567,7 +567,7 @@ describe("a mail that another program moved from the inbox to Junk", () => {
 		const row = await w.row(message.messageId);
 		assert.equal(row?.mailboxId, junk.mailboxId);
 		assert.equal(row?.uid, uid);
-		assert.ok(!w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"));
+		assert.ok(!w.queued().some(({ type }) => type === "MOVE_MAIL"));
 		assertServerUntouched(w);
 	});
 });

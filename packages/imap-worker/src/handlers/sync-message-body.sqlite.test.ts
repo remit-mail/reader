@@ -273,10 +273,11 @@ describe("a body batch whose filter rules cannot be read", () => {
 			);
 		const stateOf = async ({ messageId }: SeededMessage) => {
 			const row = await w.row(messageId);
+			const [listing] = await w.threadRows(messageId);
 			const labels = await w.client.messageLabel.listByMessageId(messageId);
 			return {
 				hasBody: row?.bodyStorageKey !== undefined,
-				isFiled: row?.mailboxId === travel.mailboxId,
+				isFiled: listing?.mailboxId === travel.mailboxId,
 				isLabelled: labels.some(({ labelId }) => labelId === label.labelId),
 			};
 		};
