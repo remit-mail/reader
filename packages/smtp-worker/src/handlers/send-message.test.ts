@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setTimeout } from "node:timers/promises";
 import { inspect } from "node:util";
 import { providerPlugins } from "@remit/backend/provider-plugins";
 import type {
