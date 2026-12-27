@@ -955,6 +955,108 @@ describe("deleting a folder", () => {
 			});
 		}
 
+		const refuseCopy = async (
+			w: World,
+			job: ReturnType<World["queued"]>[number] | undefined,
+		) => {
+			w.imap.failNext.COPY = imapError("NOPERM", "Permission denied");
+			await processEvent(job as never, w.ctx(), 3, async () => 3);
+		};
+
+		for (const { options, deletedAgain } of [
+			{ options: erases, deletedAgain: [] },
+			{ options: { ...erases, confirmedCount: 1 }, deletedAgain: [] },
+			{
+				options: { requireEmpty: true, moveMailTo: "Other" },
+				deletedAgain: ["Other"],
+			},
+		]) {
+			it(`keeps the folder and says why when the server refuses a copy out, with ${JSON.stringify(options)}`, async () => {
+				const { w, old, inOld, press, pressDelete, holding } = await folders();
+				await press["a copy out"]();
+				const copy = w.queued().at(-1);
+				await pressDelete(options);
+
+				await refuseCopy(w, copy);
+				const kept = await mailbox(w, old.mailboxId);
+				assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
+				assert.match(kept?.syncFailureReason ?? "", /could not be made/);
+				assert.ok(await w.undoneAt());
+
+				await run(w, lastEvent(w, "MAILBOX_DELETE"));
+				assert.deepEqual(await mailbox(w, old.mailboxId), kept);
+				assert.deepEqual(holding(inOld), ["Old"]);
+
+				await pressDelete(options);
+				await run(w, lastEvent(w, "MAILBOX_DELETE"));
+				assert.equal(w.imap.hasFolder("Old"), false);
+				assert.deepEqual(holding(inOld), deletedAgain);
+			});
+		}
+
+		it("keeps the folder that the original is on its way into when the server refuses its copy", async () => {
+			const { w, inInbox, press, pressDelete, holding } = await folders();
+			await press["a copy between other folders"]();
+			const copy = w.queued().at(-1);
+			await press["a move in"]();
+			const move = w.queued().at(-1);
+			await pressDelete(erases);
+
+			await refuseCopy(w, copy);
+			await processEvent(move as never, w.ctx(), 1, async () => 3);
+			await run(w, lastEvent(w, "MAILBOX_DELETE"));
+
+			assert.deepEqual(holding(inInbox), ["Old"]);
+		});
+
+		it("keeps the folder when the server refuses a copy out while the delete runs", async (t) => {
+			const { w, old, inOld, press, pressDelete, holding } = await folders();
+			await press["a copy out"]();
+			const copy = w.queued().at(-1);
+			await pressDelete(erases);
+			const { message } = w.client;
+			const look = message.hasPlacementOnTheWay.bind(message);
+			t.mock.method(
+				message,
+				"hasPlacementOnTheWay",
+				async (mailboxId: string) => {
+					await refuseCopy(w, copy);
+					return look(mailboxId);
+				},
+			);
+
+			await run(w, lastEvent(w, "MAILBOX_DELETE"));
+
+			assert.match(
+				(await mailbox(w, old.mailboxId))?.syncFailureReason ?? "",
+				/could not be made/,
+			);
+			assert.deepEqual(holding(inOld), ["Old"]);
+		});
+
+		it("keeps the folder when the job is cut off before it ends the delete", async (t) => {
+			const { w, old, inOld, press, pressDelete, holding } = await folders();
+			await press["a copy out"]();
+			const copy = w.queued().at(-1);
+			await pressDelete(erases);
+			t.mock.method(
+				w.client.mailbox,
+				"transition",
+				() => Promise.reject(new Error("cut off")),
+				{ times: 1 },
+			);
+			await assert.rejects(refuseCopy(w, copy), /cut off/);
+
+			await processEvent(copy as never, w.ctx(), 3, async () => 3);
+			await run(w, lastEvent(w, "MAILBOX_DELETE"));
+
+			assert.match(
+				(await mailbox(w, old.mailboxId))?.syncFailureReason ?? "",
+				/could not be made/,
+			);
+			assert.deepEqual(holding(inOld), ["Old"]);
+		});
+
 		for (const change of ["delete", "rename"] as const) {
 			it(`leaves a folder that is already gone to the folder sync, on a ${change}`, async () => {
 				const { w, old, inInbox, press, pressDelete } = await folders();
