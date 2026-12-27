@@ -378,6 +378,31 @@ describe("message objects follow the last row that references them", () => {
 		assert.equal(await storage.exists(copy.bodyStorageKey), false);
 	});
 
+	test("a copy from before the storage moved keeps the file its source uses", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		const source = await message(accountId, inbox.mailboxId, 1);
+		const copy = await message(accountId, inbox.mailboxId, 2, {
+			from: source.messageId,
+		});
+		await repos.message.update(copy.messageId, {
+			bodyStorageKey: copy.bodyStorageKey.replace(
+				directory,
+				"/srv/accounts/earlier",
+			),
+		});
+
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(source.bodyStorageKey));
+
+		await quarantined(accountId, inbox.mailboxId, 3, source.messageId);
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(source.bodyStorageKey));
+
+		await repos.message.delete(copy.messageId, "MayReturn");
+		assert.equal(await storage.exists(source.bodyStorageKey), false);
+	});
+
 	test("a folder delete that stops at the files finishes when it runs again", async () => {
 		const accountId = randomId();
 		const doomed = await folder(accountId, "Doomed too");

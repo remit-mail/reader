@@ -11,6 +11,8 @@ import { messageTable } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { inList } from "./in-list.js";
 
+const MESSAGE_KEY = /accounts\/[^/]+\/(?:[^/]+\/)?messages\/.*$/;
+
 export interface MessageObjectStore {
 	storage: Pick<StorageService, "deleteKeys">;
 }
@@ -47,7 +49,7 @@ export class MessageObjects {
 			]);
 		}
 		const own: string[] = [];
-		const sharedBy = new Map<string, string[]>();
+		const shared = new Set<string>();
 		for (const { messageId, bodyStorageKey } of removed) {
 			if (bodyStorageKey === null) continue;
 			const keys = messageObjectKeysOf(
@@ -56,19 +58,12 @@ export class MessageObjects {
 				partPathsOf.get(messageId) ?? [],
 			);
 			own.push(...keys.own);
-			sharedBy.set(bodyStorageKey, keys.shared);
+			for (const key of keys.shared) shared.add(key);
 		}
-		if (sharedBy.size === 0) return;
-		const referenced = await this.db
-			.select({ bodyStorageKey: messageTable.bodyStorageKey })
-			.from(messageTable)
-			.where(inList(messageTable.bodyStorageKey, [...sharedBy.keys()]));
-		for (const { bodyStorageKey } of referenced) {
-			if (bodyStorageKey !== null) sharedBy.delete(bodyStorageKey);
-		}
+		if (shared.size === 0) return;
 		await this.store.storage.deleteKeys([
 			...own,
-			...[...sharedBy.values()].flat(),
+			...(await this.unusedOf([...shared])),
 		]);
 	}
 
@@ -111,8 +106,16 @@ export class MessageObjects {
 		const keys = unnamed.map(({ accountConfigId, accountId, messageId }) =>
 			buildMessageBodyKey(accountConfigId, accountId, messageId),
 		);
-		// A copy keeps the file of its source, also when the source left and came
-		// back under its own id without a key.
+		const unused = await this.unusedOf(keys);
+		if (unused.length > 0) await this.store.storage.deleteKeys(unused);
+	}
+
+	/**
+	 * The keys that no row names. A copy names the file of its source, also when
+	 * the source left and came back under its own id. The storage reads by the key
+	 * alone, so a row from before the storage moved counts too.
+	 */
+	private async unusedOf(keys: readonly string[]): Promise<string[]> {
 		const roots = await this.storageRoots();
 		const referenced = await this.db
 			.select({ bodyStorageKey: messageTable.bodyStorageKey })
@@ -124,10 +127,9 @@ export class MessageObjects {
 				),
 			);
 		const inUse = new Set(referenced.map((row) => row.bodyStorageKey));
-		const unused = keys.filter(
+		return keys.filter(
 			(key) => !roots.some((root) => inUse.has(`${root}${key}`)),
 		);
-		if (unused.length > 0) await this.store.storage.deleteKeys(unused);
 	}
 
 	/**
@@ -145,12 +147,7 @@ export class MessageObjects {
 				.orderBy(asc(messageTable.bodyStorageKey))
 				.limit(1);
 			if (!next?.uri) return roots;
-			const end = next.uri.lastIndexOf("accounts/");
-			if (end < 0) {
-				after = next.uri;
-				continue;
-			}
-			const root = next.uri.slice(0, end);
+			const root = next.uri.replace(MESSAGE_KEY, "");
 			roots.push(root);
 			// "0" follows "/", so this is past every key under the root.
 			after = `${root}accounts0`;
