@@ -3236,6 +3236,100 @@ exec /bin/mv "$@"
 		assert.equal(box.dotenv("REMIT_TAG"), "v1.5.0");
 	});
 
+	// The suite runs as one uid, so the folder's owner is made up and the chown
+	// is recorded.
+	it("leaves its record readable without sudo when the updater finishes it", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		const update = dirname(record(box));
+		mkdirSync(update, { recursive: true });
+		writeFileSync(
+			record(box),
+			"runId=run-1\nfromVersion=v0.9.0\nrestored=yes\nphase=rollingBack\nresumable=yes\n",
+		);
+		writeExecutable(
+			join(box.dir, "bin", "stat"),
+			`#!/bin/sh
+case "$*" in
+*"${update}") echo "4242 4343 755" ;;
+*) exec /usr/bin/stat "$@" ;;
+esac
+`,
+		);
+		const owners = join(box.dir, "owners");
+		writeExecutable(
+			join(box.dir, "bin", "chown"),
+			`#!/bin/sh\necho "$*" >>"${owners}"\n`,
+		);
+		const result = box.run(["update", "--recover"], {
+			REMIT_UPDATE_STATE_DIR: update,
+			REMIT_UPDATE_CONTROL_DIR: box.updaterControl,
+		});
+		assert.equal(result.status, 0, result.stderr);
+		const given = readFileSync(owners, "utf8");
+		for (const file of ["breadcrumb", "run.json"]) {
+			assert.match(
+				given,
+				new RegExp(`^-h 4242:4343 ${update}/${file}\\.\\d+\\.tmp$`, "m"),
+			);
+		}
+		assert.equal(statSync(join(update, "run.json")).mode & 0o777, 0o600);
+	});
+
+	// Root reads every file, so as root there is nothing to refuse.
+	for (const [command, file] of [
+		["restart --hard", "breadcrumb"],
+		["restart", "."],
+		["sign-in off", "breadcrumb"],
+		["sign-up on", "breadcrumb"],
+		["mcp enable", "breadcrumb"],
+		["mcp disable", "breadcrumb"],
+		["update", "breadcrumb"],
+		["update", "run.json"],
+		["update --recover", "breadcrumb"],
+		["update --check", "run.json"],
+		["status", "run.json"],
+		["status", "check.json"],
+	]) {
+		it(`asks for sudo when remit ${command} can't read its record (${file})`, {
+			skip: process.getuid() === 0,
+		}, () => {
+			// Only without the updater's volume is its folder where these two look.
+			const updater_volume = file.endsWith(".json") ? "absent" : "present";
+			const box = sandbox({
+				operatorShell: true,
+				scenario: { probe: "ok", updater_volume },
+			});
+			const update = dirname(record(box));
+			mkdirSync(update, { recursive: true });
+			writeFileSync(
+				join(update, file === "." ? "breadcrumb" : file),
+				"runId=run-1\nfromVersion=v0.9.0\nrestored=yes\nphase=rollingBack\nresumable=yes\n",
+			);
+			const env = join(box.deployment, ".env");
+			const before = [readFileSync(env, "utf8"), readdirSync(update)];
+			chmodSync(join(update, file), 0);
+			const result = box.run(command.split(" "));
+			chmodSync(join(update, file), 0o700);
+			assert.notEqual(result.status, 0);
+			const again = `sudo REMIT_DIR=${box.deployment} ${REMIT} ${command}`;
+			assert.ok(result.stderr.includes(`Run '${again}'`), result.stderr);
+			assert.deepEqual(
+				[readFileSync(env, "utf8"), readdirSync(update)],
+				before,
+			);
+			assert.doesNotMatch(box.log(), /compose (up|stop|restart|rm|run|pull)/);
+		});
+	}
+
+	it("lets remit restart go on when only the outcome of a finished one can't be read", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		const outcome = join(box.deployment, ".update", "run.json");
+		mkdirSync(dirname(outcome), { recursive: true });
+		writeFileSync(outcome, "{}", { mode: 0 });
+		const result = box.run(["restart"]);
+		assert.equal(result.status, 0, result.stderr);
+	});
+
 	it("is left alone when its record is of an earlier release", () => {
 		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
 		mkdirSync(dirname(record(box)), { recursive: true });
@@ -4543,7 +4637,7 @@ describe("set_var preserves .env ownership (reader#273)", () => {
 		assert.ok(chown, `no chown emitted:\n${box.ownerLines.join("\n")}`);
 		// The captured owner, applied to the temp file — never the live .env, so
 		// the restore happens before the atomic rename.
-		assert.equal(chown, `chown ${uid}:${gid} ${box.envPath}.tmp`);
+		assert.equal(chown, `chown -h ${uid}:${gid} ${box.envPath}.tmp`);
 	});
 
 	it("restores the original mode onto the replacement", () => {
