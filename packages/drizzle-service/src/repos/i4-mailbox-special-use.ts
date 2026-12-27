@@ -18,7 +18,7 @@ import {
 	type UnappointedRoleResolution,
 } from "@remit/data-ports/folder-role";
 import { CanonicalMailboxRole } from "@remit/domain-enums";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -182,11 +182,15 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 	): Promise<RoleResolution<RoleMailbox>> {
 		const role = CanonicalMailboxRole.Trash;
 		const [candidates, appointedMailboxId] = await Promise.all([
-			this.roleCandidates(accountId),
+			this.roleCandidatesFor([accountId]),
 			this.appointedMailboxId(accountId, role),
 		]);
 		return projectResolution(
-			resolveRoleForAccount(role, candidates, appointedMailboxId),
+			resolveRoleForAccount(
+				role,
+				candidates.get(accountId) ?? [],
+				appointedMailboxId,
+			),
 		);
 	}
 
@@ -312,24 +316,42 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		return appointed;
 	}
 
+	/**
+	 * The mailboxes of each account with their SPECIAL-USE designations attached.
+	 * The designations come from `mailboxSpecialUseEntry` rather than the mailbox
+	 * row's denormalized column, because that entry table is what `create` and
+	 * `createMany` here write.
+	 */
 	private async roleCandidatesFor(
 		accountIds: readonly string[],
 	): Promise<Map<string, RoleCandidate[]>> {
-		const rows = await this.db
-			.select()
-			.from(mailboxTable)
-			.where(and(inList(mailboxTable.accountId, accountIds), isFolderHere));
-		if (rows.length === 0) return new Map();
-
-		const entries = await this.db
-			.select()
-			.from(mailboxSpecialUseTable)
-			.where(
-				inList(
-					mailboxSpecialUseTable.mailboxId,
-					rows.map((row) => row.mailboxId),
+		const ofAccounts = inList(mailboxTable.accountId, accountIds);
+		const [rows, entries] = await Promise.all([
+			this.db
+				.select({
+					mailboxId: mailboxTable.mailboxId,
+					accountId: mailboxTable.accountId,
+					fullPath: mailboxTable.fullPath,
+					hierarchyDelimiter: mailboxTable.hierarchyDelimiter,
+				})
+				.from(mailboxTable)
+				.where(and(ofAccounts, isFolderHere)),
+			this.db
+				.select({
+					mailboxId: mailboxSpecialUseTable.mailboxId,
+					specialUse: mailboxSpecialUseTable.specialUse,
+				})
+				.from(mailboxSpecialUseTable)
+				.where(
+					inArray(
+						mailboxSpecialUseTable.mailboxId,
+						this.db
+							.select({ mailboxId: mailboxTable.mailboxId })
+							.from(mailboxTable)
+							.where(ofAccounts),
+					),
 				),
-			);
+		]);
 		const byMailbox = new Map<string, string[]>();
 		for (const entry of entries) {
 			const designations = byMailbox.get(entry.mailboxId) ?? [];
@@ -363,10 +385,14 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		role: CanonicalMailboxRoleValue,
 	): Promise<{ mailboxId: string; fullPath: string } | null> {
 		const [candidates, appointedMailboxId] = await Promise.all([
-			this.roleCandidates(accountId),
+			this.roleCandidatesFor([accountId]),
 			this.appointedMailboxId(accountId, role),
 		]);
-		const found = resolveMailboxForRole(role, candidates, appointedMailboxId);
+		const found = resolveMailboxForRole(
+			role,
+			candidates.get(accountId) ?? [],
+			appointedMailboxId,
+		);
 		return found
 			? { mailboxId: found.mailboxId, fullPath: found.fullPath }
 			: null;
@@ -390,42 +416,5 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		);
 		if (!setting || setting.value.kind !== "String") return undefined;
 		return setting.value.value;
-	}
-
-	/**
-	 * The account's mailboxes with their SPECIAL-USE designations attached. The
-	 * designations come from `mailboxSpecialUseEntry` rather than the mailbox
-	 * row's denormalized column, because that entry table is what `create` and
-	 * `createMany` here write.
-	 */
-	private async roleCandidates(accountId: string): Promise<RoleCandidate[]> {
-		const rows = await this.db
-			.select()
-			.from(mailboxTable)
-			.where(and(eq(mailboxTable.accountId, accountId), isFolderHere));
-		if (rows.length === 0) return [];
-
-		const entries = await this.db
-			.select()
-			.from(mailboxSpecialUseTable)
-			.where(
-				inList(
-					mailboxSpecialUseTable.mailboxId,
-					rows.map((row) => row.mailboxId),
-				),
-			);
-		const byMailbox = new Map<string, string[]>();
-		for (const entry of entries) {
-			const designations = byMailbox.get(entry.mailboxId) ?? [];
-			designations.push(entry.specialUse);
-			byMailbox.set(entry.mailboxId, designations);
-		}
-
-		return rows.map((row) => ({
-			mailboxId: row.mailboxId,
-			fullPath: row.fullPath,
-			hierarchyDelimiter: row.hierarchyDelimiter,
-			specialUse: byMailbox.get(row.mailboxId) ?? [],
-		}));
 	}
 }

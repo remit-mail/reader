@@ -463,17 +463,14 @@ describe("executeUnifiedThreadListing", () => {
 				],
 			},
 			mailbox: {
-				listAllByAccount: async (accountId: string) =>
-					accountId === "a1"
-						? [
-								mailbox("m-inbox", "a1", "INBOX"),
-								mailbox("m-archive", "a1", "Archive"),
-							]
-						: [
-								mailbox("m2-inbox", "a2", "INBOX"),
-								mailbox("m2-archive", "a2", "Archive"),
-								mailbox("m2-trash", "a2", "Trash"),
-							],
+				listSummariesByAccounts: async (accountIds: string[]) =>
+					[
+						mailbox("m-inbox", "a1", "INBOX"),
+						mailbox("m-archive", "a1", "Archive"),
+						mailbox("m2-inbox", "a2", "INBOX"),
+						mailbox("m2-archive", "a2", "Archive"),
+						mailbox("m2-trash", "a2", "Trash"),
+					].filter(({ accountId }) => accountIds.includes(accountId)),
 			},
 			accountSetting: { listByAccountConfig: async () => [] },
 			mailboxSpecialUse: {
@@ -648,9 +645,10 @@ describe("executeUnifiedThreadListing", () => {
 		const client = {
 			...buildListingClient(calls, 7),
 			mailbox: {
-				listAllByAccount: async (accountId: string) => [
-					mailbox(`${accountId}-junk`, accountId, "Junk", ["Junk"]),
-				],
+				listSummariesByAccounts: async (accountIds: string[]) =>
+					accountIds.map((accountId) =>
+						mailbox(`${accountId}-junk`, accountId, "Junk", ["Junk"]),
+					),
 			},
 			accountSetting: {
 				listByAccountConfig: async () => [mutedSetting("AccountMuted", "a1")],

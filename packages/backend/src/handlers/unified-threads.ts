@@ -7,9 +7,9 @@ import type {
 	AccountSettingItem,
 	IAccountSettingRepository,
 	ILabelMailboxRepository,
+	IMailboxRepository,
 	IMailboxSpecialUseRepository,
 	LabelScope,
-	MailboxItem,
 	MailboxSummary,
 	ResultList,
 	SearchOptions,
@@ -21,7 +21,6 @@ import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
 import { AccountService, MailboxSpecialUse } from "@remit/domain-enums";
 import { sentDateRange } from "@remit/mailbox-service";
 import type { Context } from "openapi-backend";
-import pMap from "p-map";
 import {
 	type EnrichClient,
 	enrichThreadRows,
@@ -40,7 +39,6 @@ import {
 import { toBoolean } from "./query-boolean.js";
 
 const DEFAULT_UNIFIED_THREADS_PAGE_SIZE = 50;
-const MAILBOX_LIST_CONCURRENCY = 5;
 
 /**
  * Minimal client surface for inbox discovery. Structurally satisfied by
@@ -53,9 +51,7 @@ export interface InboxMapClient {
 			accountConfigId: string,
 		): Promise<AccountItem[]>;
 	};
-	mailbox: {
-		listAllByAccount(accountId: string): Promise<MailboxItem[]>;
-	};
+	mailbox: Pick<IMailboxRepository, "listSummariesByAccounts">;
 	accountSetting: Pick<IAccountSettingRepository, "listByAccountConfig">;
 	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailboxIds">;
 }
@@ -159,14 +155,10 @@ const readMailSources = async (
 		.map(({ accountId }) => accountId)
 		.filter((accountId) => withMuted || !isMuted(accountId));
 	const [mailboxes, trashMailboxIds] = await Promise.all([
-		pMap(
-			accountIds,
-			(accountId) => client.mailbox.listAllByAccount(accountId),
-			{ concurrency: MAILBOX_LIST_CONCURRENCY },
-		),
+		client.mailbox.listSummariesByAccounts(accountIds),
 		client.mailboxSpecialUse.findTrashMailboxIds(accountIds, settings),
 	]);
-	return { accounts, settings, mailboxes: mailboxes.flat(), trashMailboxIds };
+	return { accounts, settings, mailboxes, trashMailboxIds };
 };
 
 /**
@@ -196,15 +188,15 @@ const readMailSources = async (
  * keyed by accountId/mailboxId; a target counts as muted only when its MutedFlag
  * exists AND `value === true`.
  *
- * NOTE (read cost / mute drift): the fan-out behind `readMailSources` (one listMailSourcesByAccountConfig + N
- * per-account mailbox listings) runs on *every* page request and is not cached
- * across a pagination session. Acceptable for v1 — mailbox lists are small —
- * but it means the inbox/mute filter set is rebuilt per page from live state,
- * so muting/unmuting a mailbox mid-pagination changes which rows match on
- * subsequent pages (the cursor is an opaque byDate position; mute changes take
- * effect on the next page, never retroactively). Memoizing the map within a
- * session (or threading it through the continuationToken) is a natural
- * follow-up — tracked alongside the stored-isInbox index work in issue #443.
+ * NOTE (read cost / mute drift): the reads behind `readMailSources` run on
+ * *every* page request and are not cached across a pagination session.
+ * Acceptable for v1 — mailbox lists are small — but it means the inbox/mute
+ * filter set is rebuilt per page from live state, so muting/unmuting a mailbox
+ * mid-pagination changes which rows match on subsequent pages (the cursor is an
+ * opaque byDate position; mute changes take effect on the next page, never
+ * retroactively). Memoizing the map within a session (or threading it through
+ * the continuationToken) is a natural follow-up — tracked alongside the
+ * stored-isInbox index work in issue #443.
  */
 export const inboxMailboxMapOf = ({
 	accounts,
