@@ -582,6 +582,10 @@ describe("an erase that was cut off", () => {
 		assert.deepEqual(await message.listAllByMailbox(a.trash.mailboxId), []);
 		const copies = await message.listAllByMailbox(a.inbox.mailboxId);
 		assert.equal(copies.length, 1);
+		assert.deepEqual(
+			await a.w.client.messageLabel.listByMessageId(copies[0].messageId),
+			[],
+		);
 		await handleEmptyTrash(event, a.w.ctx());
 		assert.equal(await search(), 0);
 	});

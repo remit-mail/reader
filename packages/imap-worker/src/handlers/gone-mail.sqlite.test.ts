@@ -1063,22 +1063,27 @@ describe("a labelled mail that left, with a copy of its own in the list", () => 
 		assert.equal(await labels(w, copy), 1);
 	});
 
-	it("stays when the only copy outside Trash is another mail or has left as well", async () => {
-		for (const subject of ["[LIST] test", undefined]) {
-			const { w, archive, trash, old, leave, assertStays } = await labelledIn();
-			const elsewhere = await copyIn(w, archive, old, subject);
-			const inTrash = await copyIn(w, trash, old);
-			if (subject === undefined) {
-				w.imap.empty("Archive");
-				w.imap.empty("Trash");
-			}
+	it("stays when the only copy outside Trash is another mail", async () => {
+		const { w, archive, trash, old, leave, assertStays } = await labelledIn();
+		const other = await copyIn(w, archive, old, "[LIST] test");
+		const inTrash = await copyIn(w, trash, old);
 
-			await leave();
+		await leave();
 
-			await assertStays();
-			assert.equal(await labels(w, elsewhere), 0);
-			assert.equal(await labels(w, inTrash), 0);
-		}
+		await assertStays();
+		assert.equal(await labels(w, other), 0);
+		assert.equal(await labels(w, inTrash), 0);
+	});
+
+	it("stays when its copy has left the server as well", async () => {
+		const { w, archive, old, leave, assertStays } = await labelledIn();
+		const copy = await copyIn(w, archive, old);
+		w.imap.empty("Archive");
+
+		await leave();
+
+		await assertStays();
+		assert.equal(await labels(w, copy), 0);
 	});
 
 	it("gives its labels to its own copy when the person deletes it together with another one", async () => {
