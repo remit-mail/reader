@@ -170,10 +170,6 @@ Usage: $PROG <command> [args]
                        credentials again. Run it before anything that drops the
                        database. --user picks the sign-in on an instance that
                        holds more than one.
-  check-categories     Report whether the mail list's category column agrees
-                       with the messages it copies, per cause. Reads the
-                       database and writes nothing. The repair itself runs on
-                       every start; this is how to look without waiting for one.
   mcp enable [origin]  Turn on the MCP connector, so claude.ai, Claude Code and
                        the remit command line can reach your mail. It answers on
                        this instance's own address. With <origin>, e.g.
@@ -2023,10 +2019,9 @@ updater_check() {
 #
 # A one-shot container rather than an exec into the running one: the run this is
 # recovering is most often the one whose updater died, and a recovery command
-# that needs the wedged container alive is no recovery. `--no-deps` for the
-# reason check-categories has it — `compose run` otherwise starts the service's
-# dependencies, and this command changes nothing on the operator's behalf beyond
-# the update it is finishing.
+# that needs the wedged container alive is no recovery. `--no-deps`, because
+# `compose run` otherwise starts the service's dependencies, and this command
+# changes nothing on the operator's behalf beyond the update it is finishing.
 #
 # REMIT_QUIET rides along because the container's stdout is this shell's, the
 # same way the check's does.
@@ -4008,9 +4003,9 @@ config_json_parses() {
 # the deployment it describes, and this way it lands owned by whoever ran the
 # command instead of root-owned inside a volume.
 #
-# --no-deps is load-bearing for the reason check-categories has it: `compose
-# run` would otherwise start the service's dependencies, and volume-init chowns
-# the data volumes as root — writes, from a command that only reads.
+# --no-deps is load-bearing: `compose run` would otherwise start the service's
+# dependencies, and volume-init chowns the data volumes as root — writes, from a
+# command that only reads.
 #
 # Written beside the target and renamed, so an export that dies half way through
 # leaves nothing that looks like a configuration file.
@@ -4089,17 +4084,6 @@ cmd_config_save() {
 	trap - EXIT HUP INT TERM
 	printf 'Wrote %s.\n' "$_file"
 	printf 'It carries no password and no OAuth token — importing it asks for each account again.\n'
-}
-
-# The migrate entrypoint's read-only mode. --no-deps is load-bearing: without it
-# `compose run` starts the service's dependencies, which means volume-init
-# chowning the data volumes as root — writes, from a command whose whole promise
-# is that it does not write. The one-shot's image is the backend image, already
-# pulled, so nothing else is needed.
-cmd_check_categories() {
-	require_deployment
-	[ $# -eq 0 ] || die "check-categories: takes no arguments"
-	compose run --rm --no-deps migrate node migrate.mjs --check
 }
 
 # --- mcp ---------------------------------------------------------------------
@@ -4591,7 +4575,6 @@ main() {
 	doctor) cmd_doctor "$@" ;;
 	redrive) cmd_redrive "$@" ;;
 	config) cmd_config "$@" ;;
-	check-categories) cmd_check_categories "$@" ;;
 	cert) cmd_cert "$@" ;;
 	mcp) cmd_mcp "$@" ;;
 	sign-in) cmd_sign_in "$@" ;;

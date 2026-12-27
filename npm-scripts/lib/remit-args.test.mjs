@@ -285,16 +285,6 @@ const CASES = {
 			},
 		],
 	},
-	"check-categories": {
-		refusal: /^remit: check-categories: takes no arguments/m,
-		takes: [{ args: [], proof: /migrate node migrate\.mjs --check$/m }],
-		refuses: [
-			{
-				args: ["zzz"],
-				message: /^remit: check-categories: takes no arguments/m,
-			},
-		],
-	},
 	cert: {
 		refusal: /^remit: cert: unknown option/m,
 		takes: [{ args: [], proof: /^compose .* cp caddy:/m }],

@@ -114,7 +114,7 @@ export const handleMessageDelete = async (
 	}
 
 	// This delete already settled. The guard asks for the state THIS delete
-	// wrote, the way MESSAGE_MOVE and MESSAGE_COPY ask for theirs: a move to
+	// wrote, the way MESSAGE_MOVE asks for its own: a move to
 	// Trash records `moving`, a permanent delete records `deleting`, and a row
 	// in the other one is a different mutation's work that this handler must
 	// not read as its own to finish.
@@ -345,7 +345,7 @@ export const handleMessageDelete = async (
 		}
 		const claimed =
 			held.length === rows.length
-				? await claimForErase(messageService, accountId, mailboxId, held)
+				? await claimForErase(messageService, mailboxId, held)
 				: [];
 		if (claimed.some((row) => row.messageId === messageId)) {
 			return claimed.filter((row) => row.messageId !== messageId);
@@ -663,7 +663,6 @@ export const handleMessageDelete = async (
 						uid = await ownUidOf(
 							{ ctx, account, mailbox, connection },
 							message,
-							"Move",
 						);
 						outstanding = { ...outstanding, uid };
 					}
@@ -784,8 +783,8 @@ export const handleMessageDelete = async (
 
 						// Claimed right before the expunge (R3), with every other row of the
 						// mail: an older split left some mails two rows. Reconciles, never
-						// waits (R2): a mail that is on its way to another folder, or that a
-						// copy is still to be made from, is given back as not deleted.
+						// waits (R2): a mail that is on its way to another folder is given
+						// back as not deleted.
 						const others: MessageItem[] = [];
 						if (isConfirmedMail) {
 							const { neededUids } = await gatherRows(
@@ -811,7 +810,7 @@ export const handleMessageDelete = async (
 							if (claim === "Needed") {
 								await refuseDelete(
 									"message_delete_still_needed",
-									"another row of this mail or a copy of it still needs the mail",
+									"another row of this mail still needs the mail",
 								);
 								return;
 							}

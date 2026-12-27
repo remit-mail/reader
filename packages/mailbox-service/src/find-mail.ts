@@ -4,7 +4,6 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import { isValidMessageId } from "@remit/data-ports/id";
-import { MessageStatus } from "@remit/domain-enums";
 import { contentHashOf } from "./content-hash.js";
 import {
 	type ContentComparisonDeps,
@@ -20,7 +19,6 @@ import {
 	type SightedMail,
 	sightedMailOf,
 } from "./mail-identity.js";
-import { lacksSource, uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 export type MailSearch =
@@ -277,10 +275,8 @@ export const strayRowsOf = async (
  * can change when a mail is filed again, and whether a server finds a mail by the
  * text of its Date differs per server.
  *
- * A mail that another row lists is that row's, and is never the answer. For a fresh
- * copy, neither is the mail of a row whose move out of the folder still waits: that
- * move would take it along. A row that lists the UID of a mail it does not describe
- * is stale, and lists nothing.
+ * A mail that another row lists is that row's, and is never the answer. A row that
+ * lists the UID of a mail it does not describe is stale, and lists nothing.
  * Of the rest it answers the HIGHEST: uids ascend with arrival inside a UIDVALIDITY, so
  * a copy that has just landed outranks every copy of the same mail the folder
  * already held (issue #1122). Where nothing was delivered, the highest is simply
@@ -300,15 +296,6 @@ const findStoredMail = async (
 		return { kind: "Unsearchable" };
 	}
 
-	// Read before the server is asked, so that no move ends in between.
-	const beside = lacksSource(row)
-		? await deps.messageService.listIdentityCandidates(
-				account.accountConfigId,
-				account.accountId,
-				[row.sentDate],
-				[],
-			)
-		: [];
 	const box = await connection.openBox(fullPath, true);
 	const hits = await searchLikely(connection, row);
 	if (hits.length === 0 && searchable) return { kind: "Absent" };
@@ -333,15 +320,8 @@ const findStoredMail = async (
 					[],
 					others.map((other) => other.messageId),
 				);
-	const standing = isNumbered
-		? beside.filter(
-				(other) =>
-					other.status !== MessageStatus.deleted &&
-					uidMailboxIdOf(other) === mailboxId,
-			)
-		: [];
 	const isOthersMail = (mail: SightedMail): boolean =>
-		[...facts, ...standing].some(
+		facts.some(
 			(other) =>
 				other.messageId !== row.messageId &&
 				other.uid === mail.uid &&

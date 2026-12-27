@@ -327,14 +327,14 @@ describe("finding the row of a sighted mail", () => {
 		assert.deepEqual(await waiting(), [mailboxId], "a move can still end here");
 
 		await repos.message.delete("on its way", "MayReturn");
-		await store("given-up copy", "projects", 42, SENT + 42);
+		await store("given-up mail", "projects", 42, SENT + 42);
 		await repos.message.transitionPlacement(
-			"given-up copy",
+			"given-up mail",
 			{ status: "active" },
 			{
 				status: "deleted",
 				syncStatus: "abandoned",
-				abandonedMutation: "copy",
+				abandonedMutation: "move",
 			},
 		);
 		await repos.mailbox.deleteOnceEmpty({
@@ -343,6 +343,6 @@ describe("finding the row of a sighted mail", () => {
 			fullPath: mailboxId,
 		});
 		assert.deepEqual(await waiting(), []);
-		assert.deepEqual(await repos.message.get(["given-up copy"]), []);
+		assert.deepEqual(await repos.message.get(["given-up mail"]), []);
 	});
 });

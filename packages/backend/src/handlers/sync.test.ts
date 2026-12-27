@@ -126,7 +126,6 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			).syncMailboxes(
 				{ accountId },
 				imap.connection(),
-				new Set(),
 				async () => {},
 				async () => {},
 				async () => {},

@@ -4,7 +4,6 @@ import { describe, it } from "node:test";
 import type { CalendarCollectionItem } from "@remit/data-ports";
 import { CalendarSource } from "@remit/domain-enums";
 import { ical } from "./fixtures.js";
-import { MemoryCalendarStore } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import {
 	type CalendarFeedFetcher,
@@ -14,6 +13,7 @@ import {
 	splitCalendarFeed,
 	writeCalendarFeed,
 } from "./subscribe.js";
+import { TestCalendarStore } from "./test-store.js";
 import { listCalendarInstances } from "./window.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
@@ -34,10 +34,10 @@ const answering =
 		new Response(body, init);
 
 const subscribed = async (): Promise<{
-	store: MemoryCalendarStore;
+	store: TestCalendarStore;
 	collection: CalendarCollectionItem;
 }> => {
-	const store = new MemoryCalendarStore();
+	const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 	const collection = await store.repos.calendarCollection.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		urlSegment: "harbour-rota",
@@ -51,13 +51,13 @@ const subscribed = async (): Promise<{
 
 /** The subscription as a refresh finds it before it fetches. */
 const asStored = (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	collection: CalendarCollectionItem,
 ): Promise<CalendarCollectionItem> =>
 	store.repos.calendarCollection.get(ACCOUNT_CONFIG_ID, collection.calendarId);
 
 const drawn = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	collection: CalendarCollectionItem,
 ) => {
 	const current = await store.repos.calendarCollection.get(
@@ -79,7 +79,7 @@ const drawn = async (
 };
 
 const writeFeed = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	collection: CalendarCollectionItem,
 	feed: string,
 	now: number,
@@ -717,7 +717,7 @@ describe("writeCalendarFeed", () => {
 		assert.ok(first.written > 0 && first.written < 80, `${first.written}`);
 		// What the feed no longer has is removed all the same.
 		assert.equal(first.removed, 3);
-		assert.equal(store.objects.size, first.written);
+		assert.equal((await store.objects()).size, first.written);
 		const halfway = await asStored(store, collection);
 		assert.equal(
 			halfway.subscriptionError,
@@ -727,7 +727,7 @@ describe("writeCalendarFeed", () => {
 
 		const second = await writeFeed(store, collection, costly, 3_000);
 		assert.equal(second.unchanged, first.written);
-		assert.equal(store.objects.size, 80);
+		assert.equal((await store.objects()).size, 80);
 		assert.equal((await asStored(store, collection)).subscriptionError, "");
 	});
 });
@@ -927,7 +927,7 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 			unchanged: 2,
 		});
 		assert.ok(
-			[...store.objects.values()].some(({ summary }) =>
+			[...(await store.objects()).values()].some(({ summary }) =>
 				summary.startsWith("Moved: "),
 			),
 		);
@@ -1000,7 +1000,7 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 			"END:VCALENDAR",
 		);
 		const { store, refresh, stored } = await subscribedTo(feed);
-		assert.equal(store.objects.size, 0);
+		assert.equal((await store.objects()).size, 0);
 		assert.equal(
 			(await stored()).subscriptionError,
 			"the events in the feed take too long to work out",

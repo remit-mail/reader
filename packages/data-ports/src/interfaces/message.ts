@@ -41,10 +41,6 @@ export interface IMessageRepository {
 	clearBodyStorageKey(messageId: string): Promise<MessageItem>;
 	clearSpamReport(messageId: string): Promise<MessageItem>;
 	setSearchText(messageId: string, text: string): Promise<void>;
-	copyMessage(
-		sourceMessageId: string,
-		input: CreateMessageInput,
-	): Promise<{ item: MessageItem; created: boolean }>;
 	syncSearch(messageIds: string[]): Promise<void>;
 	listMissingSearchText(
 		after: string,
@@ -113,16 +109,10 @@ export interface IMessageRepository {
 	 */
 	listUids(mailboxId: string, after: number, limit: number): Promise<number[]>;
 	/**
-	 * Whether a move, copy or delete of our own that has not settled takes a mail
-	 * into or out of this folder. Does not see a copy that is still to be made of
-	 * a mail in it: `listWaitingCopies` does.
+	 * Whether a move or delete of our own that has not settled takes a mail into or
+	 * out of this folder.
 	 */
 	hasPlacementOnTheWay(mailboxId: string): Promise<boolean>;
-	/**
-	 * Every row of this account that waits for its copy to be made on the server, also
-	 * in a folder that is gone: its job still has to say that the copy was not made.
-	 */
-	listWaitingCopies(accountId: string): Promise<MessageItem[]>;
 	/**
 	 * Claim the mails of these rows right before they are erased (imap-mutations
 	 * R3). A mail is claimed with all its rows or not at all: every row that
@@ -145,8 +135,7 @@ export interface IMessageRepository {
 	): Promise<void>;
 	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
-	 * still belongs to the folder it is moving out of, a move that names no source,
-	 * and a `deleted` row.
+	 * still belongs to the folder it is moving out of, and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
@@ -173,8 +162,6 @@ export interface IMessageRepository {
 	/**
 	 * Rows `moving` or `deleting` that nothing has written since `untouchedSince`.
 	 * A move belongs to its source folder, and to its destination once that is gone.
-	 * They include the moves that name no source: uid-0 copies, and the rows whose
-	 * source an earlier release cleared.
 	 */
 	listStrandedPlacements(
 		mailboxIds: readonly string[],
@@ -255,7 +242,7 @@ export interface IMessageRepository {
 	/**
 	 * Every row whose UID this folder gave out: the rows that stand in it, and
 	 * the rows a move or delete of our own is taking out of it. A row without a UID
-	 * is one of them, unless it is a copy that still has to be made.
+	 * is one of them.
 	 */
 	listRowsToRebuild(
 		mailboxId: string,

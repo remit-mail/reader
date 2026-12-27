@@ -59,15 +59,6 @@ export interface EmptyTrashEvent extends MutationEvent {
 	trashUidValidity: number;
 }
 
-export interface MessageCopyEventV3 extends MutationEventBase {
-	type: "MESSAGE_COPY";
-	sourceMessageId: string;
-	newMessageId: string;
-	sourceMailboxId: string;
-	destinationMailboxId: string;
-	uid: number;
-}
-
 /**
  * Queue payloads are `JSON.parse`d and cast with no validation, so the declared
  * type is a promise the queue cannot keep. A handler that cannot vouch for an

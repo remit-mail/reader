@@ -6,7 +6,7 @@ import type {
 	MessageData,
 	UpdateEnvelopeInput,
 } from "@remit/data-ports";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import {
 	CreateFailedConflictError,
@@ -17,11 +17,9 @@ import { envelopeId as deriveEnvelopeId } from "../id.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
-	bodyStructureRefetchTable,
 	envelopeAddressTable,
 	envelopeTable,
 	messageReferenceTable,
-	messageTable,
 	rawMessageStorageTable,
 } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
@@ -33,7 +31,6 @@ import {
 	toMessageReferenceItem,
 	toRawMessageStorageItem,
 } from "./mappers.js";
-import { standsIn } from "./message.js";
 
 type DB = RepositoryDb;
 
@@ -170,43 +167,5 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			.from(bodyPartTable)
 			.where(eq(bodyPartTable.messageId, messageId));
 		return toBodyPartItems(rows);
-	}
-
-	async listQueuedStructureRefetches(
-		mailboxId: string,
-		limit: number,
-	): Promise<Array<{ messageId: string; uid: number }>> {
-		// SQLite never reorders a CROSS JOIN, and an inner join here reads every
-		// message of the folder to look for the few that are queued.
-		return this.db
-			.select({ messageId: messageTable.messageId, uid: messageTable.uid })
-			.from(bodyStructureRefetchTable)
-			.crossJoin(messageTable)
-			.where(
-				and(
-					eq(messageTable.messageId, bodyStructureRefetchTable.messageId),
-					standsIn(mailboxId),
-				),
-			)
-			.orderBy(messageTable.uid)
-			.limit(limit);
-	}
-
-	async listStructureRefetchMailboxIds(): Promise<string[]> {
-		// SQLite never reorders a CROSS JOIN, and an inner join here scans every
-		// message to look for the few that are queued.
-		const rows = await this.db
-			.select({ mailboxId: messageTable.mailboxId })
-			.from(bodyStructureRefetchTable)
-			.crossJoin(messageTable)
-			.where(eq(messageTable.messageId, bodyStructureRefetchTable.messageId));
-		return [...new Set(rows.map((row) => row.mailboxId))];
-	}
-
-	async clearStructureRefetches(messageIds: string[]): Promise<void> {
-		if (messageIds.length === 0) return;
-		await this.db
-			.delete(bodyStructureRefetchTable)
-			.where(inList(bodyStructureRefetchTable.messageId, messageIds));
 	}
 }

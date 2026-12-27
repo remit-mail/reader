@@ -5,7 +5,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { isBeingErased, sourcesOfWaitingCopies } from "@remit/mailbox-service";
+import { isBeingErased } from "@remit/mailbox-service";
 
 /**
  * A move out that gave up leaves the folder as the row's last source, and that mail
@@ -15,7 +15,7 @@ export const isMoveGivenUp = (row: MessageItem, mailboxId: string): boolean =>
 	row.status === MessageStatus.active && row.originalMailboxId === mailboxId;
 
 /**
- * The row, marked so that no move and no copy starts from it, or nothing when
+ * The row, marked so that no move starts from it, or nothing when
  * the person took its mail out of the folder.
  */
 export const holdAgainstMoves = async (
@@ -52,17 +52,12 @@ const MAX_CLAIM_TRIES = 10;
  * every row of the mails it claimed. The answer is the only permission to erase
  * (imap-mutations R3).
  *
- * The waiting copies are read after the marks. No copy starts from a marked row,
- * and the claim takes only rows that nobody wrote to since they were read, so no
- * copy can be missing from that read.
- *
  * A mail can lose to a write that left its marks alone, such as its category. It
  * is tried again with all its rows, while each has the mark and the UID it came
  * with.
  */
 export const claimForErase = async (
 	message: RemitClient["message"],
-	accountId: string,
 	mailboxId: string,
 	marked: readonly MessageItem[],
 ): Promise<MessageItem[]> => {
@@ -79,22 +74,11 @@ export const claimForErase = async (
 	};
 	let open = marked;
 	for (let tries = 0; open.length > 0 && tries < MAX_CLAIM_TRIES; tries += 1) {
-		const copied = await sourcesOfWaitingCopies(
-			message,
-			accountId,
-			open.map(({ messageId }) => messageId),
-		);
-		const neededUids = new Set(
-			open
-				.filter(({ messageId }) => copied.has(messageId))
-				.map(({ uid }) => uid),
-		);
-		const free = open.filter(({ uid }) => !neededUids.has(uid));
-		const won = await message.claimForErase(mailboxId, free);
+		const won = await message.claimForErase(mailboxId, open);
 		claimed.push(...won);
 
 		const wonUids = new Set(won.map(({ uid }) => uid));
-		const lost = free.filter(({ uid }) => !wonUids.has(uid));
+		const lost = open.filter(({ uid }) => !wonUids.has(uid));
 		const readAt = new Map(
 			lost.map((row) => [row.messageId, row.updatedAt] as const),
 		);

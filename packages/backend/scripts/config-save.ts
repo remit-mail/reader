@@ -14,8 +14,8 @@ installNodeLogger();
  * `remit config save` (issue #1021). Writes one configuration out as a
  * versioned JSON document on stdout, over the same reader the export endpoint
  * uses. Ships as an alternate entrypoint in the backend image — "the backend
- * image with a command", the shape `migrate.mjs` and `backfill-list-id.mjs`
- * already use — because the operator runs it before a migration drops the
+ * image with a command", the shape `migrate.mjs` already uses —
+ * because the operator runs it before a migration drops the
  * database, with no browser and no session to authenticate.
  *
  * The document goes to stdout and never to a path inside the container: the

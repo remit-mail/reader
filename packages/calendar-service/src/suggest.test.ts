@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CalendarSuggestionItem } from "@remit/data-ports";
+import type {
+	CalendarSuggestionItem,
+	ICalendarSuggestionRepository,
+} from "@remit/data-ports";
 import { deriveCalendarSuggestionId } from "@remit/data-ports/id";
 import {
 	CalendarInviteMethod,
@@ -8,8 +11,8 @@ import {
 	CalendarSuggestionState,
 } from "@remit/domain-enums";
 import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
-import { MemoryCalendarStore } from "./memory-store.js";
 import { projectSuggestion, recordCalendarSuggestion } from "./suggest.js";
+import { TestCalendarStore } from "./test-store.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
 const UID = "invite-4711@example.test";
@@ -43,11 +46,11 @@ const invitation = ({
 	);
 
 const record = (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	icalData: string,
 	messageId: string,
 ) =>
-	recordCalendarSuggestion(store.calendarSuggestion, {
+	recordCalendarSuggestion(store.repos.calendarSuggestion, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		messageId,
 		bodyPartId: "body-part-1",
@@ -190,7 +193,7 @@ describe("projectSuggestion", () => {
 
 describe("recordCalendarSuggestion", () => {
 	it("writes a fixture invitation as one Pending suggestion", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const recorded = await record(store, invitation({}), "message-1");
 
@@ -209,7 +212,7 @@ describe("recordCalendarSuggestion", () => {
 	});
 
 	it("stores the invitation's bytes unchanged", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 		const bytes = invitation({});
 
 		const recorded = await record(store, bytes, "message-1");
@@ -219,16 +222,16 @@ describe("recordCalendarSuggestion", () => {
 	});
 
 	it("re-reading the same message rewrites the one row", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		await record(store, invitation({}), "message-1");
 		await record(store, invitation({}), "message-1");
 
-		assert.equal(store.suggestions.size, 1);
+		assert.equal((await store.suggestions()).length, 1);
 	});
 
 	it("supersedes the earlier revision and offers the new one", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const first = await record(store, invitation({ sequence: 0 }), "message-1");
 		const second = await record(
@@ -247,7 +250,7 @@ describe("recordCalendarSuggestion", () => {
 			second.value.superseded.map((row) => row.suggestionId),
 			[first.value.suggestion.suggestionId],
 		);
-		const superseded = await store.calendarSuggestion.get(
+		const superseded = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			first.value.suggestion.suggestionId,
 		);
@@ -259,14 +262,14 @@ describe("recordCalendarSuggestion", () => {
 	});
 
 	it("points every retired revision at the newest one", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const first = await record(store, invitation({ sequence: 0 }), "message-1");
 		await record(store, invitation({ sequence: 1 }), "message-2");
 		await record(store, invitation({ sequence: 2 }), "message-3");
 
 		assert.ok(first.ok);
-		const retired = [...store.suggestions.values()]
+		const retired = (await store.suggestions())
 			.filter((row) => row.state === CalendarSuggestionState.Superseded)
 			.map((row) => [row.messageId, row.supersededByMessageId])
 			.sort();
@@ -280,7 +283,7 @@ describe("recordCalendarSuggestion", () => {
 		// SEQUENCE is the organizer's revision counter. A resend of the same
 		// revision — a redelivery, a second copy filed elsewhere — is not a new
 		// revision, and retiring the card the user is looking at would be a lie.
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const first = await record(store, invitation({ sequence: 3 }), "message-1");
 		const second = await record(
@@ -292,7 +295,7 @@ describe("recordCalendarSuggestion", () => {
 		assert.ok(first.ok);
 		assert.ok(second.ok);
 		assert.deepEqual(second.value.superseded, []);
-		const earlier = await store.calendarSuggestion.get(
+		const earlier = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			first.value.suggestion.suggestionId,
 		);
@@ -300,7 +303,7 @@ describe("recordCalendarSuggestion", () => {
 	});
 
 	it("leaves another event's card alone", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const other = await record(
 			store,
@@ -318,11 +321,11 @@ describe("recordCalendarSuggestion", () => {
 		// A decision is the user's. A later revision arriving does not erase the
 		// event they added; a cancellation reaches the calendar only when they
 		// accept the cancellation card.
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const first = await record(store, invitation({ sequence: 0 }), "message-1");
 		assert.ok(first.ok);
-		await store.calendarSuggestion.settle(
+		await store.repos.calendarSuggestion.settle(
 			ACCOUNT_CONFIG_ID,
 			first.value.suggestion.suggestionId,
 			{
@@ -339,7 +342,7 @@ describe("recordCalendarSuggestion", () => {
 
 		assert.ok(second.ok);
 		assert.deepEqual(second.value.superseded, []);
-		const answered = await store.calendarSuggestion.get(
+		const answered = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			first.value.suggestion.suggestionId,
 		);
@@ -351,31 +354,39 @@ describe("recordCalendarSuggestion", () => {
 		// person pressing Add to calendar in that gap must keep their event: an
 		// unconditional write here would mark the card Superseded and blank the
 		// id of the resource it just put in their calendar, orphaning it.
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 		const first = await record(store, invitation({ sequence: 0 }), "message-1");
 		assert.ok(first.ok);
 		const target = first.value.suggestion.suggestionId;
 
-		const racing = {
-			...store.calendarSuggestion,
-			listByState: async (
-				accountConfigId: string,
-				state: CalendarSuggestionItem["state"],
-				options: { endsAfter: string },
-			) => {
-				const page = await store.calendarSuggestion.listByState(
-					accountConfigId,
-					state,
-					options,
-				);
-				// The user accepts, right here.
-				await store.calendarSuggestion.settle(ACCOUNT_CONFIG_ID, target, {
-					state: CalendarSuggestionState.Accepted,
-					acceptedCalendarObjectId: "cal-object-3",
-				});
-				return page;
+		const racing = Object.assign(
+			Object.create(
+				store.repos.calendarSuggestion,
+			) as ICalendarSuggestionRepository,
+			{
+				listByState: async (
+					accountConfigId: string,
+					state: CalendarSuggestionItem["state"],
+					options: { endsAfter: string },
+				) => {
+					const page = await store.repos.calendarSuggestion.listByState(
+						accountConfigId,
+						state,
+						options,
+					);
+					// The user accepts, right here.
+					await store.repos.calendarSuggestion.settle(
+						ACCOUNT_CONFIG_ID,
+						target,
+						{
+							state: CalendarSuggestionState.Accepted,
+							acceptedCalendarObjectId: "cal-object-3",
+						},
+					);
+					return page;
+				},
 			},
-		};
+		);
 
 		const second = await recordCalendarSuggestion(racing, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
@@ -388,7 +399,7 @@ describe("recordCalendarSuggestion", () => {
 
 		assert.ok(second.ok);
 		assert.deepEqual(second.value.superseded, []);
-		const answered = await store.calendarSuggestion.get(
+		const answered = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			target,
 		);
@@ -397,7 +408,7 @@ describe("recordCalendarSuggestion", () => {
 	});
 
 	it("records a cancellation as a card of its own, touching nothing", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const cancel = await record(
 			store,
@@ -411,11 +422,11 @@ describe("recordCalendarSuggestion", () => {
 			cancel.value.suggestion.state,
 			CalendarSuggestionState.Pending,
 		);
-		assert.equal(store.objects.size, 0);
+		assert.equal((await store.objects()).size, 0);
 	});
 
 	it("offers the cancellation of one date, and leaves the invitation to the series open", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 		const series = await record(
 			store,
 			invitation({ extra: ["RRULE:FREQ=WEEKLY;COUNT=3"] }),
@@ -437,17 +448,17 @@ describe("recordCalendarSuggestion", () => {
 		assert.equal(cancel.value.suggestion.method, CalendarInviteMethod.Cancel);
 		assert.equal(cancel.value.suggestion.endsAtUtc, "2026-09-01T09:00:00Z");
 		assert.deepEqual(
-			[...store.suggestions.values()].map(({ state }) => state),
+			(await store.suggestions()).map(({ state }) => state),
 			[CalendarSuggestionState.Pending, CalendarSuggestionState.Pending],
 		);
 	});
 
 	it("writes nothing when the iCalendar will not parse", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const recorded = await record(store, "BEGIN:VCALENDAR", "message-1");
 
 		assert.equal(recorded.ok, false);
-		assert.equal(store.suggestions.size, 0);
+		assert.equal((await store.suggestions()).length, 0);
 	});
 });

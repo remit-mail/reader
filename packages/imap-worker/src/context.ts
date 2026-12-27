@@ -39,7 +39,6 @@ export interface AttemptBudgets {
 	readonly appendSent: number;
 	readonly messageMove: number;
 	readonly messageDelete: number;
-	readonly messageCopy: number;
 }
 
 export interface ImapWorkerConfig {
@@ -93,7 +92,6 @@ export const defaultImapWorkerConfig: Omit<
 		appendSent: 3,
 		messageMove: 3,
 		messageDelete: 3,
-		messageCopy: 3,
 	},
 	headerBatchSize: 200,
 	mailboxFreshnessMs: DEFAULT_MAILBOX_FRESHNESS_MS,

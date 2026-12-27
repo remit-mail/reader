@@ -6,16 +6,12 @@
 	"description": "One-shot schema migrator for the self-host stack, bundled into the backend image as migrate.mjs.",
 	"scripts": {
 		"test:typecheck": "tsgo --noEmit",
-		"test:run": "node $NODE_TEST_FLAGS --import tsx --test 'src/**/*.test.ts'",
-		"test": "npm run test:typecheck && npm run test:run"
+		"test": "npm run test:typecheck"
 	},
 	"dependencies": {
 		"@remit/logger": "*",
 		"@remit/drizzle-service": "*",
-		"@remit/logger-lambda": "*",
-		"@types/pg": "^8.0.0",
-		"drizzle-orm": "1.0.0-rc.5",
-		"pg": "^8.0.0"
+		"@remit/logger-lambda": "*"
 	},
 	"devDependencies": {
 		"drizzle-kit": "1.0.0-rc.5"

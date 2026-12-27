@@ -16,7 +16,7 @@ namespace RemitImap;
   At most one pending placement move exists per message: a later placement
   decision replaces the marker (`put`, not `create`), matching "later intent
   wins locally" (epic FAQ). Scoped to classification-driven placement moves
-  only — user-initiated moves/deletes/copies keep using the existing
+  only — user-initiated moves/deletes keep using the existing
   `MessageMoveService` machinery untouched.
   """)
 @entity("messagePlacementMove", "remit")

@@ -46,7 +46,7 @@ import {
 } from "drizzle-orm";
 import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
-import { chunk, chunkRows } from "../bound-parameters.js";
+import { chunk } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import {
 	CreateFailedConflictError,
@@ -54,12 +54,8 @@ import {
 	NotFoundError,
 } from "../error.js";
 import {
-	bodyPartId as deriveBodyPartId,
-	bodyPartParameterId as deriveBodyPartParameterId,
-	envelopeAddressId as deriveEnvelopeAddressId,
 	envelopeId as deriveEnvelopeId,
 	messageFlagId as deriveMessageFlagId,
-	messageReferenceId as deriveMessageReferenceId,
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
 import { resultList } from "../pagination.js";
@@ -93,7 +89,6 @@ import {
 	toMessageReferenceItem,
 	toRawMessageStorageItem,
 } from "./mappers.js";
-import { MessageLabelRepo } from "./message-label.js";
 import type { MessageObjects } from "./message-objects.js";
 import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
 import { isFolderHere } from "./still-there.js";
@@ -355,27 +350,14 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	return terms;
 };
 
-/** A copy that was not made is not about where the mail is, so no move ends it. */
-const noneButCopy = sql`case when ${messageTable.abandonedMutation} = 'copy' then 'copy' else 'none' end`;
-
-/** `lacksSource` of the mailbox service: a move that does not say which folder it left. */
-const lacksSource = and(
-	eq(messageTable.status, "moving"),
-	isNull(messageTable.originalMailboxId),
-) as SQL;
-
 /**
- * The row's UID is one of its own folder, not of the folder it is moving out of,
- * and not one of a folder nobody knows.
+ * The row's UID is one of its own folder, not of the folder it is moving out of.
  */
-export const ownsItsUid = and(
-	not(lacksSource),
-	or(
-		isNull(messageTable.originalUid),
-		ne(messageTable.originalUid, messageTable.uid),
-		isNull(messageTable.originalMailboxId),
-		eq(messageTable.originalMailboxId, messageTable.mailboxId),
-	),
+export const ownsItsUid = or(
+	isNull(messageTable.originalUid),
+	ne(messageTable.originalUid, messageTable.uid),
+	isNull(messageTable.originalMailboxId),
+	eq(messageTable.originalMailboxId, messageTable.mailboxId),
 ) as SQL;
 
 export const standsIn = (mailboxId: string) =>
@@ -468,7 +450,6 @@ export const strandedPlacementCondition = (
 				eq(messageTable.status, "deleting"),
 				inList(messageTable.mailboxId, mailboxIds),
 			),
-			and(lacksSource, inList(messageTable.mailboxId, mailboxIds)),
 		),
 	) ?? sql`0`;
 
@@ -811,174 +792,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				target: messageSearchTextTable.messageId,
 				set: { text, updatedAt: now },
 			});
-	}
-
-	async copyMessage(
-		sourceMessageId: string,
-		input: CreateMessageInput,
-	): Promise<{ item: MessageItem; created: boolean }> {
-		const targetMessageId = input.messageId;
-		const [searchTexts, envelopes, references, addresses, parts, parameters] =
-			await Promise.all([
-				this.db
-					.select({ text: messageSearchTextTable.text })
-					.from(messageSearchTextTable)
-					.where(eq(messageSearchTextTable.messageId, sourceMessageId)),
-				this.db
-					.select()
-					.from(envelopeTable)
-					.where(eq(envelopeTable.messageId, sourceMessageId)),
-				this.db
-					.select()
-					.from(messageReferenceTable)
-					.where(eq(messageReferenceTable.messageId, sourceMessageId)),
-				this.db
-					.select()
-					.from(envelopeAddressTable)
-					.where(eq(envelopeAddressTable.messageId, sourceMessageId)),
-				this.db
-					.select()
-					.from(bodyPartTable)
-					.where(eq(bodyPartTable.messageId, sourceMessageId)),
-				this.db
-					.select()
-					.from(bodyPartParameterTable)
-					.where(eq(bodyPartParameterTable.messageId, sourceMessageId)),
-			]);
-
-		const now = Date.now();
-		const envelopeId = deriveEnvelopeId(targetMessageId);
-		const copiedPartIds = new Map(
-			parts.map((part) => [
-				part.bodyPartId,
-				deriveBodyPartId(targetMessageId, part.partPath),
-			]),
-		);
-		const partPaths = new Map(
-			parts.map((part) => [part.bodyPartId, part.partPath]),
-		);
-
-		const searchTextRows = searchTexts.map((row) => ({
-			messageId: targetMessageId,
-			text: row.text,
-			createdAt: now,
-			updatedAt: now,
-		}));
-		const envelopeRows = envelopes.map((row) => ({
-			...row,
-			envelopeId,
-			messageId: targetMessageId,
-			createdAt: now,
-			updatedAt: now,
-		}));
-		const referenceRows = references.map((row) => ({
-			...row,
-			messageReferenceId: deriveMessageReferenceId(
-				targetMessageId,
-				row.referenceType,
-				row.referenceOrder,
-			),
-			messageId: targetMessageId,
-			envelopeId,
-			createdAt: now,
-			updatedAt: now,
-		}));
-		const addressRows = addresses.map((row) => ({
-			...row,
-			envelopeAddressId: deriveEnvelopeAddressId(
-				targetMessageId,
-				row.addressRole,
-				row.addressOrder,
-			),
-			messageId: targetMessageId,
-			createdAt: now,
-			updatedAt: now,
-		}));
-		const partRows = parts.map((row) => ({
-			...row,
-			bodyPartId: deriveBodyPartId(targetMessageId, row.partPath),
-			messageId: targetMessageId,
-			parentBodyPartId:
-				row.parentBodyPartId === null
-					? null
-					: (copiedPartIds.get(row.parentBodyPartId) ?? null),
-			createdAt: now,
-			updatedAt: now,
-		}));
-		const parameterRows = parameters.flatMap((row) => {
-			const partPath = partPaths.get(row.bodyPartId);
-			if (partPath === undefined) return [];
-			return [
-				{
-					...row,
-					bodyPartParameterId: deriveBodyPartParameterId(
-						targetMessageId,
-						partPath,
-						row.parameterName,
-					),
-					messageId: targetMessageId,
-					bodyPartId: deriveBodyPartId(targetMessageId, partPath),
-					createdAt: now,
-					updatedAt: now,
-				},
-			];
-		});
-
-		const insertCopy = this.db
-			.insert(messageTable)
-			.values(this.rowOf(input))
-			.onConflictDoNothing({ target: messageTable.messageId })
-			.returning();
-		const clones: SqliteBatchItem[] = [
-			...searchTextRows.map((row) =>
-				this.db
-					.insert(messageSearchTextTable)
-					.values(row)
-					.onConflictDoNothing({ target: messageSearchTextTable.messageId }),
-			),
-			...chunkRows(envelopeTable, envelopeRows, this.maxBoundParameters).map(
-				(slice) =>
-					this.db.insert(envelopeTable).values(slice).onConflictDoNothing(),
-			),
-			...chunkRows(
-				messageReferenceTable,
-				referenceRows,
-				this.maxBoundParameters,
-			).map((slice) =>
-				this.db
-					.insert(messageReferenceTable)
-					.values(slice)
-					.onConflictDoNothing(),
-			),
-			...chunkRows(
-				envelopeAddressTable,
-				addressRows,
-				this.maxBoundParameters,
-			).map((slice) =>
-				this.db
-					.insert(envelopeAddressTable)
-					.values(slice)
-					.onConflictDoNothing(),
-			),
-			...chunkRows(bodyPartTable, partRows, this.maxBoundParameters).map(
-				(slice) =>
-					this.db.insert(bodyPartTable).values(slice).onConflictDoNothing(),
-			),
-			...chunkRows(
-				bodyPartParameterTable,
-				parameterRows,
-				this.maxBoundParameters,
-			).map((slice) =>
-				this.db
-					.insert(bodyPartParameterTable)
-					.values(slice)
-					.onConflictDoNothing(),
-			),
-		];
-		const [inserted] = await this.batch([insertCopy, ...clones]);
-		const [row] = inserted;
-		if (row) return { item: toMessageItem(row), created: true };
-		return { item: await this.get(targetMessageId), created: false };
 	}
 
 	async syncSearch(messageIds: string[]): Promise<void> {
@@ -1400,26 +1213,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.length > 0;
 	}
 
-	async listWaitingCopies(accountId: string): Promise<MessageItem[]> {
-		const rows = await this.db
-			.select()
-			.from(messageTable)
-			.where(
-				and(
-					lacksSource,
-					eq(messageTable.uid, 0),
-					inArray(
-						messageTable.mailboxId,
-						this.db
-							.select({ mailboxId: mailboxTable.mailboxId })
-							.from(mailboxTable)
-							.where(eq(mailboxTable.accountId, accountId)),
-					),
-				),
-			);
-		return rows.map(toMessageItem);
-	}
-
 	async claimForErase(
 		mailboxId: string,
 		rows: Parameters<IMessageRepository["claimForErase"]>[1],
@@ -1595,16 +1388,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				and(
 					eq(messageTable.messageId, found.messageId),
 					or(
-						and(
-							eq(mailboxTable.accountId, accountId),
-							// A copy that was on its way into a folder that is gone may never
-							// settle, and no sighting can wait for it.
-							or(
-								isFolderHere,
-								ne(messageTable.status, "moving"),
-								inList(messageTable.messageId, messageIds),
-							),
-						),
+						eq(mailboxTable.accountId, accountId),
 						// Without the row of its folder only the id says whose mail it is.
 						and(
 							isNull(mailboxTable.mailboxId),
@@ -1835,12 +1619,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			...(next.status !== undefined ? { status: next.status } : {}),
 			...(next.syncStatus !== undefined ? { syncStatus: next.syncStatus } : {}),
 			...(next.abandonedMutation !== undefined
-				? {
-						abandonedMutation:
-							next.abandonedMutation === "NoneButCopy"
-								? noneButCopy
-								: next.abandonedMutation,
-					}
+				? { abandonedMutation: next.abandonedMutation }
 				: {}),
 			...(next.originalMailboxId !== undefined
 				? { originalMailboxId: next.originalMailboxId }
@@ -1975,7 +1754,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						originalUid: null,
 						status: "active",
 						syncStatus: "synced",
-						abandonedMutation: noneButCopy,
+						abandonedMutation: "none",
 						updatedAt: now,
 					})
 					.where(
@@ -2096,9 +1875,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				// alone already gates every reader of it, so this is tidiness
 				// rather than correctness — but a row that has just settled has
 				// nothing it gave up on, and leaving a value there invites a
-				// reader that forgets the gate. A copy that was not made is not
-				// about this settle, so the row goes on saying it.
-				abandonedMutation: noneButCopy,
+				// reader that forgets the gate.
+				abandonedMutation: "none",
 				updatedAt: Date.now(),
 			})
 			.where(eq(messageTable.messageId, messageId))

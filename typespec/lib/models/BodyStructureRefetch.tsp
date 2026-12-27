@@ -3,11 +3,8 @@ import "typespec-electrodb-emitter";
 namespace RemitImap;
 
 @doc("""
-  A message whose body part rows a repair dropped because they were stored
-  wrong, queued for message sync to read its BODYSTRUCTURE again from the mail
-  server. Message sync drains the queue once per message: the row goes when
-  the message is saved again or the server no longer holds it, whatever parts
-  came back.
+  Not in use: nothing writes or reads this table. The rows of a mail that is
+  removed still go, until the table itself goes.
   """)
 @entity("bodyStructureRefetch", "remit")
 @index(
