@@ -1,7 +1,7 @@
-# The way from a machine that runs the browser tests to a Remit that stands behind
-# a sign-in. The tests then need no key: they open the ordinary address, and `door`
-# adds the key to what goes there. The key can go nowhere else, because `door`
-# connects to that one address only. The browser never has it.
+# The way from the machine that runs the browser tests to the testing stage. The tests
+# open the ordinary address, and `door` adds the key to what goes there. The key can go
+# nowhere else, because `door` connects to that one address only. Neither the tests nor
+# the browser ever have it.
 #
 # On that machine the address has to lead to `door`, in /etc/hosts. That is why these
 # containers ask a DNS server of their own.
@@ -11,17 +11,17 @@ x-tcp: &tcp
   image: cloudflare/cloudflared:2026.7.3
   dns: [1.1.1.1]
   environment:
-    TUNNEL_SERVICE_TOKEN_ID: ${STAGE_KEY_ID:?set STAGE_KEY_ID}
-    TUNNEL_SERVICE_TOKEN_SECRET: ${STAGE_KEY_SECRET:?set STAGE_KEY_SECRET}
+    TUNNEL_SERVICE_TOKEN_ID: ${STAGE_ACCESS_CLIENT_ID:?set STAGE_ACCESS_CLIENT_ID}
+    TUNNEL_SERVICE_TOKEN_SECRET: ${STAGE_ACCESS_CLIENT_SECRET:?set STAGE_ACCESS_CLIENT_SECRET}
 
 services:
   door:
     image: caddy:2-alpine
     dns: [1.1.1.1]
     environment:
-      STAGE_URL: ${STAGE_URL:?set STAGE_URL}
-      STAGE_KEY_ID: ${STAGE_KEY_ID:?set STAGE_KEY_ID}
-      STAGE_KEY_SECRET: ${STAGE_KEY_SECRET:?set STAGE_KEY_SECRET}
+      STAGE_HOST: ${STAGE_HOST:?set STAGE_HOST}
+      STAGE_ACCESS_CLIENT_ID: ${STAGE_ACCESS_CLIENT_ID:?set STAGE_ACCESS_CLIENT_ID}
+      STAGE_ACCESS_CLIENT_SECRET: ${STAGE_ACCESS_CLIENT_SECRET:?set STAGE_ACCESS_CLIENT_SECRET}
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -48,10 +48,10 @@ services:
 configs:
   caddyfile:
     content: |
-      {$$STAGE_URL} {
+      https://{$$STAGE_HOST} {
         tls internal
-        reverse_proxy {$$STAGE_URL} {
-          header_up CF-Access-Client-Id {$$STAGE_KEY_ID}
-          header_up CF-Access-Client-Secret {$$STAGE_KEY_SECRET}
+        reverse_proxy https://{$$STAGE_HOST} {
+          header_up CF-Access-Client-Id {$$STAGE_ACCESS_CLIENT_ID}
+          header_up CF-Access-Client-Secret {$$STAGE_ACCESS_CLIENT_SECRET}
         }
       }
