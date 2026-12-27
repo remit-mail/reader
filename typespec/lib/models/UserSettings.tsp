@@ -61,6 +61,18 @@ model UpdateUserSettingsInput {
   spamPlacementPhishing?: SpamLabelPlacement;
 }
 
+@doc("What a sign-in at OpenRouter gave the app, to swap for a key.")
+model ConnectOpenRouterInput {
+  @doc("The `code` that OpenRouter put in the return address. It works once, for ten minutes.")
+  @minLength(1)
+  code: string;
+
+  @doc("The PKCE verifier that the app made before it sent the browser to OpenRouter.")
+  @minLength(43)
+  @maxLength(128)
+  codeVerifier: string;
+}
+
 @doc("A classification preset that has a known price per million input tokens.")
 model ClassificationPriced {
   state: "Priced";
@@ -224,7 +236,7 @@ model ClassificationTestFailed {
 
   kind: ClassificationFailureKind;
 
-  @doc("The form field to change. Absent when no field can fix it: a rate limit or a provider error.")
+  @doc("The form field to change. Absent when no field can fix it: no credit, a rate limit or a provider error.")
   field?: ClassificationField;
 
   @doc("What to change so the next test passes.")

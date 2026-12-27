@@ -1,11 +1,16 @@
 import type {
 	ClassificationTestInput,
+	ConnectOpenRouterInput,
 	UpdateUserSettingsInput,
 } from "@remit/api-openapi-types";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { AccountSettingName } from "@remit/domain-enums";
+import {
+	AccountSettingName,
+	ClassificationPresetId,
+} from "@remit/domain-enums";
 import { requireOperator } from "../auth.js";
+import { exchangeOpenRouterCode } from "../service/openrouter.js";
 import {
 	clearClassificationProviderFor,
 	readUserSettings,
@@ -67,6 +72,29 @@ export const UserSettingsOperations: Record<
 			userSettingsDepsOf(ctx.client),
 			ctx.identity.accountConfigId,
 		),
+
+	UserSettingsOperations_connectOpenRouter: async (context, ctx) => {
+		const exchanged = await exchangeOpenRouterCode(
+			context.request.requestBody as ConnectOpenRouterInput,
+		);
+		if (!exchanged.ok) return badRequest(exchanged.error);
+		await ensureAccountConfig(
+			ctx.client.accountConfig,
+			ctx.identity.accountConfigId,
+		);
+		const connected = await updateUserSettingsFor(
+			userSettingsDepsOf(ctx.client),
+			ctx.identity.accountConfigId,
+			{
+				classificationPresetId: ClassificationPresetId.OpenRouter,
+				classificationBaseUrl: "",
+				classificationApiKey: exchanged.key,
+				classificationEnabled: true,
+			},
+		);
+		if (!connected.ok) return badRequest(connected.error);
+		return connected.value;
+	},
 
 	UserSettingsOperations_testClassificationProvider: async (context, ctx) => {
 		const tested = await testClassificationProviderFor(

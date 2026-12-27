@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import {
+	after,
+	afterEach,
+	beforeEach,
+	describe,
+	it,
+	type TestContext,
+} from "node:test";
 import type {
 	ClassificationConfigured,
 	UserSettingsResponse,
@@ -635,6 +642,158 @@ describe("a request naming a preset", () => {
 	});
 });
 
+describe("connecting OpenRouter", () => {
+	const CODE = "auth-code-0123456789";
+	const VERIFIER = "verifier-0123456789".repeat(3);
+	const OPEN_ROUTER_KEY = "sk-or-v1-0123456789abcdef";
+	const SECRETS = new RegExp([CODE, VERIFIER, OPEN_ROUTER_KEY].join("|"));
+
+	const connect = (
+		t: TestContext,
+		openRouter: () => Promise<Response>,
+		body = { code: CODE, codeVerifier: VERIFIER },
+	) => {
+		const sent = t.mock.method(
+			globalThis,
+			"fetch",
+			async (_url: string, _init: RequestInit) => openRouter(),
+		);
+		const handler = lambdaHandler(async () => caller().client, testApiConfig());
+		return captureStdout(() =>
+			handler(
+				{
+					httpMethod: "POST",
+					path: "/settings/classification-provider/openrouter",
+					headers: { "content-type": "application/json" },
+					requestContext: {
+						authorizer: { claims: { sub: SUB, email: "caller@example.com" } },
+					},
+					body: JSON.stringify(body),
+				} as unknown as APIGatewayProxyEvent,
+				{ awsRequestId: "req-connect" } as LambdaContext,
+			),
+		).then(({ result, logged }) => {
+			assert.doesNotMatch(result.body, SECRETS);
+			assert.doesNotMatch(logged, SECRETS);
+			return { result, sent: sent.mock.calls };
+		});
+	};
+
+	const givesKey = async () =>
+		Response.json({ key: OPEN_ROUTER_KEY, user_id: null });
+
+	it("swaps the code for a key, stores it encrypted in place of the old provider and turns classification on", async (t) => {
+		await patch({
+			classificationPresetId: ClassificationPresetId.Jev,
+			classificationModel: "jev-2",
+			classificationBaseUrl: "https://own.example",
+			classificationApiKey: JEV_KEY,
+		});
+
+		const { result, sent } = await connect(t, givesKey);
+
+		assert.equal(result.statusCode, 200, result.body);
+		assert.equal(sent.length, 1);
+		const [url, init] = sent[0].arguments;
+		assert.equal(url, "https://openrouter.ai/api/v1/auth/keys");
+		assert.deepEqual(JSON.parse(String(init?.body)), {
+			code: CODE,
+			code_verifier: VERIFIER,
+			code_challenge_method: "S256",
+		});
+		const now = await configured();
+		assert.deepEqual(JSON.parse(result.body).classification, now);
+		assert.equal(now.presetId, ClassificationPresetId.OpenRouter);
+		assert.equal(now.enabled, true);
+		assert.equal(now.baseUrl, "https://openrouter.ai/api");
+		assert.equal(now.model, "typesafe/jev-1.14");
+		assert.deepEqual(await savedNames(), [
+			"ClassificationApiKey",
+			"ClassificationEnabled",
+			"ClassificationPresetId",
+		]);
+		assert.doesNotMatch(JSON.stringify(await classificationRows()), SECRETS);
+		const row = await storedKey();
+		assert.equal(
+			await secrets.decrypt(
+				deserializeEncryptedPayload(
+					row?.value.value as unknown as SerializedEncryptedPayload,
+				),
+			),
+			OPEN_ROUTER_KEY,
+		);
+	});
+
+	it("again keeps the model and drops a saved address", async (t) => {
+		await patch({
+			classificationPresetId: ClassificationPresetId.OpenRouter,
+			classificationModel: "typesafe/jev-1.13",
+			classificationBaseUrl: "https://own.example",
+			classificationApiKey: "sk-or-v1-earlier",
+		});
+
+		const { result } = await connect(t, givesKey);
+
+		assert.equal(result.statusCode, 200, result.body);
+		const now = await configured();
+		assert.equal(now.baseUrl, "https://openrouter.ai/api");
+		assert.equal(now.model, "typesafe/jev-1.13");
+		assert.equal(now.sources.apiKey, "Saved");
+	});
+
+	for (const [title, openRouter, code] of [
+		[
+			"a refusal",
+			async () => Response.json({ error: { code: 403 } }, { status: 403 }),
+			"open_router_refused",
+		],
+		[
+			"a failure at OpenRouter",
+			async () => Response.json({ error: { code: 500 } }, { status: 500 }),
+			"open_router_unreachable",
+		],
+		[
+			"an answer without a key",
+			async () => Response.json({ user_id: null }),
+			"open_router_unreachable",
+		],
+		[
+			"an answer that is not JSON",
+			async () => new Response(OPEN_ROUTER_KEY),
+			"open_router_unreachable",
+		],
+		[
+			"no answer in time",
+			async () => {
+				throw new DOMException(`${CODE} took too long`, "TimeoutError");
+			},
+			"open_router_unreachable",
+		],
+	] as const) {
+		it(`changes nothing after ${title}`, async (t) => {
+			await saveJev();
+			const before = await classificationRows();
+
+			const { result } = await connect(t, openRouter);
+
+			assert.equal(result.statusCode, 400, result.body);
+			assert.equal(JSON.parse(result.body).code, code);
+			assert.deepEqual(await classificationRows(), before);
+		});
+	}
+
+	it("refuses a verifier that is too short without asking OpenRouter", async (t) => {
+		const { result, sent } = await connect(t, givesKey, {
+			code: CODE,
+			codeVerifier: VERIFIER.slice(0, 42),
+		});
+
+		assert.equal(result.statusCode, 400, result.body);
+		assert.doesNotMatch(result.body, /verifier-0/);
+		assert.equal(sent.length, 0);
+	});
+});
+
 describe("switching classification", () => {
 	it("on is refused when no provider is saved", async () => {
 		const refused = await patch({ classificationEnabled: true });
@@ -681,18 +840,23 @@ describe("without a session", () => {
 			}),
 		);
 
-		for (const [httpMethod, path] of [
-			["GET", "/settings"],
-			["PATCH", "/settings"],
-			["DELETE", "/settings/classification-provider"],
+		for (const [httpMethod, path, body] of [
+			["GET", "/settings", {}],
+			["PATCH", "/settings", { classificationEnabled: true }],
+			["DELETE", "/settings/classification-provider", {}],
+			[
+				"POST",
+				"/settings/classification-provider/openrouter",
+				{ code: "code", codeVerifier: "v".repeat(43) },
+			],
 		] as const) {
 			const result = await handler(
 				{
 					httpMethod,
 					path,
-					headers: {},
+					headers: { "content-type": "application/json" },
 					requestContext: {},
-					body: JSON.stringify({ classificationEnabled: true }),
+					body: JSON.stringify(body),
 				} as unknown as APIGatewayProxyEvent,
 				{ awsRequestId: `req-${httpMethod}` } as LambdaContext,
 			);
