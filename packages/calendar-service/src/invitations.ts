@@ -408,7 +408,7 @@ export const shapeScheduledUpdate = async <A extends Account>(
 		return {
 			ok: true,
 			value: {
-				kind: "Split",
+				...write,
 				icalData: await finish(write.icalData, false),
 				following: await finish(write.following, true),
 			},

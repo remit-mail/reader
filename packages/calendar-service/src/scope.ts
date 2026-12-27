@@ -48,20 +48,19 @@ export type RecurrenceScopeValue =
  * to say "the rest of this series is different", so a `Following` edit really
  * is two resources — the truncated original and a new one under a UID of its
  * own. Both go through the one write path rather than through a second.
+ * `splitAt` is the date it was split at: a day when the series is of whole days,
+ * and a UTC moment otherwise.
  */
 export type ScopedWrite =
 	| { kind: "Replace"; icalData: string }
-	| { kind: "Split"; icalData: string; following: string }
+	| { kind: "Split"; icalData: string; following: string; splitAt: string }
 	| { kind: "Delete" };
 
 export interface ScopedWriteInput {
 	scope: RecurrenceScopeValue;
 	/** ISO 8601 UTC instant naming the occurrence the write was made from, or `""`. */
 	recurrenceId: string;
-	/**
-	 * UID the resource a `Following` split creates is written under. The date it
-	 * was split at comes behind it.
-	 */
+	/** UID the resource a `Following` split creates is written under. */
 	followingUid: string;
 }
 
@@ -73,8 +72,14 @@ export const followingUidPrefix = (icalUid: string): string =>
 export const followingUidOf = (icalUid: string, id: string): string =>
 	`${followingUidPrefix(icalUid)}${id}`;
 
-/** The date in the UID of a later part, which no later edit of it changes. */
-const SPLIT_AT = /\/following\/.+\/(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z)?)$/;
+const LATER_PART = /^[0-9a-z]+_(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z)?)\.ics$/;
+
+/**
+ * What the later part of a split is called. The date it was split at is in there,
+ * because no edit changes a name and nobody but this server gives one.
+ */
+export const laterPartNameOf = (id: string, splitAt: string): string =>
+	`${id}_${splitAt}.ics`;
 
 interface FoundOccurrence {
 	/** The rule slot, in whatever form the master's DTSTART is written in. */
@@ -1299,11 +1304,9 @@ const scopedUpdate = async (
 		);
 		if (!rest.ok) return rest;
 	}
-	const { slot, slotUtc } = occurrence;
-	const uid = `${input.followingUid}/${slot.isDate ? slot.toString() : slotUtc}`;
 	for (const component of [tail.value.master, ...tail.value.overrides]) {
 		component.removeAllProperties("uid");
-		component.addPropertyWithValue("uid", uid);
+		component.addPropertyWithValue("uid", input.followingUid);
 	}
 
 	const following = await applyToAll(
@@ -1314,12 +1317,14 @@ const scopedUpdate = async (
 	);
 	if (!following.ok) return following;
 
+	const { slot, slotUtc } = occurrence;
 	return {
 		ok: true,
 		value: {
 			kind: "Split",
 			icalData: serializeCalendar(calendar.component),
 			following: serializeCalendar(tail.value.component),
+			splitAt: slot.isDate ? slot.toString() : slotUtc,
 		},
 	};
 };
@@ -1398,8 +1403,8 @@ const GIVES_SEVERAL_A_DAY =
 	/FREQ=(HOURLY|MINUTELY|SECONDLY)|BY(HOUR|MINUTE|SECOND)=\d+,/i;
 
 /**
- * An event that is saved again as it was before a split, without the dates that
- * are in a later part now. `uids` are those of the later parts.
+ * A series that is saved again as it was before a split, without the dates that
+ * are in a later part now. `names` has those of the later parts in it.
  *
  * The first part ends before the day it was split at, because the new text can
  * have another hour. Only a series with several dates a day ends at the moment
@@ -1408,13 +1413,11 @@ const GIVES_SEVERAL_A_DAY =
 export const withoutLaterParts = (
 	fields: CalendarEventFields,
 	collectionTimezone: string,
-	uids: readonly string[],
+	names: readonly string[],
 ): Promise<CalendarResult<CalendarEventFields>> =>
 	refusing(async () => {
-		const splits = uids.flatMap((uid) => SPLIT_AT.exec(uid)?.[1] ?? []);
-		if (splits.length === 0 || fields.recurrenceRule === "") {
-			return { ok: true, value: fields };
-		}
+		const splits = names.flatMap((name) => LATER_PART.exec(name)?.[1] ?? []);
+		if (splits.length === 0) return { ok: true, value: fields };
 		const built = await buildEventCalendar(fields, "series");
 		if (!built.ok) return built;
 		const series = await parseCalendar(built.value);

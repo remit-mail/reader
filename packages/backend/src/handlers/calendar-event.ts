@@ -26,6 +26,7 @@ import {
 	type EventSchedulingUpdate,
 	followingUidOf,
 	isConnected,
+	laterPartNameOf,
 	listBusyEvents,
 	listCalendarInstances,
 	listObjectInstances,
@@ -514,7 +515,7 @@ const prepareScopedWrite = async (
 	const following = await prepareCalendarObject(collection, {
 		accountConfigId,
 		calendarId,
-		resourceName: `${deps.newId()}.ics`,
+		resourceName: laterPartNameOf(deps.newId(), write.splitAt),
 		icalData: write.following,
 	});
 	if (!following.ok) return following;
@@ -829,8 +830,10 @@ const fieldsOfFirstPart = async (
 	input: CreateCalendarEventInput,
 ): Promise<CalendarOutcome<CalendarEventFields>> => {
 	const fields = eventFieldsOf(input);
-	if (input.eventId === undefined) return { ok: true, value: fields };
-	const uids: string[] = [];
+	if (input.eventId === undefined || fields.recurrenceRule === "") {
+		return { ok: true, value: fields };
+	}
+	const names: string[] = [];
 	for (const { collection } of await placesOf(
 		deps,
 		accountConfigId,
@@ -840,9 +843,9 @@ const fieldsOfFirstPart = async (
 			collection.calendarId,
 			uidPrefixOf(input.eventId),
 		);
-		uids.push(...found.map(({ icalUid }) => icalUid));
+		names.push(...found.map(({ resourceName }) => resourceName));
 	}
-	return withoutLaterParts(fields, timezone, uids);
+	return withoutLaterParts(fields, timezone, names);
 };
 
 /**

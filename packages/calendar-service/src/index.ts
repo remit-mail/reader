@@ -164,6 +164,7 @@ export {
 	findOccurrence,
 	followingUidOf,
 	followingUidPrefix,
+	laterPartNameOf,
 	type RecurrenceScopeValue,
 	type ScopedWrite,
 	type ScopedWriteInput,

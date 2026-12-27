@@ -9,10 +9,11 @@ import { saysTheSame } from "./says-the-same.js";
 import {
 	applyScopedDelete,
 	applyScopedUpdate,
-	followingUidOf,
+	laterPartNameOf,
 	type RecurrenceScopeValue,
 	withoutLaterParts,
 } from "./scope.js";
+import { waitingInvitationName } from "./waiting-invitation.js";
 
 const WEEKLY = ical(
 	"BEGIN:VCALENDAR",
@@ -414,7 +415,7 @@ describe("applyScopedUpdate", () => {
 		assert.ok(head?.includes("DTSTART:20260907T090000Z"));
 
 		const [tail] = events(write.value.following);
-		assert.ok(tail?.includes("UID:split@example.com/2026-09-21T09:00:00Z"));
+		assert.ok(tail?.includes("UID:split@example.com"));
 		assert.ok(tail?.includes("DTSTART:20260921T090000Z"));
 		assert.ok(tail?.includes("DTEND:20260921T100000Z"));
 		assert.ok(tail?.includes("RRULE:FREQ=WEEKLY;COUNT=3"));
@@ -2276,7 +2277,7 @@ describe("withoutLaterParts", () => {
 			{
 				scope: RecurrenceScope.Following,
 				recurrenceId: at,
-				followingUid: followingUidOf("root@example.com", "1@example.com"),
+				followingUid: "later@example.com",
 			},
 			{ summary: "Later" },
 		);
@@ -2284,11 +2285,11 @@ describe("withoutLaterParts", () => {
 		assert.ok(write.value.kind === "Split");
 		return {
 			first: write.value.icalData,
-			uid: (await read(write.value.following)).uid,
+			name: laterPartNameOf("later1", write.value.splitAt),
 		};
 	};
-	const daysOf = async (fields: CalendarEventFields, uid: string) => {
-		const kept = await withoutLaterParts(fields, "", [uid]);
+	const daysOf = async (fields: CalendarEventFields, name: string) => {
+		const kept = await withoutLaterParts(fields, "", [name]);
 		assert.ok(kept.ok, JSON.stringify(kept));
 		const built = await buildEventCalendar(kept.value, "root@example.com");
 		assert.ok(built.ok);
@@ -2313,9 +2314,9 @@ describe("withoutLaterParts", () => {
 	})) {
 		it(`gives the first part as the split left it, with ${what}`, async () => {
 			for (const index of [1, 4, 7]) {
-				const { first, uid } = await splitAt(fields, index);
+				const { first, name } = await splitAt(fields, index);
 
-				const kept = await withoutLaterParts(fields, "", [uid]);
+				const kept = await withoutLaterParts(fields, "", [name]);
 
 				assert.ok(kept.ok, JSON.stringify(kept));
 				const again = await buildEventCalendar(kept.value, "root@example.com");
@@ -2326,7 +2327,7 @@ describe("withoutLaterParts", () => {
 	}
 
 	it("ends before the day of the split when the new text has another start", async () => {
-		const { uid } = await splitAt(TIMED, 5);
+		const { name } = await splitAt(TIMED, 5);
 		const days = ["10-05", "10-06", "10-07", "10-08", "10-09"];
 
 		for (const [hour, expected] of [
@@ -2337,21 +2338,21 @@ describe("withoutLaterParts", () => {
 		] as const) {
 			const end = hour.replace(":00:00", ":30:00");
 			assert.deepEqual(
-				await daysOf({ ...TIMED, start: hour, end }, uid),
+				await daysOf({ ...TIMED, start: hour, end }, name),
 				expected,
 				hour,
 			);
 		}
-		assert.deepEqual(await daysOf(ALL_DAY, uid), days);
+		assert.deepEqual(await daysOf(ALL_DAY, name), days);
 		assert.deepEqual(
-			await daysOf({ ...TIMED, recurrenceRule: "FREQ=DAILY;COUNT=3" }, uid),
+			await daysOf({ ...TIMED, recurrenceRule: "FREQ=DAILY;COUNT=3" }, name),
 			days.slice(0, 3),
 		);
 	});
 
 	it("ends at the first of several splits", async () => {
-		const { uid: later } = await splitAt(TIMED, 7);
-		const { uid: earlier } = await splitAt(TIMED, 2);
+		const { name: later } = await splitAt(TIMED, 7);
+		const { name: earlier } = await splitAt(TIMED, 2);
 
 		const kept = await withoutLaterParts(TIMED, "", [later, earlier]);
 
@@ -2360,25 +2361,24 @@ describe("withoutLaterParts", () => {
 	});
 
 	it("refuses a series that starts where the later part does", async () => {
-		const { uid } = await splitAt(TIMED, 2);
+		const { name } = await splitAt(TIMED, 2);
 
 		const kept = await withoutLaterParts(
 			{ ...TIMED, start: "2026-10-07T08:00:00+02:00" },
 			"",
-			[uid],
+			[name],
 		);
 
 		assert.ok(!kept.ok);
 		assert.equal(kept.error.code, "UnsplittableSeries");
 	});
 
-	it("leaves an event that happens once as it is", async () => {
-		const { uid } = await splitAt(TIMED, 2);
-		const once = { ...TIMED, recurrenceRule: "" };
+	it("takes the date of a split only from a name that this server gives", async () => {
+		const { name } = await splitAt(TIMED, 2);
 
-		assert.deepEqual(await withoutLaterParts(once, "", [uid]), {
-			ok: true,
-			value: once,
-		});
+		assert.deepEqual(
+			await withoutLaterParts(TIMED, "", [waitingInvitationName(name)]),
+			{ ok: true, value: TIMED },
+		);
 	});
 });
