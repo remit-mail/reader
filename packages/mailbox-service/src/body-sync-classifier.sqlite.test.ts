@@ -25,7 +25,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import type { ListedProvider, ProviderList } from "@remit/mail-oauth-service";
-import { googleProvider } from "@remit/provider-google";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	createSecretsService,
 	serializeEncryptedPayload,
@@ -136,7 +136,7 @@ let world: World;
 
 beforeEach(async () => {
 	const store = await openStore();
-	const account = await seedAccount(store, { imapHost: "imap.gmail.com" });
+	const account = await seedAccount(store, { imapHost: "imap.example.test" });
 	const imap = new FakeImapServer();
 	imap.host = account.imapHost;
 	for (const path of ["INBOX", "Junk"]) imap.addFolder(path);
@@ -189,12 +189,16 @@ const saveProvider = (
 		enabled,
 	);
 
+/** The made-up provider keeps the spam check out of its Junk folder; another server doesn't. */
+const unlisted: ProviderList = async () => [];
+const listedHere: ProviderList = async () => [{ provider: madeUpProvider() }];
+
 const bodySync = (
 	classifier = true,
 	filters = false,
 	spamPipeline: SpamPipeline = DEFAULT_SPAM_PIPELINE,
 	placement = true,
-	spamProviders: ProviderList = async () => [],
+	spamProviders: ProviderList = listedHere,
 ): BodySyncService => {
 	const { store } = world;
 	const moveMails = moverFor(store, world.queue);
@@ -382,7 +386,7 @@ describe("body sync with a saved classification provider", () => {
 			name: "the provider's results beside a forged header",
 			headers: [
 				"Authentication-Results: mx.example.com; dmarc=pass",
-				"Authentication-Results: mx.google.com; dmarc=fail; spf=pass",
+				"Authentication-Results: mx.example.test; dmarc=fail; spf=pass",
 			],
 			line: ["Authentication-Results: dmarc=fail; spf=pass"],
 		},
@@ -528,7 +532,9 @@ describe("body sync with a saved classification provider", () => {
 		]);
 		const messageId = await arrive(SHOP);
 
-		await sync(bodySync(), [messageId]);
+		await sync(bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, unlisted), [
+			messageId,
+		]);
 
 		const row = await listedMail(world.store, messageId);
 		assert.equal(row.mailboxId, world.junk.mailboxId);
@@ -670,7 +676,7 @@ const JUNK_NEWSLETTER = eml(
 		From: "Dutch Cycling Weekly <news@dutchcyclingweekly.nl>",
 		Subject: "This week in cycling",
 		"List-Unsubscribe": "<https://dutchcyclingweekly.nl/unsub>",
-		"Authentication-Results": "mx.google.com; dmarc=pass",
+		"Authentication-Results": "mx.example.test; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"Read about the spring classics.",
@@ -685,7 +691,7 @@ const JAVASCRIPT_WEEKLY = eml(
 		From: "JavaScript Weekly <jsw@peterc.org>",
 		Subject: "JavaScript Weekly",
 		"List-Unsubscribe": "<https://peterc.org/unsubscribe>",
-		"Authentication-Results": "mx.google.com; dmarc=pass",
+		"Authentication-Results": "mx.example.test; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"This week in JavaScript.",
@@ -696,7 +702,7 @@ const NODE_WEEKLY = eml(
 		From: "Node Weekly <node@cooperpress.com>",
 		Subject: "Node Weekly",
 		"List-Unsubscribe": "<https://cooperpress.com/unsubscribe>",
-		"Authentication-Results": "mx.google.com; dmarc=pass",
+		"Authentication-Results": "mx.example.test; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"This week in Node.js.",
@@ -710,7 +716,7 @@ const JUNK_PITCH = eml(
 	{
 		From: `Dana <${PITCH_SENDER}>`,
 		Subject: "Quick question about your website",
-		"Authentication-Results": "mx.google.com; dmarc=pass",
+		"Authentication-Results": "mx.example.test; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"I can get your site to page one of Google within 30 days. Interested?",
@@ -720,7 +726,7 @@ const JUNK_PHISHING = eml(
 	{
 		From: "Microsoft 365 <alert@micros0ft-secure-login.com>",
 		Subject: "Your mailbox is full",
-		"Authentication-Results": "mx.google.com; dmarc=fail",
+		"Authentication-Results": "mx.example.test; dmarc=fail",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"Verify your account now: https://micros0ft-secure-login.com/verify",
@@ -797,11 +803,11 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 	});
 
 	for (const [label, imapHost, writer] of [
-		["the provider wrote no header", "imap.gmail.com", "mx.example.com"],
+		["the provider wrote no header", "imap.example.test", "mx.example.com"],
 		[
 			"the mail server is not a listed provider",
 			"imap.example.com",
-			"mx.google.com",
+			"mx.example.test",
 		],
 	] as const) {
 		it(`leaves a newsletter and a known sender in Junk when ${label}`, async () => {
@@ -901,7 +907,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 				{
 					From: senderEmail,
 					"List-Unsubscribe": "<https://example.com/unsubscribe>",
-					"Authentication-Results": "mx.google.com; dmarc=none",
+					"Authentication-Results": "mx.example.test; dmarc=none",
 				},
 				"Claim your prize now.",
 			);
@@ -929,6 +935,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 				filing !== "classifier",
 				DEFAULT_SPAM_PIPELINE,
 				filing !== "filter-only",
+				unlisted,
 			);
 			for (let i = 0; i < 4; i++) {
 				const messageId = await arrive(raw);
@@ -1199,9 +1206,7 @@ describe("body sync under the daily classification limit", () => {
 	});
 });
 
-describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
-	const gmail: ProviderList = async () => [googleProvider({})];
-
+describe("a rescan of mail that the provider's Spam folder would have deleted", () => {
 	const answer = (label: keyof typeof ClassificationLabel) => {
 		world.reply = decision([[ClassificationLabel[label], 0.95]]);
 	};
@@ -1210,7 +1215,7 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 		await saveProvider();
 		answer(label);
 		const messageId = await arrive(SHOP);
-		await sync(bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, gmail), [
+		await sync(bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, listedHere), [
 			messageId,
 		]);
 		const row = await listedMail(world.store, messageId);
@@ -1243,7 +1248,7 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 		const { successful } = await rescanServiceFor(store, storage, queue, {
 			...spamConfigFor(store),
 			spamPipeline,
-			providers: gmail,
+			providers: listedHere,
 		}).rescan(account, { messageIds: [messageId], move });
 		assert.equal(successful.length, 1);
 		return successful[0].moved;

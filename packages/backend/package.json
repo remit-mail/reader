@@ -107,9 +107,9 @@
       "types": "./src/oauth-state.ts",
       "default": "./src/oauth-state.ts"
     },
-    "./providers-from-env": {
-      "types": "./src/config/providers-from-env.ts",
-      "default": "./src/config/providers-from-env.ts"
+    "./provider-plugins": {
+      "types": "./src/config/provider-plugins.ts",
+      "default": "./src/config/provider-plugins.ts"
     },
     "./account-operations": {
       "types": "./src/service/account-operations.ts",
@@ -174,6 +174,18 @@
     "./content-handler": {
       "types": "./dev-server/content-handler.ts",
       "default": "./dev-server/content-handler.ts"
+    },
+    "./api-fixture": {
+      "types": "./src/api-fixture.ts",
+      "default": "./src/api-fixture.ts"
+    },
+    "./test-config": {
+      "types": "./src/config/test-config.ts",
+      "default": "./src/config/test-config.ts"
+    },
+    "./sign-in-cookie-fixture": {
+      "types": "./src/handlers/sign-in-cookie-fixture.ts",
+      "default": "./src/handlers/sign-in-cookie-fixture.ts"
     }
   },
   "packManifest": {
@@ -272,9 +284,9 @@
         "types": "./dist/src/oauth-state.d.ts",
         "default": "./dist/src/oauth-state.js"
       },
-      "./providers-from-env": {
-        "types": "./dist/src/config/providers-from-env.d.ts",
-        "default": "./dist/src/config/providers-from-env.js"
+      "./provider-plugins": {
+        "types": "./dist/src/config/provider-plugins.d.ts",
+        "default": "./dist/src/config/provider-plugins.js"
       },
       "./account-operations": {
         "types": "./dist/src/service/account-operations.d.ts",
@@ -349,7 +361,7 @@
     "prepack": "node ../../npm-scripts/pack-dist.mjs prepack",
     "postpack": "node ../../npm-scripts/pack-dist.mjs postpack",
     "test:typecheck": "tsgo --noEmit",
-    "test:run": "node $NODE_TEST_FLAGS --env-file .env.test --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/**/*.test.tsx' --test-coverage-lines=76 --test 'src/**/*.test.ts' 'dev-server/**/*.test.ts'",
+    "test:run": "node $NODE_TEST_FLAGS --env-file .env.test --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/**/*.test.tsx' --test-coverage-lines=93 --test 'src/**/*.test.ts' 'dev-server/**/*.test.ts'",
     "test": "npm run test:typecheck && npm run test:run",
     "bundle": "esbuild 'src/index.ts' --sourcemap --bundle --platform=node --outfile=dist/index.js",
     "dev": "node --env-file .env.test --watch --import tsx dev-server/server.ts",
@@ -358,7 +370,6 @@
   },
   "devDependencies": {
     "@remit/apisix": "*",
-    "@remit/fake-google": "*",
     "@types/express": "^5.0.3",
     "@types/swagger-ui-express": "^4.1.8",
     "esbuild": "^0.28.1",
@@ -384,15 +395,13 @@
     "@remit/auth-service": "*",
     "@remit/drizzle-service": "*",
     "@remit/sqs-client": "*",
-    "@aws-sdk/client-secrets-manager": "^3.1090.0",
     "expect-env": "^1.0.1",
     "openapi-backend": "^5.18.0",
     "p-map": "^2.1.0",
     "tldts": "^7.4.9",
     "@types/aws-lambda": "^8.10.162",
     "@remit/logger": "*",
-    "@remit/api-openapi-spec": "*",
-    "zod": "^4.6.7"
+    "@remit/api-openapi-spec": "*"
   },
   "publishConfig": {
     "access": "public"

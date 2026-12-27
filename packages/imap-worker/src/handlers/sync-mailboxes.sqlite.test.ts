@@ -116,7 +116,8 @@ describe("mailbox discovery round identity", () => {
 		const { accountId } = world.account;
 		const event = discoveryEvent(accountId);
 		await world.client.account.update(accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
 			lastError: "An earlier sync failed",
 		});
 
@@ -137,7 +138,8 @@ describe("mailbox discovery round identity", () => {
 		const { accountId } = world.account;
 		const event = discoveryEvent(accountId);
 		await world.client.account.update(accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
 			oauthRefreshTokenHash: await encryptRefreshToken(
 				"refresh-token",
 				world.client.secrets,
@@ -174,7 +176,8 @@ describe("mailbox discovery round identity", () => {
 		const { accountId } = world.account;
 		const event = discoveryEvent(accountId);
 		await world.client.account.update(accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
 			oauthRefreshTokenHash: await encryptRefreshToken(
 				"refresh-token",
 				world.client.secrets,

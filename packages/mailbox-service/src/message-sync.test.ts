@@ -132,9 +132,14 @@ const settle = async (mailbox: MailboxItem) => {
 };
 
 const seedAllMail = async () => {
-	allMail = await seedMailbox(store, account, "[Gmail]/All Mail", {
-		specialUse: "All",
-	});
+	allMail = await seedMailbox(
+		store,
+		account,
+		"[Google Mail]/Alle Nachrichten",
+		{
+			specialUse: "All",
+		},
+	);
 	imap.addFolder(allMail.fullPath);
 };
 
@@ -437,7 +442,7 @@ describe("a message the database already holds, sighted in another folder", () =
 	it("declines a sighting in a folder that copies every message", async () => {
 		await seedAllMail();
 		const { message } = await arrive(inbox);
-		imap.deliver("[Gmail]/All Mail", SPAMMER);
+		imap.deliver("[Google Mail]/Alle Nachrichten", SPAMMER);
 
 		await sync(allMail);
 

@@ -19,11 +19,14 @@ import {
 	ZoneCertainty,
 } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { type ProcessContext, processEvent } from "@remit/imap-worker/process";
+import {
+	openStore,
+	type World,
+} from "@remit/imap-worker/test-helpers/test-world";
+import { connectProvider } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { googleProvider } from "@remit/provider-google";
-import type { ProcessContext } from "../context.js";
-import { processEvent } from "../processor.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
+import { googlePlugin } from "./provider.js";
 
 /**
  * An answer to an invitation from the mail to the stand-in for Google, over the
@@ -65,7 +68,7 @@ let accessToken: string;
 let afterCommit: (writes: readonly CalendarWrite[]) => Promise<unknown>;
 
 before(async () => {
-	store = await openStore();
+	store = await openStore(async () => [connectProvider(googlePlugin)]);
 });
 after(() => store.close());
 
@@ -99,8 +102,8 @@ beforeEach(async () => {
 	await google.addAccount({ email: OWN, timeZone: AMSTERDAM });
 	accessToken = await google.accessToken(OWN);
 	w = await store.world();
-	const listed = googleProvider({
-		overrides: { calendarApi: `${google.origin}/calendar/v3` },
+	const listed = connectProvider(googlePlugin, undefined, {
+		calendarApi: `${google.origin}/calendar/v3`,
 	});
 	w.client = { ...w.client, providers: async () => [listed] };
 	const { accountConfigId, accountId } = w.account;

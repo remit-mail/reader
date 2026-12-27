@@ -6,10 +6,9 @@ import {
 	renderConfig,
 } from "./route-table.js";
 
-const CALLBACK = "/accounts/oauth/microsoft/callback";
-const ANY_CALLBACK = "/accounts/oauth/{provider}/callback";
+const CALLBACK = "/accounts/oauth/{provider}/callback";
 const REPORTS = "/calendar-notifications/{provider}";
-const NEIGHBOUR = "/accounts/oauth/microsoft/start";
+const NEIGHBOUR = "/accounts/oauth/{provider}/start";
 const FEED = "/feeds/calendar/{feedToken}.ics";
 
 const OIDC_PLUGIN = "      openid-connect:\n        bearer_only: true";
@@ -52,58 +51,6 @@ test("the feed exemption is pinned to the shape of a token, not to the prefix", 
 	assert.equal(uri.test("/feeds/calendar/anything-else"), false);
 });
 
-test("the callback of one listed provider is public, and no other's", () => {
-	const config = renderConfig({
-		routes: buildRoutes([ANY_CALLBACK]),
-		oidcPlugin: OIDC_PLUGIN,
-		backendHost: "backend",
-		backendPort: 5436,
-	});
-
-	const block = routeBlock(config, "/accounts/oauth/:provider/callback");
-	assert.match(block, /methods:\n {6}- GET/);
-	assert.equal(block.includes("openid-connect"), false);
-	const [field, operator, pattern] = JSON.parse(
-		block.match(/^ {6}- (\[.+\])$/m)?.[1] ?? "[]",
-	) as string[];
-	assert.equal(field, "uri");
-	assert.equal(operator, "~~");
-	const uri = new RegExp(pattern as string);
-	assert.ok(uri.test("/accounts/oauth/google/callback"));
-	for (const other of [
-		"/accounts/oauth/example/callback",
-		"/accounts/oauth/google/callback/",
-		"/accounts/oauth/google/start",
-		"/x/accounts/oauth/google/callback",
-	])
-		assert.equal(uri.test(other), false, other);
-});
-
-test("the reports of one listed provider come in without a login, and no other's", () => {
-	const config = renderConfig({
-		routes: buildRoutes([REPORTS]),
-		oidcPlugin: OIDC_PLUGIN,
-		backendHost: "backend",
-		backendPort: 5436,
-	});
-
-	const block = routeBlock(config, "/calendar-notifications/:provider");
-	assert.match(block, /methods:\n {6}- POST/);
-	assert.equal(block.includes("openid-connect"), false);
-	const [, , pattern] = JSON.parse(
-		block.match(/^ {6}- (\[.+\])$/m)?.[1] ?? "[]",
-	) as string[];
-	const uri = new RegExp(pattern as string);
-	assert.ok(uri.test("/calendar-notifications/google"));
-	for (const other of [
-		"/calendar-notifications/example",
-		"/calendar-notifications/google/",
-		"/calendar-notifications/google/more",
-		"/x/calendar-notifications/google",
-	])
-		assert.equal(uri.test(other), false, other);
-});
-
 test("a route with no exemption carries no vars condition", () => {
 	const config = renderConfig({
 		routes: buildRoutes([NEIGHBOUR, "/accounts/{accountId}"]),
@@ -138,18 +85,33 @@ test("a mixed segment anywhere but last fails the generator", () => {
 	);
 });
 
-test("the callback route carries no oidc plugin and its neighbour does", () => {
+test("a provider's callback and reports need no login, and their neighbour does", () => {
 	const config = renderConfig({
-		routes: buildRoutes([CALLBACK, NEIGHBOUR, "/accounts/{accountId}"]),
+		routes: buildRoutes([
+			CALLBACK,
+			REPORTS,
+			NEIGHBOUR,
+			"/accounts/{accountId}",
+		]),
 		oidcPlugin: OIDC_PLUGIN,
 		backendHost: "backend",
 		backendPort: 5436,
 	});
 
-	assert.equal(routeBlock(config, CALLBACK).includes("openid-connect"), false);
-	assert.match(routeBlock(config, CALLBACK), /methods:\n {6}- GET/);
-	assert.match(routeBlock(config, NEIGHBOUR), /openid-connect/);
-	assert.match(routeBlock(config, "/accounts/:accountId"), /openid-connect/);
+	for (const [uri, method] of [
+		["/accounts/oauth/:provider/callback", "GET"],
+		["/calendar-notifications/:provider", "POST"],
+	]) {
+		const block = routeBlock(config, uri);
+		assert.equal(block.includes("openid-connect"), false);
+		assert.equal(block.includes("vars:"), false);
+		assert.match(
+			block,
+			new RegExp(`methods:\\n {6}- ${method}\\n {4}upstream`),
+		);
+	}
+	for (const uri of ["/accounts/oauth/:provider/start", "/accounts/:accountId"])
+		assert.match(routeBlock(config, uri), /openid-connect/);
 });
 
 test("only a listed path is exempt", () => {
@@ -162,14 +124,6 @@ test("only a listed path is exempt", () => {
 });
 
 test("an exemption the spec no longer declares fails the generator", () => {
-	const callbacks = [CALLBACK, ANY_CALLBACK];
-	assert.throws(
-		() => assertPublicRoutesExist([ANY_CALLBACK, FEED]),
-		/microsoft\/callback/,
-	);
-	assert.throws(
-		() => assertPublicRoutesExist([...callbacks, REPORTS]),
-		/feeds/,
-	);
-	assertPublicRoutesExist([...callbacks, REPORTS, FEED]);
+	assert.throws(() => assertPublicRoutesExist([REPORTS, FEED]), /callback/);
+	assertPublicRoutesExist([CALLBACK, REPORTS, FEED]);
 });

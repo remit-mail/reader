@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8080);
-const REFRESH_PREFIX = "fake-refresh.";
 
 const base64url = (value) => Buffer.from(value).toString("base64url");
 
@@ -16,41 +15,24 @@ const readConsent = (code) => {
 	return consent;
 };
 
-const tokens = (code, consent, scope) => ({
+const tokens = ({ email, scope }) => ({
 	token_type: "Bearer",
 	expires_in: 3600,
-	access_token: `fake-access.${code}`,
-	refresh_token: `${REFRESH_PREFIX}${code}`,
-	id_token: idToken(consent.email),
+	access_token: "fake-access",
+	refresh_token: "fake-refresh",
+	id_token: idToken(email),
 	scope,
 });
 
 const answer = (form) => {
 	const grant = form.get("grant_type");
 	if (grant === "authorization_code") {
-		const code = form.get("code") ?? "";
-		const consent = readConsent(code);
-		return [200, tokens(code, consent, consent.scope)];
+		return [200, tokens(readConsent(form.get("code") ?? ""))];
 	}
+	// Nobody has a mailbox behind this stand-in. Ending the sign-in here keeps the
+	// worker from trying one again and again.
 	if (grant === "refresh_token") {
-		const refresh = form.get("refresh_token") ?? "";
-		const code = refresh.slice(REFRESH_PREFIX.length);
-		const consent = readConsent(code);
-		const consented = new Set(consent.scope.split(" "));
-		const requested = (form.get("scope") ?? "")
-			.split(" ")
-			.filter((scope) => scope.includes("://"));
-		const missing = requested.filter((scope) => !consented.has(scope));
-		if (missing.length > 0) {
-			return [
-				400,
-				{
-					error: "invalid_grant",
-					error_description: `AADSTS65001: The user has not consented to ${missing.join(" ")}.`,
-				},
-			];
-		}
-		return [200, tokens(code, consent, requested.join(" "))];
+		return [400, { error: "invalid_grant" }];
 	}
 	return [400, { error: "unsupported_grant_type" }];
 };

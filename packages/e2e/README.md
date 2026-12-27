@@ -81,18 +81,17 @@ On this stack the connector always runs, on a port of its own.
 
 Both also get a stand-in for Microsoft's token endpoint
 (`docker/test/fake-microsoft/token-server.mjs`), which the backend reaches through
-`MSOAUTH_TOKEN_ENDPOINT`. A spec intercepts the browser's trip to
+`MSOAUTH_OVERRIDES`. A spec intercepts the browser's trip to
 login.microsoftonline.com and answers it with a redirect to the callback whose
 code carries the scopes the person consented to; the stand-in redeems that code
 for exactly those scopes. That is how a Microsoft sign-in runs end to end with no
 Microsoft account.
 
 The source stack also gets a stand-in for Google (`packages/fake-google`), which
-signs people in and holds their calendars. `GOOGLE_STAND_IN_ORIGIN` points the app
-at it, and `src/google.ts` drives it. That setting brings the stand-in's own client,
-and a server with a client of its own at Google refuses to start with it. Google
-reports a change only to an `https` address. So the app's address for Google is
-`https://remit.test` here, and the stand-in sends its reports to the stack.
+signs people in and holds their calendars. `GOOGLE_OAUTH_OVERRIDES` points the app
+at it, and `src/google.ts` drives it. Google reports a change only to an `https`
+address. So the worker that asks for reports has the address `https://remit.test`,
+and the stand-in sends them to the stack.
 
 ## Running it
 

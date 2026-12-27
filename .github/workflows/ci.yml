@@ -214,6 +214,9 @@ jobs:
   # take about five minutes each get a runner of their own, and test-parallel
   # runs the rest together. check:ci-coverage proves each suite is in exactly
   # one entry below.
+  #
+  # The packages of the providers are gone in every group but their own, so a core
+  # test that needs one fails here.
   test-rest:
     runs-on: ubuntu-latest
     needs: [docs-only]
@@ -230,10 +233,15 @@ jobs:
             command: npm run test:ci -- --group imap-worker
           - group: drizzle-service
             command: npm run test:ci -- --group drizzle-service
+          - group: providers
+            command: npm run test:ci -- --group providers
     name: test-rest (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+      - name: Take the providers out
+        if: matrix.group != 'providers'
+        run: node npm-scripts/remove-providers.mjs
       - name: Unit tests — ${{ matrix.group }}
         run: ${{ matrix.command }}
 
@@ -343,6 +351,38 @@ jobs:
         if: always()
         run: npm run e2e:dev:down
 
+  # Remit without Google and Outlook: the core compiles, the server starts, and a
+  # person adds an account with a password, reads a mail and sends one. An import
+  # of a provider package that stayed in the core fails here.
+  #
+  # Pull requests only, for the reason that e2e-dev gives.
+  without-providers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [docs-only]
+    if: github.event_name == 'pull_request' && needs['docs-only'].outputs.result != 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Take the providers out
+        run: node npm-scripts/remove-providers.mjs
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Start the source-built stack
+        run: npm run e2e:dev:up
+      - name: Add an account, read a mail and send one
+        run: >-
+          npm run e2e:test -- specs/account-lifecycle.spec.ts
+          specs/message-reading.spec.ts specs/send-mime.spec.ts
+      - name: Stack logs
+        if: failure()
+        env:
+          E2E_LOGS_TAIL: "1000"
+        run: npm run e2e:dev:logs
+      - name: Tear down
+        if: always()
+        run: npm run e2e:dev:down
+
   # The pre-publish gate: pack every open-core package, check the publish
   # closure, and install the packed result into a clean directory. It lives
   # here rather than beside the real publish job in
@@ -400,8 +440,9 @@ jobs:
   # required check reads as passing to branch protection. Hence `always()` plus
   # an assertion per dependency: `failure`, `cancelled`, and any unaccounted-for
   # `skipped` all fail here. A skip is legitimate in exactly two situations: the
-  # two pull-request-only jobs, e2e-dev and publish-dry-run, on main; and every
-  # job but docs-only, on a pull request the classifier read as prose.
+  # three pull-request-only jobs, e2e-dev, without-providers and publish-dry-run,
+  # on main; and every job but docs-only, on a pull request the classifier read as
+  # prose.
   #
   # That second permission is granted by the classifier's own result and nothing
   # else. If docs-only failed, was cancelled, or returned any other answer, no
@@ -422,6 +463,7 @@ jobs:
         remit-cli,
         test-rest,
         e2e-dev,
+        without-providers,
         publish-dry-run,
       ]
     if: always()
@@ -439,6 +481,7 @@ jobs:
           TEST_REST: ${{ needs['test-rest'].result }}
           # A matrix job: success only when every shard succeeded.
           E2E_DEV: ${{ needs['e2e-dev'].result }}
+          WITHOUT_PROVIDERS: ${{ needs['without-providers'].result }}
           PUBLISH_DRY_RUN: ${{ needs['publish-dry-run'].result }}
           PR_ONLY_MAY_SKIP: ${{ github.event_name != 'pull_request' }}
           ALL_RESULTS: ${{ join(needs.*.result, ' ') }}
@@ -482,6 +525,7 @@ jobs:
           require remit-cli "$REMIT_CLI" "$DOCS_MAY_SKIP"
           require test-rest "$TEST_REST" "$DOCS_MAY_SKIP"
           require e2e-dev "$E2E_DEV" "$PR_ONLY_MAY_SKIP" "$DOCS_MAY_SKIP"
+          require without-providers "$WITHOUT_PROVIDERS" "$PR_ONLY_MAY_SKIP" "$DOCS_MAY_SKIP"
           require publish-dry-run "$PUBLISH_DRY_RUN" "$PR_ONLY_MAY_SKIP" "$DOCS_MAY_SKIP"
 
           wired=0
