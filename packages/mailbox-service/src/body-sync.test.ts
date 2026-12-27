@@ -1239,6 +1239,29 @@ describe("counting the sender of a stored mail", () => {
 		assert.deepEqual(await inboundCounts("info@xn--bcher-kva.example"), [1]);
 	});
 
+	it("counts the sender as the text spells it when both spellings have a row", async () => {
+		await flagSender("info@bücher.example", {});
+		const messageId = await arrive(
+			eml({ From: "Shop <info@xn--bcher-kva.example>" }),
+		);
+
+		await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(await inboundCounts("info@bücher.example"), [1]);
+		assert.deepEqual(await inboundCounts("info@xn--bcher-kva.example"), [0]);
+	});
+
+	it("does not count a sender whose domain only looks like the one in the text", async () => {
+		await flagSender("info@bank.example", {});
+		const messageId = await arrive(
+			eml({ From: "Bank <info@ｂａｎｋ.example>" }),
+		);
+
+		await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(await inboundCounts("info@bank.example"), [0]);
+	});
+
 	it("leaves out a sender that the address book does not take", async () => {
 		const messageId = await arrive(eml({ From: "cron <root@server>" }));
 

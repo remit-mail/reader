@@ -23,7 +23,8 @@ type ThreadMessageCategory = ThreadMessageItem["category"];
  * The From address the classifier reads, when there is one to read. Shared by
  * every path that classifies or counts a sender (body-sync's classification,
  * inbound counter and placement signals, and the classification backfill) so
- * they all read the same address off the same bytes.
+ * they all read the same address off the same bytes. The counter also looks for
+ * a row under the ASCII spelling of its domain; the others don't yet.
  */
 export const extractPrimaryFromEmail = (parsed: ParsedMail): string | null => {
 	const from = parsed.from;

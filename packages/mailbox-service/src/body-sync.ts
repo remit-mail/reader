@@ -1,5 +1,5 @@
 import { buffer } from "node:stream/consumers";
-import { domainToASCII } from "node:url";
+import { domainToASCII, domainToUnicode } from "node:url";
 import { inspect } from "node:util";
 import {
 	CalendarWork,
@@ -1582,8 +1582,9 @@ export class BodySyncService {
 	 * stays out of a Junk folder the server empties.
 	 *
 	 * The address book is filled from the envelope, which has an international
-	 * domain in ASCII where the parsed mail has it decoded. It takes no address
-	 * without a full domain, and that sender is not counted.
+	 * domain in ASCII where the parsed mail has it decoded. So both spellings are
+	 * looked up, and the one in the mail goes first. The address book takes no
+	 * address without a full domain, and that sender is not counted.
 	 */
 	private async countSender(
 		lookups: BatchLookups,
@@ -1604,14 +1605,24 @@ export class BodySyncService {
 		}
 
 		const domainAt = fromEmail.lastIndexOf("@") + 1;
-		const asciiEmail =
-			fromEmail.slice(0, domainAt) + domainToASCII(fromEmail.slice(domainAt));
-		const [sender] = await this.addressService.getAddress(
+		const domain = fromEmail.slice(domainAt);
+		const asciiDomain = domainToASCII(domain);
+		const addressId = deriveAddressId(accountConfigId, fromEmail);
+		const addressIds = [addressId];
+		// It also normalizes, and what doesn't decode back is another domain.
+		if (domainToUnicode(asciiDomain) === domain) {
+			addressIds.push(
+				deriveAddressId(
+					accountConfigId,
+					fromEmail.slice(0, domainAt) + asciiDomain,
+				),
+			);
+		}
+		const rows = await this.addressService.getAddress(
 			accountConfigId,
-			[fromEmail, asciiEmail].map((email) =>
-				deriveAddressId(accountConfigId, email),
-			),
+			addressIds,
 		);
+		const sender = rows.find((row) => row.addressId === addressId) ?? rows[0];
 		if (!sender) {
 			this.log.debug?.(
 				{ messageId },
