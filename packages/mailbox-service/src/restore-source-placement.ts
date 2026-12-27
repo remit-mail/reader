@@ -3,7 +3,7 @@ import type {
 	MessageItem,
 	PlacementPredicate,
 } from "@remit/data-ports";
-import { MessageStatus } from "@remit/domain-enums";
+import { MessageMutation, MessageStatus } from "@remit/domain-enums";
 
 export interface RestoreSourcePlacementDeps {
 	messageService: Pick<IMessageRepository, "transitionPlacement">;
@@ -29,7 +29,8 @@ export interface RestoreSourcePlacementInput {
 	 * only field naming it — without this the client can see that something was
 	 * abandoned and not what, which is how a move that handed back was reported
 	 * as a failed delete (issue #1229). `none` accompanies `synced`,
-	 * so the field never outlives its gate.
+	 * so the field never outlives its gate. A row that says that a copy of it was
+	 * not made goes on saying it then.
 	 */
 	abandonedMutation: MessageItem["abandonedMutation"];
 	/**
@@ -108,7 +109,10 @@ export const restoreSourcePlacement = async (
 			uid,
 			status: MessageStatus.active,
 			syncStatus,
-			abandonedMutation,
+			abandonedMutation:
+				abandonedMutation === MessageMutation.none
+					? "NoneButCopy"
+					: abandonedMutation,
 			listedAt: { mailboxId: sourceMailboxId, uid },
 		},
 	);

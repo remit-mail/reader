@@ -1094,9 +1094,11 @@ describe("an undo of a spam report that lost its source", () => {
 					own.messageId,
 				),
 			]);
-		const before = await shown();
-
 		await handleMessageCopy(await copyOfTheReleaseBefore(lost), w.ctx(), 1);
+		const before = await shown();
+		assert.equal(before[0]?.uid, own.uid);
+		assert.equal(before[0]?.abandonedMutation, MessageMutation.copy);
+
 		await syncMessageBody(
 			{
 				type: "SYNC_MESSAGE_BODY",

@@ -355,6 +355,9 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	return terms;
 };
 
+/** A copy that was not made is not about where the mail is, so no move ends it. */
+const noneButCopy = sql`case when ${messageTable.abandonedMutation} = 'copy' then 'copy' else 'none' end`;
+
 /** `lacksSource` of the mailbox service: a move that does not say which folder it left. */
 const lacksSource = and(
 	eq(messageTable.status, "moving"),
@@ -1902,7 +1905,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			...(next.status !== undefined ? { status: next.status } : {}),
 			...(next.syncStatus !== undefined ? { syncStatus: next.syncStatus } : {}),
 			...(next.abandonedMutation !== undefined
-				? { abandonedMutation: next.abandonedMutation }
+				? {
+						abandonedMutation:
+							next.abandonedMutation === "NoneButCopy"
+								? noneButCopy
+								: next.abandonedMutation,
+					}
 				: {}),
 			...(next.originalMailboxId !== undefined
 				? { originalMailboxId: next.originalMailboxId }
@@ -2015,7 +2023,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						originalUid: null,
 						status: "active",
 						syncStatus: "synced",
-						abandonedMutation: "none",
+						abandonedMutation: noneButCopy,
 						updatedAt: now,
 					})
 					.where(
@@ -2136,8 +2144,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				// alone already gates every reader of it, so this is tidiness
 				// rather than correctness — but a row that has just settled has
 				// nothing it gave up on, and leaving a value there invites a
-				// reader that forgets the gate.
-				abandonedMutation: "none",
+				// reader that forgets the gate. A copy that was not made is not
+				// about this settle, so the row goes on saying it.
+				abandonedMutation: noneButCopy,
 				updatedAt: Date.now(),
 			})
 			.where(eq(messageTable.messageId, messageId))

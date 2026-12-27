@@ -313,7 +313,9 @@ const search = async (
 	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
 	const isAsked = (row: RowPlacement) =>
 		isOwn(row) ||
-		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
+		(isGivenBack(row) &&
+			(row.abandonedMutation === MessageMutation.move ||
+				row.abandonedMutation === MessageMutation.delete));
 	const found: Found[] = [];
 	const labelled: RowPlacement[] = [];
 	const unproven: NonNullable<typeof soughtBefore> = [];

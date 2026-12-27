@@ -335,6 +335,28 @@ describe("Empty Trash", () => {
 			assert.equal(await a.w.row(copied.messageId), undefined);
 		});
 
+		it("keeps a mail whose copy was given up after the press, until Trash is emptied again", async () => {
+			const a = await arrange();
+			const [copied] = a.trashed as [SeededMessage, SeededMessage];
+			const copy = await copyOut(a, copied);
+			const event = await emptyTrash(a);
+			a.w.imap.uidplus = false;
+			a.w.imap.ignoreNext.add("COPY");
+			await handleMessageCopy(copy, a.w.ctx(), 1);
+			a.w.imap.uidplus = true;
+
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [copied.uid]);
+			assert.equal(
+				(await a.w.row(copied.messageId))?.abandonedMutation,
+				MessageMutation.copy,
+			);
+
+			await run(a, await emptyTrash(a));
+			assert.deepEqual(a.w.imap.uids("Trash"), []);
+		});
+
 		it("keeps a mail that is copied after the sweep read which mail waits for one", async (t) => {
 			const a = await arrange(0);
 			const event = await emptyTrash(a);

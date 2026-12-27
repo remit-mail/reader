@@ -1134,7 +1134,7 @@ export class MessageMoveService {
 		// the copy at uid=0 with an undelivered event; upsert no-ops on the row
 		// and lets the event be re-enqueued below, keeping the operation
 		// idempotent and the copy re-drivable (issue #75).
-		const copyRow = await this.messageService.copyMessage(messageId, {
+		const copy = {
 			messageId: newMessageId,
 			mailboxId: destinationMailboxId,
 			uid: 0, // Will be updated by worker after IMAP COPY
@@ -1156,7 +1156,18 @@ export class MessageMoveService {
 			// the cohort a backfill selects as never examined.
 			classificationState: sourceMessage.classificationState,
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
-		});
+		};
+		let copyRow = await this.messageService.copyMessage(messageId, copy);
+		// The row of a copy that was given up. The worker makes no copy for it, so the
+		// new request gets a row of its own.
+		if (copyRow.item.status === MessageStatus.deleted) {
+			await this.messageService.deleteIfPlacement(
+				newMessageId,
+				{ status: MessageStatus.deleted },
+				"MayReturn",
+			);
+			copyRow = await this.messageService.copyMessage(messageId, copy);
+		}
 
 		const waiting = {
 			status: MessageStatus.moving,
@@ -1247,6 +1258,18 @@ export class MessageMoveService {
 			},
 			"Created message copy (local)",
 		);
+
+		// Before the job is sent, because the job can say it again.
+		if (sourceMessage.abandonedMutation === MessageMutation.copy) {
+			await this.messageService.transitionPlacement(
+				messageId,
+				{
+					status: MessageStatus.active,
+					abandonedMutation: MessageMutation.copy,
+				},
+				{ abandonedMutation: MessageMutation.none },
+			);
+		}
 
 		// Enqueue IMAP sync
 		const event: MessageCopyEvent = {

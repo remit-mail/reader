@@ -9,11 +9,7 @@ import type {
 	QueueProducer,
 } from "@remit/data-ports";
 import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
-import {
-	MessageMutation,
-	MessageStatus,
-	MessageSyncStatus,
-} from "@remit/domain-enums";
+import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
 import type { PlacementUpdate } from "./place-message.js";
 import {
 	awaitsMoveBetween,
@@ -386,7 +382,7 @@ export class PlacementMoveService {
 				mailboxId: destinationMailboxId,
 				status: MessageStatus.moving,
 				syncStatus: MessageSyncStatus.pending,
-				abandonedMutation: MessageMutation.none,
+				abandonedMutation: "NoneButCopy",
 				originalMailboxId: sourceMailboxId,
 				originalUid: message.uid,
 				listedAt: { mailboxId: destinationMailboxId, uid: message.uid },
