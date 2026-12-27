@@ -117,6 +117,7 @@ describe("MailboxManagementService.failDelete", () => {
 		await management().failDelete(
 			account.accountId,
 			receipts.mailboxId,
+			{ timestamp: (await current()).updatedAt },
 			"Permission denied",
 		);
 
@@ -124,12 +125,5 @@ describe("MailboxManagementService.failDelete", () => {
 		assert.equal(failed.syncStatus, MailboxSyncStatus.failed);
 		assert.equal(failed.fullPath, "Receipts");
 		assert.equal(failed.pendingPath, undefined);
-	});
-
-	it("raises a NotFoundError when the row is gone", async () => {
-		await assert.rejects(
-			management().failDelete(account.accountId, "mbx-gone", "denied"),
-			(error: unknown) => (error as Error).name === "NotFoundError",
-		);
 	});
 });

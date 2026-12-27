@@ -65,6 +65,7 @@ const sweep = (
 	new MailboxSyncService(
 		store.mailbox,
 		store.mailboxSpecialUse,
+		store.message,
 		silentLog,
 	).syncMailboxes(
 		{ accountId: account.accountId },
@@ -72,6 +73,7 @@ const sweep = (
 		new Set(),
 		async () => {},
 		beforeRemoval,
+		0,
 	);
 
 const rows = async () =>
@@ -268,6 +270,7 @@ describe("reconciling the folder list", () => {
 
 	it("inserts no second row for the path a pending rename is on its way to", async () => {
 		imap.addFolder("INBOX");
+		imap.addFolder("Archive/2025");
 		imap.addFolder("Records/2025");
 		await inState("Archive/2025", MailboxSyncStatus.pending, "Records/2025");
 

@@ -609,11 +609,13 @@ export type UpdateMailboxInput = Partial<
  * (docs/architecture/folder-rename-and-delete.md D3). `from` becomes an
  * `IN (…)` term; `wherePendingPath` becomes an equality or an `IS NULL` term,
  * and is omitted only by a caller that genuinely does not care which of the two
- * states sharing a `syncStatus` it is looking at.
+ * states sharing a `syncStatus` it is looking at. `recordedBy` is the time in the
+ * event of a change: a change that was recorded after it is another one (D10).
  */
 export type MailboxStatePredicate = {
 	from: readonly MailboxItem["syncStatus"][];
 	wherePendingPath?: string | null;
+	recordedBy?: number;
 };
 
 /**

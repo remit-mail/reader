@@ -49,6 +49,12 @@ export interface ImapWorkerConfig {
 	readonly bodyProcessConcurrency: number;
 	readonly bodyProcessBytesInFlight: number;
 	readonly mailboxFreshnessMs: number;
+	/**
+	 * How long a folder rename or delete can still have a job once a later folder
+	 * sync of its account runs. 0 on a queue that keeps the jobs of an account in
+	 * order. On any other queue it is how long that queue keeps a job.
+	 */
+	readonly folderChangeOutlivesMs: number;
 	readonly workerVersion: string;
 }
 
@@ -78,6 +84,7 @@ export const defaultImapWorkerConfig: Omit<
 	| "bodyBatchSize"
 	| "bodyProcessConcurrency"
 	| "bodyProcessBytesInFlight"
+	| "folderChangeOutlivesMs"
 > = {
 	attempts: {
 		body: SYNC_WARNING_SURFACE_ATTEMPTS,

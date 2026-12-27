@@ -329,9 +329,12 @@ syncs, flag pushes and the jobs for single mails anew on its own. An Empty Trash
 it doesn't: the mail shows in Trash again, and the person asks for it again. So
 purge what is left with `PurgeQueue`, after the redrive.
 
-A folder that stays on `pending` or `deleting` has its change on one of the last
-two. A folder change that failed for good is on neither: the folder shows the
-reason.
+A new folder that stays on `pending` has its create on one of the last two. A
+rename or delete ends by itself: the next folder sync finishes it when it did
+happen on the mail server, and otherwise the folder shows that it failed and the
+person can ask again. Its message can still be on one of the two, and sending it
+again then does nothing. A folder change that failed for good is on neither: the
+folder shows the reason.
 
 `remit-smtp-dlq` empties itself: the smtp-worker reads it and settles each
 message in the Outbox, as not sent or as possibly delivered, and sends nothing.

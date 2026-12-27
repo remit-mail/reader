@@ -52,6 +52,7 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { giveBackMailWaitingIn } from "./give-back-waiting.js";
 import { createImportedFolder } from "./imported-folder.js";
+import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
@@ -157,7 +158,7 @@ export const syncMailboxes = async (
 					log,
 					emitFrom(ctx),
 					ctx.pool,
-					ctx.config.mailboxFreshnessMs,
+					ctx.config,
 					stop,
 				);
 				await askForMissingTexts(ctx, account, stop);
@@ -200,7 +201,10 @@ const syncMailboxesForAccount = async (
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
-	freshnessMs: number,
+	{
+		mailboxFreshnessMs: freshnessMs,
+		folderChangeOutlivesMs,
+	}: ProcessContext["config"],
 	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
@@ -225,6 +229,7 @@ const syncMailboxesForAccount = async (
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
+			client.message,
 			log,
 		);
 
@@ -234,6 +239,7 @@ const syncMailboxesForAccount = async (
 			repairMailboxIds,
 			stop,
 			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
+			event.timestamp - folderChangeOutlivesMs,
 		);
 	})().finally(() => borrowed.release());
 
@@ -242,6 +248,10 @@ const syncMailboxesForAccount = async (
 	await stop();
 
 	log.info({ result }, "Mailbox sync complete");
+
+	for (const renamed of result.renamed) {
+		await moveAppointmentLabels(client.accountSetting, account, renamed, log);
+	}
 
 	// The folder list this account holds is now known, which is the one thing a
 	// configuration import could not know when it ran: every folder in a file is
