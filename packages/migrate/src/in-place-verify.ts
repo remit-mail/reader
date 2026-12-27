@@ -122,6 +122,8 @@ const digest = (db: Handle, sql: string): Digest => {
 interface TableRule {
 	except?: readonly string[];
 	before?: string;
+	/** The rows to compare, on both sides. */
+	where?: string;
 }
 
 /**
@@ -130,9 +132,15 @@ interface TableRule {
  * and `thread_message.is_deleted` is cleared where the message was never
  * expunged (mail 0005). `mailbox.cursor_state` is tripped on a folder holding
  * fewer rows than the server reported, so its next sync rebuilds it (mail
- * 0019).
+ * 0019). The row of a removed mailbox is cleared and its settings are deleted
+ * (app 0011), so only the other rows are compared.
  */
 const TABLE_RULES: Readonly<Record<string, TableRule>> = {
+	account: { where: "deleted_at IS NULL" },
+	account_setting: {
+		where:
+			"NOT EXISTS (SELECT 1 FROM account removed WHERE removed.account_config_id = account_setting.account_config_id AND removed.deleted_at IS NOT NULL AND instr(account_setting.name, '#' || removed.account_id) > 0)",
+	},
 	filter: { before: "literal_clauses <> '[]'" },
 	mailbox: { except: ["cursor_state"] },
 	thread_message: { except: ["is_deleted"] },
@@ -344,8 +352,8 @@ export const captureBefore = (db: Handle): BeforeState => {
 		const carried = carriedColumns(db, name, rule.except);
 		return {
 			id: `${id}: ${name}`,
-			before: selectFor(db, name, carried, rule.before),
-			after: selectFor(db, name, carried, undefined),
+			before: selectFor(db, name, carried, rule.before ?? rule.where),
+			after: selectFor(db, name, carried, rule.where),
 		};
 	};
 	const named = new Set<string>();
