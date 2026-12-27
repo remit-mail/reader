@@ -58,6 +58,7 @@ const example = (services?: ("Mail" | "Calendar")[]): ListedProvider => ({
 				),
 		},
 		mail: {},
+		calendar: {},
 	} as AccountProvider,
 	...(services && {
 		client: {
