@@ -34,6 +34,7 @@ import {
 	messageAtUid,
 	openStore,
 	seedMailbox,
+	seedMessage,
 	storeBody,
 	syncFolder,
 } from "@remit/mailbox-service/test-helpers/test-store";
@@ -491,9 +492,17 @@ it("sends a mail once, although the program is killed and the connection drops",
 	const { messageId } = await messageAtUid(store, inbox, uid);
 	await storeBody(store, storage, account, messageId, raw);
 
+	const trash = await seedMailbox(store, account, "Trash", {
+		specialUse: "Trash",
+	});
+
 	// Loses the answer to a send, after the server did it or before it heard of it.
 	let cut: "answer" | "request" | undefined;
-	const wire = createHttpServer((request, response) => {
+	const wire = createHttpServer(async (request, response) => {
+		// More mail gets there after the command counted it.
+		if (request.url?.includes("/trash/empty")) {
+			await seedMessage(store, account, trash, 2);
+		}
 		const isCut = request.url?.endsWith("/send") && cut;
 		if (isCut === "request") return void request.socket.destroy();
 		const { method, headers } = request;
@@ -583,6 +592,9 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 		const asked = await inTerminal(["send", id], "n", env);
 		assert.match(asked.shown, /may already have arrived\. Send it again\?/);
 	}
+	const forced = await remit(["send", id, "--force"], { env });
+	assert.equal(forced.code, 0, forced.stderr);
+	await until(() => sent(id));
 
 	// A script makes a draft, and sends it by its id as often as it likes.
 	const write = ["write", "--to", "lee@example.com", "--json", "--text-body"];
@@ -600,12 +612,27 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 		assert.equal((await remit(["send", draft], { env })).code, 1);
 	}
 
-	// The worker takes one job after the other, so a second reply would be here by now.
+	// The worker takes one job after the other, so a third reply would be here by now.
 	const mails = smtp.received.join("").split("\r\n.\r\n").slice(0, -1);
-	assert.equal(mails.length, 3);
+	assert.equal(mails.length, 4);
 	assert.match(mails[0] ?? "", /Friday is fine\..*> On Friday\?/s);
-	assert.match(mails[1] ?? "", /The request got lost\./);
-	assert.match(mails[2] ?? "", /The answer got lost\./);
+	assert.match(mails[1] ?? "", /Friday is fine\..*> On Friday\?/s);
+	assert.match(mails[2] ?? "", /The request got lost\./);
+	assert.match(mails[3] ?? "", /The answer got lost\./);
+
+	// What --force agrees to is the mail that was there, so other mail stops it.
+	await seedMessage(store, account, trash, 1);
+	const emptied = await remit(["trash", "empty", "--force"], { env });
+	assert.equal(emptied.code, 1);
+	assert.match(
+		emptied.stderr,
+		/holds other mail by now, so nothing was erased/,
+	);
+	const kept = await store.message.listAllByMailbox(trash.mailboxId);
+	assert.deepEqual(
+		kept.map(({ status }) => status),
+		["active", "active"],
+	);
 
 	// Somebody changes a draft in the app while it is open in the editor.
 	const outboxMessageId = await drafted("First.");
