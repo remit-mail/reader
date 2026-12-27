@@ -19,7 +19,7 @@
  * behind the shared account's own sync traffic can take longer than the
  * assertion's window to reach the worker (#347).
  */
-import { ApiClient, waitFor } from "../src/api.js";
+import { ApiClient, type Mailbox, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import {
 	appendMessages,
@@ -28,11 +28,7 @@ import {
 	setServerMailboxOwnerRights,
 } from "../src/imap.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
-import {
-	leaveFolderOpen,
-	MAILBOXES_QUEUE,
-	waitForQueueDrained,
-} from "../src/queue.js";
+import { leaveFolderOpen } from "../src/queue.js";
 
 const STAMP = Date.now();
 
@@ -44,6 +40,22 @@ test.describe("Deleting a folder", () => {
 		run = await provisionIsolatedRun("E2E Delete Folder Server Truth");
 		api = new ApiClient(run);
 	});
+
+	/** The folder's row once its delete has ended, or nothing when it is gone. */
+	const settledDelete = async ({
+		mailboxId,
+		fullPath,
+	}: Mailbox): Promise<Mailbox | undefined> => {
+		const settled = await waitFor(
+			() => api.listMailboxes(run.accountId),
+			(list) =>
+				list.every(
+					(box) => box.mailboxId !== mailboxId || box.syncStatus !== "deleting",
+				),
+			{ timeoutMs: 120_000, what: `the delete of "${fullPath}" to settle` },
+		);
+		return settled.find((box) => box.mailboxId === mailboxId);
+	};
 
 	test("takes the folder's mail with it, off the server and out of the account", async () => {
 		test.setTimeout(240_000);
@@ -115,16 +127,7 @@ test.describe("Deleting a folder", () => {
 		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
 		expect(response.status).toBe(204);
 
-		const settled = await waitFor(
-			() => api.listMailboxes(run.accountId),
-			(list) =>
-				list.every(
-					(box) =>
-						box.mailboxId !== folder.mailboxId || box.syncStatus !== "deleting",
-				),
-			{ timeoutMs: 120_000, what: `the delete of "${path}" to settle` },
-		);
-		const row = settled.find((box) => box.mailboxId === folder.mailboxId);
+		const row = await settledDelete(folder);
 		expect(row?.syncStatus).toBe("failed");
 		expect(row?.syncFailureReason).toContain("still holds 1 message");
 
@@ -140,18 +143,15 @@ test.describe("Deleting a folder", () => {
 		const subject = `Arrived while the folder was open ${STAMP}`;
 
 		const folder = await api.createSettledMailbox(run.accountId, path);
-		await leaveFolderOpen(run.accountId, folder.mailboxId);
+		await leaveFolderOpen(api, run.accountId, folder.mailboxId);
 		await appendMessages(run.imapUser, [{ subject }], path);
 
 		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
 		expect(response.status).toBe(204);
-		await waitForQueueDrained(MAILBOXES_QUEUE);
+		const row = await settledDelete(folder);
 
 		expect(await listServerMailboxes(run.imapUser)).toContain(path);
 		expect(await listServerSubjects(run.imapUser, path)).toEqual([subject]);
-		const row = (await api.listMailboxes(run.accountId)).find(
-			(box) => box.mailboxId === folder.mailboxId,
-		);
 		expect(row?.syncStatus).toBe("failed");
 		expect(row?.syncFailureReason).toContain("still holds 1 message");
 	});
