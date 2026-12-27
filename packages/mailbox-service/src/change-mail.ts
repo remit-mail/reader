@@ -24,6 +24,12 @@ const eventOf = (accountId: string) => ({
 	timestamp: Date.now(),
 });
 
+export interface MovedMail {
+	messageId: string;
+	/** The folder that listed it before. */
+	from: string;
+}
+
 /** Where mails go, from where, and why when Remit decided it. */
 export interface Move {
 	to: string;
@@ -35,21 +41,23 @@ export interface Move {
 /**
  * Lists mails in another folder and has the server follow. The only way that Remit
  * moves a mail: for a person, to Trash, by a filter, and an undo. Resolves with the
- * ids of the mails that `to` lists now.
+ * mails that `to` lists now, and the folder that listed each of them before.
  */
 export const moveMails = async (
 	deps: ChangeMailDeps,
 	accountId: string,
 	messageIds: readonly string[],
 	{ to, from, reason }: Move,
-): Promise<string[]> => {
-	const moved: string[] = [];
+): Promise<MovedMail[]> => {
+	const moved: MovedMail[] = [];
 	const waiting: MailPlace[] = [];
+	const before = new Map<string, string>();
 	for (const place of await deps.message.placesOf(messageIds)) {
 		const { messageId, listedIn } = place;
+		before.set(messageId, listedIn === to ? place.mailboxId : listedIn);
 		if (listedIn === to) {
 			// An earlier call can have stopped before it sent the job. Two do no harm.
-			if (place.mailboxId === to) moved.push(messageId);
+			if (place.mailboxId === to) moved.push({ messageId, from: to });
 			else waiting.push(place);
 			continue;
 		}
@@ -58,7 +66,10 @@ export const moveMails = async (
 			waiting.push({ ...place, listedIn: to });
 		}
 	}
-	return [...moved, ...(await sendMoves(deps, accountId, waiting))];
+	for (const messageId of await sendMoves(deps, accountId, waiting)) {
+		moved.push({ messageId, from: before.get(messageId) ?? to });
+	}
+	return moved;
 };
 
 /** Lists a mail back whose job the queue refused, and resolves with the ids of the others. */

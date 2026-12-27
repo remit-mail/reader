@@ -6,6 +6,7 @@ import {
 	endLostChanges,
 	eraseMails,
 	MoveBrokenOffError,
+	type MovedMail,
 	moveMails,
 } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
@@ -42,7 +43,7 @@ interface Setup {
 		m: SeededMessage,
 		to: MailboxItem,
 		from?: MailboxItem,
-	) => Promise<string[]>;
+	) => Promise<MovedMail[]>;
 	erase: (folder: MailboxItem, ...ms: SeededMessage[]) => Promise<string[]>;
 	/** Takes the jobs that wait out of the queue. */
 	jobs: () => Job[];
