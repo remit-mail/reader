@@ -386,6 +386,59 @@ describe("acceptCalendarSuggestion", () => {
 		assert.equal(store.objects.size, 1);
 	});
 
+	for (const [order, when] of [
+		[["series", "date"], "the series is in the calendar"],
+		[["date", "series"], "it was cancelled before the series was added"],
+	] as const) {
+		it(`takes out only the date that was cancelled when ${when}`, async () => {
+			const { store, calendarId } = await provisioned();
+			const cards = {
+				series: await recorded(
+					store,
+					invitation({ extra: ["RRULE:FREQ=WEEKLY;COUNT=3"] }),
+					"message-1",
+				),
+				date: await recorded(
+					store,
+					invitation({
+						method: "CANCEL",
+						sequence: 1,
+						extra: ["RECURRENCE-ID:20260908T080000Z"],
+					}).replaceAll(":20260901T", ":20260908T"),
+					"message-2",
+				),
+			};
+
+			for (const card of order) {
+				const accepted = await acceptCalendarSuggestion(store, {
+					accountConfigId: ACCOUNT_CONFIG_ID,
+					calendarId,
+					suggestion: cards[card],
+					attendee: ATTENDEE,
+					answer: CalendarInviteAnswer.Accepted,
+				});
+				assert.ok(accepted.ok);
+			}
+
+			const [object] = store.objects.values();
+			assert.ok(object);
+			assert.equal(object.status, "Confirmed");
+			assert.deepEqual(
+				store.occurrences
+					.get(object.calendarObjectId)
+					?.map(({ startAt }) => startAt),
+				["2026-09-01T08:00:00Z", "2026-09-15T08:00:00Z"],
+			);
+			// So the answer to the series can still be taken back.
+			assert.deepEqual(
+				[...store.suggestions.values()].map(
+					({ acceptedCalendarObjectId }) => acceptedCalendarObjectId,
+				),
+				[object.calendarObjectId, ""],
+			);
+		});
+	}
+
 	it("writes nothing when the invitation's bytes will not parse", async () => {
 		const { store, calendarId } = await provisioned();
 

@@ -2430,7 +2430,7 @@ namespace RemitApi {
   @route("/calendar-suggestions/{suggestionId}")
   namespace CalendarSuggestionActionOperations {
     @doc("""
-      Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. The organizer gets no mail.
+      Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. When it cancels one date of a series, only that date is taken out. The organizer gets no mail.
 
       When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, `change` says how that stands. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider doesn't have it, or Remit can't pass the answer on, `change` is `Refused` with the reason and `answersIn` is absent. Accept it again to put it in another calendar.
 
@@ -2440,7 +2440,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Accept into the calendar in `answersIn` when it is there: its provider then tells the organizer. Otherwise the organizer gets no mail.")
+    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. A cancellation of one date takes only that date out. Accept into the calendar in `answersIn` when it is there: its provider then tells the organizer. Otherwise the organizer gets no mail.")
     @commandName("suggestions accept")
     @toolEffect(ToolEffect.Change)
     @post

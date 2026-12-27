@@ -36,7 +36,8 @@ namespace RemitImap;
   came from still has its card and the user can see which revision they are
   being asked about. `METHOD:CANCEL` is a suggestion of its own for the same
   reason: withdrawing an event the user accepted is a change to their calendar,
-  and no message may make that change without them.
+  and no message may make that change without them. The cancellation of one date
+  supersedes nothing, because the invitation to the other dates still stands.
   """)
 @entity("calendarSuggestion", "remit")
 @index(
@@ -158,7 +159,7 @@ model CalendarSuggestion {
   @visibility(Lifecycle.Read)
   icalData: string = "";
 
-  @doc("The `CalendarObject` that accepting this suggestion wrote. `\"\"` until it is accepted or answered tentatively — the named absent state, never a missing attribute — and the resource's id afterwards, so the card can link to the event it produced.")
+  @doc("The `CalendarObject` that accepting this suggestion wrote. `\"\"` until it is accepted or answered tentatively — the named absent state, never a missing attribute — and the resource's id afterwards, so the card can link to the event it produced. It stays `\"\"` for the cancellation of one date.")
   @visibility(Lifecycle.Read)
   acceptedCalendarObjectId: string = "";
 
