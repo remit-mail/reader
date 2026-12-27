@@ -16,7 +16,10 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { PlacementMoveService } from "@remit/mailbox-service";
+import {
+	PlacementMoveService,
+	REFUSED_SYNC_STATUS,
+} from "@remit/mailbox-service";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type {
 	MessageCopyEvent,
@@ -727,7 +730,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		assert.deepEqual(a.w.imap.uids("Trash"), [a.message.uid]);
 		assert.deepEqual(await placementOf(a), {
 			...backIn(a, a.trash),
-			syncStatus: MessageSyncStatus.abandoned,
+			syncStatus: REFUSED_SYNC_STATUS,
 		});
 	});
 

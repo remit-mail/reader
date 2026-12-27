@@ -8,6 +8,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import { REFUSED_SYNC_STATUS } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
@@ -574,6 +575,22 @@ describe("a copy that was not made", () => {
 		assert.deepEqual(await a.w.threadRows(a.sourceMessageId), [
 			{ mailboxId: a.inboxId, uid: a.uid, isDeleted: false },
 		]);
+	});
+
+	it("shows on an original whose own move was refused before", async () => {
+		const a = await arrange();
+		await a.w.client.message.transitionPlacement(
+			a.sourceMessageId,
+			{},
+			{
+				syncStatus: REFUSED_SYNC_STATUS,
+				abandonedMutation: MessageMutation.move,
+			},
+		);
+
+		await giveUp(a);
+
+		await assertNotMade(a);
 	});
 
 	// The search reads that mark to know what the person asked for.

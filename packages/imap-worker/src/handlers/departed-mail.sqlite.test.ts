@@ -14,6 +14,7 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import type { IImapConnection } from "@remit/mailbox-service";
+import { REFUSED_SYNC_STATUS } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import { createConnectionPool } from "../connection-pool.js";
@@ -131,7 +132,7 @@ const assertGivenBack = async (
 	]);
 };
 
-/** Given back, and the server or a search has said what there is to say. */
+/** Given back, and its search ended in doubt. */
 const assertAnswered = (a: Arranged): Promise<void> =>
 	assertGivenBack(a, MessageMutation.move, MessageSyncStatus.abandoned);
 
@@ -383,7 +384,7 @@ describe("the search for a departed mail", () => {
 		await search(refused);
 		refused.w.imap.log.length = 0;
 		await search(refused, 2, refused.message.messageId);
-		await assertAnswered(refused);
+		await assertGivenBack(refused, MessageMutation.move, REFUSED_SYNC_STATUS);
 		assert.deepEqual(refused.w.imap.commands("LIST"), []);
 	});
 

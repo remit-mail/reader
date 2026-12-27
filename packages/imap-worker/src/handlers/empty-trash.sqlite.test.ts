@@ -12,7 +12,10 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { ExpungeRefusedError } from "@remit/mailbox-service";
+import {
+	ExpungeRefusedError,
+	REFUSED_SYNC_STATUS,
+} from "@remit/mailbox-service";
 import type {
 	EmptyTrashEvent,
 	MessageCopyEvent,
@@ -295,7 +298,7 @@ describe("Empty Trash", () => {
 		assert.deepEqual(await visible(a), [true, true]);
 		for (const { messageId } of a.trashed) {
 			const row = await a.w.row(messageId);
-			assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+			assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 			assert.equal(row?.abandonedMutation, MessageMutation.delete);
 		}
 		assert.ok(await a.w.undoneAt());
@@ -544,7 +547,7 @@ describe("Empty Trash", () => {
 			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
 			assert.equal(
 				(await a.w.row(late.messageId))?.syncStatus,
-				MessageSyncStatus.abandoned,
+				REFUSED_SYNC_STATUS,
 			);
 		});
 

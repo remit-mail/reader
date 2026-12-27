@@ -9,7 +9,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { contentHashOf } from "@remit/mailbox-service";
+import { contentHashOf, REFUSED_SYNC_STATUS } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
@@ -137,7 +137,7 @@ const sync = (a: Arranged, mailboxId: string) =>
 /** Back in the folder it was deleted from, visible, with the "Not deleted" mark. */
 const assertNotDeleted = async (
 	a: Arranged,
-	syncStatus: string = MessageSyncStatus.abandoned,
+	syncStatus: string = REFUSED_SYNC_STATUS,
 ): Promise<void> => {
 	const row = await a.w.row(a.messageId);
 	assert.equal(row?.status, MessageStatus.active);
@@ -370,7 +370,7 @@ describe("a move to Trash", () => {
 		assert.equal(a.w.imap.connections, 0);
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
 	});
 });
 
@@ -993,7 +993,7 @@ describe("a permanent delete", () => {
 		assert.equal(a.w.imap.connections, 0);
 		const givenBack = await a.w.row(a.messageId);
 		assert.equal(givenBack?.status, MessageStatus.active);
-		assert.equal(givenBack?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(givenBack?.syncStatus, REFUSED_SYNC_STATUS);
 		await sync(a, a.inboxId);
 		await sync(a, a.inboxId);
 		await listedAt(a);
