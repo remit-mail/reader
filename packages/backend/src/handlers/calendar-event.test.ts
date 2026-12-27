@@ -649,7 +649,7 @@ describe("DELETE /calendar-events/{calendarObjectId}", () => {
 });
 
 describe("GET /calendar-free-busy", () => {
-	it("merges overlapping meetings across two collections into one busy stretch", async () => {
+	it("merges overlapping meetings across two collections, and says what each takes", async () => {
 		const { caller } = anAccount();
 		const defaultId = await defaultCalendarId(caller);
 		const work = (await createCalendar(
@@ -672,11 +672,30 @@ describe("GET /calendar-free-busy", () => {
 		const busy = (await listFreeBusy(
 			contextOf({ query: WINDOW }),
 			caller,
-		)) as unknown as { items: Span[] };
+		)) as unknown as {
+			items: Span[];
+			events: Array<Span & { icalUid: string }>;
+		};
 
 		assert.deepEqual(busy.items, [
 			{ start: "2026-09-07T09:00:00+00:00", end: "2026-09-07T11:00:00+00:00" },
 		]);
+
+		const { items } = (await listEvents(
+			contextOf({ query: WINDOW }),
+			caller,
+		)) as unknown as { items: Array<Instance & { icalUid: string }> };
+		const [dentist, review] = items;
+		assert.deepEqual(
+			busy.events.filter(({ icalUid }) => icalUid !== dentist?.icalUid),
+			[
+				{
+					icalUid: review?.icalUid,
+					start: "2026-09-07T09:30:00+00:00",
+					end: "2026-09-07T11:00:00+00:00",
+				},
+			],
+		);
 	});
 
 	it("renders every span with an explicit +00:00 offset", async () => {

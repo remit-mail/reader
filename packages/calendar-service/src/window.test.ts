@@ -19,7 +19,7 @@ import { projectCalendar } from "./project.js";
 import { waitingInvitationName } from "./waiting-invitation.js";
 import {
 	type CalendarWindowRepositories,
-	listBusySpans,
+	listBusyEvents,
 	listCalendarInstances,
 	listObjectInstances,
 	mergeBusySpans,
@@ -712,7 +712,7 @@ describe("mergeBusySpans", () => {
 	});
 });
 
-describe("listBusySpans", () => {
+describe("listBusyEvents", () => {
 	it("merges overlapping events across calendars into one stretch", async () => {
 		const work = collection({ calendarId: "cal-work", urlSegment: "work" });
 		const home = collection({ calendarId: "cal-home", urlSegment: "home" });
@@ -727,11 +727,13 @@ describe("listBusySpans", () => {
 			singleEvent("DTSTART:20260914T093000Z", "DTEND:20260914T110000Z"),
 		);
 
-		const spans = await listBusySpans(
-			repositories([standup, review]),
-			[work, home],
-			{ from: "2026-09-14T00:00:00Z", to: "2026-09-15T00:00:00Z" },
-			new Set(),
+		const spans = mergeBusySpans(
+			await listBusyEvents(
+				repositories([standup, review]),
+				[work, home],
+				{ from: "2026-09-14T00:00:00Z", to: "2026-09-15T00:00:00Z" },
+				new Set(),
+			),
 		);
 
 		assert.deepEqual(spans, [
@@ -768,15 +770,16 @@ describe("listBusySpans", () => {
 			singleEvent("DTSTART:20260914T140000Z", "DTEND:20260914T150000Z"),
 		);
 
-		const spans = await listBusySpans(
+		const events = await listBusyEvents(
 			repositories([transparent, cancelled, busy]),
 			[calendar],
 			{ from: "2026-09-14T00:00:00Z", to: "2026-09-15T00:00:00Z" },
 			new Set(),
 		);
 
-		assert.deepEqual(spans, [
+		assert.deepEqual(events, [
 			{
+				icalUid: "fixture@example.com",
 				startMs: Date.parse("2026-09-14T14:00:00Z"),
 				endMs: Date.parse("2026-09-14T15:00:00Z"),
 			},
@@ -801,7 +804,7 @@ describe("listBusySpans", () => {
 			};
 		};
 
-		const spans = await listBusySpans(
+		const events = await listBusyEvents(
 			repositories([
 				await unreadable("20260301T090000Z", "20260301T100000Z"),
 				await unreadable("20260302T090000Z", "20260302T100000Z"),
@@ -816,8 +819,9 @@ describe("listBusySpans", () => {
 			new Set(),
 		);
 
-		assert.deepEqual(spans, [
+		assert.deepEqual(events, [
 			{
+				icalUid: "20260302T090000Z",
 				startMs: Date.parse("2026-03-02T09:00:00Z"),
 				endMs: Date.parse("2026-03-02T10:00:00Z"),
 			},
@@ -832,7 +836,7 @@ describe("listBusySpans", () => {
 			singleEvent("DTSTART:20260913T230000Z", "DTEND:20260914T010000Z"),
 		);
 
-		const spans = await listBusySpans(
+		const events = await listBusyEvents(
 			repositories([overnight]),
 			[calendar],
 			{
@@ -842,8 +846,9 @@ describe("listBusySpans", () => {
 			new Set(),
 		);
 
-		assert.deepEqual(spans, [
+		assert.deepEqual(events, [
 			{
+				icalUid: "fixture@example.com",
 				startMs: Date.parse("2026-09-14T00:00:00Z"),
 				endMs: Date.parse("2026-09-14T01:00:00Z"),
 			},
@@ -904,7 +909,7 @@ describe("an occurrence a client edited on its own", () => {
 			withOverride("SUMMARY:Stand-up", "STATUS:CANCELLED"),
 		);
 
-		const spans = await listBusySpans(
+		const events = await listBusyEvents(
 			repositories([stored]),
 			[calendar],
 			window,
@@ -925,13 +930,13 @@ describe("an occurrence a client edited on its own", () => {
 			withOverride("SUMMARY:Stand-up", "TRANSP:TRANSPARENT"),
 		);
 
-		const spans = await listBusySpans(
+		const events = await listBusyEvents(
 			repositories([stored]),
 			[calendar],
 			window,
 			new Set(),
 		);
 
-		assert.equal(spans.length, 2);
+		assert.equal(events.length, 2);
 	});
 });
