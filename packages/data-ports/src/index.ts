@@ -300,6 +300,7 @@ export type {
 	RescanResultItem,
 	RescanSuccessItem,
 	ResultList,
+	RowPlacement,
 	RowToRebuild,
 	SearchOptions,
 	SenderSignerStandingItem,
@@ -329,5 +330,6 @@ export type {
 	UpdateOutboxMessageInput,
 	UpdateThreadMessageInput,
 	UpsertAccountSettingInput,
+	WhichPlacements,
 	WithMailboxLockResult,
 } from "./types.js";
