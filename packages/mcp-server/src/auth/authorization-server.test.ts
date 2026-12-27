@@ -1223,10 +1223,9 @@ describe("a host that authenticates the browser itself", () => {
 
 	it("refuses a disabled subject and audits the refusal", async () => {
 		const { server, audits } = hosted(true);
-		const response = await server.routes.claimDeviceCode(
-			asSubject(ownerId),
-			"WRONGCODE",
-		);
+		const person = asSubject(ownerId);
+		person.set("x-remit-client-ip", "203.0.113.97");
+		const response = await server.routes.claimDeviceCode(person, "WRONGCODE");
 		assert.equal(response.status, 403);
 		assert.deepEqual(
 			audits.map((record) => [record.actor, record.outcome]),
