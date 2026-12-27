@@ -63,6 +63,17 @@ export interface IMessageRepository {
 		mail: RemovedMail,
 	): Promise<boolean>;
 	/**
+	 * The same, and the copy gets the labels of the row in that commit. A label the
+	 * copy already has stays as it is. Nothing is written unless both rows still
+	 * match and the row has exactly the labels it had when this call read them.
+	 */
+	deleteIfPlacement(
+		messageId: string,
+		expected: PlacementPredicate,
+		mail: "MayReturn",
+		copy: { messageId: string; expected: PlacementPredicate },
+	): Promise<boolean>;
+	/**
 	 * {@link deleteIfPlacement} for many rows of one folder, each still at its
 	 * uid and with that uid its own.
 	 */

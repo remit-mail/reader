@@ -1,5 +1,6 @@
 import type {
 	AccountItem,
+	IdentityCandidate,
 	MailboxItem,
 	MessageItem,
 	RowPlacement,
@@ -17,6 +18,8 @@ import {
 	type IImapConnection,
 	isFolderMutationInFlight,
 	isGivenBack,
+	isPlacementUnsettled,
+	isStoredMailAt,
 	MailboxCursorPausedError,
 	mayBeErased,
 	type SoughtMail,
@@ -57,6 +60,9 @@ const SETTLE_CONCURRENCY = 20;
 /** Following a mail takes many steps, one after the other. */
 const FOLLOWS_PER_SEARCH = 300;
 
+/** So does finding out which copy is the same mail. */
+const HANDOVERS_PER_SEARCH = 300;
+
 /**
  * Looks for mail that left its folder without Remit: another program took it, and
  * only the server can say whether it is somewhere else or gone. It is asked for by
@@ -77,10 +83,13 @@ const FOLLOWS_PER_SEARCH = 300;
  * When a server's search can be behind the mail, that takes a second look at that
  * very mail, in an event that says which mails had the first one. The app is told
  * after the second. When the server can hold mail that it doesn't show, only a mail
- * that the person moved or deleted goes. A row with labels stays while another row
- * lists a copy, unless the person asked to erase this very mail for good, also in
- * an Empty Trash that was cut off. So does a
- * row with an answer to its invitation, unless the person moved or deleted the mail.
+ * that the person moved or deleted goes. When another row lists a copy, the labels
+ * of the row go to that copy in the step that removes the row (`copyForLabels`), and
+ * the row stays when no copy is shown to be the same mail. When the person asked to
+ * erase this very mail for good, also in an Empty Trash that was cut off, the row
+ * goes and no copy gets its labels. A row with an answer to its invitation stays
+ * while a copy is listed, unless the person moved or deleted the mail and it has no
+ * labels.
  * In every other case the row stays, marked `abandoned`: a move or delete shows as
  * not done, and no later sync round asks for the mail again. A cause that passes,
  * such as a folder that somebody made meanwhile, is tried again first.
@@ -294,7 +303,7 @@ const search = async (
 	}
 	if (rows.size === 0) return true;
 
-	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0 };
+	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0, handedOver: 0 };
 	const keep = (row: RowPlacement) =>
 		messageService.transitionPlacement(row.messageId, asRead(row), {
 			syncStatus: MessageSyncStatus.abandoned,
@@ -304,6 +313,7 @@ const search = async (
 		isOwn(row) ||
 		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
 	const found: Found[] = [];
+	const labelled: RowPlacement[] = [];
 	const unproven: number[] = [];
 	let isAnotherLookDue = false;
 	const settle = async (
@@ -336,10 +346,13 @@ const search = async (
 			!mayBeErased(row) &&
 			((await hasLabels(ctx, row)) ||
 				(!isAsked(row) && (await hasAnswer(ctx, account, row)))) &&
-			(await isCopyListed(ctx, account, row))
+			(await copiesOf(ctx, account, row))?.length !== 0
 		) {
-			count.hasCopy += 1;
-			await keep(row);
+			if (await hasAnswer(ctx, account, row)) {
+				count.hasCopy += 1;
+				await keep(row);
+			} else if (isOwn(row)) labelled.unshift(row);
+			else labelled.push(row);
 		} else if (
 			await messageService.deleteIfPlacement(
 				row.messageId,
@@ -378,6 +391,37 @@ const search = async (
 		},
 		{ concurrency: SETTLE_CONCURRENCY },
 	);
+	if (labelled.length > HANDOVERS_PER_SEARCH) isMoreLeft = true;
+	for (const row of labelled.slice(0, HANDOVERS_PER_SEARCH)) {
+		const copy = await copyForLabels(row, ctx, account, ask);
+		const isHandedOver =
+			typeof copy === "object" &&
+			(await messageService.deleteIfPlacement(
+				row.messageId,
+				asRead(row),
+				"MayReturn",
+				{
+					messageId: copy.messageId,
+					expected: {
+						status: MessageStatus.active,
+						mailboxId: copy.mailboxId,
+						uid: copy.uid,
+						stayingMailboxIds: [copy.mailboxId],
+					},
+				},
+			));
+		if (isHandedOver) {
+			count.handedOver += 1;
+		} else if (
+			copy !== "None" &&
+			receiveCount < config.attempts.placementMove
+		) {
+			isAnotherLookDue = true;
+		} else {
+			count.hasCopy += 1;
+			await keep(row);
+		}
+	}
 	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
 		await requestSearch(emitFrom(ctx), account, messageId, {
 			departedFrom: mailboxId,
@@ -445,15 +489,16 @@ const hasAnswer = async (
 	).some(({ state }) => state !== CalendarSuggestionState.Pending);
 
 /**
- * Whether another row lists a copy. The copy may be this mail, listed before it
- * left its folder, and it doesn't have the labels or answers of this row. The store is
- * asked, because the server's search may not show the copy yet.
+ * The other rows that list a mail like the one of this row. A copy may be this mail,
+ * listed before it left its folder, and it doesn't have the labels or answers of
+ * this row. The store is asked, because the server's search may not show the copy
+ * yet. `undefined` when the row says nothing about its mail.
  */
-const isCopyListed = async (
+const copiesOf = async (
 	{ client }: ProcessContext,
 	{ accountId, accountConfigId }: AccountItem,
 	{ messageId }: RowPlacement,
-): Promise<boolean> => {
+): Promise<IdentityCandidate[] | undefined> => {
 	const candidates = (dates: number[], ids: string[]) =>
 		client.message.listIdentityCandidates(
 			accountConfigId,
@@ -462,13 +507,83 @@ const isCopyListed = async (
 			ids,
 		);
 	const [own] = await candidates([], [messageId]);
-	if (own?.sentDate === undefined) return true;
-	return (await candidates([own.sentDate], [])).some(
+	if (own?.sentDate === undefined) return undefined;
+	return (await candidates([own.sentDate], [])).filter(
 		(other) =>
 			other.messageId !== messageId &&
 			other.status !== MessageStatus.deleted &&
 			couldBeSameMail(other, own),
 	);
+};
+
+/**
+ * The copy that gets the labels of a row whose mail is in no folder: the one that
+ * was listed last, of those that the server shows to be this very mail. A mail that
+ * another program put somewhere else shows up there after Remit knew the old place.
+ * A copy in Trash or Junk counts only when no other row lists one elsewhere, because
+ * the label would go when that folder is emptied.
+ *
+ * `NotYet` when the copies just went, while one is on its way, or while its folder is
+ * being renumbered.
+ */
+const copyForLabels = async (
+	row: RowPlacement,
+	ctx: ProcessContext,
+	account: AccountItem,
+	ask: AskServer,
+): Promise<MessageItem | "None" | "NotYet"> => {
+	const {
+		mailbox: mailboxService,
+		mailboxSpecialUse,
+		message: messageService,
+		storage: storageService,
+	} = ctx.client;
+	const { accountId } = account;
+	const listed = (await copiesOf(ctx, account, row)) ?? [];
+	const copies = await messageService.get(
+		listed.map(({ messageId }) => messageId),
+	);
+	const trash = await mailboxSpecialUse.findTrashMailbox(accountId);
+	const junk = await mailboxSpecialUse.findJunkMailbox(accountId);
+	const elsewhere = copies.filter(
+		({ mailboxId }) =>
+			mailboxId !== trash?.mailboxId && mailboxId !== junk?.mailboxId,
+	);
+	const lastFirst = (elsewhere.length > 0 ? elsewhere : copies).toSorted(
+		(a, b) => b.createdAt - a.createdAt,
+	);
+	if (lastFirst.length === 0 || lastFirst.some(isPlacementUnsettled)) {
+		return "NotYet";
+	}
+
+	const isThisMail = async ({ mailboxId, uid }: MessageItem) => {
+		const mailbox = await mailboxService.get(accountId, mailboxId);
+		return ask(async (connection) => {
+			const guarded = guardConnectionCursor(
+				connection,
+				{ mailboxService },
+				accountId,
+				mailbox,
+			);
+			await guarded.openBox(mailbox.fullPath, true, true);
+			return isStoredMailAt(
+				{ messageService, storageService, log: ctx.log },
+				account,
+				row.messageId,
+				guarded,
+				uid,
+			);
+		});
+	};
+	try {
+		for (const copy of lastFirst) {
+			if (copy.uid !== 0 && (await isThisMail(copy)) === "Yes") return copy;
+		}
+	} catch (error) {
+		if (error instanceof MailboxCursorPausedError) return "NotYet";
+		throw error;
+	}
+	return "None";
 };
 
 type Found = Extract<Whereabouts, { kind: "Found" }> & {

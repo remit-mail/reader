@@ -91,6 +91,7 @@ import {
 	toMessageReferenceItem,
 	toRawMessageStorageItem,
 } from "./mappers.js";
+import { MessageLabelRepo } from "./message-label.js";
 import type { MessageObjects } from "./message-objects.js";
 import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
 
@@ -1027,9 +1028,53 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageId: string,
 		expected: PlacementPredicate,
 		mail: RemovedMail,
+		copy?: { messageId: string; expected: PlacementPredicate },
 	): Promise<boolean> {
 		const placed = this.isPlaced(messageId, expected);
-		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
+		if (!copy) {
+			return (await this.removeMessages([messageId], mail, () => placed)) > 0;
+		}
+		const labels = await this.db
+			.select()
+			.from(messageLabelTable)
+			.where(eq(messageLabelTable.messageId, messageId));
+		const hasAsManyAsRead = (which?: SQL) =>
+			sql`(select count(*) from ${messageLabelTable} where ${and(
+				eq(messageLabelTable.messageId, messageId),
+				which,
+			)}) = ${labels.length}`;
+		const guard = and(
+			placed,
+			this.isPlaced(copy.messageId, copy.expected),
+			hasAsManyAsRead(),
+			hasAsManyAsRead(
+				inList(
+					messageLabelTable.labelId,
+					labels.map(({ labelId }) => labelId),
+				),
+			),
+		) as SQL;
+		const now = Date.now();
+		const labelsOnCopy = insertWhere(
+			this.db,
+			messageLabelTable,
+			labels.map((label) => ({
+				...label,
+				messageLabelId: MessageLabelRepo.deriveId(
+					copy.messageId,
+					label.labelId,
+				),
+				messageId: copy.messageId,
+				createdAt: now,
+				updatedAt: now,
+			})),
+			guard,
+		).onConflictDoNothing();
+		return (
+			(await this.removeMessages([messageId], mail, () => guard, [
+				labelsOnCopy,
+			])) > 0
+		);
 	}
 
 	async deleteManyIfPlacement(
@@ -1105,6 +1150,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageIds: readonly string[],
 		mail: RemovedMail,
 		guard?: SubtreeGuard,
+		before: readonly SqliteBatchItem[] = [],
 	): Promise<number> {
 		let removedCount = 0;
 		for (const batch of chunk(messageIds, MAIL_DELETE_BATCH_SIZE)) {
@@ -1116,6 +1162,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
+				...before,
 				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
