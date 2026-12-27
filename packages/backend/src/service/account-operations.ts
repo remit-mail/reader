@@ -601,7 +601,7 @@ const outsideClassificationAnswer = async (
 	}
 	const { accountConfigId, accountId } = existing;
 	const service = await readResolvedClassification(client, accountConfigId);
-	if (service.state !== "Configured" || service.baseUrl.value !== baseUrl) {
+	if (service.state !== "Configured" || service.baseUrl !== baseUrl) {
 		const refusal = new BadRequestError(
 			`${baseUrl} is not the classification service that is set now. Nothing was saved.`,
 		);

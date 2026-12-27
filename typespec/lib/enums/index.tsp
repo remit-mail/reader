@@ -114,7 +114,6 @@ import "./ClassificationPresetGroup.tsp";
 import "./ClassificationFailureKind.tsp";
 import "./ClassificationField.tsp";
 import "./ClassificationLabel.tsp";
-import "./ClassificationValueSource.tsp";
 import "./ClassificationUnrunnableReason.tsp";
 
 // Spam and phishing (RFC 041)

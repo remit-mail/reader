@@ -18,16 +18,6 @@ export type ConfigOperationIds = MatchPrefix<"ConfigOperations_", OperationIds>;
 
 export type SystemOperationIds = MatchPrefix<"SystemOperations_", OperationIds>;
 
-export type ClassificationDefaultOperationIds = MatchPrefix<
-	"ClassificationDefaultOperations_",
-	OperationIds
->;
-
-export type PersonSettingsOperationIds = MatchPrefix<
-	"PersonSettingsOperations_",
-	OperationIds
->;
-
 export type PeopleOperationIds = MatchPrefix<"PeopleOperations_", OperationIds>;
 
 export type AccountOperationIds = MatchPrefix<

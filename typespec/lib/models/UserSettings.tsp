@@ -35,7 +35,7 @@ model UpdateUserSettingsInput {
   @doc("The account that calendar invitations go out from by default. Refused (400 `unknown_sender`) when it is not one of your accounts that sends mail. `clearDefaultInvitationSender` takes the choice back.")
   defaultInvitationSenderAccountId?: UUID;
 
-  @doc("The classification provider, the service that sorts your mail into categories. Saving another one deletes the saved key, model and base URL. Without it, the classification settings below are for the provider in use, whether you saved it or it is the default of this server.")
+  @doc("The classification provider, the service that sorts your mail into categories. Saving another one deletes the saved key, model and base URL. Without it, the classification settings below are for the provider that is saved.")
   classificationPresetId?: ClassificationPresetId;
 
   @doc("The model that the classification provider uses. Empty deletes the saved one, and the default is used again.")
@@ -44,13 +44,13 @@ model UpdateUserSettingsInput {
   @doc("The address of the classification provider, a base URL with http or https. Empty deletes the saved one, and the default is used again. Another address deletes the saved key, so send `classificationApiKey` with it. Refused (400 `invalid_classification_base_url`) when it is not a URL, or when there is no address left: none saved, and no default.")
   classificationBaseUrl?: string;
 
-  @doc("The API key of the classification provider. It is saved encrypted and never shown again. Refused (400 `classification_api_key_required`) when the provider needs a key and there is none for this address, saved or as the default of this server.")
+  @doc("The API key of the classification provider. It is saved encrypted and never shown again. Refused (400 `classification_api_key_required`) when the provider needs a key and none is saved for this address.")
   classificationApiKey?: string;
 
   @doc("Turn sorting mail into categories by the provider on or off. Off, the provider and its key stay saved. Turning it on is refused (400 `classification_not_configured`) when there is no provider.")
   classificationEnabled?: boolean;
 
-  @doc("How many times a day (UTC) the classification provider may be asked, for each mail account. Needs a provider, saved or the default of this server.")
+  @doc("How many times a day (UTC) the classification provider may be asked, for each mail account. Needs a saved provider.")
   @minValue(1)
   classificationDailyLimit?: int32;
 
@@ -118,20 +118,7 @@ model ClassificationNotConfigured {
   state: "NotConfigured";
 }
 
-@doc("Where each classification setting's value comes from.")
-model ClassificationSources {
-  presetId: ClassificationValueSource;
-  `model`: ClassificationValueSource;
-  baseUrl: ClassificationValueSource;
-
-  @doc("`Saved` for a key the reader saved, `Deployment` for the deployment's key, `Default` for no key.")
-  apiKey: ClassificationValueSource;
-
-  enabled: ClassificationValueSource;
-  dailyLimit: ClassificationValueSource;
-}
-
-@doc("The classification provider in effect, saved or inherited from the deployment. No API key is ever returned.")
+@doc("The saved classification provider. No API key is ever returned.")
 model ClassificationConfigured {
   state: "Configured";
   presetId: ClassificationPresetId;
@@ -143,9 +130,6 @@ model ClassificationConfigured {
 
   @doc("The most classification calls per mail account per UTC day.")
   dailyLimit: int32;
-
-  @doc("Where each value comes from. A reader overrides one field by saving it, and inherits it again by saving it empty.")
-  sources: ClassificationSources;
 
   @doc("Today's provider calls, one row per mail account of the account config.")
   usage: ClassificationUsage[];
@@ -205,7 +189,7 @@ model ClassificationTestInput {
   @doc("The address of the provider, a base URL with http or https. Empty means the default one.")
   baseUrl: string;
 
-  @doc("The API key of the provider. Empty means the key that is saved for this provider and address, or the key of this server when both are the default of this server.")
+  @doc("The API key of the provider. Empty means the key that is saved for this provider and address.")
   apiKey: string;
 }
 

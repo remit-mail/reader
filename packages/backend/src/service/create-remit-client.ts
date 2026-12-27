@@ -36,7 +36,6 @@ import type {
 	IThreadMessageRepository,
 	SpamPipeline,
 } from "@remit/data-ports";
-import type { ClassificationDeploymentDefault } from "@remit/data-ports/classification-presets";
 import { ConflictError } from "@remit/data-ports/errors";
 import { AccountAuthType } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
@@ -181,28 +180,13 @@ export interface RemitClientCore {
 
 	mailTransports: MailTransports;
 
-	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 	providers: ProviderList;
 	/** How much text of one mail this host takes. */
 	maxMailTextBytes: number;
-	classificationDefault: ClassificationDefaultStore;
 
 	// RFC 041: the spam service body sync asks, and the evidence it gathers
 	// first. One RDAP client per process, so the IANA bootstrap is read once.
 	spam: SpamConfig;
-}
-
-export interface ClassificationDefaultSetting {
-	value: ClassificationDeploymentDefault;
-	source: "Config" | "Operator";
-}
-
-export interface ClassificationDefaultStore {
-	get: () => Promise<ClassificationDefaultSetting>;
-	put: (
-		value: Extract<ClassificationDeploymentDefault, { state: "Configured" }>,
-	) => Promise<void>;
-	delete: () => Promise<void>;
 }
 
 export interface SyncQueueServices {
@@ -282,7 +266,6 @@ export interface RemitClientSharedDeps {
 	connectionScope: ConnectionScopeFactory;
 	mailTransports: MailTransports;
 	queues: RemitClientQueues;
-	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
 	/** Every provider this host knows. The gate for outside services and the spam check read it here. */
 	providers: ProviderList;
@@ -381,7 +364,6 @@ export const createRemitCore = (
 		secrets,
 		connectionScope,
 		mailTransports,
-		classificationDefault,
 		spamPipeline,
 		providers,
 		maxMailTextBytes,
@@ -429,9 +411,6 @@ export const createRemitCore = (
 		}),
 		createConnectionScope: connectionScope(repositories.account, secrets),
 		mailTransports,
-		classificationDefault,
-		getClassificationDefault: async () =>
-			(await classificationDefault.get()).value,
 		providers,
 		maxMailTextBytes,
 		spam: {
@@ -524,8 +503,6 @@ export const composeReadPathServices = (
 		account: core.account,
 		providers: core.providers,
 		accountSetting: core.accountSetting,
-		accountConfig: core.accountConfig,
-		getClassificationDefault: core.getClassificationDefault,
 		secrets: core.secrets,
 		labelService: core.label,
 		messageLabelService: core.messageLabel,

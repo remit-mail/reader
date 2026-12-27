@@ -27,7 +27,6 @@ import {
 import { createStorageService } from "@remit/storage-service/s3";
 import { env } from "expect-env";
 import {
-	type ClassificationDefaultStore,
 	passwordConnectionScope,
 	type RemitClientSharedDeps,
 } from "./create-remit-client.js";
@@ -90,7 +89,6 @@ export const sqsQueues = (urls: SqsQueueUrls): RemitClientQueues => {
 
 export const buildSharedDeps = (
 	queues: RemitClientQueues,
-	classificationDefault: ClassificationDefaultStore,
 	spamPipeline: SpamPipeline,
 	providers: ProviderList,
 ): RemitClientSharedDeps => {
@@ -105,7 +103,6 @@ export const buildSharedDeps = (
 		connectionScope: passwordConnectionScope(imapTransport),
 		mailTransports: { imap: () => imapTransport, smtp: directSmtpSocket },
 		queues,
-		classificationDefault,
 		spamPipeline,
 		providers,
 		maxMailTextBytes: Math.floor(getHeapStatistics().heap_size_limit / 16),

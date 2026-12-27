@@ -53,7 +53,7 @@ export const signInProvidersOf = (
 export const serviceAddressOf = (
 	service: ResolvedClassification,
 ): string | undefined =>
-	service.state === "Configured" ? service.baseUrl.value : undefined;
+	service.state === "Configured" ? service.baseUrl : undefined;
 
 const isMailSignInEnded = (account: AccountItem): boolean =>
 	signInProviderOf(account) !== undefined &&

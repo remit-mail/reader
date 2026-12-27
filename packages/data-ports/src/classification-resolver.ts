@@ -1,12 +1,10 @@
 import type {
 	ClassificationPresetId,
 	ClassificationUnrunnableReason,
-	ClassificationValueSource,
 } from "@remit/api-openapi-types";
 import {
 	AccountSettingName,
 	ClassificationUnrunnableReason as UnrunnableReason,
-	ClassificationValueSource as ValueSource,
 } from "@remit/domain-enums";
 import {
 	type AccountSettingValueFor,
@@ -16,11 +14,9 @@ import {
 	CLASSIFICATION_PRESETS,
 	CLASSIFICATION_SETTING_NAMES,
 	type ClassificationApiKeyCiphertext,
-	type ClassificationDeploymentDefault,
 	DEFAULT_CLASSIFICATION_DAILY_LIMIT,
 	isClassificationPresetId,
 } from "./classification-presets.js";
-import type { IAccountConfigRepository } from "./interfaces/account-config.js";
 import type { IAccountSettingRepository } from "./interfaces/account-setting.js";
 import type { AccountSettingItem } from "./types.js";
 export type ClassificationSettingRow = Pick<
@@ -28,33 +24,21 @@ export type ClassificationSettingRow = Pick<
 	"name" | "value" | "updatedAt"
 >;
 
-export interface Sourced<
-	T,
-	S extends ClassificationValueSource = ClassificationValueSource,
-> {
-	value: T;
-	source: S;
-}
-
 export type SavedClassificationApiKey = {
 	ciphertext: ClassificationApiKeyCiphertext;
 };
-
-export type ResolvedClassificationApiKey<Saved = SavedClassificationApiKey> =
-	| ({ source: "Saved" } & Saved)
-	| { source: "Deployment"; apiKey: string }
-	| { source: "Default" };
 
 export interface ResolvedClassificationProvider<
 	Saved = SavedClassificationApiKey,
 > {
 	state: "Configured";
-	presetId: Sourced<ClassificationPresetId, "Saved" | "Deployment">;
-	model: Sourced<string>;
-	baseUrl: Sourced<string>;
-	apiKey: ResolvedClassificationApiKey<Saved>;
-	enabled: Sourced<boolean>;
-	dailyLimit: Sourced<number>;
+	presetId: ClassificationPresetId;
+	model: string;
+	baseUrl: string;
+	/** Absent when no key is saved for this base URL. */
+	apiKey?: Saved;
+	enabled: boolean;
+	dailyLimit: number;
 	classifiesAfter: number;
 }
 
@@ -67,17 +51,6 @@ export type ResolvedClassification<Saved = SavedClassificationApiKey> =
 			reason: ClassificationUnrunnableReason;
 	  }
 	| ResolvedClassificationProvider<Saved>;
-
-export interface ClassificationResolverInput {
-	rows: readonly ClassificationSettingRow[];
-	deployment: ClassificationDeploymentDefault;
-	accountConfigCreatedAt: number;
-}
-
-type Configured = Extract<
-	ClassificationDeploymentDefault,
-	{ state: "Configured" }
->;
 
 const settingOf = (
 	rows: readonly ClassificationSettingRow[],
@@ -93,62 +66,11 @@ const savedValue = <N extends (typeof CLASSIFICATION_SETTING_NAMES)[number]>(
 	return row ? parseAccountSettingValue(name, row.value).value : undefined;
 };
 
-const savedOrDeployed = <T>(
-	saved: T | undefined,
-	deployed: T | undefined,
-): Sourced<T, "Saved" | "Deployment"> | undefined => {
-	if (saved !== undefined) {
-		return { value: saved, source: ValueSource.Saved };
-	}
-	if (deployed !== undefined) {
-		return { value: deployed, source: ValueSource.Deployment };
-	}
-	return undefined;
-};
-
-const orDefault = <T>(found: Sourced<T> | undefined, fallback: T): Sourced<T> =>
-	found ?? { value: fallback, source: ValueSource.Default };
-
-const defaultBaseUrlOf = (
-	defaultBaseUrl: string | undefined,
-): Sourced<string> | undefined =>
-	defaultBaseUrl === undefined
-		? undefined
-		: { value: defaultBaseUrl, source: ValueSource.Default };
-
-/** A key saved before keys carried a base URL is for the saved one, or else the preset's own. */
-const keyBaseUrlOf = (
-	ciphertext: ClassificationApiKeyCiphertext,
-	presetId: ClassificationPresetId,
-	baseUrl: Sourced<string>,
-): string | undefined =>
-	ciphertext.baseUrl ??
-	(baseUrl.source === ValueSource.Saved
-		? baseUrl.value
-		: CLASSIFICATION_PRESETS[presetId].defaultBaseUrl);
-
-const apiKeyOf = <Saved extends Partial<SavedClassificationApiKey>>(
-	saved: Saved | undefined,
-	deployed: Configured | undefined,
-	presetId: ClassificationPresetId,
-	baseUrl: Sourced<string>,
-): ResolvedClassificationApiKey<Saved> => {
-	const ciphertext = saved?.ciphertext;
-	if (
-		saved !== undefined &&
-		(ciphertext === undefined ||
-			keyBaseUrlOf(ciphertext, presetId, baseUrl) === baseUrl.value)
-	) {
-		return { ...saved, source: ValueSource.Saved };
-	}
-	if (deployed?.presetId === presetId && deployed.baseUrl === baseUrl.value) {
-		return {
-			source: ValueSource.Deployment,
-			apiKey: deployed.apiKey,
-		};
-	}
-	return { source: ValueSource.Default };
-};
+/** A key saved before keys carried a base URL is for the one in use. */
+const isKeyFor = (
+	{ ciphertext }: Partial<SavedClassificationApiKey>,
+	baseUrl: string,
+): boolean => (ciphertext?.baseUrl ?? baseUrl) === baseUrl;
 
 export const savedClassificationApiKey = (
 	rows: readonly ClassificationSettingRow[],
@@ -160,108 +82,72 @@ export const savedClassificationApiKey = (
 export const resolveClassificationWith = <
 	Saved extends Partial<SavedClassificationApiKey>,
 >(
-	{ rows, deployment, accountConfigCreatedAt }: ClassificationResolverInput,
+	rows: readonly ClassificationSettingRow[],
 	savedApiKey: Saved | undefined,
 ): ResolvedClassification<Saved> => {
-	const deployed = deployment.state === "Configured" ? deployment : undefined;
 	const presetRow = settingOf(rows, AccountSettingName.ClassificationPresetId);
-	const savedPresetId = presetRow
-		? parseAccountSettingValue(
-				AccountSettingName.ClassificationPresetId,
-				presetRow.value,
-			).value
-		: undefined;
-	if (savedPresetId !== undefined && !isClassificationPresetId(savedPresetId)) {
-		return { state: "UnknownPreset", presetId: savedPresetId };
+	if (presetRow === undefined) return { state: "NotConfigured" };
+	const presetId = parseAccountSettingValue(
+		AccountSettingName.ClassificationPresetId,
+		presetRow.value,
+	).value;
+	if (!isClassificationPresetId(presetId)) {
+		return { state: "UnknownPreset", presetId };
 	}
-	const presetId = savedOrDeployed(savedPresetId, deployed?.presetId);
-	if (presetId === undefined) return { state: "NotConfigured" };
-	const preset = CLASSIFICATION_PRESETS[presetId.value];
-	const matching = deployed?.presetId === presetId.value ? deployed : undefined;
-
+	const preset = CLASSIFICATION_PRESETS[presetId];
 	const baseUrl =
-		savedOrDeployed(
-			savedValue(rows, AccountSettingName.ClassificationBaseUrl),
-			matching?.baseUrl,
-		) ?? defaultBaseUrlOf(preset.defaultBaseUrl);
+		savedValue(rows, AccountSettingName.ClassificationBaseUrl) ??
+		preset.defaultBaseUrl;
 	if (baseUrl === undefined) {
 		return {
 			state: "Unrunnable",
-			presetId: presetId.value,
+			presetId,
 			reason: UnrunnableReason.NoBaseUrl,
 		};
 	}
-	const apiKey = apiKeyOf(savedApiKey, deployed, presetId.value, baseUrl);
-	if (preset.needsKey && apiKey.source === ValueSource.Default) {
+	const apiKey =
+		savedApiKey && isKeyFor(savedApiKey, baseUrl) ? savedApiKey : undefined;
+	if (preset.needsKey && apiKey === undefined) {
 		return {
 			state: "Unrunnable",
-			presetId: presetId.value,
+			presetId,
 			reason: UnrunnableReason.NoApiKey,
 		};
 	}
-
 	return {
 		state: "Configured",
 		presetId,
-		model: orDefault(
-			savedOrDeployed(
-				savedValue(rows, AccountSettingName.ClassificationModel),
-				matching?.model,
-			),
+		model:
+			savedValue(rows, AccountSettingName.ClassificationModel) ??
 			preset.defaultModel,
-		),
 		baseUrl,
-		apiKey,
-		enabled: orDefault(
-			savedOrDeployed(
-				savedValue(rows, AccountSettingName.ClassificationEnabled),
-				deployed?.enabled,
-			),
-			false,
-		),
-		dailyLimit: orDefault(
-			savedOrDeployed(
-				savedValue(rows, AccountSettingName.ClassificationDailyLimit),
-				deployed?.dailyLimit,
-			),
+		...(apiKey && { apiKey }),
+		enabled:
+			savedValue(rows, AccountSettingName.ClassificationEnabled) ?? false,
+		dailyLimit:
+			savedValue(rows, AccountSettingName.ClassificationDailyLimit) ??
 			DEFAULT_CLASSIFICATION_DAILY_LIMIT,
-		),
-		classifiesAfter: presetRow ? presetRow.updatedAt : accountConfigCreatedAt,
+		classifiesAfter: presetRow.updatedAt,
 	};
 };
 
 export const resolveClassification = (
-	input: ClassificationResolverInput,
+	rows: readonly ClassificationSettingRow[],
 ): ResolvedClassification =>
-	resolveClassificationWith(input, savedClassificationApiKey(input.rows));
+	resolveClassificationWith(rows, savedClassificationApiKey(rows));
 
 export interface ClassificationResolverDeps {
 	accountSetting: Pick<IAccountSettingRepository, "getMany">;
-	accountConfig: Pick<IAccountConfigRepository, "get">;
-	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 }
 
-export const readClassificationInput = async (
+export const readClassificationRows = (
 	deps: ClassificationResolverDeps,
 	accountConfigId: string,
-): Promise<ClassificationResolverInput> => {
-	const [rows, [accountConfig], deployment] = await Promise.all([
-		deps.accountSetting.getMany(
-			[accountConfigId],
-			CLASSIFICATION_SETTING_NAMES,
-		),
-		deps.accountConfig.get([accountConfigId]),
-		deps.getClassificationDefault(),
-	]);
-	return {
-		rows,
-		deployment,
-		accountConfigCreatedAt: accountConfig?.createdAt ?? Date.now(),
-	};
-};
+): Promise<ClassificationSettingRow[]> =>
+	deps.accountSetting.getMany([accountConfigId], CLASSIFICATION_SETTING_NAMES);
 
 export const readResolvedClassification = async (
 	deps: ClassificationResolverDeps,
 	accountConfigId: string,
 ): Promise<ResolvedClassification> =>
-	resolveClassification(await readClassificationInput(deps, accountConfigId));
+	resolveClassification(await readClassificationRows(deps, accountConfigId));

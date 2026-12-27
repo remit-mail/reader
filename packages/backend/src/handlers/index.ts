@@ -40,7 +40,6 @@ import {
 	CalendarTaskDetailOperations,
 	CalendarTaskOperations,
 } from "./calendar-task.js";
-import { ClassificationDefaultOperations } from "./classification-default.js";
 import { ClassificationStatsOperations } from "./classification-stats.js";
 import { configOperations } from "./config.js";
 import { FilterDetailOperations, FilterOperations } from "./filter.js";
@@ -71,7 +70,6 @@ import { SystemOperations } from "./system-update.js";
 import { ThreadDetailOperations, ThreadOperations } from "./thread.js";
 import { UnifiedThreadOperations } from "./unified-threads.js";
 import {
-	PersonSettingsOperations,
 	UserSettingsOperations,
 } from "./user-settings.js";
 
@@ -81,8 +79,6 @@ export const handlers = {
 	...MeOperations,
 	...ConfigOperations,
 	...SystemOperations,
-	...ClassificationDefaultOperations,
-	...PersonSettingsOperations,
 	...PeopleOperations,
 	...AccountOperations,
 	...AccountDetailOperations,

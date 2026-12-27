@@ -111,10 +111,6 @@
       "types": "./src/config/providers-from-env.ts",
       "default": "./src/config/providers-from-env.ts"
     },
-    "./classification-default": {
-      "types": "./src/config/classification-default.ts",
-      "default": "./src/config/classification-default.ts"
-    },
     "./account-operations": {
       "types": "./src/service/account-operations.ts",
       "default": "./src/service/account-operations.ts"
@@ -279,10 +275,6 @@
       "./providers-from-env": {
         "types": "./dist/src/config/providers-from-env.d.ts",
         "default": "./dist/src/config/providers-from-env.js"
-      },
-      "./classification-default": {
-        "types": "./dist/src/config/classification-default.d.ts",
-        "default": "./dist/src/config/classification-default.js"
       },
       "./account-operations": {
         "types": "./dist/src/service/account-operations.d.ts",
