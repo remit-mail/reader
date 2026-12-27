@@ -6,9 +6,7 @@ import {
 	deriveSightedMessageId,
 	isValidMessageId,
 } from "@remit/data-ports/id";
-import { MessageStatus } from "@remit/domain-enums";
 import type { Departures } from "./external-move.js";
-import { carriesForeignUid } from "./placement-settled.js";
 import type { ImapAddress, ImapEnvelope, ImapMessage } from "./types.js";
 
 // Some IMAP servers (e.g. Hostnet) emit these literal placeholders in the
@@ -160,10 +158,9 @@ export interface SightingFolder {
  * - `Moved`: the row's old folder let go of the mail, or is gone, and this is it.
  * - `InDoubt`: the old folder let go of these rows, and only a comparison of
  *   the content says whether one of them is this mail.
- * - `NotYet`: one of the rows has a move or delete of our own in flight, or
- *   stands in a folder that could not be asked. Until that settles nobody knows
- *   whether this is that mail or another client's copy of it, so the UID waits
- *   for the next round.
+ * - `NotYet`: a move of ours brings one of the rows here, or it stands in a folder
+ *   that could not be asked. Until that settles nobody knows whether this is that
+ *   mail or another client's copy of it, so the UID waits for the next round.
  */
 export type SightingVerdict =
 	| { kind: "ThisRow"; row: IdentityCandidate }
@@ -184,18 +181,7 @@ export const resolveSighting = (
 	folder: SightingFolder,
 	departures: Departures,
 ): SightingVerdict => {
-	const alike = rows.filter(
-		(row) => row.status !== MessageStatus.deleted && couldBeSameMail(mail, row),
-	);
-
-	const leaving = alike.find(
-		(row) =>
-			carriesForeignUid(row) &&
-			row.originalMailboxId === folder.mailboxId &&
-			row.uid === mail.uid,
-	);
-	if (leaving) return { kind: "ThisRow", row: leaving };
-
+	const alike = rows.filter((row) => couldBeSameMail(mail, row));
 	const sameSize = (row: IdentityCandidate) =>
 		row.rfc822Size === mail.rfc822Size;
 
@@ -213,9 +199,7 @@ export const resolveSighting = (
 	);
 	if (
 		candidates.some(
-			(row) =>
-				(carriesForeignUid(row) || isOnItsWayTo(row, folder)) &&
-				!departed.includes(row),
+			(row) => isOnItsWayTo(row, folder) && !departed.includes(row),
 		)
 	) {
 		return { kind: "NotYet" };

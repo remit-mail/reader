@@ -211,7 +211,6 @@ export const seedMessage = async (
 		rfc822Size: 100,
 		internalDate: 1_700_000_000_000 + uid,
 		status: "active",
-		syncStatus: "synced",
 		...overrides.message,
 	});
 	const threadMessage = await store.threadMessage.create({

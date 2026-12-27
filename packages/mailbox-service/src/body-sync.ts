@@ -37,6 +37,7 @@ import { deriveBodyPartId } from "@remit/data-ports/id";
 import {
 	FilterState,
 	FromPlacement,
+	MessageStatus,
 	QuarantineFailureStage,
 	SyncWarningStage,
 } from "@remit/domain-enums";
@@ -99,7 +100,6 @@ import { type OpenMail, openBuffer } from "./mail-source.js";
 import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
 	readMailSenderPlacement,
@@ -330,12 +330,11 @@ interface Arrival {
 }
 
 /**
- * Whether the row's UID names its mail in this folder. It does not once the row
- * was moved, and not while a move waits. A row that a cursor rebuild left
- * without a UID has none anywhere.
+ * Whether the row's UID names its mail in this folder. It does not once the server
+ * moved it, and a row that a cursor rebuild left without a UID has none anywhere.
  */
 const hasUidIn = (message: MessageItem, mailboxId: string): boolean =>
-	message.uid > 0 && uidMailboxIdOf(message) === mailboxId;
+	message.uid > 0 && message.mailboxId === mailboxId;
 
 const folderSynced = (folder: BodySyncFolder): boolean =>
 	(folder.initialSyncCompletedAt ?? 0) > 0;
@@ -1406,7 +1405,7 @@ export class BodySyncService {
 	): Promise<never> {
 		const current = await this.messageService.get(messageId);
 		if (
-			isPlacementUnsettled(current) ||
+			current.status !== MessageStatus.active ||
 			current.mailboxId !== mailboxId ||
 			current.uid !== uid
 		) {

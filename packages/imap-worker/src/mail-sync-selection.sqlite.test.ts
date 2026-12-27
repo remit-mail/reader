@@ -134,7 +134,6 @@ const seedSyncedAccount = async (): Promise<{
 		rfc822Size: 10,
 		internalDate: NOW,
 		status: "active",
-		syncStatus: "synced",
 	});
 	return { account, mailboxId: mailbox.mailboxId, messageId };
 };

@@ -1,25 +1,13 @@
 namespace RemitImap;
 
-@doc("""
-  Which mutation a message's placement gave up on. Read it only on an `active`
-  row whose `syncStatus` isn't `synced`: `pending` when the change was refused,
-  and `failed` when nobody knows whether it arrived (`abandoned` in rows of
-  earlier versions) — outside that it says nothing about a give-up, the way `originalUid` says nothing once a placement has settled
-  (`docs/architecture/imap-mutations.md` R3).
-  
-  It exists because a hand-back erases the evidence: the give-up puts `status`
-  back to `active`, and `status` was the only field naming the mutation that
-  was outstanding. Without this the client can see that something was
-  abandoned and cannot see what, which is how a move that gave up came to be
-  explained to the user as a failed delete.
-  """)
+@doc("Which change of a mail the mail server did not make. The mail is then listed where the server has it.")
 enum MessageMutation {
-  @doc("No mutation has been abandoned. The ordinary value on a settled row, and on one that is still on its way.")
+  @doc("None: the last change was made, or still waits.")
   none: "none",
 
-  @doc("A move the user asked for. The row is back on the folder the server holds it in; the destination is not recorded, so a retry asks for one again.")
+  @doc("A move.")
   move: "move",
 
-  @doc("A delete the user asked for. The row is back on the folder the server holds it in, and a retry repeats the delete against it.")
+  @doc("A delete: a move to Trash, or an erase.")
   delete: "delete",
 }

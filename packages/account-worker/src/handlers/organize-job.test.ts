@@ -507,7 +507,6 @@ describe("processOrganizeJob for a source-folder job", () => {
 				rfc822Size: 100,
 				internalDate: uid,
 				status: "active",
-				syncStatus: "synced",
 			});
 			await repos.threadMessage.create({
 				accountConfigId,

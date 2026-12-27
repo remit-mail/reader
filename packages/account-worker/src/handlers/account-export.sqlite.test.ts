@@ -571,7 +571,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 	});
 
-	it("holds a mail that Remit copied, and nothing of a copy that failed", async () => {
+	it("holds a mail that Remit copied", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
 		const { accountConfigId } = event;
 		const original = await mailRow(`${accountConfigId}-msg-1`);
@@ -586,13 +586,6 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 				messageId: `${accountConfigId}-copied`,
 				uid: 11,
 				bodyStorageKey: uri,
-			},
-			{
-				...original,
-				messageId: `${accountConfigId}-failed`,
-				uid: 0,
-				bodyStorageKey: uri,
-				status: "deleted",
 			},
 			{
 				...original,

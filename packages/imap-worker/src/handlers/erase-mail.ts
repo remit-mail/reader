@@ -60,7 +60,7 @@ export const handleEraseMail = async (
 		const isAnswer =
 			error instanceof ExpungeRefusedError ||
 			error instanceof MailboxCursorPausedError;
-		if (!isAnswer && receiveCount < ctx.config.attempts.messageDelete) {
+		if (!isAnswer && receiveCount < ctx.config.attempts.mailChange) {
 			throw error;
 		}
 		log.error(

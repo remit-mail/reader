@@ -13,7 +13,6 @@ import {
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
-	isGivenBack,
 	isReadToTheEnd,
 	mailFinderFor,
 } from "@remit/mailbox-service";
@@ -266,9 +265,7 @@ const removeRows = async (
 	// then lists the mail again under the same id. So its labels wait for it.
 	const { mailboxId } = folder;
 	const mayHaveArrived = (row: RowPlacement): boolean =>
-		isGivenBack(row) ||
-		row.abandonedMutation !== "none" ||
-		row.listedIn !== mailboxId;
+		row.abandonedMutation !== "none" || row.listedIn !== mailboxId;
 	const mayReturn = left.filter(mayHaveArrived);
 	const isGone = left.filter((row) => !mayHaveArrived(row));
 	await ctx.client.message.deleteErased(mailboxId, mayReturn, "MayReturn");

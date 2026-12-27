@@ -958,7 +958,7 @@ describe("mail that stayed without its text", () => {
 		const { attempts } = config;
 		world.imap.failNext.MOVE = imapError("NOPERM", "Permission denied");
 		await world.runChanges({
-			config: { ...config, attempts: { ...attempts, messageMove: 1 } },
+			config: { ...config, attempts: { ...attempts, mailChange: 1 } },
 		});
 		world.imap.expunge("INBOX", uid);
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

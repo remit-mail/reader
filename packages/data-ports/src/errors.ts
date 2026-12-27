@@ -148,12 +148,8 @@ export class MailboxNotSettledError extends HTTPError {
 }
 
 /**
- * Why the row's folder and uid do not name the same message. One value, because
- * one state produces it: a mutation is still in flight and the pair clears on
- * its own, so the client words a wait rather than a repair. A mutation that
- * gave up does not reach here — it hands the row back to a placement the server
- * confirmed first (docs/architecture/imap-mutations.md R3), which is a pair
- * every dependent mutation can act on.
+ * Why the text of a mail can't be read from the mail server now. A move is on its
+ * way, or its folder has to be read again, and the same request succeeds after that.
  */
 export type MessagePlacementUnsettledReason = "in_flight";
 

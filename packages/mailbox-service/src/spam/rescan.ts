@@ -17,6 +17,7 @@ import {
 	AuthResultVerdict,
 	ClassificationFailureKind,
 	MessageKeywordFlag,
+	MessageStatus,
 	RescanFailureCode,
 	SenderOverride,
 	SpamKind,
@@ -44,7 +45,6 @@ import {
 	type MessageCategoryDenormalizeDeps,
 } from "../message-category.js";
 import type { PlaceMessageDeps } from "../place-message.js";
-import { isPlacementUnsettled } from "../placement-settled.js";
 import { readMailSenderPlacement } from "../sender-placement.js";
 import {
 	decideSpamVerdict,
@@ -220,7 +220,7 @@ export class RescanService {
 		if (mailbox?.accountId !== account.accountId) {
 			return failed(messageId, RescanFailureCode.NotPermitted);
 		}
-		if (move && isPlacementUnsettled(message)) {
+		if (move && message.status !== MessageStatus.active) {
 			return failed(messageId, RescanFailureCode.NotSettled);
 		}
 		if (!message.bodyStorageKey) {

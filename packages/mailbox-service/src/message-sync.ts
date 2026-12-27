@@ -8,8 +8,8 @@ import type {
 	IMessageRepository,
 	IThreadMessageRepository,
 	MailboxItem,
-	PlacementPredicate,
 	ServerFlagsWrite,
+	ServerPlace,
 	SightedMailWrite,
 	ThreadMessageItem,
 } from "@remit/data-ports";
@@ -27,7 +27,6 @@ import {
 	AddressRole,
 	MailboxCursorState,
 	MessageKeywordFlag,
-	MessageStatus,
 	MessageSystemFlag,
 	StarColor,
 	SyncWarningStage,
@@ -650,11 +649,10 @@ export class MessageSyncService {
 	 * Re-key a mailbox's stored UIDs against a new UIDVALIDITY axis (#1272).
 	 *
 	 * One envelope-level pass (UID, envelope, size and INTERNALDATE, no body
-	 * fetches — {@link matchCursorRebuild}) matched against the rows whose UID
-	 * this mailbox gave out, the ones a move or delete of our own is taking out of
-	 * it included:
-	 * - Match → rewrite the row's UID in place, and nothing else: a mutation in
-	 *   flight stays in flight and goes to the server with the new UID. A row
+	 * fetches — {@link matchCursorRebuild}) matched against the rows of this
+	 * mailbox, also those whose move or erase waits:
+	 * - Match → rewrite the row's UID in place, and nothing else: a change that
+	 *   waits goes to the server with the new UID. A row
 	 *   that lost its listing is synced as well, which lists it again.
 	 * - Server message with no row → left below `lastSyncUid`, where the regular
 	 *   enumeration saves it and queues its body, one batch per round. A rebuild
@@ -663,8 +661,7 @@ export class MessageSyncService {
 	 * - Row that a server message could be, without proof → left without a UID.
 	 *   The sync of that message settles it by content.
 	 * - Row with no counterpart → left without a UID too. One folder never says
-	 *   that a mail is gone, so the rounds that have read all else settle it. A row on
-	 *   its way to another folder is left to its handler, which asks that folder.
+	 *   that a mail is gone, so the rounds that have read all else settle it.
 	 *
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
 	 * starts in between is neither undone nor left with a UID of the old axis.
@@ -1142,11 +1139,8 @@ export class MessageSyncService {
 					isUnqueued: false,
 				};
 			case "ListedElsewhere": {
-				const { messageId, status, mailboxId, uid: from } = identity.row;
-				// While a move of our own is on its way, the row has its new folder and
-				// still the UID of this one. The new folder can give out the same number,
-				// so only the status says that the move has settled.
-				const at = { status, mailboxId, uid: from };
+				const { messageId, mailboxId, uid: from } = identity.row;
+				const at = { mailboxId, uid: from };
 				const applied = await this.applyFlagsTo(
 					round,
 					messageId,
@@ -1163,7 +1157,7 @@ export class MessageSyncService {
 				let waiting = false;
 				let isUnqueued = false;
 				for (const row of identity.rows) {
-					const { messageId, status } = row;
+					const { messageId } = row;
 					const applied = await this.applyFlagsTo(
 						round,
 						messageId,
@@ -1175,9 +1169,6 @@ export class MessageSyncService {
 						continue;
 					}
 					const listed = applied === "Applied";
-					// A permanent delete of the release before took its row off the list.
-					// The worker gives that delete back, and only then it is listed again.
-					if (!listed && status === MessageStatus.deleting) continue;
 					if (!listed || known === "Rewrite") {
 						const claim = { kind: "Keep" } as const;
 						if (!(await this.saveMessage(round, msg, messageId, claim))) {
@@ -1197,10 +1188,10 @@ export class MessageSyncService {
 					: { kind: "saved", uid, rows: written, bodyless, isUnqueued };
 			}
 			case "Moved": {
-				const { messageId, status, mailboxId, uid: from } = identity.row;
+				const { messageId, mailboxId, uid: from } = identity.row;
 				const saved = await this.saveMessage(round, msg, messageId, {
 					kind: "Move",
-					from: { status, mailboxId, uid: from },
+					from: { mailboxId, uid: from },
 				});
 				if (!saved) return landed(messageId, false);
 				const applied = await this.applyFlagsTo(
@@ -1229,7 +1220,7 @@ export class MessageSyncService {
 	private async applyFlagsTo(
 		round: SyncRound,
 		messageId: string,
-		at: PlacementPredicate,
+		at: ServerPlace,
 		flags: string[],
 	): Promise<"Applied" | "Unlisted" | "Elsewhere"> {
 		const listing = await this.threadMessageService.findByMessageId(
@@ -1253,7 +1244,7 @@ export class MessageSyncService {
 	 */
 	private async applyServerFlags(
 		existing: ThreadMessageItem,
-		at: PlacementPredicate,
+		at: ServerPlace,
 		flags: string[],
 	): Promise<boolean> {
 		const isRead = flags.includes(MessageSystemFlag.Seen);
@@ -1336,7 +1327,7 @@ export class MessageSyncService {
 	 */
 	private async mirrorFlags(
 		messageId: string,
-		at: PlacementPredicate,
+		at: ServerPlace,
 		serverFlags: string[],
 		listing?: ServerFlagsWrite["listing"],
 	): Promise<boolean> {

@@ -61,6 +61,7 @@ import {
 	type Store,
 	seedAccount,
 	seedMailbox,
+	settleMove,
 	silentLog,
 	spamConfigFor,
 	syncFolder,
@@ -1048,12 +1049,11 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 		},
 		{
 			name: "an earlier user move",
-			mark: (messageId: string) =>
-				world.store.message.transitionPlacement(
-					messageId,
-					{ mailboxId: world.junk.mailboxId },
-					{ originalMailboxId: world.inbox.mailboxId },
-				),
+			mark: async (messageId: string) => {
+				const { inbox, junk, store } = world;
+				await store.message.listIn(messageId, junk.mailboxId, inbox.mailboxId);
+				await store.message.listIn(messageId, inbox.mailboxId, junk.mailboxId);
+			},
 		},
 		{
 			name: "movedByRemit",
@@ -1225,18 +1225,13 @@ describe("a rescan of mail that the provider's Spam folder would have deleted", 
 		return messageId;
 	};
 
+	/** Another program files it, so Remit has no folder of origin. */
 	const refile = async (messageId: string, folder: MailboxItem) => {
-		const { status, mailboxId, uid } = await world.store.message.get(messageId);
-		await world.store.message.transitionPlacement(
-			messageId,
-			{ status, mailboxId, uid },
-			{
-				status,
-				mailboxId: folder.mailboxId,
-				uid,
-				listedAt: { mailboxId: folder.mailboxId, uid },
-			},
-		);
+		const { store } = world;
+		const { mailboxId } = await listedMail(store, messageId);
+		await store.message.listIn(messageId, mailboxId, folder.mailboxId);
+		await settleMove(store, messageId);
+		await store.message.update(messageId, { originalMailboxId: null });
 	};
 
 	const rescan = async (

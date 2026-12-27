@@ -123,7 +123,12 @@ export type CreateOutboxSchedulingPartInput = Pick<
 	OutboxSchedulingPartItem,
 	"calendarObjectId" | "recipient" | "method" | "sequence" | "icalData"
 >;
-export type MessageItem = z.infer<typeof MessageRecordSchema>;
+/** Two columns that nothing reads any more, until a release drops them. */
+type UnreadColumn = "syncStatus" | "originalUid";
+export type MessageItem = Omit<
+	z.infer<typeof MessageRecordSchema>,
+	UnreadColumn
+>;
 /** A stored mail a sighting may turn out to be: what identifies it, and where its row stands. */
 export type IdentityCandidate = Pick<
 	MessageItem,
@@ -131,8 +136,6 @@ export type IdentityCandidate = Pick<
 	| "mailboxId"
 	| "uid"
 	| "status"
-	| "originalMailboxId"
-	| "originalUid"
 	| "internalDate"
 	| "rfc822Size"
 	| "contentHash"
@@ -499,7 +502,7 @@ export interface SightedMailWrite {
 	claim:
 		| { kind: "Create" }
 		| { kind: "Keep" }
-		| { kind: "Move"; from: PlacementPredicate };
+		| { kind: "Move"; from: ServerPlace };
 	envelope: Omit<CreateEnvelopeInput, "envelopeId" | "messageId">;
 	/** Replaces the stored references, unless it is empty. */
 	references: MessageReferenceInput[];
@@ -507,16 +510,16 @@ export interface SightedMailWrite {
 	bodyParts: BodyPartUpsertInput[];
 }
 
+/** The folder and the number that the mail server has a mail at. */
+export type ServerPlace = Pick<MessageItem, "mailboxId" | "uid">;
+
 /**
  * Where the mail server has a mail, and where the person sees it. The two differ while
  * a move waits, and nothing else says so.
  */
-export interface MailPlace {
+export interface MailPlace extends ServerPlace {
 	messageId: string;
 	threadId: string;
-	/** The folder and the number that the mail server has it at. */
-	mailboxId: string;
-	uid: number;
 	/** The folder that lists it. */
 	listedIn: string;
 	/** The person confirmed that it is erased from the folder that lists it. */
@@ -527,7 +530,7 @@ export interface MailPlace {
 export interface ServerFlagsWrite {
 	messageId: string;
 	/** Where the row stood when sync read them. */
-	at: PlacementPredicate;
+	at: ServerPlace;
 	added: string[];
 	removed: string[];
 	/** What changes in the list. */
@@ -538,12 +541,7 @@ export interface ServerFlagsWrite {
 /** Where a row stands, and nothing about its mail. */
 export type RowPlacement = Pick<
 	MessageItem,
-	| "messageId"
-	| "mailboxId"
-	| "uid"
-	| "status"
-	| "syncStatus"
-	| "abandonedMutation"
+	"messageId" | "mailboxId" | "uid" | "abandonedMutation"
 > & {
 	/** The folder that lists the mail, see {@link MailPlace}. */
 	listedIn: string | null;
@@ -647,7 +645,6 @@ export type CreateMessageInput = Omit<
 	| "createdAt"
 	| "updatedAt"
 	| "status"
-	| "syncStatus"
 	| "abandonedMutation"
 	| "category"
 	| "classificationState"
@@ -659,8 +656,6 @@ export type CreateMessageInput = Omit<
 > & {
 	messageId: string;
 	status?: MessageItem["status"];
-	syncStatus?: MessageItem["syncStatus"];
-	abandonedMutation?: MessageItem["abandonedMutation"];
 	category?: MessageItem["category"];
 	classificationState?: MessageItem["classificationState"];
 	hasListUnsubscribe?: MessageItem["hasListUnsubscribe"];
@@ -671,14 +666,9 @@ export type CreateMessageInput = Omit<
 };
 
 /**
- * Everything about a message that is not its placement.
- *
- * The six placement fields are omitted rather than merely discouraged
- * (docs/architecture/imap-mutations.md R3): where they are gone from the only
- * general-purpose writer, a placement written without a predicate is a type
- * error rather than a convention someone has to remember. `transitionPlacement`,
- * `saveSighted`, `renumberUids` and the settle in `updateUid` are the doors, and
- * they are the whole set.
+ * Everything about a message that is not where it is or what waits for it. Those
+ * fields have writers of their own, which look at the row in the same statement, so
+ * a write without that look is a type error (docs/architecture/imap-mutations.md).
  */
 export type UpdateMessageInput = Partial<
 	Omit<
@@ -686,10 +676,7 @@ export type UpdateMessageInput = Partial<
 		| "mailboxId"
 		| "uid"
 		| "status"
-		| "syncStatus"
-		| "abandonedMutation"
 		| "originalMailboxId"
-		| "originalUid"
 		| "authenticity"
 		| "placementVerdict"
 	>
@@ -702,60 +689,10 @@ export type UpdateMessageInput = Partial<
 	originalMailboxId?: null;
 };
 
-/**
- * The placement a transition expects to find, as the caller read it
- * (docs/architecture/imap-mutations.md R3). Every field named here becomes a
- * term of the UPDATE's WHERE clause; what the caller did not read, it does not
- * supply. `syncStatus` takes a set because several of the six placement states
- * share one `status`.
- */
-export type PlacementPredicate = {
-	status?: MessageItem["status"] | readonly MessageItem["status"][];
-	syncStatus?: MessageItem["syncStatus"] | readonly MessageItem["syncStatus"][];
-	/** Whose `deleting` mark the row carries. */
-	abandonedMutation?: MessageItem["abandonedMutation"];
-	mailboxId?: string;
-	uid?: number;
-	/**
-	 * Where the last move took the mail from, `null` for none. A move that gave
-	 * up leaves its source here.
-	 */
-	originalMailboxId?: string | null;
-	/**
-	 * Only while no delete of any of these folders is recorded. That delete looks
-	 * once for mail on its way, so none may start after it.
-	 */
-	stayingMailboxIds?: readonly string[];
-};
-
 /** Why Remit moves a mail by itself. A person's own move has none. */
 export type MoveReason = Pick<
 	UpdateMessageInput,
 	"movedByRemit" | "filterMove" | "placementVerdict" | "placementDecidedAt"
->;
-
-/**
- * What a winning transition writes. `originalMailboxId` and `originalUid` take
- * `null` to clear, which is how a settle spells a dropped pre-move pair. Why
- * Remit moved the mail can go in the same write: a job that is cut off after the
- * move and runs again doesn't find the mail to add it.
- */
-export type PlacementTransitionInput = {
-	status?: MessageItem["status"];
-	syncStatus?: MessageItem["syncStatus"];
-	abandonedMutation?: MessageItem["abandonedMutation"];
-	mailboxId?: string;
-	uid?: number;
-	originalMailboxId?: string | null;
-	originalUid?: number | null;
-	/**
-	 * Lists the message there, in the same batch: a call that stopped between the
-	 * row and its listing would leave mail that no list shows, or the wrong one.
-	 */
-	listedAt?: { mailboxId: string; uid: number };
-} & Pick<
-	UpdateMessageInput,
-	"movedByRemit" | "placementVerdict" | "placementDecidedAt"
 >;
 
 export type CreateMessageFlagInput = Omit<

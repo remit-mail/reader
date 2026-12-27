@@ -18,17 +18,11 @@ use crate::names::{Names, trash};
 use crate::{Failure, Session, code, is_doubtful, numbers};
 use clap::{Arg, ArgMatches, Command};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 use tokio::task::JoinSet;
 
 const MAILS: &str = "The mail: numbers in the last list, also as in 2-5, links or message ids";
 const JSON: &str = "Print what the server sent, unchanged, one answer for each request";
 
-/// How often to send the same mail while the mail server still works on it. The server waits a few
-/// seconds each time, so with the pauses in between this ends after about two minutes.
-const TRIES: usize = 10;
-const FIRST_PAUSE: Duration = Duration::from_secs(1);
-const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 /// How many mails to look up at the same time.
 const LOOKS: usize = 8;
 
@@ -221,8 +215,6 @@ enum Order {
 
 /// Why the server did nothing with a request, or may have done something.
 enum Stop {
-    /// It still works on an earlier move of this mail, so all mail of the request stayed.
-    Busy,
     Refused(Failure),
     Doubtful(Failure),
 }
@@ -238,8 +230,6 @@ struct Report {
     /// Mail of which the server didn't erase some, and only gave their number.
     partly: Vec<String>,
     not_erased: usize,
-    /// Mail that the mail server still works on.
-    busy: usize,
     /// Mail that an undo didn't move, and that can still go back.
     unfinished: usize,
     gone: usize,
@@ -580,9 +570,7 @@ impl Tidy<'_> {
     ) -> Result<(), Failure> {
         for batch in moves.chunks(most()) {
             journal.before(order, batch)?;
-            // What comes after mail that kept waiting most likely waits for the same.
-            let tries = if report.busy > 0 { 1 } else { TRIES };
-            match self.send_patiently(order, &ids(batch), tries).await {
+            match self.send(order, &ids(batch)).await {
                 Ok((text, mut answer)) => {
                     let place = |mail: &BulkMessageOutcome| {
                         let mut batch = batch.iter();
@@ -597,11 +585,6 @@ impl Tidy<'_> {
                     if self.is_json {
                         tell(&json_text(&text))?;
                     }
-                }
-                Err(Stop::Busy) => {
-                    report.busy += batch.len();
-                    report.undone -= batch.len();
-                    journal.nothing(order, batch)?;
                 }
                 Err(Stop::Refused(failure)) => {
                     report.reasons.push(failure.text);
@@ -618,29 +601,7 @@ impl Tidy<'_> {
         Ok(())
     }
 
-    /// Sends the same request again while the mail server still works on mail in it.
-    async fn send_patiently(
-        &self,
-        order: &Order,
-        ids: &[String],
-        tries: usize,
-    ) -> Result<(String, MessageBulkOperationResult), Stop> {
-        let mut pause = FIRST_PAUSE;
-        for next in 1..tries {
-            match self.send_once(order, ids).await {
-                Err(Stop::Busy) => {}
-                answer => return answer,
-            }
-            if next == 1 {
-                eprintln!("The mail server still works on an earlier move. Waiting.");
-            }
-            tokio::time::sleep(pause).await;
-            pause = LONGEST_PAUSE.min(pause * 2);
-        }
-        self.send_once(order, ids).await
-    }
-
-    async fn send_once(
+    async fn send(
         &self,
         order: &Order,
         ids: &[String],
@@ -679,11 +640,6 @@ impl Tidy<'_> {
     }
 
     fn stop<R: std::fmt::Debug>(&self, error: Error<R>) -> Stop {
-        if let Error::Refused { reply, .. } = &error
-            && code(reply) == "message_placement_unsettled"
-        {
-            return Stop::Busy;
-        }
         let is_doubtful = is_doubtful(&error);
         let failure = self.reader.session.explain(error);
         match is_doubtful {
@@ -771,12 +727,6 @@ fn finish(
     if report.unfinished > 0 {
         let unfinished = count(report.unfinished);
         lines.push(format!("Not moved back yet: {unfinished}. {later}"));
-    }
-    if report.busy > 0 {
-        let busy = count(report.busy);
-        lines.push(format!(
-            "The mail server still works on an earlier move: {busy}. {later}"
-        ));
     }
     match lines.is_empty() {
         true => Ok(()),

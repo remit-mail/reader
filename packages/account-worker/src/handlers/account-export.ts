@@ -235,8 +235,6 @@ async function* filesOfCopy(
 	for await (const page of mailPagesOf(services, [...emailOf.keys()])) {
 		const withoutText: AccountMail[] = [];
 		for (const mail of page) {
-			// What is left of a copy that never reached the mail server.
-			if (mail.status === "deleted") continue;
 			const { accountId, mailboxId, mailboxPath, messageId, uid } = mail;
 			// The server's own count of a folder has no mail that we just put there,
 			// or that is still on its way.

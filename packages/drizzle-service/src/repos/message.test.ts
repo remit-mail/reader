@@ -38,7 +38,6 @@ describe("DrizzleMessageRepository", () => {
 		envelopeId: ENVELOPE_ID,
 		rootBodyPartId: ROOT_BODY_PART_ID,
 		status: "active" as const,
-		syncStatus: "synced" as const,
 	};
 
 	before(async () => {
@@ -63,7 +62,6 @@ describe("DrizzleMessageRepository", () => {
 			assert.equal(item.mailboxId, MAILBOX_ID);
 			assert.equal(item.uid, 42);
 			assert.equal(item.status, "active");
-			assert.equal(item.syncStatus, "synced");
 			assert.ok(typeof item.createdAt === "number");
 			assert.ok(typeof item.updatedAt === "number");
 		});
@@ -139,116 +137,6 @@ describe("DrizzleMessageRepository", () => {
 		});
 	});
 
-	describe("updateForMove — relocates a message across mailboxes", () => {
-		const MOVE_MESSAGE_ID = "00000000-0000-0000-2222-000000000001";
-		const SOURCE_MAILBOX_ID = "00000000-0000-0000-2222-000000000002";
-		const DEST_MAILBOX_ID = "00000000-0000-0000-2222-000000000003";
-
-		before(async () => {
-			await messageRepo.create({
-				messageId: MOVE_MESSAGE_ID,
-				mailboxId: SOURCE_MAILBOX_ID,
-				uid: 7,
-				sequenceNumber: 1,
-				rfc822Size: 512,
-				internalDate: NOW,
-				status: "active" as const,
-				syncStatus: "synced" as const,
-			});
-		});
-
-		test("returns the moved message with new mailbox and pending status", async () => {
-			const moved = await messageRepo.transitionPlacement(
-				MOVE_MESSAGE_ID,
-				{ status: "active", mailboxId: SOURCE_MAILBOX_ID, uid: 7 },
-				{
-					mailboxId: DEST_MAILBOX_ID,
-					status: "moving",
-					syncStatus: "pending",
-					originalMailboxId: SOURCE_MAILBOX_ID,
-					originalUid: 7,
-				},
-			);
-			assert.ok(moved);
-			assert.equal(moved.mailboxId, DEST_MAILBOX_ID);
-			assert.equal(moved.status, "moving");
-			assert.equal(moved.syncStatus, "pending");
-			assert.equal(moved.originalMailboxId, SOURCE_MAILBOX_ID);
-			assert.equal(moved.originalUid, 7);
-		});
-
-		test("the relocation is reflected in a subsequent read", async () => {
-			const read = await messageRepo.get(MOVE_MESSAGE_ID);
-			assert.equal(read.mailboxId, DEST_MAILBOX_ID);
-			assert.equal(read.status, "moving");
-			assert.equal(read.originalMailboxId, SOURCE_MAILBOX_ID);
-		});
-
-		test("listByMailbox excludes the old mailbox and includes the new one", async () => {
-			const oldList = await messageRepo.listByMailbox(SOURCE_MAILBOX_ID);
-			assert.ok(
-				!oldList.items.some((m) => m.messageId === MOVE_MESSAGE_ID),
-				"moved message must not appear under the source mailbox",
-			);
-
-			const newList = await messageRepo.listByMailbox(DEST_MAILBOX_ID);
-			assert.ok(
-				newList.items.some((m) => m.messageId === MOVE_MESSAGE_ID),
-				"moved message must appear under the destination mailbox",
-			);
-		});
-
-		test("updateUid completes the move", async () => {
-			const completed = await messageRepo.updateUid(
-				MOVE_MESSAGE_ID,
-				99,
-				DEST_MAILBOX_ID,
-			);
-			assert.equal(completed.uid, 99);
-			assert.equal(completed.mailboxId, DEST_MAILBOX_ID);
-			assert.equal(completed.status, "active");
-			assert.equal(completed.syncStatus, "synced");
-
-			const read = await messageRepo.get(MOVE_MESSAGE_ID);
-			assert.equal(read.uid, 99);
-			assert.equal(read.status, "active");
-			assert.equal(read.syncStatus, "synced");
-		});
-
-		test("updateUid drops the source uid and keeps the folder Undo restores to", async () => {
-			// `originalUid` says the row's `uid` was recorded under
-			// `originalMailboxId`. The confirmation above makes that untrue, and a
-			// leftover that happens to equal the destination's own uid — two
-			// independent per-folder counters, so a routine collision — reads as an
-			// unsettled placement for the rest of the row's life (#1217).
-			const read = await messageRepo.get(MOVE_MESSAGE_ID);
-			assert.equal(read.originalUid, undefined);
-			assert.equal(read.originalMailboxId, SOURCE_MAILBOX_ID);
-		});
-
-		test("the optimistic move answers undefined for an unknown messageId", async () => {
-			assert.equal(
-				await messageRepo.transitionPlacement(
-					"00000000-0000-0000-9999-000000000001",
-					{ status: "active" },
-					{ mailboxId: DEST_MAILBOX_ID },
-				),
-				undefined,
-			);
-		});
-
-		test("updateUid throws NotFoundError for an unknown messageId", async () => {
-			const UNKNOWN = "00000000-0000-0000-9999-000000000002";
-			await assert.rejects(
-				() => messageRepo.updateUid(UNKNOWN, 1, DEST_MAILBOX_ID),
-				(err: Error) => {
-					assert.equal(err.name, "NotFoundError");
-					return true;
-				},
-			);
-		});
-	});
-
 	describe("deleteMany — subtree delete", () => {
 		const DEL_MESSAGE_ID = "00000000-0000-0000-4444-000000000001";
 		const DEL_MAILBOX_ID = "00000000-0000-0000-4444-000000000002";
@@ -266,7 +154,6 @@ describe("DrizzleMessageRepository", () => {
 				rfc822Size: 10,
 				internalDate: NOW,
 				status: "active",
-				syncStatus: "synced",
 			});
 			await envelopeRepo.createEnvelope({
 				envelopeId: DEL_ENVELOPE_ID,

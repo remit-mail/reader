@@ -598,24 +598,10 @@ describe("a body batch with a mail whose text cannot be handled", () => {
 
 const startMove = (
 	w: World,
-	message: SeededMessage,
+	{ messageId }: SeededMessage,
 	from: MailboxItem,
 	to: MailboxItem,
-) =>
-	w.client.message.transitionPlacement(
-		message.messageId,
-		{
-			status: MessageStatus.active,
-			mailboxId: from.mailboxId,
-			uid: message.uid,
-		},
-		{
-			mailboxId: to.mailboxId,
-			status: MessageStatus.moving,
-			originalMailboxId: from.mailboxId,
-			originalUid: message.uid,
-		},
-	);
+) => w.client.message.listIn(messageId, from.mailboxId, to.mailboxId);
 
 describe("a body batch that has gone stale", () => {
 	it("does not fetch a message from a folder its confirmed move took it out of", async () => {
@@ -625,10 +611,10 @@ describe("a body batch that has gone stale", () => {
 		const moved = await w.message(inbox);
 		const neighbour = await w.message(inbox);
 		await startMove(w, moved, inbox, travel);
-		await w.client.message.updateUid(
+		await w.client.message.saveMoved(
 			moved.messageId,
-			neighbour.uid,
-			travel.mailboxId,
+			{ mailboxId: inbox.mailboxId, uid: moved.uid },
+			{ mailboxId: travel.mailboxId, uid: neighbour.uid },
 		);
 
 		await runBatch(w, batchOf(w, inbox, [moved]));

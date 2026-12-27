@@ -126,8 +126,6 @@ export {
 	type MailSearch,
 	mailFinderFor,
 	type SearchedFolder,
-	type StrayRow,
-	strayRowsOf,
 } from "./find-mail.js";
 export { mergeSenderFlags } from "./find-sender.js";
 export {
@@ -338,18 +336,6 @@ export {
 	settledFolder,
 	withinOneAccount,
 } from "./ownership.js";
-export {
-	awaitsMoveBetween,
-	awaitsOwnErase,
-	carriesForeignUid,
-	isBeingErased,
-	isGivenBack,
-	isRefused,
-	type PlacementBinding,
-	placementBindingOf,
-	REFUSED_SYNC_STATUS,
-	uidMailboxIdOf,
-} from "./placement-settled.js";
 export {
 	type QuarantineContext,
 	QuarantinedUids,

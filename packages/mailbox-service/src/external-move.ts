@@ -9,7 +9,6 @@ import {
 	isFolderClosedUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
-import { carriesForeignUid } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 export interface ExternalMoveLogger {
@@ -57,11 +56,8 @@ export interface DepartureProbeDeps {
  * folder the sighting was made in is asked too: a mail that left and came back
  * has a new UID there.
  *
- * A row whose own mutation has not settled is not asked about: it is in flight,
- * not stale (imap-mutations R1). In flight is `status`, and `status` alone
- * (#1096, R3): a row put back by `abandonDelete` is `active`, and needs this
- * repair more than any other row does. A permanent delete in a folder that is
- * gone has no mail left to erase, so nothing waits for it.
+ * A row whose move or erase still waits is asked about like any other: it says where
+ * the server had the mail, and the server wins.
  *
  * The question is asked with a UID SEARCH rather than a FETCH, for the reason
  * `isMessageGoneFromOpenMailbox` documents: imapflow drops rows on back-to-back
@@ -85,7 +81,6 @@ export const confirmDepartures = async (
 	const departures: Departures = { departed: new Set(), held: new Set() };
 	const bySource = new Map<string, IdentityCandidate[]>();
 	for (const row of rows) {
-		if (carriesForeignUid(row)) continue;
 		if (row.uid === 0 || row.folderIsGone) {
 			departures.departed.add(row.messageId);
 			continue;

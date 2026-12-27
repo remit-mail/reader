@@ -72,7 +72,6 @@ const mail = async (
 		rfc822Size: 100,
 		internalDate: 1,
 		status: "active",
-		syncStatus: "synced",
 		...overrides,
 	});
 	return messageId;

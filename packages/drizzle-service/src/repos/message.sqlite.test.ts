@@ -53,7 +53,6 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 		envelopeId: deriveEnvelopeId(MESSAGE_ID),
 		rootBodyPartId: deriveRootBodyPartId(MESSAGE_ID),
 		status: "active" as const,
-		syncStatus: "synced" as const,
 		hasListUnsubscribe: true,
 		authenticity: { spf: "pass" } as unknown as never,
 	};
@@ -142,9 +141,6 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 		assert.equal(result.item.messageId, MESSAGE_ID);
 	});
 
-	// The state every inbound sync row is born in, and the one the re-point gate
-	// in mailbox-service has to accept (#1096): the sync path supplies no
-	// syncStatus and nothing later promotes what the repository writes here.
 	test("two concurrent saves of one message both succeed, one of them creating it", async () => {
 		const messageId = "00000000-0000-0000-1111-000000000099";
 		const input = {
@@ -162,207 +158,6 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 		assert.deepEqual(saves.map((save) => save.created).sort(), [false, true]);
 		assert.equal(saves[0]?.item.messageId, messageId);
 		assert.equal(saves[1]?.item.messageId, messageId);
-	});
-
-	test("upsertWithStatus writes pending when the caller names no syncStatus", async () => {
-		const inboundId = "00000000-0000-0000-2222-000000000009";
-		const { item, created } = await repo.upsertWithStatus({
-			messageId: inboundId,
-			mailboxId: MAILBOX_ID,
-			uid: 43,
-			sequenceNumber: 2,
-			rfc822Size: 1024,
-			internalDate: NOW,
-		});
-
-		assert.equal(created, true);
-		assert.equal(item.syncStatus, "pending");
-		assert.equal(item.status, "active");
-	});
-
-	// The lock of imap-mutations R3. There is no version column: the predicate
-	// is over the placement fields themselves, so an unrelated write to any
-	// other column cannot make a transition lose, and a placement the caller
-	// did not read cannot make it win.
-	describe("transitionPlacement", () => {
-		const LOCK_ID = "00000000-0000-0000-2222-00000000000a";
-		const OTHER_MAILBOX = "00000000-0000-0000-2222-00000000000b";
-
-		before(async () => {
-			await repo.create({
-				...BASE_INPUT,
-				messageId: LOCK_ID,
-				uid: 7,
-				status: "moving" as const,
-				syncStatus: "pending" as const,
-			});
-		});
-
-		test("writes the row when every named field still matches", async () => {
-			const written = await repo.transitionPlacement(
-				LOCK_ID,
-				{ status: "moving", mailboxId: MAILBOX_ID, uid: 7 },
-				{ status: "active", syncStatus: "synced", mailboxId: OTHER_MAILBOX },
-			);
-
-			assert.equal(written?.status, "active");
-			assert.equal(written?.syncStatus, "synced");
-			assert.equal(written?.mailboxId, OTHER_MAILBOX);
-		});
-
-		test("answers undefined and writes nothing when the row has moved on", async () => {
-			const lost = await repo.transitionPlacement(
-				LOCK_ID,
-				{ status: "moving" },
-				{ status: "deleting" },
-			);
-
-			assert.equal(lost, undefined);
-			assert.equal(
-				(await repo.get(LOCK_ID)).status,
-				"active",
-				"the loser leaves the winner's placement exactly as it found it",
-			);
-		});
-
-		test("a set of from-states matches any of them", async () => {
-			const written = await repo.transitionPlacement(
-				LOCK_ID,
-				{ status: ["moving", "active"] },
-				{ syncStatus: "abandoned" },
-			);
-
-			assert.equal(written?.syncStatus, "abandoned");
-		});
-
-		test("a field the caller did not read constrains nothing", async () => {
-			const written = await repo.transitionPlacement(
-				LOCK_ID,
-				{ uid: 7 },
-				{ syncStatus: "synced" },
-			);
-
-			assert.equal(written?.syncStatus, "synced");
-		});
-
-		test("a mark another mutation made does not match", async () => {
-			const lost = await repo.transitionPlacement(
-				LOCK_ID,
-				{ status: "active", abandonedMutation: "delete" },
-				{ status: "deleting" },
-			);
-
-			assert.equal(lost, undefined);
-		});
-
-		test("a row that no longer exists loses like any other predicate", async () => {
-			const lost = await repo.transitionPlacement(
-				"00000000-0000-0000-2222-0000000000ff",
-				{ status: "active" },
-				{ status: "deleting" },
-			);
-
-			assert.equal(lost, undefined);
-		});
-	});
-
-	describe("deleteIfPlacement", () => {
-		const GONE_ID = "00000000-0000-0000-2222-00000000000c";
-
-		before(async () => {
-			await repo.create({
-				...BASE_INPUT,
-				messageId: GONE_ID,
-				uid: 9,
-			});
-		});
-
-		test("keeps the row when its placement no longer matches what was read", async () => {
-			const deleted = await repo.deleteIfPlacement(
-				GONE_ID,
-				{
-					mailboxId: MAILBOX_ID,
-					uid: 8,
-				},
-				"MayReturn",
-			);
-
-			assert.equal(deleted, false);
-			assert.equal((await repo.get(GONE_ID)).uid, 9);
-		});
-
-		test("deletes the row while its placement still matches", async () => {
-			const deleted = await repo.deleteIfPlacement(
-				GONE_ID,
-				{
-					mailboxId: MAILBOX_ID,
-					uid: 9,
-				},
-				"MayReturn",
-			);
-
-			assert.equal(deleted, true);
-			await assert.rejects(() => repo.get(GONE_ID));
-		});
-	});
-
-	describe("claimForErase", () => {
-		const TRASH_ID = "00000000-0000-0000-2222-0000000000e0";
-		const ELSEWHERE_ID = "00000000-0000-0000-2222-0000000000e1";
-		const LISTED_ID = "00000000-0000-0000-2222-0000000000e2";
-		const SECOND_ID = "00000000-0000-0000-2222-0000000000e3";
-		const MARKED = {
-			mailboxId: TRASH_ID,
-			uid: 30,
-			status: "deleting",
-		} as const;
-
-		const claim = async (second: Partial<CreateMessageInput>) => {
-			await repo.deleteMany([LISTED_ID, SECOND_ID], "MayReturn");
-			const listed = await repo.create({
-				...BASE_INPUT,
-				...MARKED,
-				messageId: LISTED_ID,
-			});
-			await repo.create({
-				...BASE_INPUT,
-				...MARKED,
-				...second,
-				messageId: SECOND_ID,
-			});
-			const claimed = await repo.claimForErase(TRASH_ID, [listed]);
-			return claimed.map((row) => row.messageId);
-		};
-
-		test("takes the row of a mail beside another mail", async () => {
-			assert.deepEqual(await claim({ uid: 31 }), [LISTED_ID]);
-			const { status, syncStatus, abandonedMutation } =
-				await repo.get(LISTED_ID);
-			assert.deepEqual(
-				{ status, syncStatus, abandonedMutation },
-				{
-					status: "deleting",
-					syncStatus: "synced",
-					abandonedMutation: "delete",
-				},
-			);
-		});
-
-		for (const [name, second] of Object.entries({
-			"stands in the folder": { status: "active" },
-			"is marked but not listed": {},
-			"is on its way out": {
-				status: "moving",
-				syncStatus: "pending",
-				mailboxId: ELSEWHERE_ID,
-				originalMailboxId: TRASH_ID,
-				originalUid: 30,
-			},
-		} satisfies Record<string, Partial<CreateMessageInput>>)) {
-			test(`takes nothing while a second row of the mail ${name}`, async () => {
-				assert.deepEqual(await claim(second), []);
-			});
-		}
 	});
 
 	describe("the waiting flag changes of a mail", () => {
@@ -404,14 +199,22 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			assert.deepEqual(await waiting(kept), FLAGS);
 		});
 
-		test("go with the row only while the placement still matches", async () => {
+		test("go with the row only while it still stands at that UID", async () => {
 			const messageId = "00000000-0000-0000-2222-000000000023";
 			await seedChanged(messageId, { uid: 23 });
 
-			await repo.deleteIfPlacement(messageId, { uid: 22 }, "MayReturn");
+			await repo.deleteErased(
+				MAILBOX_ID,
+				[{ messageId, uid: 22 }],
+				"MayReturn",
+			);
 			assert.deepEqual(await waiting(messageId), FLAGS);
 
-			await repo.deleteIfPlacement(messageId, { uid: 23 }, "MayReturn");
+			await repo.deleteErased(
+				MAILBOX_ID,
+				[{ messageId, uid: 23 }],
+				"MayReturn",
+			);
 			assert.deepEqual(await waiting(messageId), []);
 		});
 	});

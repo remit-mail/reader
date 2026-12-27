@@ -249,23 +249,23 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   contentHash?: string;
 
-  @doc("Message lifecycle status for move/delete operations. Defaults to `active` (normal, visible).")
+  @doc("What waits for the mail server: `moving` for a move, `deleting` for an erase, and `active` for nothing. It only makes waiting mail quick to find. The folder that lists the mail, next to the one that the server has it in, says what has to happen.")
   @visibility(Lifecycle.Read)
   status: MessageStatus = MessageStatus.active;
 
-  @doc("Sync status for move/delete operations, read as a pair with `status` (imap-mutations R3). The `synced` column default only applies to a row written without the field: the repository always supplies one, and an ordinary inbound sync writes `pending`, which nothing later promotes. So `pending` here does not mean an outstanding move or delete — `status` names that. `failed` marks an attempt about to be redelivered, or on an `active` row a mutation that gave up while no search has an answer yet, and `abandoned` marks one whose search ended in doubt. A refused one is `pending`, with its name in `abandonedMutation`.")
+  @doc("Always `pending` in the API. Nothing reads or writes the column, and it goes in a later release.")
   @visibility(Lifecycle.Read)
   syncStatus: MessageSyncStatus = MessageSyncStatus.synced;
 
-  @doc("Which mutation gave up on this message. A give-up only on an `active` row whose `syncStatus` isn't `synced`. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that gives the row back, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
+  @doc("Which change of this mail was not made, so that the app can say so. The next change clears it.")
   @visibility(Lifecycle.Read)
   abandonedMutation: MessageMutation = MessageMutation.none;
 
-  @doc("Original mailbox ID before move (for restore from trash)")
+  @doc("The folder that listed the mail before the last move, so that Undo and \"not spam\" can put it back. Absent when nothing moved it, and when the move was not made.")
   @visibility(Lifecycle.Read)
   originalMailboxId?: UUID;
 
-  @doc("Original UID before move (for debugging/audit)")
+  @doc("Nothing reads or writes this column. It goes in a later release.")
   @visibility(Lifecycle.Read)
   originalUid?: int64;
 

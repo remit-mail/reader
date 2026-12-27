@@ -17,7 +17,6 @@ import {
 	FILTER_NO_ACTION,
 	filterRuleFromClauses,
 	type MailboxItem,
-	type MessageItem,
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
@@ -58,6 +57,7 @@ import {
 	type Store,
 	seedAccount,
 	seedMailbox,
+	settleMove,
 	silentLog,
 	spamConfigFor,
 	syncFolder,
@@ -931,18 +931,17 @@ describe("a text that was asked for because it got lost", () => {
 });
 
 describe("reading a message the mail server no longer holds", () => {
-	const gone = async (
-		placement?: Pick<MessageItem, "status" | "syncStatus">,
-	) => {
+	const startMove = (messageId: string) =>
+		world.store.message.listIn(
+			messageId,
+			world.inbox.mailboxId,
+			world.travel.mailboxId,
+		);
+
+	const gone = async (isMoving = false) => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);
-		if (placement) {
-			await world.store.message.transitionPlacement(
-				messageId,
-				{ status: "active" },
-				placement,
-			);
-		}
+		if (isMoving) await startMove(messageId);
 		world.imap.expunge("INBOX", uid);
 		const outcome = await read(bodySync(), messageId).then(
 			() => assert.fail("expected the read to be refused"),
@@ -960,24 +959,10 @@ describe("reading a message the mail server no longer holds", () => {
 	});
 
 	it("answers 409 and deletes nothing while our own move is in flight", async () => {
-		const { messageId, outcome } = await gone({
-			status: "moving",
-			syncStatus: "pending",
-		});
+		const { messageId, outcome } = await gone(true);
 
 		assert.ok(outcome instanceof MessagePlacementUnsettledError);
 		assert.equal(outcome.statusCode, 409);
-		assert.equal((await threadRows(messageId)).length, 1);
-	});
-
-	// Nothing is under way for such a row, so a wait would have no end.
-	it("answers 404 and keeps the row when a move, delete or search ended without the mail", async () => {
-		const { messageId, outcome } = await gone({
-			status: "active",
-			syncStatus: "abandoned",
-		});
-
-		assert.ok(outcome instanceof MessageGoneFromServerError);
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 
@@ -985,16 +970,7 @@ describe("reading a message the mail server no longer holds", () => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);
 		world.imap.deliver("Travel", PERSONAL, { uid });
-		await world.store.message.transitionPlacement(
-			messageId,
-			{ status: "active" },
-			{
-				status: "moving",
-				mailboxId: world.travel.mailboxId,
-				originalMailboxId: world.inbox.mailboxId,
-				originalUid: uid,
-			},
-		);
+		await startMove(messageId);
 
 		await assert.rejects(
 			read(bodySync(), messageId, world.travel),
@@ -1013,11 +989,8 @@ describe("reading a message the mail server no longer holds", () => {
 		const { uid } = await messageRow(messageId);
 		world.imap.expunge("INBOX", uid);
 		world.imap.onFetchBody = async () => {
-			await world.store.message.transitionPlacement(
-				messageId,
-				{ status: "active" },
-				{ mailboxId: world.travel.mailboxId, uid: 99 },
-			);
+			await startMove(messageId);
+			await settleMove(world.store, messageId);
 		};
 
 		await assert.rejects(

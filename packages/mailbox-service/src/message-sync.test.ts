@@ -6,8 +6,6 @@ import {
 	MailboxCursorState,
 	MessageKeywordFlag,
 	MessageMutation,
-	MessageStatus,
-	MessageSyncStatus,
 	MessageSystemFlag,
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -939,27 +937,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		);
 	});
 
-	it("queues no body job for a mail that a permanent delete took off the list", async () => {
-		const {
-			uids: [uid],
-			messages: [message],
-		} = await seeded();
-		await store.message.transitionPlacement(
-			message.messageId,
-			{},
-			{ status: MessageStatus.deleting },
-		);
-		await store.threadMessage.deleteMany([await threadOf(message.messageId)]);
-		imap.store("INBOX", [uid], [MessageSystemFlag.Seen]);
-
-		const queued: number[] = [];
-		await sync(inbox, 50, async (messages) => {
-			queued.push(...messages.map((row) => row.uid));
-		});
-
-		assert.deepEqual(queued, []);
-	});
-
 	it("moves no watermark when the fetch dropped a row, then applies it", async () => {
 		await seeded();
 		const before = await stored(inbox);
@@ -1214,15 +1191,12 @@ describe("a UIDVALIDITY change", () => {
 		imap.deliver("INBOX", eml({ "Message-ID": "<a@example.com>" }));
 		await settle(inbox);
 		const { messageId } = await messageAtUid(store, inbox, 1);
-		await store.message.transitionPlacement(
-			messageId,
-			{ uid: 1 },
-			{
-				uid: 0,
-				syncStatus: MessageSyncStatus.abandoned,
-				abandonedMutation: MessageMutation.move,
-			},
-		);
+		const { mailboxId } = inbox;
+		await store.message.listIn(messageId, mailboxId, receipts.mailboxId);
+		await store.message.listBack(messageId, receipts.mailboxId, "move");
+		await store.message.renumberUids(mailboxId, [
+			{ messageId, uid: 1, newUid: 0 },
+		]);
 		imap.renumber("INBOX", 777);
 
 		await sync(inbox);
@@ -1230,7 +1204,6 @@ describe("a UIDVALIDITY change", () => {
 
 		const row = await messageAtUid(store, inbox, 1);
 		assert.equal(row.messageId, messageId);
-		assert.equal(row.syncStatus, MessageSyncStatus.synced);
 		assert.equal(row.abandonedMutation, MessageMutation.none);
 	});
 
@@ -1326,36 +1299,24 @@ describe("a UIDVALIDITY change", () => {
 	});
 
 	it("gives mails that share a UID their own again after the update", async () => {
-		for (const folder of [inbox, receipts]) {
-			for (const Subject of ["a", "b"]) {
-				imap.deliver(
-					folder.fullPath,
-					eml({ Subject, Date: "Tue, 14 Nov 2023 22:13:20 +0000" }),
-				);
-			}
-			await settle(folder);
+		for (const Subject of ["a", "b"]) {
+			imap.deliver(
+				"INBOX",
+				eml({ Subject, Date: "Tue, 14 Nov 2023 22:13:20 +0000" }),
+			);
 		}
+		await settle(inbox);
 		const [a, b] = await store.message.listAllByMailbox(inbox.mailboxId);
 		assert.ok(a && b);
 		await store.message.renumberUids(inbox.mailboxId, [
 			{ messageId: a.messageId, uid: 1, newUid: 2 },
 		]);
-		await store.message.transitionPlacement(
-			a.messageId,
-			{ status: "active" },
-			{
-				status: "moving",
-				mailboxId: receipts.mailboxId,
-				originalMailboxId: inbox.mailboxId,
-				originalUid: 2,
-			},
-		);
 
 		store.runMailMigration(
 			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
 		);
 		assert.equal(
-			(await stored(receipts)).cursorState,
+			(await stored(inbox)).cursorState,
 			MailboxCursorState.cursor_invalid,
 		);
 		await sync(inbox);

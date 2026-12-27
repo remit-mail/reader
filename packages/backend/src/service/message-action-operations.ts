@@ -6,10 +6,7 @@ import type {
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
-import {
-	MailboxNotSettledError,
-	MessagePlacementUnsettledError,
-} from "@remit/data-ports/errors";
+import { MailboxNotSettledError } from "@remit/data-ports/errors";
 import type { StarColor } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
@@ -162,9 +159,6 @@ export const GENERIC_FAILURE_REASON =
 	"This message could not be processed. Please try again. If it keeps failing, report it.";
 
 const failureReason = (reason: unknown): string => {
-	if (reason instanceof MessagePlacementUnsettledError) {
-		return "This message is still being moved on the mail server. Try again in a moment.";
-	}
 	if (
 		reason instanceof NoJunkMailboxError ||
 		reason instanceof MailboxNotSettledError

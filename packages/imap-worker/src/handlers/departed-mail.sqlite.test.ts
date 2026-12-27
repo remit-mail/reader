@@ -7,7 +7,6 @@ import {
 	MailboxSpecialUse,
 	MailboxSyncStatus,
 	MessageCategory,
-	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { eml, imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
@@ -135,20 +134,6 @@ for (const condstore of [true, false]) {
 			assert.equal(await labels(w, message), 0);
 			assert.deepEqual(await listed(w, inbox), [beside.uid]);
 			assertServerUntouched(w);
-		});
-
-		it("goes when an earlier version left it in doubt", async () => {
-			const { w, message } = await arrange();
-			w.imap.expunge("INBOX", message.uid);
-			await w.client.message.transitionPlacement(
-				message.messageId,
-				{ status: "active" },
-				{ syncStatus: MessageSyncStatus.abandoned },
-			);
-
-			await syncFolders(w);
-
-			assert.equal(await w.row(message.messageId), undefined);
 		});
 
 		it("leaves while the server hides it, and comes back when the server shows it again", async () => {

@@ -275,13 +275,13 @@ model ThreadMessageResponse {
   @doc("Structured sender-authenticity signal derived from DKIM headers at classification time (from the underlying Message). Absent for messages classified before this field was introduced — absence means no signal.")
   authenticity?: MessageAuthenticity;
 
-  @doc("Mutation lifecycle of the underlying Message, projected at read time — the ThreadMessage row has no column of its own. `active` means no move or delete is outstanding; `moving` or `deleting` means one is, and this row's folder is a local write the mail server has not confirmed.")
+  @doc("What waits for the mail server, from the underlying Message: `moving` or `deleting` when it still has to make a move or an erase, and `active` when nothing waits.")
   status: MessageStatus;
 
-  @doc("Sync status of the underlying Message, projected at read time. Read it WITH `status`, never alone (imap-mutations R3): `message-move` and `message-delete` both write `failed` on an ordinary transient attempt before a redelivery that usually succeeds, so `failed` on a `moving` or `deleting` row never means a mutation gave up. Give-up is `active` with a `move` or `delete` in `abandonedMutation`, and `pending` when the change was refused, `failed` while no search has said yet where the mail is, or `abandoned` when a search ended in doubt: the row has been put back in its folder. A mutation that exhausted its retries and was repaired against IMAP settles to `active` + `synced` and reads as settled.")
+  @doc("Always `pending`. It stays for apps that show `abandonedMutation` only while this is not `synced`.")
   syncStatus: MessageSyncStatus;
 
-  @doc("Which mutation gave up on the underlying Message, projected at read time. Read it only where `status` is `active` and `syncStatus` isn't `synced`. This is what lets a surface name the operation that actually failed — before it existed, a move that handed back and a delete that was refused were the same two values on the wire, and the client called both a failed delete.")
+  @doc("Which change of the mail was not made, from the underlying Message. The mail is listed where the mail server has it.")
   abandonedMutation: MessageMutation;
 
   @doc("The account that owns the message, resolved at read time from the row's mailbox. The ThreadMessage row has no column of its own.")

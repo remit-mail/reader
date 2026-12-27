@@ -15,6 +15,7 @@ import {
 	ContentDisposition,
 	MediaType,
 	MessageCategory,
+	MessageSyncStatus,
 	SenderTrust,
 } from "@remit/domain-enums";
 import {
@@ -214,7 +215,7 @@ export const MessageOperations = {
 			messageIdHeader: threadMessage?.messageIdHeader,
 			authenticity: message.authenticity,
 			status: message.status,
-			syncStatus: message.syncStatus,
+			syncStatus: MessageSyncStatus.pending,
 			abandonedMutation: message.abandonedMutation,
 			spamVerdict: message.spamVerdict,
 			spamCleared: message.spamCleared,

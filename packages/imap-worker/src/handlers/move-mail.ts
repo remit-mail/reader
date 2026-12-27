@@ -66,7 +66,7 @@ export const handleMoveMail = async (
 		scoped,
 	).catch(async (error: unknown) => {
 		const isFinal = error instanceof MoveBrokenOffError;
-		if (!isFinal && receiveCount < ctx.config.attempts.messageMove) throw error;
+		if (!isFinal && receiveCount < ctx.config.attempts.mailChange) throw error;
 		ctx.log.error(
 			{ alert: "mail_not_moved", accountId, messageId, error },
 			"The mail server did not answer to a move; the mail is listed where it was",

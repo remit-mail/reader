@@ -31,7 +31,7 @@ describe("contextFor", () => {
 		}));
 		const ctx = { config: defaultImapWorkerConfig } as ProcessContext;
 		const triesOn = async (queue: string) =>
-			(await contextFor(queue, ctx)).config.attempts.messageMove;
+			(await contextFor(queue, ctx)).config.attempts.mailChange;
 
 		assert.equal(await triesOn("test-mailboxes"), 4);
 		assert.equal(await triesOn("test-message-mgmt"), 3);

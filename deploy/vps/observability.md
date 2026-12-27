@@ -325,14 +325,14 @@ retry budget; whatever fails again lands back on it. It redrives five:
 | --- | --- |
 | `remit-body-dlq` | A stored body is skipped, and a message that has left the folder is not fetched there. |
 | `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. A read of a calendar comes through here too. It starts from what is stored, and does nothing for a calendar that is gone or off. |
-| `remit-message-mgmt-dlq` | The push re-reads the move marker and drops one already settled. |
+| `remit-message-mgmt-dlq` | The copy of a sent mail is filed once, and a change of a calendar that has ended is not sent again. |
 | `remit-mailbox-mgmt-dlq` | A folder change re-reads the folder's row and does nothing once the folder no longer waits for it. |
 | `remit-mailboxes-dlq.fifo` | The same, and only the folder changes move: a create, rename or delete. |
 
 The other jobs on `remit-mailboxes-dlq.fifo` stay there. Remit starts folder
 syncs and the jobs for single mails anew on its own. A read or star change goes
-back to what the mail server has after a day. After an Empty Trash the mail shows
-in Trash again, and the person asks for it again. So purge what is left with
+back to what the mail server has after a day. A mail that was not erased is
+listed again, and the person asks for it again. So purge what is left with
 `PurgeQueue`, after the redrive.
 
 A create, rename or delete whose message is on one of the last two also ends by

@@ -144,7 +144,6 @@ const seedThread = async (
 		rfc822Size: 10,
 		internalDate,
 		status: "active",
-		syncStatus: "synced",
 	});
 	const threadId = randomUUID();
 	await client.threadMessage.create({

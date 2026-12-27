@@ -20,7 +20,6 @@ import {
 	gte,
 	inArray,
 	lt,
-	ne,
 	not,
 	notExists,
 	notInArray,
@@ -43,7 +42,7 @@ import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
 import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
-import { type DrizzleMessageRepository, isLeaving } from "./message.js";
+import type { DrizzleMessageRepository } from "./message.js";
 import { takeBackWhenRemoved } from "./removed-account.js";
 import { isFolderHere } from "./still-there.js";
 
@@ -469,35 +468,15 @@ export class MailboxRepo implements IMailboxRepository {
 				})
 				.where(asRead),
 		]);
-		const inHidden = inArray(messageTable.mailboxId, this.idsOf(hidden));
-		// Every folder sync asks this, so it stops at the first mail.
-		const [mail] = await this.db
-			.select({ messageId: messageTable.messageId })
-			.from(messageTable)
-			.where(and(ne(messageTable.status, "deleted"), inHidden))
-			.limit(1);
-		if (mail) return;
-		const givenUp = await this.db
-			.select({ messageId: messageTable.messageId })
-			.from(messageTable)
-			.where(and(eq(messageTable.status, "deleted"), inHidden));
-		await this.messages.deleteMany(
-			givenUp.map(({ messageId }) => messageId),
-			"MayReturn",
-		);
-		// One OR over both halves reads every message; each half has an index.
-		const isEmpty = [
-			eq(messageTable.mailboxId, mailboxId),
-			isLeaving(mailboxId),
-		].map((mail) =>
+		const emptied = and(
+			hidden,
 			notExists(
 				this.db
 					.select({ messageId: messageTable.messageId })
 					.from(messageTable)
-					.where(mail),
+					.where(eq(messageTable.mailboxId, mailboxId)),
 			),
 		);
-		const emptied = and(hidden, ...isEmpty);
 		await this.batch([
 			this.db
 				.delete(mailboxLockTable)

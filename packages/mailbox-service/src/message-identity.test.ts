@@ -12,6 +12,7 @@ import {
 	type Store,
 	seedAccount,
 	seedMailbox,
+	settleMove,
 	storeBody,
 	syncFolder,
 } from "./test-helpers/test-store.js";
@@ -63,22 +64,11 @@ const move = async (from: MailboxItem, uid: number, to: MailboxItem) => {
 };
 
 /** The local half of a move by Remit; the mail server has not heard of it yet. */
-const startMove = (
-	messageId: string,
-	from: MailboxItem,
-	uid: number,
-	to: MailboxItem,
-) =>
-	store.message.transitionPlacement(
-		messageId,
-		{ status: "active", mailboxId: from.mailboxId, uid },
-		{
-			status: "moving",
-			mailboxId: to.mailboxId,
-			originalMailboxId: from.mailboxId,
-			originalUid: uid,
-		},
-	);
+const startMove = (messageId: string, from: MailboxItem, to: MailboxItem) =>
+	store.message.listIn(messageId, from.mailboxId, to.mailboxId);
+
+const listedIn = async (messageId: string) =>
+	(await store.message.placesOf([messageId]))[0]?.listedIn;
 
 const watermark = async (mailbox: MailboxItem) =>
 	(await store.mailbox.get(account.accountId, mailbox.mailboxId))
@@ -157,25 +147,22 @@ describe("a mail without a Message-ID keeps its row", () => {
 		]);
 	});
 
-	it("while a move of our own is still to write its new UID", async () => {
+	it("while a move of our own is still to write its new UID, and the answer of its job comes late", async () => {
 		const { uid, messageId } = await arrive(inbox, PLAIN);
-		await startMove(messageId, inbox, uid, archive);
+		await startMove(messageId, inbox, archive);
 		const moved = await move(inbox, uid, archive);
 
 		await sync(archive);
 
-		assert.deepEqual(await rows(), [
-			{ messageId, mailboxId: archive.mailboxId, uid },
-		]);
-		assert.equal(await watermark(archive), 0);
-
-		await store.message.updateUid(messageId, moved, archive.mailboxId);
-		await sync(archive);
-
-		assert.deepEqual(await rows(), [
-			{ messageId, mailboxId: archive.mailboxId, uid: moved },
-		]);
+		const arrived = { mailboxId: archive.mailboxId, uid: moved };
+		assert.deepEqual(await rows(), [{ messageId, ...arrived }]);
 		assert.equal(await watermark(archive), moved);
+		assert.equal((await store.message.get(messageId)).status, "active");
+		const left = { mailboxId: inbox.mailboxId, uid };
+		assert.equal(
+			await store.message.saveMoved(messageId, left, arrived),
+			false,
+		);
 	});
 });
 
@@ -209,10 +196,10 @@ describe("a move of our own that ends between the two reads of a sync", () => {
 	/** The mail server has moved the mail, and Remit still has to write its new UID. */
 	const almostMoved = async () => {
 		const { uid, messageId } = await arrive(inbox, NAMED);
-		await startMove(messageId, inbox, uid, archive);
+		await startMove(messageId, inbox, archive);
 		const moved = await move(inbox, uid, archive);
 		beforeNext("listIdentityCandidates", () =>
-			store.message.updateUid(messageId, moved, archive.mailboxId),
+			settleMove(store, messageId, moved),
 		);
 		return { mailboxId: archive.mailboxId, messageId, uid: moved };
 	};
@@ -393,7 +380,8 @@ describe("what identifying a batch costs", () => {
 it("gives the server's flags to both rows an older split left at one UID", async () => {
 	const { uid, messageId } = await arrive(inbox, PLAIN);
 	const other = await arrive(archive, LOOKALIKE);
-	await store.message.updateUid(other.messageId, uid, inbox.mailboxId);
+	await startMove(other.messageId, archive, inbox);
+	await settleMove(store, other.messageId, uid);
 	await sync(inbox);
 	imap.store("INBOX", [uid], [MessageSystemFlag.Seen]);
 
@@ -405,12 +393,12 @@ it("gives the server's flags to both rows an older split left at one UID", async
 
 it("lists a mail another client files where our own move is bringing the same mail", async () => {
 	const { uid, messageId } = await arrive(inbox, NAMED);
-	await startMove(messageId, inbox, uid, archive);
+	await startMove(messageId, inbox, archive);
 	const copied = imap.deliver("Archive", NAMED);
 	await sync(archive);
 
 	const moved = await move(inbox, uid, archive);
-	await store.message.updateUid(messageId, moved, archive.mailboxId);
+	await settleMove(store, messageId, moved);
 	await sync(archive);
 
 	assert.equal(
@@ -448,17 +436,18 @@ describe("two rounds that sync at the same time", () => {
 		assert.deepEqual(await subjects(taken.messageId), ["second"]);
 	});
 
-	it("leave a row to the user's move that lands in between", async () => {
+	it("follow the other program, also when the person moves the mail in between", async () => {
 		const { uid, messageId } = await arrive(inbox, NAMED);
 		await move(inbox, uid, archive);
 		const sent = await seedMailbox(store, account, "Sent");
-		beforeNext("saveSighted", () => startMove(messageId, inbox, uid, sent));
+		beforeNext("saveSighted", () => startMove(messageId, inbox, sent));
 
 		await sync(archive);
 
 		const row = await store.message.get(messageId);
-		assert.equal(row.mailboxId, sent.mailboxId);
-		assert.equal(row.status, "moving");
+		assert.equal(row.mailboxId, archive.mailboxId);
+		assert.equal(await listedIn(messageId), archive.mailboxId);
+		assert.equal(row.status, "active");
 	});
 });
 
@@ -516,7 +505,7 @@ describe("a UIDVALIDITY change", () => {
 
 	it("leaves a mail its row while our own move is still bringing it here", async () => {
 		const { uid, messageId } = await arrive(archive, NAMED);
-		await startMove(messageId, archive, uid, inbox);
+		await startMove(messageId, archive, inbox);
 
 		await renumber();
 
@@ -537,63 +526,48 @@ describe("a UIDVALIDITY change", () => {
 	};
 
 	it("gives a mail that is being moved away its new UID, and leaves the move pending", async () => {
-		const { uid, messageId } = await arriveSecond();
-		await startMove(messageId, inbox, uid, archive);
+		const { messageId } = await arriveSecond();
+		await startMove(messageId, inbox, archive);
 
 		await renumber();
 
 		const row = await store.message.get(messageId);
 		assert.deepEqual(
-			[row.status, row.mailboxId, row.uid, row.originalUid],
-			["moving", archive.mailboxId, 1, 1],
+			[row.status, row.mailboxId, row.uid],
+			["moving", inbox.mailboxId, 1],
 		);
+		assert.equal(await listedIn(messageId), archive.mailboxId);
 	});
 
 	it("gives a mail that is being deleted its new UID, and does not list it again", async () => {
 		const { messageId } = await arriveSecond();
-		await store.message.transitionPlacement(
-			messageId,
-			{ status: "active" },
-			{ status: "deleting" },
-		);
-		const listed = await store.threadMessage.getByMessageId(
-			account.accountConfigId,
-			messageId,
-		);
-		await store.threadMessage.delete(
-			account.accountConfigId,
-			listed.threadMessageId,
-		);
+		await store.message.hide(inbox.mailboxId, [messageId]);
 
 		await renumber();
 
 		const row = await store.message.get(messageId);
 		assert.deepEqual([row.status, row.uid], ["deleting", 1]);
-		assert.equal(
-			await store.threadMessage.findByMessageId(
-				account.accountConfigId,
-				messageId,
-			),
-			null,
-		);
+		const [place] = await store.message.placesOf([messageId]);
+		assert.equal(place.isHidden, true);
 	});
 
 	it("does not undo a move that starts while it runs", async () => {
-		const { uid, messageId } = await arriveSecond();
-		beforeNext("renumberUids", () => startMove(messageId, inbox, uid, archive));
+		const { messageId } = await arriveSecond();
+		beforeNext("renumberUids", () => startMove(messageId, inbox, archive));
 
 		await renumber();
 
 		const row = await store.message.get(messageId);
 		assert.deepEqual(
-			[row.status, row.mailboxId, row.uid, row.originalUid],
-			["moving", archive.mailboxId, 1, 1],
+			[row.status, row.mailboxId, row.uid],
+			["moving", inbox.mailboxId, 1],
 		);
+		assert.equal(await listedIn(messageId), archive.mailboxId);
 	});
 
 	it("keeps a mail that is being moved away and already left, without a UID", async () => {
 		const { uid, messageId } = await arrive(inbox, NAMED);
-		await startMove(messageId, inbox, uid, archive);
+		await startMove(messageId, inbox, archive);
 		imap.expunge("INBOX", uid);
 
 		await renumber();

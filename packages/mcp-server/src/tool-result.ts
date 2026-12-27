@@ -1,9 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import {
-	answerOf,
-	isNotFoundError,
-	MessagePlacementUnsettledError,
-} from "@remit/data-ports/errors";
+import { answerOf, isNotFoundError } from "@remit/data-ports/errors";
 import { type Refusal, type Refused, refuse } from "@remit/mailbox-service";
 
 export const asJson = (value: unknown): CallToolResult => ({
@@ -42,13 +38,3 @@ export const notFoundRefusal =
 			message: fix ? `${sentence(message)} ${fix}` : message,
 		});
 	};
-
-/** For a call that changed nothing, because an earlier move has not reached the mail server. */
-export const unsettledRefusal = (error: unknown): Refused => {
-	if (!(error instanceof MessagePlacementUnsettledError)) throw error;
-	return refuse({
-		kind: "Conflict",
-		message:
-			"The mail server is still working on an earlier change to one of these messages, so nothing was changed",
-	});
-};
