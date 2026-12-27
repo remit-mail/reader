@@ -42,9 +42,9 @@ taking shape, so this is a stub — expect it to grow.
   is called something else than the operation in snake case, `@toolName` says
   what.
 - CI runs build, type-check, and unit tests. Keep them green. A pull request
-  touching only prose skips every check; the jobs show as skipped and `gate`
-  still has to pass. Touch one file outside `docs/` or a
-  `.md` and everything runs again.
+  that touches only prose skips every check: the jobs show as skipped and `gate`
+  still has to pass. Prose is a `.md` file, anything in `docs/`, `LICENSE` or
+  `NOTICE`. Touch one other file and everything runs.
 
 ## Local setup
 
