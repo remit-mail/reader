@@ -129,8 +129,8 @@ const accountsOfMail = async (
 	{ message, mailbox }: PlaceClient,
 	messageIds: string[],
 ): Promise<Map<string, string | null>> => {
-	const mails = await message.get(messageIds);
-	const folders = [...new Set(mails.map(({ mailboxId }) => mailboxId))];
+	const mails = await message.placesOf(messageIds);
+	const folders = [...new Set(mails.map(({ listedIn }) => listedIn))];
 	const accountOf = new Map(
 		await Promise.all(
 			folders.map(
@@ -140,9 +140,9 @@ const accountsOfMail = async (
 		),
 	);
 	return new Map(
-		mails.map(({ messageId, mailboxId }) => [
+		mails.map(({ messageId, listedIn }) => [
 			messageId,
-			accountOf.get(mailboxId) ?? null,
+			accountOf.get(listedIn) ?? null,
 		]),
 	);
 };

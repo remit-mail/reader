@@ -189,25 +189,17 @@ const keptFolderReason = async (
 	return undefined;
 };
 
-const movingOut = async (deps: McpDeps, mailboxId: string): Promise<number> =>
-	(
-		await deps.client.message.listStrandedPlacements(
-			[mailboxId],
-			Date.now() + 1,
-		)
-	).filter((row) => row.originalMailboxId === mailboxId).length;
-
 // Moves out of the folder settle before it is deleted: the server must hold
 // that mail in Trash before DELETE removes the folder (imap-mutations R2: wait).
-const awaitMovedOut = async (
-	deps: McpDeps,
+const awaitMoves = async (
+	{ client, folders }: McpDeps,
 	mailboxId: string,
-): Promise<number> => {
-	const { folders } = deps;
+): Promise<void> => {
 	const deadline = Date.now() + folders.settleTimeoutMs;
-	for (;;) {
-		const pending = await movingOut(deps, mailboxId);
-		if (pending === 0 || Date.now() >= deadline) return pending;
+	while (
+		(await client.message.hasPlacementOnTheWay(mailboxId)) &&
+		Date.now() < deadline
+	) {
 		await folders.sleep(folders.pollIntervalMs);
 	}
 };
@@ -225,7 +217,7 @@ const trashPathFor = async (
 		folder.accountId,
 		trash.value,
 	);
-	await awaitMovedOut(deps, folder.mailboxId);
+	await awaitMoves(deps, folder.mailboxId);
 	return accept(fullPath);
 };
 

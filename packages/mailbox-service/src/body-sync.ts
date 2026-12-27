@@ -61,6 +61,7 @@ import {
 } from "./body-part-mapper.js";
 import { clearMessageBodySyncBroken } from "./body-sync-terminal.js";
 import { calendarParts } from "./calendar-parts.js";
+import type { MoveMails } from "./change-mail.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
 import {
 	CLASSIFIER_OFF,
@@ -92,6 +93,7 @@ import {
 } from "./folder-placement.js";
 import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
+import { listedFolderOf } from "./listed-folder.js";
 import { type OpenMail, openBuffer } from "./mail-source.js";
 import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
@@ -130,8 +132,6 @@ const BUDGET_UNIT_BYTES = 64 * 1024;
  * mail by then, so it stays in the folder where it is and keeps its read state.
  */
 export const TEXT_IS_LATE_AFTER_MS = 24 * 60 * 60 * 1000;
-
-type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 
 /**
  * Whether the body-sync hot path defers per-part S3 objects. Each MIME leaf is
@@ -1090,6 +1090,7 @@ export class BodySyncService {
 		}
 
 		const decidedRow = await this.messageService.get(messageId);
+		const decidedIn = await listedFolderOf(this.messageService, messageId);
 
 		// Before anything moves the mail: a job asks for a mail in the folder it was
 		// listed in, so one that failed after its move would never be tried again.
@@ -1155,6 +1156,7 @@ export class BodySyncService {
 					? {
 							deps: { ...this.placementConfig, log: this.log },
 							row: decidedRow,
+							listedIn: decidedIn,
 							parsed,
 							contentHash,
 							roles: await lookups.roleMailboxes(),
@@ -1196,12 +1198,9 @@ export class BodySyncService {
 		}
 
 		// ONE Message UpdateItem per synced message: bodyStorageKey + every
-		// classification/derived field + the move flag + the audit verdict,
-		// collapsed into a single write.
-		// The flag is folded in only when a move WAS applied (by the classifier or
-		// a filter); the verdict is folded in whenever Remit decided to act.
-		// Written LAST so bodyStorageKey — the skip-guard signal — is only durable
-		// once the move (when any) is.
+		// classification/derived field + the audit verdict, collapsed into a single
+		// write. Written LAST so bodyStorageKey — the skip-guard signal — is only
+		// durable once the move (when any) is.
 
 		// Thread-list denormalization, using the same write-once category as the
 		// Message update below — the two rows must never disagree on category.
@@ -1219,7 +1218,7 @@ export class BodySyncService {
 			contentHash,
 			...decided,
 		};
-		const storedMessage = await this.messageService.update(messageId, update);
+		await this.messageService.update(messageId, update);
 		this.log.info(
 			{
 				messageId,
@@ -1232,17 +1231,14 @@ export class BodySyncService {
 
 		// The mail is stored, so the next try skips it and can't count either.
 		if (!keptFromJunk) {
-			await this.countSender(
-				lookups,
-				storedMessage,
-				accountConfigId,
-				parsed,
-			).catch((error: unknown) => {
-				this.log.error?.(
-					{ messageId, accountId, error: inspect(error) },
-					"Sender of a stored mail not counted",
-				);
-			});
+			await this.countSender(lookups, messageId, accountConfigId, parsed).catch(
+				(error: unknown) => {
+					this.log.error?.(
+						{ messageId, accountId, error: inspect(error) },
+						"Sender of a stored mail not counted",
+					);
+				},
+			);
 		}
 
 		return parsed;
@@ -1558,11 +1554,12 @@ export class BodySyncService {
 	 */
 	private async countSender(
 		lookups: BatchLookups,
-		{ messageId, mailboxId }: MessageItem,
+		messageId: string,
 		accountConfigId: string,
 		parsed: ParsedMail,
 	): Promise<void> {
 		const { junkMailbox } = await lookups.roleMailboxes();
+		const mailboxId = await listedFolderOf(this.messageService, messageId);
 		if (mailboxId === junkMailbox?.mailboxId) return;
 
 		const fromEmail = extractPrimaryFromEmail(parsed);

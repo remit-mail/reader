@@ -209,6 +209,7 @@ export {
 	type RemitRootDeps,
 	reconcileRemitFolders,
 } from "./label-folders.js";
+export { listedFolderOf } from "./listed-folder.js";
 export { couldBeSameMail } from "./mail-identity.js";
 export {
 	guardConnectionCursor,

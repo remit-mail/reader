@@ -100,6 +100,9 @@ const repositoriesWithFilter = (
 				uid: 1,
 				internalDate: 2_000,
 			}),
+			placesOf: async ([messageId]: string[]) => [
+				{ messageId, mailboxId: "mb-inbox", uid: 1, listedIn: "mb-inbox" },
+			],
 			update: async (messageId: string, input: UpdateMessageInput) => ({
 				messageId,
 				mailboxId: "mb-inbox",

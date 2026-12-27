@@ -68,7 +68,7 @@ const dropSentinels = (
 export type BodyReadMiss = "NotFound" | "Broken" | "Pending";
 
 export interface BodyReadMissDeps {
-	message: Pick<IMessageRepository, "get">;
+	message: Pick<IMessageRepository, "get" | "placesOf">;
 	mailbox: Pick<IMailboxRepository, "get">;
 	envelope: Pick<IEnvelopeRepository, "listBodyParts">;
 	storage: Pick<StorageService, "bodyPartExists" | "deleteKeys">;
@@ -103,7 +103,9 @@ export const resolveBodyReadMiss = async (
 ): Promise<BodyReadMiss> => {
 	const [message] = await deps.message.get([messageId]);
 	if (!message) return "NotFound";
-	const [mailbox] = await deps.mailbox.get(accountId, [message.mailboxId]);
+	const [place] = await deps.message.placesOf([messageId]);
+	if (!place) return "NotFound";
+	const [mailbox] = await deps.mailbox.get(accountId, [place.listedIn]);
 	if (!mailbox) return "NotFound";
 	if (
 		await isMessageBodySyncBroken(

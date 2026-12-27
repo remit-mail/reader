@@ -456,7 +456,6 @@ export const composeSyncServices = (
 	return {
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
-			messageService: core.message,
 			threadMessageService: core.threadMessage,
 			flagPushService,
 			logger,

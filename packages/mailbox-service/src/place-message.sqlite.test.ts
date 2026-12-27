@@ -68,6 +68,7 @@ const placeFromJunk = async (
 		{
 			account,
 			message,
+			listedIn: message.mailboxId,
 			parsed: await parseMessageBody(raw, Number.POSITIVE_INFINITY),
 			contentHash: contentHashOf(raw),
 			placement: FromPlacement.Junk,

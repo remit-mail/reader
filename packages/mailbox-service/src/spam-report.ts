@@ -9,14 +9,11 @@ import type {
 	SenderNeverSpamBackApplyEvent,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
-import {
-	AddressRole,
-	MessageKeywordFlag,
-	SpamKind,
-} from "@remit/domain-enums";
+import { AddressRole, MessageKeywordFlag, SpamKind } from "@remit/domain-enums";
 import type { MovedMail, MoveMails } from "./change-mail.js";
 import { findSender, isSameAddress, mergeSenderFlags } from "./find-sender.js";
 import type { FlagPushService } from "./flag-push.js";
+import { listedFolderOf } from "./listed-folder.js";
 import { removeSpamLabels } from "./spam/spam-labels.js";
 
 export interface SpamReportLogger {
@@ -266,8 +263,7 @@ export class SpamReportService {
 		}
 
 		const message = await this.messageService.get(messageId);
-		const [place] = await this.messageService.placesOf([messageId]);
-		const listedIn = place?.listedIn ?? message.mailboxId;
+		const listedIn = await listedFolderOf(this.messageService, messageId);
 		const junkMailbox =
 			await this.mailboxSpecialUseService.findJunkMailbox(accountId);
 		const overrulesJunkVerdict =

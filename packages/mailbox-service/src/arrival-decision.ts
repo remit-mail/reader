@@ -79,6 +79,8 @@ export const spamArrivalOf = (input: {
 export interface ArrivalPlacement {
 	deps: PlaceMessageDeps;
 	row: MessageItem;
+	/** The folder that lists it. */
+	listedIn: string;
 	parsed: ParsedMail;
 	contentHash: string;
 	roles: FolderRoleMailboxes;
@@ -110,9 +112,10 @@ const place = (
 	placeMessage(placement.deps, {
 		account: input.account,
 		message: placement.row,
+		listedIn: placement.listedIn,
 		parsed: placement.parsed,
 		contentHash: placement.contentHash,
-		placement: placementOf(placement.row.mailboxId, placement.roles),
+		placement: placementOf(placement.listedIn, placement.roles),
 		roles: placement.roles,
 		sender: placement.sender,
 		junk,

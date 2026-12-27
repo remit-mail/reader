@@ -29,7 +29,7 @@ export interface DestinationDeps {
 }
 
 export interface MoveMessagesDeps extends DestinationDeps {
-	message: Pick<IMessageRepository, "get">;
+	message: Pick<IMessageRepository, "placesOf">;
 	account: Pick<IAccountRepository, "listAllByAccountConfig">;
 	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailbox">;
 	moveMails: MoveMails;

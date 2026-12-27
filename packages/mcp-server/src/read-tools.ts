@@ -501,21 +501,21 @@ const threadBodies = async (
 	deps: McpDeps,
 	{ mailboxes }: MailContext,
 	accountConfigId: string,
-	messages: MessageItem[],
+	mails: { row: ThreadMessageItem; message: MessageItem }[],
 ) => {
 	const maxLength = Math.min(
 		TEXT_PART_LENGTH,
-		Math.floor(THREAD_TEXT_LENGTH / messages.length),
+		Math.floor(THREAD_TEXT_LENGTH / mails.length),
 	);
 	const accountIdOf = new Map(
 		mailboxes.map(({ mailboxId, accountId }) => [mailboxId, accountId]),
 	);
 	const bodies: ReturnType<typeof bodyOf>[] = [];
-	for (const message of messages) {
+	for (const { row, message } of mails) {
 		const read = await readTextOrReason(
 			deps,
 			accountConfigId,
-			accountIdOf.get(message.mailboxId),
+			accountIdOf.get(row.mailboxId),
 			message,
 		);
 		bodies.push(bodyOf(read, 0, maxLength));
@@ -650,12 +650,7 @@ export const registerReadTools = (
 						fromEmail: row.fromEmail,
 					})),
 				),
-				threadBodies(
-					deps,
-					context,
-					accountConfigId,
-					rows.map(({ message }) => message),
-				),
+				threadBodies(deps, context, accountConfigId, rows),
 			]);
 			return asJson({
 				items: rows.map(({ row, message }, index) => ({
@@ -761,7 +756,7 @@ export const registerReadTools = (
 				messageId,
 				threadId: row?.threadId,
 				...(row && context.placeOf(row)),
-				mailboxId: message.mailboxId,
+				mailboxId: row?.mailboxId ?? message.mailboxId,
 				date: envelope?.dateValue ?? message.internalDate,
 				subject: envelope?.subject,
 				from: addressesByRole(addresses, AddressRole.From),
