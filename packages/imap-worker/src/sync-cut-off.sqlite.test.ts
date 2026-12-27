@@ -232,7 +232,12 @@ it("leaves the cursor alone when another round took the folder while it waited f
  * A folder with a mail that sync cannot place, because the folder its row stands
  * in does not open, and an ordinary new mail above it.
  */
-const heldFolder = async (w: World, phase: "Listing" | "Changes") => {
+const heldFolder = async (
+	w: World,
+	phase: "Listing" | "Changes",
+	condstore: boolean,
+) => {
+	w.imap.condstore = condstore;
 	const { mailboxId } = await w.folder("INBOX");
 	const work = await w.folder("Work");
 	await w.message(work, { messageIdHeader: "<held@example.com>" });
@@ -255,21 +260,29 @@ const bodyJobs = async (w: World, mailboxId: string, rounds: number) => {
 };
 
 describe("a folder whose cursor is held by one mail", () => {
-	for (const phase of ["Listing", "Changes"] as const) {
-		it(`queues the body of another mail once, while ${phase}`, async () => {
+	for (const { phase, condstore } of [
+		{ phase: "Listing", condstore: true },
+		{ phase: "Changes", condstore: true },
+		{ phase: "Listing", condstore: false },
+		{ phase: "Changes", condstore: false },
+	] as const) {
+		const when = `while ${phase}, ${condstore ? "with" : "without"} CONDSTORE`;
+
+		it(`queues the body of another mail once, ${when}`, async () => {
 			const w = await store.world();
-			const mailboxId = await heldFolder(w, phase);
+			const mailboxId = await heldFolder(w, phase, condstore);
 			assert.equal(await bodyJobs(w, mailboxId, 4), 1);
 		});
 
-		it(`queues a body that a cut left out once the hold ends, while ${phase}`, async () => {
+		it(`queues a body that a cut left out in the next round and once more when the hold ends, ${when}`, async () => {
 			const w = await store.world();
-			const mailboxId = await heldFolder(w, phase);
+			const mailboxId = await heldFolder(w, phase, condstore);
 			w.refuseSends(new Error("the queue refused the job"));
 			await assert.rejects(w.sync(mailboxId));
 			w.refuseSends(undefined);
 			w.queue.sent.pop();
 
+			assert.equal(await bodyJobs(w, mailboxId, 1), 1);
 			assert.equal(await bodyJobs(w, mailboxId, 3), 0);
 			w.imap.addFolder("Work", { uidValidity: 1 });
 			await bodyJobs(w, mailboxId, 1);
@@ -277,6 +290,44 @@ describe("a folder whose cursor is held by one mail", () => {
 			assert.equal(await bodyJobs(w, mailboxId, 3), 0);
 		});
 	}
+
+	for (const condstore of [true, false]) {
+		it(`queues the body of a mail whose save broke off halfway in the next round, ${condstore ? "with" : "without"} CONDSTORE`, async () => {
+			const w = await store.world();
+			const mailboxId = await heldFolder(w, "Changes", condstore);
+			const { threadMessage } = w.client;
+			const { create } = threadMessage;
+			threadMessage.create = async () => {
+				threadMessage.create = create;
+				throw new Error("the listing could not be written");
+			};
+			assert.equal(await bodyJobs(w, mailboxId, 1), 0);
+			assert.equal(threadMessage.create, create);
+
+			assert.equal(await bodyJobs(w, mailboxId, 1), 1);
+			assert.equal(await bodyJobs(w, mailboxId, 3), 0);
+		});
+	}
+
+	it("queues the body that a cut left out of a mail another program moved here in the next round", async () => {
+		const w = await store.world();
+		const other = await w.folder("Other");
+		const moved = await w.message(other, {
+			messageIdHeader: "<moved@example.com>",
+		});
+		const mailboxId = await heldFolder(w, "Changes", false);
+		await w.sync(mailboxId);
+		w.imap.expunge("Other", moved.uid);
+		w.imap.deliver("INBOX", mail("<moved@example.com>"));
+		w.refuseSends(new Error("the queue refused the job"));
+		await assert.rejects(w.sync(mailboxId));
+		w.refuseSends(undefined);
+		w.queue.sent.pop();
+		assert.equal((await w.row(moved.messageId))?.mailboxId, mailboxId);
+
+		assert.equal(await bodyJobs(w, mailboxId, 1), 1);
+		assert.equal(await bodyJobs(w, mailboxId, 3), 0);
+	});
 });
 
 for (const condstore of [true, false]) {

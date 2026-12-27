@@ -152,7 +152,10 @@ export type MovedRow = Pick<
 	"messageId" | "status" | "mailboxId" | "uid"
 >;
 
-type KnownRow = Pick<MessageItem, "messageId" | "status" | "bodyStorageKey">;
+type KnownRow = Pick<
+	MessageItem,
+	"messageId" | "status" | "bodyStorageKey" | "updatedAt"
+>;
 
 /**
  * What each sighted UID of a batch is.
