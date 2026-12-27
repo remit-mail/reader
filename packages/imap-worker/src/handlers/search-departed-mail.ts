@@ -6,6 +6,7 @@ import type {
 } from "@remit/data-ports";
 import {
 	CalendarSuggestionState,
+	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -41,6 +42,7 @@ import {
 	type Whereabouts,
 	whereaboutsOf,
 } from "./departed-message.js";
+import { endGoneFolderSearch, listGoneFolders } from "./gone-folders.js";
 import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
@@ -129,12 +131,21 @@ export const searchDepartedMail = async (
 		);
 		return;
 	}
-	const source = await findMailboxRow(
+	const row = await findMailboxRow(
 		ctx.client.mailbox,
 		account.accountId,
 		mailboxId,
 	);
-	if (source.kind === "gone") {
+	// For one mail of a folder that is gone, the search of all its mail is enough.
+	const gone =
+		row.kind === "gone" && departedFrom
+			? await listGoneFolders(ctx.client, account)
+			: [];
+	const source =
+		row.kind === "present"
+			? row.mailbox
+			: gone.find((folder) => folder.mailboxId === mailboxId);
+	if (!source) {
 		await tellChangeUndone(ctx.client, account);
 		return;
 	}
@@ -153,7 +164,7 @@ export const searchDepartedMail = async (
 					.finally(() => scope.release());
 			};
 			isAnswered = await search(
-				source.mailbox,
+				source,
 				givenBack,
 				event,
 				ctx,
@@ -258,17 +269,21 @@ const search = async (
 			await guarded.openBox(source.fullPath, true, true);
 			return question(guarded);
 		});
+	// Nobody can ask a folder that is gone, and all its mail has left it.
+	const isSourceGone = source.syncStatus === MailboxSyncStatus.gone;
 	const listed = new Set(
-		await askSource((connection) => connection.search(["ALL"])),
+		isSourceGone
+			? []
+			: await askSource((connection) => connection.search(["ALL"])),
 	);
 	const among =
 		soughtBefore &&
 		new Map(soughtBefore.map(({ messageId, uid }) => [messageId, uid]));
 	const rows = new Map<string, RowPlacement>();
 	const addDeparted = async (some: readonly RowPlacement[]) => {
-		const departed = await askSource((connection) =>
-			departedOf(connection, some),
-		);
+		const departed = isSourceGone
+			? some
+			: await askSource((connection) => departedOf(connection, some));
 		for (const row of departed) rows.set(row.messageId, row);
 	};
 	// It can stand below all that the folder shows, or have no UID.
@@ -279,7 +294,11 @@ const search = async (
 	) {
 		await addDeparted([givenBack]);
 	}
-	const others = among ? "All" : givenBack ? "Asked" : "Settled";
+	const others = among
+		? "All"
+		: givenBack || isSourceGone
+			? "Asked"
+			: "Settled";
 	let isMoreLeft = event.isMoreLeft ?? false;
 	for await (const some of unlistedRowsOf(
 		listed,
@@ -294,12 +313,20 @@ const search = async (
 		}
 		await addDeparted(some);
 	}
-	if (rows.size === 0) return true;
+	const endSearch = async () => {
+		if (isSourceGone) await endGoneFolderSearch(ctx.client, account, mailboxId);
+	};
+	if (rows.size === 0) {
+		await endSearch();
+		return true;
+	}
 
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0 };
 	const keep = (row: RowPlacement) =>
 		messageService.transitionPlacement(row.messageId, asRead(row), {
 			syncStatus: MessageSyncStatus.abandoned,
+			// Nobody sees a row in a folder that is gone, and no later round asks again.
+			...(isSourceGone ? { abandonedMutation: MessageMutation.none } : {}),
 		});
 	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
 	const isAsked = (row: RowPlacement) =>
@@ -389,7 +416,7 @@ const search = async (
 			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
 			isMoreLeft:
 				isMoreLeft &&
-				!isAnswered &&
+				(!isAnswered || isSourceGone) &&
 				at + MAILS_PER_SECOND_LOOK >= unproven.length,
 		});
 	}
@@ -428,7 +455,18 @@ const search = async (
 			`No folder shows some mail that left ${mailboxId}; asking once more before its rows go`,
 		);
 	}
-	if (isMoreLeft && isAnswered) {
+	if (isSourceGone) {
+		// No round of the folder can find the rest. A search that wrote nothing would
+		// only be repeated, so the next folder sync asks for that one.
+		const written = Object.values(count).some((some) => some > 0);
+		if (isMoreLeft && written && unproven.length === 0) {
+			await requestSearch(emitFrom(ctx), account, messageId, {
+				departedFrom: mailboxId,
+			});
+		} else if (unproven.length === 0) {
+			await endSearch();
+		}
+	} else if (isMoreLeft && isAnswered) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 	}
 	const isOwnUnproven = unproven.some(
@@ -477,6 +515,7 @@ const isCopyListed = async (
 		(other) =>
 			other.messageId !== messageId &&
 			other.status !== MessageStatus.deleted &&
+			!other.folderIsGone &&
 			couldBeSameMail(other, own),
 	);
 };

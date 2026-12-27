@@ -255,7 +255,7 @@ export class MailboxSyncService {
 						await beforeRemoval(existing);
 						// Remove special-use entries alongside the non-selectable row.
 						await this.specialUseService.deleteByMailboxId(existing.mailboxId);
-						await this.mailboxService.delete(
+						await this.mailboxService.deleteOnceEmpty(
 							account.accountId,
 							existing.mailboxId,
 						);
@@ -365,7 +365,10 @@ export class MailboxSyncService {
 				continue;
 			}
 			await beforeRemoval(existing);
-			await this.mailboxService.delete(account.accountId, existing.mailboxId);
+			await this.mailboxService.deleteOnceEmpty(
+				account.accountId,
+				existing.mailboxId,
+			);
 			this.log.info(
 				{
 					mailboxId: existing.mailboxId,

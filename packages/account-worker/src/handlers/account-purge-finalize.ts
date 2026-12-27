@@ -1,4 +1,5 @@
 import type { AccountItem } from "@remit/data-ports";
+import { MailboxSyncStatus } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { sideBySide } from "@remit/mailbox-service";
 import {
@@ -178,7 +179,14 @@ const processPurgeContainer = async (
 
 	// Step 2: the mail no `subtrees` batch deleted: one that failed or has yet to
 	// run, and what a running sync stored after the fanout read the mail.
-	const mailboxes = await services.mailboxService.listAllByAccount(accountId);
+	const { mailboxService } = services;
+	const mailboxes = [
+		...(await mailboxService.listAllByAccount(accountId)),
+		...(await mailboxService.findBySyncStatus(
+			accountId,
+			MailboxSyncStatus.gone,
+		)),
+	];
 	const deleteMailLeft = async (): Promise<void> => {
 		for (const { mailboxId } of mailboxes) {
 			let items = await mailLeftIn(accountConfigId, mailboxId, services);

@@ -1,5 +1,6 @@
 import type { AccountAsRead } from "@remit/data-ports";
-import { and, eq, exists, isNull, type SQL } from "drizzle-orm";
+import { MailboxSyncStatus } from "@remit/domain-enums";
+import { and, eq, exists, isNull, ne, type SQL } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import {
 	accountConfigTable,
@@ -57,6 +58,13 @@ export const calendarExists = (db: RepositoryDb, calendarId: string): SQL =>
 			.from(calendarTable)
 			.where(eq(calendarTable.calendarId, calendarId)),
 	);
+
+/**
+ * Leaves out a folder that the mail server no longer has. Its row only stays to lead
+ * to the mail that still stands in it (`deleteOnceEmpty`), so a read that asks for
+ * folders has to answer as if it isn't there.
+ */
+export const isFolderHere = ne(mailboxTable.syncStatus, MailboxSyncStatus.gone);
 
 export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
 	exists(

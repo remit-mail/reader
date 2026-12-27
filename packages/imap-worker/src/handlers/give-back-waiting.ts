@@ -48,13 +48,16 @@ export const giveBackMailWaitingIn = async (
 		const { messageId, uid, status } = row;
 		const marker = await client.placementMove.find(messageId);
 		const isFiling = marker?.destinationMailboxId === row.mailboxId;
+		// Nobody asked for a filing, so its mail is like any other mail of the folder.
 		const outcome = await restoreSourcePlacement(
 			{ messageService: client.message },
 			{
 				messageId,
 				sourceMailboxId: mailboxId,
 				uid,
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: isFiling
+					? MessageSyncStatus.synced
+					: MessageSyncStatus.abandoned,
 				abandonedMutation:
 					status === MessageStatus.deleting
 						? row.abandonedMutation

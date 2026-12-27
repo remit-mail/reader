@@ -265,10 +265,7 @@ export const handlePlacementMovePush = async (
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid,
-				syncStatus:
-					gone === "source"
-						? MessageSyncStatus.abandoned
-						: MessageSyncStatus.synced,
+				syncStatus: MessageSyncStatus.synced,
 				abandonedMutation: MessageMutation.none,
 				expected: placementRead,
 			},

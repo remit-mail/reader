@@ -190,7 +190,10 @@ const assertGivenBack = async (
 	assert.equal(row?.mailboxId, projects.mailboxId);
 	assert.equal(row?.uid, message.uid);
 	assert.equal(row?.status, MessageStatus.active);
-	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(
+		row?.syncStatus,
+		kind === "filing" ? MessageSyncStatus.synced : MessageSyncStatus.abandoned,
+	);
 	assert.equal(
 		row?.abandonedMutation,
 		kind === "filing"

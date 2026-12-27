@@ -93,6 +93,7 @@ import {
 } from "./mappers.js";
 import type { MessageObjects } from "./message-objects.js";
 import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
+import { isFolderHere } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -372,7 +373,7 @@ export const standsIn = (mailboxId: string) =>
  * is still one of this folder. The states are literals so that SQLite can read
  * the partial index on pending placements.
  */
-const isLeaving = (mailboxId: string) =>
+export const isLeaving = (mailboxId: string) =>
 	and(
 		sql`${messageTable.status} IN ('moving', 'deleting')`,
 		eq(messageTable.originalMailboxId, mailboxId),
@@ -444,7 +445,7 @@ export const strandedPlacementCondition = (
 					// Without its source folder, only the destination says whose move it is.
 					and(
 						inList(messageTable.mailboxId, mailboxIds),
-						sql`not exists (select 1 from ${mailboxTable} where ${mailboxTable.mailboxId} = ${messageTable.originalMailboxId})`,
+						sql`not exists (select 1 from ${mailboxTable} where ${mailboxTable.mailboxId} = ${messageTable.originalMailboxId} and ${isFolderHere})`,
 					),
 				),
 				isNotNull(messageTable.originalUid),
@@ -1196,6 +1197,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					gt(row, after),
 					eq(mailboxTable.mailboxId, messageTable.mailboxId),
 					inList(mailboxTable.accountId, accountIds),
+					isFolderHere,
 				),
 			)
 			.orderBy(row)
@@ -1358,7 +1360,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						this.db
 							.select({ mailboxId: mailboxTable.mailboxId })
 							.from(mailboxTable)
-							.where(eq(mailboxTable.accountId, accountId)),
+							.where(and(eq(mailboxTable.accountId, accountId), isFolderHere)),
 					),
 				),
 			);
@@ -1527,7 +1529,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.select({
 				message: messageTable,
 				facts: mailFacts,
-				accountId: mailboxTable.accountId,
+				folder: mailboxTable.syncStatus,
 			})
 			.from(found)
 			.crossJoin(messageTable)
@@ -1547,8 +1549,17 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				and(
 					eq(messageTable.messageId, found.messageId),
 					or(
-						eq(mailboxTable.accountId, accountId),
-						// Without its folder only the id says whose mail it is.
+						and(
+							eq(mailboxTable.accountId, accountId),
+							// A copy that was on its way into a folder that is gone may never
+							// settle, and no sighting can wait for it.
+							or(
+								isFolderHere,
+								ne(messageTable.status, "moving"),
+								inList(messageTable.messageId, messageIds),
+							),
+						),
+						// Without the row of its folder only the id says whose mail it is.
 						and(
 							isNull(mailboxTable.mailboxId),
 							inList(messageTable.messageId, messageIds),
@@ -1557,12 +1568,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const byId = new Map(
-			rows.map(({ message, facts, accountId: owner }) => [
+			rows.map(({ message, facts, folder }) => [
 				message.messageId,
 				{
 					...toMessageItem(message),
 					...toMailFacts(facts),
-					folderIsGone: owner === null,
+					folderIsGone: folder === null || folder === MailboxSyncStatus.gone,
 				},
 			]),
 		);
@@ -1818,7 +1829,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			this.db
 				.select({ mailboxId: mailboxTable.mailboxId })
 				.from(mailboxTable)
-				.where(eq(mailboxTable.mailboxId, mailboxId)),
+				.where(and(eq(mailboxTable.mailboxId, mailboxId), isFolderHere)),
 		);
 		const listings =
 			claim.kind === "Move"

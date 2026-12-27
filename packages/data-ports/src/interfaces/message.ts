@@ -144,8 +144,8 @@ export interface IMessageRepository {
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
 	 * one of these ids whatever their Date, so one read also says which ids are
-	 * taken. A row whose folder is gone comes only by its id, because nothing else
-	 * says which account it is of.
+	 * taken. A row whose folder has no row any more comes only by its id, because
+	 * nothing else says which account it is of.
 	 */
 	listIdentityCandidates(
 		accountConfigId: string,

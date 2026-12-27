@@ -18,14 +18,14 @@ import {
 	type UnappointedRoleResolution,
 } from "@remit/data-ports/folder-role";
 import { CanonicalMailboxRole } from "@remit/domain-enums";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { mailboxSpecialUseTable, mailboxTable } from "../schema/i4-mailbox.js";
 import { inList } from "./in-list.js";
 import { insertWhere } from "./sighted-mail.js";
-import { folderExists } from "./still-there.js";
+import { folderExists, isFolderHere } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -318,7 +318,7 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		const rows = await this.db
 			.select()
 			.from(mailboxTable)
-			.where(inList(mailboxTable.accountId, accountIds));
+			.where(and(inList(mailboxTable.accountId, accountIds), isFolderHere));
 		if (rows.length === 0) return new Map();
 
 		const entries = await this.db
@@ -402,7 +402,7 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		const rows = await this.db
 			.select()
 			.from(mailboxTable)
-			.where(eq(mailboxTable.accountId, accountId));
+			.where(and(eq(mailboxTable.accountId, accountId), isFolderHere));
 		if (rows.length === 0) return [];
 
 		const entries = await this.db

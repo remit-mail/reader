@@ -51,6 +51,7 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { giveBackMailWaitingIn } from "./give-back-waiting.js";
+import { listGoneFolders, searchGoneFolders } from "./gone-folders.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
@@ -214,6 +215,7 @@ const syncMailboxesForAccount = async (
 		await envelope.listStructureRefetchMailboxIds(),
 	);
 
+	const gone = await listGoneFolders(client, account);
 	const borrowed = pool.borrow(account, credentials);
 	const { unsyncedMailboxIds, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
@@ -313,6 +315,10 @@ const syncMailboxesForAccount = async (
 			)
 			.map((lock) => lock.mailboxId),
 	);
+	// A folder that waits for its job hasn't been read.
+	if (queuedAlready.size === 0) {
+		await searchGoneFolders(client, emit, account, gone, stored);
+	}
 	const mailboxes = allMailboxes.filter(
 		(mailbox) =>
 			queuedAlready.has(mailbox.mailboxId) ||
