@@ -379,7 +379,7 @@ model UpdateCalendarEventInput {
   @doc("How the event repeats, as an iCalendar rule (RRULE) such as `FREQ=WEEKLY;BYDAY=MO` for every Monday. Empty, it no longer repeats. This is for the `scope` `All` or `Following`: one occurrence has no rule of its own.")
   recurrenceRule?: String512;
 
-  @doc("All guests after the change. A new guest gets an invitation, and one who is no longer in it gets a cancellation. Refused (400 `not_organizer`) for an event that you don't organize.")
+  @doc("All guests after the change. A new guest gets an invitation, and one who is no longer in it gets a cancellation. With the `scope` `Following` that guest keeps the earlier dates, and gets a mail that the series ends before this one. Refused (400 `not_organizer`) for an event that you don't organize.")
   attendees?: CalendarAttendeeInput[];
 
   @doc("The account that organizes the event, when it has no organizer yet. Refused (400 `not_organizer`) when it has another one: the organizer never changes.")
