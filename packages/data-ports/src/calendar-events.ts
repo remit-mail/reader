@@ -26,7 +26,7 @@ export interface PushCalendarChangeEvent extends CalendarJobEventBase {
 	/**
 	 * The change this job was queued for. The job also sends a newer one, which
 	 * may have no job of its own. But when the provider can't be reached, only the
-	 * last delivery for the change that is open then leaves it to the person.
+	 * last delivery for the change that is open then puts it back.
 	 */
 	changeId: string;
 }

@@ -415,7 +415,7 @@ model AccountSignIn {
 
   outsideClassification: OutsideClassification;
 
-  @doc("How many calendar changes the provider doesn't have yet, also in a calendar that is turned off. `listAccountOpenChanges` says which.")
+  @doc("How many calendar changes are on their way to the provider. `listAccountOpenChanges` says which.")
   openChanges: int32;
 }
 

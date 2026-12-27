@@ -27,10 +27,7 @@ export const putChange = ({
 
 const REASON_MAX_LENGTH = 512;
 
-/** What the person is told when the provider deleted an event they had changed. */
-export const DELETED_REASON = "You had changed it here.";
-
-/** Why a change waits, with what of a repeating event it is about. */
+/** Why a change was put back, with what of a repeating event it is about. */
 export const reasonFor = async (
 	{ recurrenceId, baseIcalData, icalData, attempt }: CalendarChangeItem,
 	reason: string,

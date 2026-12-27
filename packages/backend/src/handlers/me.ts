@@ -16,10 +16,7 @@ import {
 	listQuarantineFor,
 	listVipSuggestionsFor,
 } from "../service/me-operations.js";
-import {
-	listAllOpenChangesFor,
-	removingSeenChanges,
-} from "../service/open-changes.js";
+import { listAllOpenChangesFor } from "../service/open-changes.js";
 import type { QueueName } from "../service/queues.js";
 import type {
 	HandlerContext,
@@ -58,15 +55,9 @@ export const MeOperations = {
 			);
 		}
 
-		await removingSeenChanges(
-			ctx.client,
-			{ accountConfigId },
-			context.request.query.changesConfirmation as string | undefined,
-			(changeIds) =>
-				ctx.client.calendarStore.commit([
-					{ kind: "RemoveAccountConfig", accountConfigId, changeIds },
-				]),
-		);
+		await ctx.client.calendarStore.commit([
+			{ kind: "RemoveAccountConfig", accountConfigId },
+		]);
 
 		await ctx.client.queues.accountFanout.send({
 			body: {

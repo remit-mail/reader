@@ -93,7 +93,7 @@ export interface ConnectedAnswer {
 	collection: CalendarCollectionItem;
 	/** The event as it was read. */
 	object: CalendarObjectItem | null;
-	/** The change that waits for the person, as it was read. */
+	/** The change that was put back, as it was read. */
 	open: CalendarChangeItem;
 	keep: (typeof CalendarChangeChoice)[keyof typeof CalendarChangeChoice];
 	changeId: string;
@@ -114,18 +114,16 @@ export interface PlannedConnectedAnswer {
 }
 
 /**
- * The one commit that settles a change that waits for the person, or makes it
- * pending again.
+ * The one commit that drops a change that was put back, or makes it pending
+ * again. Dropping it sends nothing: the calendar shows the provider's version.
  *
  * What goes out again starts from what the person saw when they chose. The job
- * then compares it once more with what the provider has, and asks again when
+ * then compares it once more with what the provider has, and puts it back when
  * that changed in the same place. The event shows the person's version in the
  * same commit, so a next edit doesn't start without it.
  *
  * A write whose answer never came stays on the change, and the job settles it
- * first. So it is only dropped where it can't matter any more: when the person
- * takes back a delete that can have landed, or drops a new event that can be at
- * the provider, a change goes out that finds out.
+ * first.
  */
 export const planConnectedAnswer = async ({
 	collection,
@@ -138,7 +136,6 @@ export const planConnectedAnswer = async ({
 	const { accountConfigId, calendarId, timezone } = collection;
 	const { calendarObjectId, resourceName, recurrenceId } = open;
 	const { baseIcalData, attempt } = open;
-	const isMine = keep === CalendarChangeChoice.Mine;
 	const isDelete = open.kind === CalendarChangeKind.Delete;
 	const isDate = recurrenceId !== "";
 	const event = { accountConfigId, calendarId, calendarObjectId };
@@ -217,9 +214,15 @@ export const planConnectedAnswer = async ({
 		};
 	};
 
+	if (keep === CalendarChangeChoice.Theirs) {
+		return {
+			ok: true,
+			value: { writes: [...guards, drop], calendarObjectId: left, sent: null },
+		};
+	}
 	const shown = await shownPartOf(open, object, timezone);
 
-	if (isDelete ? isMine : !isMine && baseIcalData === "") {
+	if (isDelete) {
 		const write = await eventWith(shown, "Cancelled");
 		if (baseIcalData !== "" || attempt) {
 			const base = baseIcalData && shown;
@@ -236,26 +239,6 @@ export const planConnectedAnswer = async ({
 					write.value.kind === "PutObject" ? calendarObjectId : null,
 				sent: null,
 			},
-		};
-	}
-
-	if (!isMine) {
-		const canBeGone = attempt?.icalData === "" || baseIcalData === "";
-		if (attempt && canBeGone) {
-			const kept = { baseIcalData: baseIcalData && shown, icalData: shown };
-			return goesOut(
-				{ kind: CalendarChangeKind.Put, ...kept },
-				object
-					? await prepareCalendarObject(collection, {
-							...object,
-							accountConfigId,
-						})
-					: await eventWith(shown),
-			);
-		}
-		return {
-			ok: true,
-			value: { writes: [...guards, drop], calendarObjectId: left, sent: null },
 		};
 	}
 

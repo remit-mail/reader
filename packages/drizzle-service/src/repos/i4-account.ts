@@ -31,10 +31,7 @@ import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { calendarTable } from "../schema.js";
-import {
-	deleteCalendarsOfAccount,
-	throwOvertaken,
-} from "./connected-calendars.js";
+import { deleteCalendarsOfAccount } from "./connected-calendars.js";
 import { inList } from "./in-list.js";
 import { stopWhenConfigRemoved } from "./removed-account.js";
 import { insertWhere } from "./sighted-mail.js";
@@ -325,23 +322,14 @@ export class AccountRepo implements IAccountRepository {
 		return rowToAccount(row);
 	}
 
-	async markRemoved(
-		accountId: string,
-		deletedAt: number,
-		changeIds: readonly string[] = [],
-	): Promise<void> {
+	async markRemoved(accountId: string, deletedAt: number): Promise<void> {
 		const row = eq(accountTable.accountId, accountId);
 		const accountConfigId = sql`(${this.db
 			.select({ accountConfigId: accountTable.accountConfigId })
 			.from(accountTable)
 			.where(row)})`;
 		await this.batch([
-			...deleteCalendarsOfAccount(
-				this.db,
-				accountConfigId,
-				accountId,
-				changeIds,
-			),
+			...deleteCalendarsOfAccount(this.db, accountConfigId, accountId),
 			this.db
 				.update(accountTable)
 				.set({
@@ -355,7 +343,7 @@ export class AccountRepo implements IAccountRepository {
 					updatedAt: Date.now(),
 				})
 				.where(row),
-		]).catch(throwOvertaken);
+		]);
 	}
 
 	async delete(accountId: string): Promise<void> {

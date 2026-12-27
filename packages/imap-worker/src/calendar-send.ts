@@ -33,7 +33,6 @@ import type {
 	RemoteWriteResult,
 } from "@remit/mail-oauth-service";
 import {
-	DELETED_REASON,
 	landedOn,
 	ownWriteIn,
 	putChange,
@@ -250,7 +249,7 @@ const answerWrites = async (
 	const { change, object: standIn } = waiting;
 	const { accountConfigId, calendarId, calendarObjectId } = change;
 	const removed = { accountConfigId, calendarObjectId };
-	if (sought.kind === "Ask") {
+	if (sought.kind === "PutBack") {
 		const { state, reason } = sought;
 		return [
 			putChange({ ...change, state, reason }),
@@ -313,7 +312,7 @@ const copyOf = ({ writeId, version }: Attempt): string =>
 /**
  * Whether the provider's event with this id was deleted before the person made
  * the new one. A deletion after that can be of the event that this change made,
- * also when the database was put back since, so only the person knows.
+ * also when the database was put back since, so nothing is made again then.
  */
 const wasDeletedBefore = (
 	{ createdAt }: CalendarChangeItem,
@@ -325,7 +324,7 @@ const wasDeletedBefore = (
 
 type Step =
 	| { kind: "Settle" }
-	| { kind: "Ask"; state: CalendarChangeItem["state"]; reason: string }
+	| { kind: "PutBack"; state: CalendarChangeItem["state"]; reason: string }
 	| { kind: "Send"; attempt: Attempt };
 
 interface Decision {
@@ -353,12 +352,12 @@ const decide = async (
 	const { kind, icalData, baseIcalData, recurrenceId } = change;
 
 	const settle = (): Decision => ({ change, step: { kind: "Settle" } });
-	const ask = async (
+	const putBack = async (
 		reason: string,
 		state: CalendarChangeItem["state"] = CalendarChangeState.Conflict,
 	): Promise<Decision> => ({
 		change,
-		step: { kind: "Ask", state, reason: await reasonFor(change, reason) },
+		step: { kind: "PutBack", state, reason: await reasonFor(change, reason) },
 	});
 	const send = async (version: string): Promise<Decision> => {
 		const text = await textToSend(change);
@@ -378,7 +377,7 @@ const decide = async (
 		kind === CalendarChangeKind.Put && attempt?.icalData === "";
 	if (isTakenBack && icalData === open.baseIcalData) {
 		if (!isGone) return settle();
-		const { step } = await ask("Your own delete did arrive.");
+		const { step } = await putBack("Your own delete did arrive.");
 		return { change: { ...change, baseIcalData: "" }, step };
 	}
 	let unknown = "";
@@ -390,7 +389,7 @@ const decide = async (
 		if (said?.kind === "Refused") {
 			// What goes out next can be one that the provider takes.
 			const isWhole = attempt.icalData === (await textToSend(change));
-			if (isWhole) return ask(said.reason, CalendarChangeState.Refused);
+			if (isWhole) return putBack(said.reason, CalendarChangeState.Refused);
 		} else if (said?.kind !== "Stale" || attempt.sentAgain) {
 			// The write that makes a new event out of a deleted one.
 			const isRemake =
@@ -428,14 +427,14 @@ const decide = async (
 
 	if (kind === CalendarChangeKind.Delete) {
 		if (isGone) return settle();
-		if (unknown) return ask(unknown);
+		if (unknown) return putBack(unknown);
 		const changed = await changedAtProvider(
 			{ before: baseIcalData, theirs: part.icalData },
 			timezone,
 		);
 		return changed.ok && changed.value.length === 0
 			? send(part.version)
-			: ask(`You see ${name}'s version here.`);
+			: putBack(`This event also changed at ${name}.`);
 	}
 
 	if (icalData === baseIcalData) return settle();
@@ -444,7 +443,9 @@ const decide = async (
 		if (isNew && !part) return send("");
 		const canRemake =
 			isNew && !attempt && part && wasDeletedBefore(change, part);
-		return canRemake ? send(part.version) : ask(DELETED_REASON);
+		return canRemake
+			? send(part.version)
+			: putBack(`This event was deleted at ${name}.`);
 	}
 	const compared = await compareEventVersions(
 		{
@@ -455,18 +456,17 @@ const decide = async (
 		timezone,
 	);
 	if (!compared.ok) {
-		// There is no other version to choose, so the person can only try again.
-		return ask(
+		return putBack(
 			`Remit can't read this event at ${name}.`,
 			CalendarChangeState.Unconfirmed,
 		);
 	}
 	const waiting = compared.value.filter(({ outcome }) => outcome !== "Landed");
 	if (waiting.length === 0) return settle();
-	if (unknown) return ask(unknown);
-	if (baseIcalData === "") return ask(`This event is already at ${name}.`);
+	if (unknown) return putBack(unknown);
+	if (baseIcalData === "") return putBack(`This event is already at ${name}.`);
 	return waiting.some(({ outcome }) => outcome === "Conflict")
-		? ask(`This event also changed at ${name}.`)
+		? putBack(`This event also changed at ${name}.`)
 		: send(part.version);
 };
 
@@ -509,7 +509,7 @@ export interface CalendarChangeSender {
 
 /**
  * Sends the open change of an event to its provider, until nothing of it is left
- * or it waits for the person. True when the calendar has to be read after it.
+ * or it is put back. True when the calendar has to be read after it.
  *
  * An answer to an invitation that remit had no event for goes to that event
  * first. The provider also finds one that it hides until the person answers.
@@ -608,9 +608,15 @@ export const sendOpenChange = async (
 			continue;
 		}
 
-		if (step.kind === "Ask") {
+		if (step.kind === "PutBack") {
 			const { state, reason } = step;
-			const asked = { ...change, state, reason };
+			const isThere = part?.state === "Present";
+			const back = {
+				...change,
+				...(!isThere && { baseIcalData: "" }),
+				state,
+				reason,
+			};
 			const gone: RemotePart = {
 				at,
 				state: "Cancelled",
@@ -620,13 +626,13 @@ export const sendOpenChange = async (
 				original: null,
 			};
 			const writes = [
-				putChange(asked),
+				putChange(back),
 				...(await storeParts(open, [part ?? gone], log)),
 				...(await cardsAsIn(
 					client.calendarStore,
 					change,
 					calendar,
-					part?.state === "Present" ? part.icalData : "",
+					isThere ? part.icalData : "",
 				)),
 				...dates,
 				// Only a full read takes out a date that the provider keeps no part for.

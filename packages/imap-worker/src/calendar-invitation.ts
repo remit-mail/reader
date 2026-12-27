@@ -26,7 +26,7 @@ type Answer = (typeof ANSWERS)[number];
 /** The event at the provider that an answer was waiting for, as remit has it. */
 interface FoundEvent {
 	object: CalendarObjectItem | null;
-	/** Its own open change, made after the answer: remit didn't have the event then. */
+	/** Its own pending change, made after the answer: remit didn't have the event then. */
 	open: CalendarChangeItem | null;
 	calendarObjectId: string;
 	/** The answer as a change of this event. */
@@ -41,7 +41,7 @@ interface FoundEvent {
  */
 export type SoughtInvitation =
 	| { kind: "Move" | "Overtaken"; event: FoundEvent; part: RemotePart }
-	| { kind: "Ask"; state: CalendarChangeItem["state"]; reason: string };
+	| { kind: "PutBack"; state: CalendarChangeItem["state"]; reason: string };
 
 export const invitationUidOf = async ({
 	icalData,
@@ -75,7 +75,7 @@ export const seekInvitation = async (
 	provider: string,
 ): Promise<SoughtInvitation> => {
 	const refuse = (reason: string): SoughtInvitation => ({
-		kind: "Ask",
+		kind: "PutBack",
 		state: CalendarChangeState.Refused,
 		reason,
 	});
@@ -108,13 +108,14 @@ export const seekInvitation = async (
 
 	const resourceName = part.at.eventId;
 	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
-	const open = await repos.calendarChange.find(
+	const other = await repos.calendarChange.find(
 		accountConfigId,
 		calendarObjectId,
 	);
+	const open = other?.state === CalendarChangeState.Pending ? other : null;
 	if (open && open.recurrenceId !== "") {
 		return {
-			kind: "Ask",
+			kind: "PutBack",
 			state: CalendarChangeState.Unconfirmed,
 			reason: "Another change of this event comes first.",
 		};
@@ -135,13 +136,17 @@ export const seekInvitation = async (
 	return { kind: open ? "Overtaken" : "Move", event, part };
 };
 
-/** Lets the cards of an event show the answer that is on it, or ask again. */
+/**
+ * Lets the cards of an event show the answer that is on it, or ask again. One
+ * date of a series says nothing about the answer to all of it.
+ */
 export const cardsAsIn = async (
 	{ repos }: Pick<ICalendarStore, "repos">,
-	{ accountConfigId, calendarObjectId }: CalendarChangeItem,
+	{ accountConfigId, calendarObjectId, recurrenceId }: CalendarChangeItem,
 	{ remoteCalendarId }: CalendarCollectionItem,
 	icalData: string,
 ): Promise<CalendarWrite[]> => {
+	if (recurrenceId !== "") return [];
 	const cards = await repos.calendarSuggestion.listByAcceptedCalendarObjects(
 		accountConfigId,
 		[calendarObjectId],
