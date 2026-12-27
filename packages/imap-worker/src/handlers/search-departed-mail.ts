@@ -108,6 +108,15 @@ export const searchDepartedMail = async (
 	const { log, config } = ctx;
 	const { messageId, departedFrom, soughtBefore } = event;
 	const isErase = event.isErase ?? false;
+	if (!config.isDepartedMailSearched) {
+		// The app waits for the end of this job, also when the job has nothing to do.
+		await tellChangeUndone(ctx.client, account);
+		log.info(
+			{ messageId, departedFrom, accountId: account.accountId },
+			"The search for mail that left its folder is off; every row stays",
+		);
+		return;
+	}
 	if (soughtBefore && receiveCount === 1) {
 		throw new Error(
 			`No folder shows some mail that left ${departedFrom}; asking once more before its rows go`,

@@ -44,6 +44,7 @@ export const processContext = (
 		bodyProcessConcurrency: 8,
 		bodyProcessBytesInFlight: 256 * 1024 * 1024,
 		folderChangeOutlivesMs: 0,
+		isDepartedMailSearched: true,
 		workerVersion: "test",
 	},
 	log: noopLogger,
