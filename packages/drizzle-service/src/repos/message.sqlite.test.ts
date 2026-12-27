@@ -7,6 +7,7 @@ import {
 	envelopeId as deriveEnvelopeId,
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
+import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageDataSchema } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
@@ -21,6 +22,7 @@ import { messageObjectsInMemory } from "./message-objects.js";
 
 const SCHEMA = {
 	...messageDataSchema,
+	mailboxes: mailboxTable,
 	threadMessages: threadMessageTable,
 	calendarSuggestions: calendarSuggestionTable,
 	messageLabels: messageLabelTable,

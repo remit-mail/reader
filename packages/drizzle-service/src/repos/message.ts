@@ -181,8 +181,15 @@ export function deleteMessageSubtree(
 		.select({
 			messageId: messageTable.messageId,
 			bodyStorageKey: messageTable.bodyStorageKey,
+			accountConfigId: threadMessageTable.accountConfigId,
+			accountId: mailboxTable.accountId,
 		})
 		.from(messageTable)
+		.leftJoin(
+			threadMessageTable,
+			eq(threadMessageTable.messageId, messageTable.messageId),
+		)
+		.leftJoin(mailboxTable, eq(mailboxTable.mailboxId, messageTable.mailboxId))
 		.where(
 			and(
 				inList(messageTable.messageId, messageIds),
