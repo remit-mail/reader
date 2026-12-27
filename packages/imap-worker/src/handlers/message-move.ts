@@ -345,9 +345,9 @@ export const handleMessageMove = async (
 				// the row is what stops the reading pane calling a move that
 				// gave up a failed delete (issue #1229).
 				abandonedMutation:
-					syncStatus === MessageSyncStatus.abandoned
-						? MessageMutation.move
-						: MessageMutation.none,
+					syncStatus === MessageSyncStatus.synced
+						? MessageMutation.none
+						: MessageMutation.move,
 			},
 		);
 		if (outcome === "superseded") return;
@@ -364,7 +364,7 @@ export const handleMessageMove = async (
 	// is read again.
 	if (source.kind === "gone") {
 		await handBackToSource(
-			MessageSyncStatus.abandoned,
+			MessageSyncStatus.failed,
 			{ metric: "message_move_source_gone" },
 			"source mailbox no longer exists (deleted)",
 		);
@@ -435,11 +435,15 @@ export const handleMessageMove = async (
 				);
 			};
 
+			// An earlier attempt can have moved the mail. The sync of the source asks for
+			// the search when it misses the UID, and a row without one needs it here.
 			if (destination.kind === "gone") {
+				const isWithoutUid = uid === 0;
 				await handBackToSource(
-					MessageSyncStatus.synced,
+					isWithoutUid ? MessageSyncStatus.failed : MessageSyncStatus.synced,
 					{ metric: "message_move_destination_gone" },
 					"destination mailbox no longer exists (deleted)",
+					isWithoutUid ? "Search" : "TellApp",
 				);
 				await emitMailboxResync(emit, {
 					accountId,
@@ -501,7 +505,7 @@ export const handleMessageMove = async (
 					return;
 				}
 				await handBackToSource(
-					MessageSyncStatus.abandoned,
+					MessageSyncStatus.failed,
 					search.kind === "Absent"
 						? { metric: "message_move_departed" }
 						: { alert: "message_move_unproven" },
@@ -611,7 +615,7 @@ export const handleMessageMove = async (
 							// no command can name it.
 							if (uid === 0) {
 								await handBackToSource(
-									MessageSyncStatus.abandoned,
+									MessageSyncStatus.failed,
 									{ alert: "message_move_unproven" },
 									"a cursor rebuild left the row without a UID",
 									"Search",

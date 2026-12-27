@@ -1418,8 +1418,7 @@ export class MessageSyncService {
 	/**
 	 * Fetch the selected messages in order, until their addresses fill a round:
 	 * storing those is what takes its time. `batch` is the part of the selection
-	 * this round covers, and the rest is left to the next one. A skipped UID is
-	 * covered without being fetched.
+	 * this round covers, and the rest is left to the next one.
 	 */
 	private async fetchRound<T extends { uid: number }>(
 		mailboxId: string,

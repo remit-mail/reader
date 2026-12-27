@@ -23,6 +23,7 @@ import type {
 	MessageMoveEvent,
 	PlacementMovePushEvent,
 } from "../events.js";
+import { waitingChangeOf } from "../waiting-change.js";
 
 export { STRANDED_PLACEMENT_AFTER_MILLIS };
 
@@ -171,8 +172,8 @@ const eventFor = async (
 		return undefined;
 	}
 
-	const marker = await client.placementMove.find(messageId);
-	if (marker && marker.destinationMailboxId === row.mailboxId) {
+	const change = await waitingChangeOf(client, row, trashMailboxId);
+	if (change === MessageMutation.none) {
 		return {
 			type: "PLACEMENT_MOVE_PUSH",
 			accountId,
@@ -180,7 +181,7 @@ const eventFor = async (
 			messageId,
 		};
 	}
-	if (row.mailboxId === trashMailboxId) {
+	if (change === MessageMutation.delete) {
 		return {
 			type: "MESSAGE_DELETE",
 			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,

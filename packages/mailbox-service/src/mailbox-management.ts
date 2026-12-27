@@ -489,20 +489,14 @@ export class MailboxManagementService {
 	/**
 	 * Issue the RENAME and read back the path it resolved to.
 	 *
-	 * A `NONEXISTENT` here has three readings, and only one of them may destroy
-	 * anything. Either another client deleted the folder; or this rename already
-	 * landed and only its settle was lost, in which case the folder is alive at
-	 * the target; or the server is saying something this code cannot classify.
-	 * The listing separates the first two, and everything it cannot answer is a
-	 * failed attempt — a rename that failed costs the user a retry, while
-	 * reading an unclear answer as a delete costs them the folder's mail.
+	 * A `NONEXISTENT` here has three readings. Either another client deleted or
+	 * renamed the folder; or this rename already landed and only its settle was
+	 * lost, in which case the folder is alive at the target; or the server is saying
+	 * something this code cannot classify. The listing tells the second one apart,
+	 * and every other reading is a rename that failed.
 	 *
 	 * `ALREADYEXISTS` can also be the answer to a rename that landed before. It
-	 * says that the target is there, so it never confirms a delete.
-	 *
-	 * So the caller is told which of the two it is by the *kind* of error, never
-	 * by re-reading the server's code: only `FolderGoneUpstreamError` removes a
-	 * folder, and it is raised exactly where the listing held neither path.
+	 * says that the target is there, so it never says that the folder is gone.
 	 */
 	private issueRename = async (
 		connection: IImapConnection,
@@ -532,7 +526,7 @@ export class MailboxManagementService {
 				}
 
 				if (isTaken) throw error;
-				throw new FolderGoneUpstreamError(mailboxId, oldPath, error);
+				throw new FolderGoneUpstreamError(error);
 			});
 
 		// ImapFlow's own normalization of the requested path — namespace prefix
@@ -605,77 +599,6 @@ export class MailboxManagementService {
 					outcome: failed ? "refused" : "superseded",
 				},
 				"Recorded a refused rename",
-			);
-		}
-	};
-
-	/**
-	 * The folder the rename was to move was found gone from the server, and
-	 * the target was not there either, so it was deleted by another client
-	 * mid-rename (D8). Every row that recorded this rename's intent — the
-	 * root and each descendant — goes with its mail, the same walk `failRename`
-	 * uses: deleting the root alone strands every descendant `pending` with
-	 * nothing left to revisit it, which is the orphaning bug this closes.
-	 */
-	abandonRenameSubtree = async (
-		accountId: string,
-		mailboxId: string,
-		rename: FolderRename,
-	): Promise<void> => {
-		const root = await this.mailboxService
-			.get(accountId, mailboxId)
-			.catch((error: unknown) => {
-				if (isNotFoundError(error)) return undefined;
-				throw error;
-			});
-		if (!root) {
-			this.log.info(
-				{ accountId, mailboxId, intent: "rename", outcome: "already-settled" },
-				"Nothing to abandon: the folder row is already gone",
-			);
-			return;
-		}
-
-		const carrying = await this.rowsOf(
-			accountId,
-			rename,
-			root.hierarchyDelimiter,
-		);
-		// As a delete does: the next folder sync takes these folders as any other that
-		// another program removed.
-		for (const row of carrying) {
-			if (
-				await hasMailOnTheWay(this.messageService, accountId, row.mailboxId)
-			) {
-				return this.failRename(
-					accountId,
-					mailboxId,
-					rename,
-					"The mail server no longer has this folder, and mail is still on its way into or out of it",
-				);
-			}
-		}
-		// A removal that throws part-way abandons the rest into a redelivery, and
-		// that is safe rather than merely tolerable: `deleteMailboxWithMail` is
-		// idempotent — it returns without touching anything when the row is gone,
-		// and resumes from whatever is left when it is not, because the mailbox
-		// row is removed last. The rows still standing carry the intent, so the
-		// next attempt resolves the same set and finishes it.
-		for (const row of carrying) {
-			await this.mailboxService.deleteMailboxWithMail(
-				accountId,
-				row.mailboxId,
-				[],
-			);
-			this.log.info(
-				{
-					accountId,
-					mailboxId: row.mailboxId,
-					intent: "rename",
-					from: MailboxSyncStatus.pending,
-					to: "deleted",
-				},
-				"Source mailbox not found, deleted local folder and its mail",
 			);
 		}
 	};

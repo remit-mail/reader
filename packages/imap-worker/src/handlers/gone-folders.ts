@@ -83,12 +83,9 @@ export const searchGoneFolders = async (
 		);
 		if (!isFirst) continue;
 		// Asked last, because it reads every row that stays in doubt.
-		const [mail] = await client.message.listActivePlacements(
-			mailboxId,
-			"Any",
-			"Asked",
-			{ limit: 1 },
-		);
+		const [mail] = await client.message.listActivePlacements(mailboxId, "Any", {
+			limit: 1,
+		});
 		if (!mail) continue;
 		await requestSearch(emit, account, mail.messageId, {
 			departedFrom: mailboxId,

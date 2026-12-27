@@ -190,6 +190,7 @@ const runAttempt = async (
 
 const isRefused = (error: unknown): boolean =>
 	isMailboxRefusedUpstream(error) ||
+	error instanceof FolderGoneUpstreamError ||
 	error instanceof FolderKeptError ||
 	error instanceof MoveBrokenOffError ||
 	// T9. The API refuses a delete of INBOX; this is the worker's own backstop.
@@ -274,35 +275,19 @@ const renameChange = (
 	ctx: ProcessContext,
 ): FolderChange => ({
 	attempt: async (service, getConnection, account) => {
-		const { log } = ctx;
-		const { accountId, mailboxId, oldPath } = event;
-		const renamed = await service
-			.syncRename(accountId, mailboxId, event, getConnection)
-			.catch(async (error: unknown) => {
-				// The folder the rename was to move is confirmed gone: the server
-				// refused the RENAME as non-existent and its own listing held neither
-				// path. The rename decides that, once, where the evidence is. Removing
-				// the root row alone is the orphaning bug: every descendant recorded
-				// the same intent (D6) and would be left `pending` at a path that does
-				// not exist, with its mail stranded out of every reader (D8).
-				if (!(error instanceof FolderGoneUpstreamError)) throw error;
-				log.info(
-					{ accountId, mailboxId, oldPath, intent: "rename" },
-					"Source mailbox not found, deleting local folder and its mail",
-				);
-				await service
-					.abandonRenameSubtree(accountId, mailboxId, event)
-					.catch((cause: unknown) => {
-						throw new FolderDeleteSettleError(mailboxId, cause);
-					});
-				return undefined;
-			});
+		const { accountId, mailboxId } = event;
+		const renamed = await service.syncRename(
+			accountId,
+			mailboxId,
+			event,
+			getConnection,
+		);
 		if (!renamed) return;
 		await moveAppointmentLabels(
 			ctx.client.accountSetting,
 			account,
 			renamed,
-			log,
+			ctx.log,
 		);
 	},
 	// T6. Nothing is restored — `fullPath` was never written, and each

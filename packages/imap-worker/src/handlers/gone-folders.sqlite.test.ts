@@ -193,7 +193,7 @@ describe("a folder that another mail program deleted", () => {
 					message.messageId,
 					{ status: "active" },
 					{
-						syncStatus: MessageSyncStatus.abandoned,
+						syncStatus: MessageSyncStatus.failed,
 						abandonedMutation: MessageMutation.delete,
 					},
 				);
@@ -336,7 +336,7 @@ describe("a folder that another mail program deleted", () => {
 			message.messageId,
 			{ status: "active" },
 			{
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation: MessageMutation.none,
 			},
 		);

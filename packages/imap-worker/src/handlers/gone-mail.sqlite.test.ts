@@ -75,8 +75,6 @@ const arrange = async (): Promise<Arranged> => {
 			} else if (event.type === "MESSAGE_DELETE") {
 				await handleMessageDelete(event as never as MessageDeleteEvent, ctx, 1);
 			} else if (event.type === "PLACEMENT_MOVE_PUSH") {
-				// A search stands in for the jobs that were sent in an earlier millisecond.
-				await setTimeout(2);
 				await handlePlacementMovePush(
 					event as never as PlacementMovePushEvent,
 					ctx,
@@ -199,13 +197,20 @@ const secondRound = (w: World, { mailboxId }: MailboxItem, ctx = w.ctx()) =>
 		ctx,
 	);
 
-/** Runs the search that was asked for last. */
-const push = (w: World, receiveCount: number, ctx = w.ctx()) =>
+/** Runs the search that was asked for last, or the last one about this mail. */
+const push = (
+	w: World,
+	receiveCount: number,
+	ctx = w.ctx(),
+	about?: SeededMessage,
+) =>
 	handlePlacementMovePush(
 		w
 			.queued()
 			.findLast(
-				({ type }) => type === "PLACEMENT_MOVE_PUSH",
+				({ type, messageId }) =>
+					type === "PLACEMENT_MOVE_PUSH" &&
+					(!about || about.messageId === messageId),
 			) as never as PlacementMovePushEvent,
 		ctx,
 		receiveCount,
@@ -741,7 +746,7 @@ describe("a mail that left its folder without Remit", () => {
 		await w.client.message.transitionPlacement(
 			messageId,
 			{ status: MessageStatus.active },
-			{ syncStatus: MessageSyncStatus.abandoned, uid: 0 },
+			{ syncStatus: MessageSyncStatus.failed, uid: 0 },
 		);
 		await requestSearch(emitFrom(w.ctx()), w.account, messageId);
 
@@ -764,7 +769,7 @@ describe("a mail that left its folder without Remit", () => {
 			deleted.messageId,
 			{ status: MessageStatus.active },
 			{
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation: MessageMutation.delete,
 			},
 		);
@@ -780,7 +785,7 @@ describe("a mail that left its folder without Remit", () => {
 		assert.ok(await w.undoneAt());
 	});
 
-	it("is searched for by its own job when the search for another mail leaves it out", async () => {
+	it("is searched for by its own job when the search for another mail leaves it out, also when its category is written", async () => {
 		const { w, inbox, drain } = await arrange();
 		const deleted = [await w.message(inbox), await w.message(inbox)];
 		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
@@ -792,13 +797,17 @@ describe("a mail that left its folder without Remit", () => {
 				messageId,
 				{ status: MessageStatus.active },
 				{
-					syncStatus: MessageSyncStatus.abandoned,
+					syncStatus: MessageSyncStatus.failed,
 					abandonedMutation: MessageMutation.delete,
 				},
 			);
 			await requestSearch(emitFrom(w.ctx()), w.account, messageId);
 		}
 
+		await push(w, 1, w.ctx(), deleted[0]);
+		await w.client.message.update(deleted[1].messageId, {
+			category: MessageCategory.newsletter,
+		});
 		await drain();
 
 		for (const { messageId } of deleted) {
@@ -1102,7 +1111,6 @@ describe("a mail without a Message-ID that left its folder without Remit", () =>
 		w.queue.answer(async () => {
 			const { type, messageId } = w.queued().at(-1) as Record<string, string>;
 			if (type !== "PLACEMENT_MOVE_PUSH") return {};
-			await setTimeout(2);
 			await w.client.message.update(messageId, {
 				category: MessageCategory.newsletter,
 			});
@@ -1149,20 +1157,9 @@ describe("a mail without a Message-ID that left its folder without Remit", () =>
 		}
 	});
 
-	it("is searched for once by each group of deletes, also when a host keeps a lock until its release", async (t) => {
+	it("is searched for once by each group of deletes", async () => {
 		const { w, inbox, drain } = await arrange();
 		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
-		const { mailboxLock } = w.client;
-		const tryAcquireLock = mailboxLock.tryAcquireLock.bind(mailboxLock);
-		t.mock.method(
-			mailboxLock,
-			"tryAcquireLock",
-			async (...lock: Parameters<typeof tryAcquireLock>) => {
-				const [mailboxId, eventName, accountId] = lock;
-				const held = await mailboxLock.get(accountId, mailboxId, eventName);
-				return held ? false : tryAcquireLock(...lock);
-			},
-		);
 		w.imap.log.length = 0;
 
 		for (const group of ["first", "second"]) {
@@ -1324,6 +1321,40 @@ describe("a labelled mail that left, with a copy of its own in the list", () => 
 		}
 	});
 
+	it("is left to its own delete by the search for another mail, also with an answered invitation", async () => {
+		const { w, inbox, archive, old } = await labelledIn();
+		const other = await w.message(inbox);
+		await answerInvitation(w, old);
+		const copy = await copyIn(w, archive, old);
+		for (const { messageId } of [other, old]) {
+			await w.client.messageMove.deleteMessage(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+				{ permanent: true },
+			);
+		}
+		const jobs = w
+			.queued()
+			.filter(({ type }) => type === "MESSAGE_DELETE")
+			.slice(-2);
+		w.imap.empty("INBOX");
+		for (const job of jobs) {
+			await handleMessageDelete(job as never as MessageDeleteEvent, w.ctx(), 1);
+		}
+
+		await push(w, 1, w.ctx(), other);
+		assert.equal(await w.row(other.messageId), undefined);
+		assert.equal(
+			(await w.row(old.messageId))?.syncStatus,
+			MessageSyncStatus.failed,
+		);
+
+		await push(w, 1, w.ctx(), old);
+		assert.equal(await w.row(old.messageId), undefined);
+		assert.equal(await labels(w, copy), 0);
+	});
+
 	it("stays with an answered invitation, also when the person deletes it", async () => {
 		const { w, archive, old, leave, drain, assertStays } = await labelledIn();
 		await answerInvitation(w, old);
@@ -1344,40 +1375,73 @@ describe("a labelled mail that left, with a copy of its own in the list", () => 
 
 	const passing: Record<
 		string,
-		(w: World, copy: MessageItem) => Promise<unknown>
+		(
+			w: World,
+			copy: MessageItem,
+		) => Record<"begin" | "end", () => Promise<unknown>>
 	> = {
-		"the copy is on its way out": (w, { messageId }) =>
-			w.client.message.transitionPlacement(
-				messageId,
-				{},
-				{ status: MessageStatus.deleting },
-			),
-		"the folder of the copy is being deleted": (w, { mailboxId }) =>
-			w.client.mailbox.transition(w.account.accountId, mailboxId, {
-				from: [MailboxSyncStatus.synced],
-				to: MailboxSyncStatus.deleting,
-			}),
-		"the folder of the copy is being renumbered": (w, { mailboxId }) =>
-			w.client.mailbox.update(w.account.accountId, mailboxId, {
-				cursorState: MailboxCursorState.rebuilding,
-			}),
+		"the copy is on its way out": (w, { messageId }) => {
+			const mark = (status: MessageItem["status"]) => () =>
+				w.client.message.transitionPlacement(messageId, {}, { status });
+			return {
+				begin: mark(MessageStatus.deleting),
+				end: mark(MessageStatus.active),
+			};
+		},
+		"the folder of the copy is being deleted": (w, { mailboxId }) => {
+			const { synced, deleting } = MailboxSyncStatus;
+			type Status = MailboxItem["syncStatus"];
+			const change = (from: Status, to: Status) => () =>
+				w.client.mailbox.transition(w.account.accountId, mailboxId, {
+					from: [from],
+					to,
+				});
+			return {
+				begin: change(synced, deleting),
+				end: change(deleting, synced),
+			};
+		},
+		"the folder of the copy is being renumbered": (w, { mailboxId }) => {
+			const write = (cursorState: MailboxItem["cursorState"]) => () =>
+				w.client.mailbox.update(w.account.accountId, mailboxId, {
+					cursorState,
+				});
+			return {
+				begin: write(MailboxCursorState.rebuilding),
+				end: write(MailboxCursorState.normal),
+			};
+		},
 	};
-	for (const [name, happen] of Object.entries(passing)) {
-		it(`is tried again while ${name}, and stays after the last try`, async () => {
-			const { w, archive, old, leave, assertStays } = await labelledIn();
+	for (const [name, change] of Object.entries(passing)) {
+		it(`is tried again while ${name}, and by a later sync after the last try`, async () => {
+			const { w, inbox, archive, old, leave } = await labelledIn();
 			const copy = await copyIn(w, archive, old);
-			await happen(w, copy);
+			const { begin, end } = change(w, copy);
+			await begin();
 
 			await assert.rejects(leave(), /asking once more/);
 			await assert.rejects(push(w, 2), /asking once more/);
+			await push(w, 3);
 			assert.notEqual(
 				(await w.row(old.messageId))?.syncStatus,
 				MessageSyncStatus.abandoned,
 			);
-
-			await push(w, 3);
-			await assertStays();
+			assert.equal(await labels(w, old), 1);
 			assert.equal(await labels(w, copy), 0);
+
+			await end();
+			const sent = w.queued().length;
+			await secondRound(w, inbox);
+			assert.deepEqual(
+				w
+					.queued()
+					.slice(sent)
+					.map(({ type }) => type),
+				["PLACEMENT_MOVE_PUSH"],
+			);
+			await push(w, 1);
+			assert.equal(await w.row(old.messageId), undefined);
+			assert.equal(await labels(w, copy), 1);
 		});
 	}
 });

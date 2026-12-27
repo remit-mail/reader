@@ -16,7 +16,6 @@ import {
 	type ServerFlagsWrite,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
-	type WhichPlacements,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import {
@@ -1572,8 +1571,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	async listActivePlacements(
 		mailboxId: string,
 		uids: readonly number[] | "Any",
-		which: WhichPlacements,
-		page?: Parameters<IMessageRepository["listActivePlacements"]>[3],
+		page?: Parameters<IMessageRepository["listActivePlacements"]>[2],
 	): Promise<RowPlacement[]> {
 		const row = sql`${messageTable}.rowid`;
 		const placements = this.db
@@ -1591,12 +1589,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(messageTable.mailboxId, mailboxId),
 					uids === "Any" ? undefined : inList(messageTable.uid, uids),
 					eq(messageTable.status, "active"),
-					or(
-						ne(messageTable.syncStatus, "abandoned"),
-						which === "Asked"
-							? ne(messageTable.abandonedMutation, "none")
-							: undefined,
-					),
+					ne(messageTable.syncStatus, "abandoned"),
 					ownsItsUid,
 					page?.after
 						? gt(

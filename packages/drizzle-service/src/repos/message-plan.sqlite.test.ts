@@ -134,7 +134,7 @@ describe("message lookups without sqlite_stat1", () => {
 		["listUids", () => repos.message.listUids("folder", 0, 10)],
 		[
 			"listActivePlacements",
-			() => repos.message.listActivePlacements("folder", [1, 2, 3], "Settled"),
+			() => repos.message.listActivePlacements("folder", [1, 2, 3]),
 		],
 	] as const) {
 		test(`${name} searches the folder by UID`, async () => {
@@ -151,7 +151,7 @@ describe("message lookups without sqlite_stat1", () => {
 		const plan = queryPlan(
 			sqlite,
 			await selectsIssuedDuring(() =>
-				repos.message.listActivePlacements("folder", "Any", "Asked", {
+				repos.message.listActivePlacements("folder", "Any", {
 					limit: 1,
 				}),
 			),
@@ -167,7 +167,7 @@ describe("message lookups without sqlite_stat1", () => {
 		const plan = queryPlan(
 			sqlite,
 			await selectsIssuedDuring(() =>
-				repos.message.listActivePlacements("folder", [0], "Settled", {
+				repos.message.listActivePlacements("folder", [0], {
 					after: "message",
 					limit: 10,
 				}),
