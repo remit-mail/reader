@@ -462,13 +462,21 @@ export const handleMessageDelete = async (
 	 * connection. Where either says the server may have been asked, it is
 	 * asked again — {@link probePausedPlacement}, on the unguarded handle. A
 	 * permanent delete has no second folder to ask: its row goes back on the
-	 * source, and the search after the rebuild removes it if the erase had landed.
+	 * source as not deleted, unless it was claimed and the erase may have left.
 	 */
 	const settlePausedDelete = async (
 		getRawConnection: () => Promise<IImapConnection>,
 		commandIssued: boolean,
 		folders: Folders,
 	): Promise<void> => {
+		if (operation === "permanent_delete") {
+			await refuseDelete(
+				"message_delete_dropped_on_pause",
+				"source mailbox cursor paused",
+			);
+			return;
+		}
+
 		const mayHaveIssued = commandIssued || receiveCount > 1;
 		const isProbeableTrashMove =
 			mayHaveIssued &&
@@ -499,9 +507,7 @@ export const handleMessageDelete = async (
 			// rebuild walks, and a row it cannot match against a fresh envelope
 			// snapshot is one it has searched for.
 			await handBackDelete(
-				operation === "permanent_delete"
-					? MessageSyncStatus.abandoned
-					: MessageSyncStatus.synced,
+				MessageSyncStatus.synced,
 				{ metric: "message_delete_dropped_on_pause" },
 				`source mailbox cursor paused, placement ${placement.kind}`,
 			);
