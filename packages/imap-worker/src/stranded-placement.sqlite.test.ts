@@ -531,7 +531,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 
 		assert.deepEqual(await placementOf(a), {
 			...backIn(a, a.inbox),
-			syncStatus: MessageSyncStatus.abandoned,
+			syncStatus: MessageSyncStatus.synced,
 		});
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),

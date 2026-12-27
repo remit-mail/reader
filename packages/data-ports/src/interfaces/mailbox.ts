@@ -100,6 +100,19 @@ export interface IMailboxRepository {
 		intent: MailboxSubtreeTransitionIntent,
 	): Promise<MailboxItem[] | null>;
 	delete(accountId: string, mailboxId: string): Promise<void>;
+	/**
+	 * Take away a folder that the mail server no longer has. Its row goes last: while
+	 * mail stands in it, or a move of ours is taking mail out of it, the row stays as
+	 * `gone`. It then gives its path free, and only {@link findBySyncStatus} still
+	 * reads it. Every other read answers as if the folder has no row. The row of a copy
+	 * that was given up (`deleted`) stands for no mail, so it goes with the folder.
+	 *
+	 * Nothing happens when the folder isn't at the path that the caller read any more,
+	 * or when a change of ours is recorded on it.
+	 */
+	deleteOnceEmpty(
+		folder: Pick<MailboxItem, "accountId" | "mailboxId" | "fullPath">,
+	): Promise<void>;
 	deleteMany(accountId: string, mailboxIds: string[]): Promise<void>;
 	/**
 	 * Remove a folder along with the mail it holds (D8): the messages through
@@ -157,6 +170,7 @@ export interface IMailboxRepository {
 		pathPrefix: string,
 		delimiter?: string,
 	): Promise<MailboxItem[]>;
+	/** The only read that gives folders that are `gone`, when asked for those. */
 	findBySyncStatus(
 		accountId: string,
 		syncStatus: MailboxItem["syncStatus"],

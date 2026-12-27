@@ -27,6 +27,7 @@ import { mailboxTable } from "../schema/i4-mailbox.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { messageTable } from "../schema.js";
 import { inList } from "./in-list.js";
+import { isFolderHere } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -122,21 +123,24 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 
 	/** A folder goes with its warnings, so none may come after that. */
 	private deleteOfGoneFolders(keys: SyncWarningKey[]) {
-		return this.db
-			.delete(syncWarningTable)
-			.where(
-				and(
-					inList(syncWarningTable.mailboxId, [
-						...new Set(keys.map((key) => key.mailboxId)),
-					]),
-					notExists(
-						this.db
-							.select({ mailboxId: mailboxTable.mailboxId })
-							.from(mailboxTable)
-							.where(eq(mailboxTable.mailboxId, syncWarningTable.mailboxId)),
-					),
+		return this.db.delete(syncWarningTable).where(
+			and(
+				inList(syncWarningTable.mailboxId, [
+					...new Set(keys.map((key) => key.mailboxId)),
+				]),
+				notExists(
+					this.db
+						.select({ mailboxId: mailboxTable.mailboxId })
+						.from(mailboxTable)
+						.where(
+							and(
+								eq(mailboxTable.mailboxId, syncWarningTable.mailboxId),
+								isFolderHere,
+							),
+						),
 				),
-			);
+			),
+		);
 	}
 
 	/**

@@ -10,7 +10,7 @@ import type { RepositoryDb } from "../db.js";
 import { randomId } from "../id.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
 import { insertWhere } from "./sighted-mail.js";
-import { folderExists } from "./still-there.js";
+import { folderHasRow } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -59,7 +59,7 @@ export class MailboxLockRepo implements IMailboxLockRepository {
 					ttl,
 				},
 			],
-			folderExists(this.db, mailboxId),
+			folderHasRow(this.db, mailboxId),
 		)
 			.onConflictDoUpdate({
 				target: [mailboxLockTable.mailboxId, mailboxLockTable.eventName],
