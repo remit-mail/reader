@@ -7,6 +7,7 @@ import {
 	NOT_CHECKED,
 	type PlacementPredicate,
 	type RemovedMail,
+	type RowPlacement,
 	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
@@ -15,6 +16,7 @@ import {
 	readStoredSpamVerdict,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
+	type WhichPlacements,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import {
@@ -437,7 +439,14 @@ export const strandedPlacementCondition = (
 		or(
 			and(
 				eq(messageTable.status, "moving"),
-				inList(messageTable.originalMailboxId, mailboxIds),
+				or(
+					inList(messageTable.originalMailboxId, mailboxIds),
+					// Without its source folder, only the destination says whose move it is.
+					and(
+						inList(messageTable.mailboxId, mailboxIds),
+						sql`not exists (select 1 from ${mailboxTable} where ${mailboxTable.mailboxId} = ${messageTable.originalMailboxId})`,
+					),
+				),
 				isNotNull(messageTable.originalUid),
 			),
 			and(
@@ -1328,13 +1337,19 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.map(toMessageItem);
 	}
 
-	async listUids(mailboxId: string): Promise<number[]> {
+	async listUids(
+		mailboxId: string,
+		after: number,
+		limit: number,
+	): Promise<number[]> {
 		const rows = await this.db
-			.select({ uid: messageTable.uid })
+			.selectDistinct({ uid: messageTable.uid })
 			.from(messageTable)
 			.where(
-				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, 0)),
-			);
+				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, after)),
+			)
+			.orderBy(messageTable.uid)
+			.limit(limit);
 		return rows.map(({ uid }) => uid);
 	}
 
@@ -1444,6 +1459,39 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		return rows.map(toMessageItem);
+	}
+
+	async listActivePlacements(
+		mailboxId: string,
+		uids: readonly number[],
+		which: WhichPlacements,
+	): Promise<RowPlacement[]> {
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uid: messageTable.uid,
+				status: messageTable.status,
+				syncStatus: messageTable.syncStatus,
+				abandonedMutation: messageTable.abandonedMutation,
+			})
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.mailboxId, mailboxId),
+					inList(messageTable.uid, uids),
+					eq(messageTable.status, "active"),
+					which === "All"
+						? undefined
+						: or(
+								ne(messageTable.syncStatus, "abandoned"),
+								which === "Asked"
+									? ne(messageTable.abandonedMutation, "none")
+									: undefined,
+							),
+					ownsItsUid,
+				),
+			);
 	}
 
 	async listIdentityCandidates(

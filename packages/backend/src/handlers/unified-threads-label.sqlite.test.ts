@@ -214,7 +214,7 @@ describe("listing one label across every account (#1639)", () => {
 		await writeAccountMuted(
 			client.accountSetting,
 			ACCOUNT_CONFIG_ID,
-			muted.accountId,
+			await client.account.get(muted.accountId),
 			{ value: true, setAt: NOW },
 		);
 

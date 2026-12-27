@@ -1,4 +1,9 @@
-import type { AccountItem, MailboxItem, MessageItem } from "@remit/data-ports";
+import type {
+	AccountItem,
+	MailboxItem,
+	MessageItem,
+	RowPlacement,
+} from "@remit/data-ports";
 import {
 	CalendarSuggestionState,
 	MessageMutation,
@@ -7,14 +12,17 @@ import {
 } from "@remit/domain-enums";
 import {
 	couldBeSameMail,
-	departedRowsOf,
+	departedOf,
 	guardConnectionCursor,
+	type IImapConnection,
 	isFolderMutationInFlight,
 	isGivenBack,
 	MailboxCursorPausedError,
 	type SoughtMail,
 	soughtMailsOf,
+	unlistedRowsOf,
 } from "@remit/mailbox-service";
+import pMap from "p-map";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
@@ -37,15 +45,27 @@ import { emitMailboxResync } from "./message-move.js";
 /** Keeps an event far below what a queue takes. */
 const MAILS_PER_SECOND_LOOK = 5000;
 
+/** Keeps a job far below the time and memory it may take. The next one takes the rest. */
+const MAILS_PER_SEARCH = 5000;
+
+/** The entry in the lock store that says when the last search for a mail that was given back began. */
+const SEARCH_BEGAN = "DEPARTED_MAIL_SEARCH";
+
+const SETTLE_CONCURRENCY = 20;
+
+/** Following a mail takes many steps, one after the other. */
+const FOLLOWS_PER_SEARCH = 300;
+
 /**
  * Looks for mail that left its folder without Remit: another program took it, and
  * only the server can say whether it is somewhere else or gone. It is asked for by
  * a move or delete that found its mail in neither folder and gave the row back,
  * and by a sync round that misses mail.
  *
- * One search is for all such mail of the folder, because each search asks every
- * folder of the account. A job whose row was looked at after the job was sent has
- * nothing left to do.
+ * One search is for many such mails of the folder, because each search asks every
+ * folder of the account. When it leaves some, it asks for another round of the
+ * folder, which finds them. A job whose row a search has written after the job was
+ * sent has nothing left to do.
  *
  * It reconciles (imap-mutations R2) and holds nothing up: it is not in the
  * account's line, and it gives the connection back between its questions. It
@@ -90,7 +110,7 @@ export const searchDepartedMail = async (
 	const wasLookedAt =
 		givenBack !== undefined &&
 		receiveCount === 1 &&
-		givenBack.updatedAt > event.timestamp &&
+		(await wasSearchedFor(ctx, account, givenBack, event.timestamp)) &&
 		!(isErase && (await hasLabels(ctx, givenBack)));
 	const mailboxId =
 		departedFrom ?? (wasLookedAt ? undefined : givenBack?.mailboxId);
@@ -112,7 +132,10 @@ export const searchDepartedMail = async (
 		account.accountId,
 		mailboxId,
 	);
-	if (source.kind === "gone") return;
+	if (source.kind === "gone") {
+		await tellChangeUndone(ctx.client, account);
+		return;
+	}
 
 	let isAnswered = true;
 	await withOAuthLifecycle(
@@ -153,19 +176,39 @@ export const searchDepartedMail = async (
 	if (isAnswered) await tellChangeUndone(ctx.client, account);
 };
 
+/**
+ * Whether another search has taken this row in since the job was sent. Other jobs
+ * write a row too, so only a write after such a search began counts. A search takes
+ * in the rows of other mail only when they have a UID and a person moved or deleted
+ * that mail.
+ */
+const wasSearchedFor = async (
+	{ client }: ProcessContext,
+	{ accountId }: AccountItem,
+	{ mailboxId, uid, abandonedMutation, updatedAt }: MessageItem,
+	sentAt: number,
+): Promise<boolean> => {
+	if (uid === 0 || abandonedMutation === MessageMutation.none) return false;
+	const last = await client.mailboxLock.get(accountId, mailboxId, SEARCH_BEGAN);
+	return !!last && last.acquiredAt > sentAt && updatedAt >= last.acquiredAt;
+};
+
 /** What a row must still say when its search ends (R3). */
-const asRead = ({ status, syncStatus, mailboxId, uid }: MessageItem) => ({
+const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 	status,
 	syncStatus,
 	mailboxId,
 	uid,
 });
 
-/** Resolves `false` when every row still waits for its second look. */
+/**
+ * Resolves `false` when the app has nothing to read yet: the mail that the search is
+ * about still waits for its second look, or every mail does.
+ */
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
-	{ messageId, isErase, soughtBefore }: PlacementMovePushEvent,
+	{ messageId, departedFrom, isErase, soughtBefore }: PlacementMovePushEvent,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
@@ -180,63 +223,96 @@ const search = async (
 	const { accountId } = account;
 	const { mailboxId } = source;
 
-	const departed = await ask(async (connection) => {
-		const guarded = guardConnectionCursor(
-			connection,
-			{ mailboxService },
+	if (departedFrom === undefined) {
+		// It is a note and holds nothing. A host can keep a lock until its release, so
+		// the next search releases it before it writes its own.
+		const { mailboxLock } = ctx.client;
+		await mailboxLock.releaseLock(
 			accountId,
-			source,
+			mailboxId,
+			SEARCH_BEGAN,
+			mailboxId,
 		);
-		await guarded.openBox(source.fullPath, true, true);
-		return departedRowsOf(guarded, messageService, mailboxId, givenBack);
-	});
-	const rows = new Map(
-		[...departed, ...(givenBack?.uid === 0 ? [givenBack] : [])]
-			.filter((row) =>
-				soughtBefore
-					? soughtBefore.includes(row.uid)
-					: givenBack || !isGivenBack(row),
-			)
-			.map((row) => [row.messageId, row]),
+		await mailboxLock.tryAcquireLock(
+			mailboxId,
+			SEARCH_BEGAN,
+			accountId,
+			mailboxId,
+			-1,
+		);
+	}
+
+	const askSource = <T>(
+		question: (connection: IImapConnection) => Promise<T>,
+	): Promise<T> =>
+		ask(async (connection) => {
+			const guarded = guardConnectionCursor(
+				connection,
+				{ mailboxService },
+				accountId,
+				source,
+			);
+			await guarded.openBox(source.fullPath, true, true);
+			return question(guarded);
+		});
+	const listed = new Set(
+		await askSource((connection) => connection.search(["ALL"])),
 	);
+	const among = soughtBefore && new Set(soughtBefore);
+	const rows = new Map<string, RowPlacement>();
+	const addDeparted = async (some: readonly RowPlacement[]) => {
+		const departed = await askSource((connection) =>
+			departedOf(connection, some),
+		);
+		for (const row of departed) rows.set(row.messageId, row);
+	};
+	// It can stand below all that the folder shows, or have no UID.
+	if (
+		givenBack &&
+		!listed.has(givenBack.uid) &&
+		(among?.has(givenBack.uid) ?? true)
+	) {
+		await addDeparted([givenBack]);
+	}
+	const others = among ? "All" : givenBack ? "Asked" : "Settled";
+	// The search before a full second look can have left some.
+	let isMoreLeft = soughtBefore?.length === MAILS_PER_SECOND_LOOK;
+	for await (const some of unlistedRowsOf(
+		listed,
+		messageService,
+		mailboxId,
+		others,
+		among,
+	)) {
+		if (rows.size >= MAILS_PER_SEARCH) {
+			isMoreLeft = true;
+			break;
+		}
+		await addDeparted(some);
+	}
 	if (rows.size === 0) return true;
 
-	const mails = await soughtMailsOf(
-		{ messageService, storageService, log },
-		account,
-		[...rows.keys()],
-	);
-	const whereabouts = await whereaboutsOf(
-		{ ask, mailboxService },
-		accountId,
-		mails,
-	);
-
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0 };
-	const keep = (row: MessageItem) =>
+	const keep = (row: RowPlacement) =>
 		messageService.transitionPlacement(row.messageId, asRead(row), {
 			syncStatus: MessageSyncStatus.abandoned,
 		});
-	const isOwn = (row: MessageItem) => row.messageId === givenBack?.messageId;
-	const isAsked = (row: MessageItem) =>
+	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
+	const isAsked = (row: RowPlacement) =>
 		isOwn(row) ||
 		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
-	// A row that says nothing about its mail can't be searched for.
-	const sought = new Set(mails.map((mail) => mail.messageId));
-	for (const row of rows.values()) {
-		if (sought.has(row.messageId)) continue;
-		count.inDoubt += 1;
-		await keep(row);
-	}
 	const found: Found[] = [];
 	const unproven: number[] = [];
 	let isAnotherLookDue = false;
-	for (const mail of mails) {
+	const settle = async (
+		mail: SoughtMail,
+		where: Whereabouts | undefined,
+	): Promise<void> => {
 		const row = rows.get(mail.messageId);
-		const where = whereabouts.get(mail.messageId);
-		if (!row || !where) continue;
+		if (!row || !where) return;
 		if (where.kind === "Found" && row.uid !== 0) {
-			found.push({ ...where, row, mail });
+			if (isOwn(row)) found.unshift({ ...where, row, mail });
+			else found.push({ ...where, row, mail });
 		} else if (
 			where.kind === "InDoubt" &&
 			where.isPassing &&
@@ -270,7 +346,35 @@ const search = async (
 		) {
 			count.gone += 1;
 		}
+	};
+	const mails = await soughtMailsOf(
+		{ messageService, storageService, log },
+		account,
+		[...rows.keys()],
+	);
+	const whereabouts = await whereaboutsOf(
+		{ ask, mailboxService },
+		accountId,
+		mails,
+	);
+	// A row that says nothing about its mail can't be searched for.
+	const sought = new Set(mails.map((mail) => mail.messageId));
+	for (const row of rows.values()) {
+		if (sought.has(row.messageId)) continue;
+		count.inDoubt += 1;
+		await keep(row);
 	}
+	// Copies of one mail go one after the other: whether a row goes can depend on
+	// the row of its copy.
+	await pMap(
+		Map.groupBy(mails, ({ sentDate }) => sentDate).values(),
+		async (copies) => {
+			for (const mail of copies) {
+				await settle(mail, whereabouts.get(mail.messageId));
+			}
+		},
+		{ concurrency: SETTLE_CONCURRENCY },
+	);
 	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
 		await requestSearch(emitFrom(ctx), account, messageId, {
 			departedFrom: mailboxId,
@@ -278,8 +382,24 @@ const search = async (
 			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
 		});
 	}
-	for (const mail of found) {
-		if (await follow(mail, ctx, account, ask)) count.found += 1;
+	if (found.length > FOLLOWS_PER_SEARCH) isMoreLeft = true;
+	const followedTo = new Set<string>();
+	try {
+		for (const mail of found.slice(0, FOLLOWS_PER_SEARCH)) {
+			const end = await follow(mail, ctx, account, ask);
+			if (end === "Busy") isMoreLeft = true;
+			if (end !== "Followed") continue;
+			count.found += 1;
+			if (mail.mailbox) followedTo.add(mail.mailbox.mailboxId);
+		}
+	} finally {
+		// A sync of such a folder that met the lock was skipped.
+		for (const foundIn of followedTo) {
+			await emitMailboxResync(emitFrom(ctx), {
+				accountId,
+				mailboxId: foundIn,
+			});
+		}
 	}
 	log.info(
 		{
@@ -288,6 +408,7 @@ const search = async (
 			mailboxId,
 			sought: rows.size,
 			...count,
+			isMoreLeft,
 		},
 		"Search for departed mail ended; the rows of mail that no folder holds were removed",
 	);
@@ -296,12 +417,17 @@ const search = async (
 			`No folder shows some mail that left ${mailboxId}; asking once more before its rows go`,
 		);
 	}
-	return unproven.length < rows.size;
+	// While all of these wait for their second look, that one asks for the round.
+	const isAnswered = unproven.length < rows.size;
+	if (isMoreLeft && isAnswered) {
+		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
+	}
+	return isAnswered && !(givenBack && unproven.includes(givenBack.uid));
 };
 
 const hasLabels = async (
 	{ client }: ProcessContext,
-	{ messageId }: MessageItem,
+	{ messageId }: RowPlacement,
 ): Promise<boolean> =>
 	(await client.messageLabel.listByMessageId(messageId)).length > 0;
 
@@ -309,7 +435,7 @@ const hasLabels = async (
 const hasAnswer = async (
 	{ client }: ProcessContext,
 	{ accountConfigId }: AccountItem,
-	{ messageId }: MessageItem,
+	{ messageId }: RowPlacement,
 ): Promise<boolean> =>
 	(
 		await client.calendarSuggestion.listByMessage(accountConfigId, messageId)
@@ -323,7 +449,7 @@ const hasAnswer = async (
 const isCopyListed = async (
 	{ client }: ProcessContext,
 	{ accountId, accountConfigId }: AccountItem,
-	{ messageId }: MessageItem,
+	{ messageId }: RowPlacement,
 ): Promise<boolean> => {
 	const candidates = (dates: number[], ids: string[]) =>
 		client.message.listIdentityCandidates(
@@ -343,17 +469,21 @@ const isCopyListed = async (
 };
 
 type Found = Extract<Whereabouts, { kind: "Found" }> & {
-	row: MessageItem;
+	row: RowPlacement;
 	mail: SoughtMail;
 };
 
-/** Lets a row follow its mail. Resolves `false` when the row changed meanwhile. */
+/**
+ * Lets a row follow its mail. `Changed` when the row did so meanwhile. `Busy` when
+ * the folder is being synced: that sync can follow the mail itself, and otherwise
+ * the next round of the folder it left asks again.
+ */
 const follow = async (
 	{ row, mail, fullPath, mailbox: foundMailbox, read }: Found,
 	ctx: ProcessContext,
 	account: AccountItem,
 	ask: AskServer,
-): Promise<boolean> => {
+): Promise<"Followed" | "Changed" | "Busy"> => {
 	const { mailbox: mailboxService } = ctx.client;
 	const { accountId } = account;
 	const { messageId } = row;
@@ -404,13 +534,14 @@ const follow = async (
 			underLock,
 		);
 	if (!executed) {
+		// No round asks for a row that was given back, so its job tries again.
+		if (!isGivenBack(row)) return "Busy";
 		throw new Error(`Folder ${foundIn} is being synced; trying again`);
 	}
-	if (!hasFollowed) return false;
+	if (!hasFollowed) return "Changed";
 
-	// A sync of this folder that met the lock was skipped.
-	await emitMailboxResync(emit, { accountId, mailboxId: foundIn });
-	if (!row.bodyStorageKey) {
+	const [followed] = await ctx.client.message.get([messageId]);
+	if (followed && !followed.bodyStorageKey) {
 		const event: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
 			type: "SYNC_MESSAGE_BODY",
 			accountId,
@@ -419,5 +550,5 @@ const follow = async (
 		};
 		await emit(event);
 	}
-	return true;
+	return "Followed";
 };

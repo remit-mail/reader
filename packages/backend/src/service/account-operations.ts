@@ -168,7 +168,7 @@ export const appointFolderRoleFor = async (
 	await writeFolderRoleAppointment(
 		accountSetting,
 		accountConfigId,
-		accountId,
+		existing,
 		role,
 		input.mailboxId ?? null,
 		lastKnownPath,
@@ -424,7 +424,7 @@ export const createAccountFor = async (
 		await upsertAccountDisplayName(
 			accountSetting,
 			accountConfigId,
-			newAccount.accountId,
+			newAccount,
 			input.displayName,
 		);
 	}
@@ -676,7 +676,7 @@ export const updateAccountFor = async (
 			`The mail servers, login or password of ${existing.email} changed while you were saving. Nothing was saved. Open the account again, check its settings and save once more.`,
 		);
 	}
-	if (answer) await accountSetting.upsert(answer);
+	if (answer) await accountSetting.upsertOfAccount(existing, answer);
 	if (input.password || input.smtpPassword)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
 	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
@@ -689,7 +689,7 @@ export const updateAccountFor = async (
 		await upsertAccountDisplayName(
 			accountSetting,
 			accountConfigId,
-			accountId,
+			existing,
 			input.displayName,
 		);
 	}
@@ -697,7 +697,7 @@ export const updateAccountFor = async (
 		await writeAccountComposeLanguages(
 			accountSetting,
 			accountConfigId,
-			accountId,
+			existing,
 			input.composeLanguages,
 		);
 	}
@@ -706,7 +706,7 @@ export const updateAccountFor = async (
 			await writeAccountMuted(
 				accountSetting,
 				accountConfigId,
-				accountId,
+				existing,
 				input.muted,
 			);
 		}
@@ -720,7 +720,7 @@ export const updateAccountFor = async (
 		input.signaturePlainText !== undefined ||
 		input.signatureHtml !== undefined
 	) {
-		await upsertAccountSignature(accountSetting, accountConfigId, accountId, {
+		await upsertAccountSignature(accountSetting, accountConfigId, existing, {
 			plainText: input.signaturePlainText,
 			html: input.signatureHtml,
 		});

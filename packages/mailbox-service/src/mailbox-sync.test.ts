@@ -58,7 +58,10 @@ beforeEach(async () => {
 
 afterEach(() => store.close());
 
-const sweep = (connection: FakeImapConnection = imap.connection()) =>
+const sweep = (
+	connection: FakeImapConnection = imap.connection(),
+	beforeRemoval: (mailbox: MailboxItem) => Promise<void> = async () => {},
+) =>
 	new MailboxSyncService(
 		store.mailbox,
 		store.mailboxSpecialUse,
@@ -68,6 +71,7 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 		connection,
 		new Set(),
 		async () => {},
+		beforeRemoval,
 	);
 
 const rows = async () =>

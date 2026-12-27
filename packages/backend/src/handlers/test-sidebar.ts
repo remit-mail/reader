@@ -245,15 +245,16 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				specialUse: [MailboxSpecialUse.Trash],
 			});
 			const quiet = await seedFolder(open.accountId, "Quiet");
-			await applyMailboxOverrideChanges(repos.accountSetting, config, quiet, {
-				muted: MUTED,
-			});
-			await writeAccountMuted(
+			await applyMailboxOverrideChanges(
 				repos.accountSetting,
 				config,
-				muted.accountId,
-				MUTED,
+				open,
+				quiet,
+				{
+					muted: MUTED,
+				},
 			);
+			await writeAccountMuted(repos.accountSetting, config, muted, MUTED);
 			for (const { accountId } of [open, muted, deleted]) {
 				const folder = await seedFolder(accountId, "Labels/Work");
 				await repos.labelMailbox.put({
@@ -314,10 +315,16 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			});
 			await seedFolder(accounts[1].accountId, "INBOX");
 			await repos.labelMailbox.put({ labelId, accountId, mailboxId: work });
-			await applyMailboxOverrideChanges(repos.accountSetting, config, work, {
-				displayNameOverride: "Projects",
-				muted: MUTED,
-			});
+			await applyMailboxOverrideChanges(
+				repos.accountSetting,
+				config,
+				accounts[0],
+				work,
+				{
+					displayNameOverride: "Projects",
+					muted: MUTED,
+				},
+			);
 			const { messageId: moving } = await repos.message.create({
 				messageId: base36uuid(),
 				mailboxId: work,

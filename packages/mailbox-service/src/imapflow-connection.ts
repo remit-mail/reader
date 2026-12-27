@@ -100,6 +100,7 @@ const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 
 const VALUE_CRITERIA: Record<string, string> = {
 	UID: "uid",
+	SEQ: "seq",
 	FROM: "from",
 	TO: "to",
 	SUBJECT: "subject",
@@ -1067,7 +1068,7 @@ export class ImapFlowConnection {
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<void> => {
+	): Promise<{ isMarkedDeleted: boolean }> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1091,7 +1092,7 @@ export class ImapFlowConnection {
 			flagName !== MessageSystemFlag.Flagged
 		) {
 			await search();
-			return;
+			return { isMarkedDeleted: false };
 		}
 
 		// The flags of the mail itself decide, not the answer: imapflow answers `false`
@@ -1105,7 +1106,9 @@ export class ImapFlowConnection {
 		);
 		const flags = served ? served.flags : undefined;
 		if (flags) {
-			if (flags.has(flagName) === (operation === "add")) return;
+			if (flags.has(flagName) === (operation === "add")) {
+				return { isMarkedDeleted: flags.has(MessageSystemFlag.Deleted) };
+			}
 			throw new FlagRefusedError(currentMailbox, uid, flagName);
 		}
 
