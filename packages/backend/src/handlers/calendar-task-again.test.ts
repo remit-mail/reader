@@ -217,11 +217,13 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			await only();
 		});
 
-		it("keeps what the save that lands last has", async () => {
+		it("keeps the task that another first save made meanwhile", async () => {
 			const taskId = newTaskId();
-			meanwhile = () => save({ taskId, summary: "Second" });
+			meanwhile = async () => tick(await save({ taskId, summary: "Second" }));
 			await save({ taskId, summary: "First" });
-			assert.equal((await only()).summary, "First");
+			const task = await only();
+			assert.equal(task.summary, "First");
+			assert.equal(task.completed, true);
 		});
 
 		it("keeps a tick that comes in during a save", async () => {
