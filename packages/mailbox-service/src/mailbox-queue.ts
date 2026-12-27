@@ -162,10 +162,7 @@ export class MailboxQueueService {
 		if (created.outcome === "PathTaken") return created;
 		const { mailbox } = created;
 
-		this.log.info(
-			{ mailboxId: mailbox.mailboxId, path: mailbox.fullPath },
-			"Created mailbox (local)",
-		);
+		this.log.info({ mailboxId: mailbox.mailboxId }, "Created mailbox (local)");
 
 		// Enqueue IMAP sync
 		await this.enqueueEvent({
@@ -201,9 +198,7 @@ export class MailboxQueueService {
 		newPath: string,
 		accountId: string,
 	): Promise<MailboxItem> => {
-		// Get current mailbox to capture old path
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
-		const oldPath = mailbox.fullPath;
 
 		// One intent over the folder and every descendant, in one batch:
 		// IMAP RENAME moves the subtree in one command, so a partially recorded
@@ -236,8 +231,6 @@ export class MailboxQueueService {
 				intent: "rename",
 				from: mailbox.syncStatus,
 				to: MailboxSyncStatus.pending,
-				oldPath,
-				newPath,
 				subtreeSize: written.length,
 			},
 			"Recorded rename intent",
@@ -393,7 +386,6 @@ export class MailboxQueueService {
 				intent: "delete",
 				from: mailbox.syncStatus,
 				to: MailboxSyncStatus.deleting,
-				path: recorded.fullPath,
 			},
 			"Recorded delete intent",
 		);

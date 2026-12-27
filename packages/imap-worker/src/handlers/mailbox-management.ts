@@ -108,7 +108,7 @@ export const moveAppointmentLabels = (
 		renamed.delimiter,
 	).catch((error: unknown) => {
 		log.error(
-			{ accountId: account.accountId, ...renamed, error },
+			{ accountId: account.accountId, mailboxId: renamed.mailboxId, error },
 			"Renamed folder settled, but its role-appointment labels did not move",
 		);
 	});

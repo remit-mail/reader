@@ -286,13 +286,13 @@ export class MailboxManagementService {
 		const confirmedPath = serverPath !== path ? serverPath : undefined;
 
 		this.log.info(
-			{ mailboxId, path, serverPath, created: result.created },
+			{ mailboxId, created: result.created },
 			"Created mailbox on IMAP server",
 		);
 
 		if (subscribe) {
 			await connection.subscribeMailbox(serverPath);
-			this.log.info({ mailboxId, path: serverPath }, "Subscribed to mailbox");
+			this.log.info({ mailboxId }, "Subscribed to mailbox");
 		}
 
 		const holder =
@@ -306,8 +306,6 @@ export class MailboxManagementService {
 					accountId,
 					mailboxId,
 					intent: "create",
-					path,
-					serverPath,
 					existingMailboxId: holder.mailboxId,
 					outcome: "already-exists",
 				},
@@ -435,7 +433,7 @@ export class MailboxManagementService {
 		);
 
 		this.log.info(
-			{ accountId, mailboxId, intent: "rename", oldPath, newPath, confirmed },
+			{ accountId, mailboxId, intent: "rename" },
 			"Renamed mailbox on IMAP server",
 		);
 
@@ -463,7 +461,7 @@ export class MailboxManagementService {
 				),
 			)
 			.catch((error: unknown) => {
-				throw new FolderRenameSettleError(mailboxId, confirmed, error);
+				throw new FolderRenameSettleError(mailboxId, error);
 			});
 
 		if (!settled.some((row) => row.mailboxId === mailboxId)) return undefined;
@@ -519,7 +517,7 @@ export class MailboxManagementService {
 				const landed = listedPath(onServer, standing, newPath);
 				if (landed !== undefined) {
 					this.log.info(
-						{ accountId, mailboxId, intent: "rename", oldPath, newPath },
+						{ accountId, mailboxId, intent: "rename" },
 						"Source folder gone and the target is on the server: this rename already landed",
 					);
 					return { path: oldPath, newPath: landed };
@@ -552,7 +550,7 @@ export class MailboxManagementService {
 		rename: FolderRename,
 		reason: string,
 	): Promise<void> => {
-		const { oldPath, newPath, timestamp } = rename;
+		const { timestamp } = rename;
 		const root = await this.mailboxService
 			.get(accountId, mailboxId)
 			.catch((error: unknown) => {
@@ -569,8 +567,6 @@ export class MailboxManagementService {
 					mailboxId,
 					intent: "rename",
 					from: root?.syncStatus,
-					oldPath,
-					newPath,
 					outcome: "superseded",
 				},
 				"Refused rename recorded nothing: no row waits for it",
@@ -655,7 +651,7 @@ export class MailboxManagementService {
 		if (issued.outcome === "Kept") throw new FolderKeptError(issued.reason);
 
 		this.log.info(
-			{ accountId, mailboxId, intent: "delete", path },
+			{ accountId, mailboxId, intent: "delete" },
 			"The folder is gone from the IMAP server",
 		);
 
@@ -711,6 +707,10 @@ export class MailboxManagementService {
 						`Moving the mail in “${path}” to “${moveMailTo}” failed: the mail server refused it`,
 					);
 				}
+				this.log.info(
+					{ mailboxId: standing.mailboxId, intent: "delete" },
+					"Moved the folder's mail out before deleting it",
+				);
 			}
 			leavesForGood = isGoneOnceErasedFrom(
 				standing,
@@ -823,7 +823,6 @@ export class MailboxManagementService {
 			{
 				mailboxId: standing.mailboxId,
 				intent: "delete",
-				path,
 				recorded: uidValidity,
 				served: read.uidValidity,
 			},
@@ -868,12 +867,7 @@ export class MailboxManagementService {
 		await connection.openBox(path, false);
 		const moved = await connection.moveAllMessages(destination);
 		await connection.closeBox();
-		if (!moved) return false;
-		this.log.info(
-			{ path, destination, intent: "delete" },
-			"Moved the folder's mail out before deleting it",
-		);
-		return true;
+		return moved;
 	};
 
 	/**
