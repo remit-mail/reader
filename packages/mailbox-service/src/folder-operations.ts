@@ -5,8 +5,8 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
-import { carriesIntent, folderInFlight } from "./mailbox-intent.js";
-import type { MailboxQueueService } from "./mailbox-queue.js";
+import { isFolderMutationInFlight } from "./mailbox-presence.js";
+import { folderInFlight, type MailboxQueueService } from "./mailbox-queue.js";
 import { folderInAccount, ownedAccount } from "./ownership.js";
 import { accept, invalid, type Refusable, refuse } from "./refusal.js";
 
@@ -135,7 +135,7 @@ export const changeFolderPath = async (
 	const target = await renameTargetRefusal(deps, accountId, before, fullPath);
 	if (!target.ok) return target;
 
-	if (!carriesIntent(before)) {
+	if (isFolderMutationInFlight(before)) {
 		if (
 			before.syncStatus === MailboxSyncStatus.pending &&
 			before.pendingPath === fullPath

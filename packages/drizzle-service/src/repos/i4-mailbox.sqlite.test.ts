@@ -7,7 +7,6 @@ import { accountConfigTable, accountTable, mailboxTable } from "../schema.js";
 import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
-import { failedWith } from "../test-error.js";
 import {
 	applyMigrationSet,
 	shippedTableDdl,
@@ -140,49 +139,6 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.equal(waiting.updatedAt, 2000);
 	});
 
-	test("every later change of a folder has a later time, whatever the clock says", async (t) => {
-		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
-		const accountId = await savedAccount(db);
-		const [parent, child] = await Promise.all(
-			["Work", "Work/Clients"].map(async (path) =>
-				mailboxCreated(await repo.create(makeMailboxInput(accountId, path))),
-			),
-		);
-		t.mock.timers.setTime(5000);
-		await repo.update(accountId, child.mailboxId, { messageCount: 1 });
-		t.mock.timers.setTime(2000);
-		const rename = async () => {
-			const written = await repo.transitionSubtree(
-				accountId,
-				parent.mailboxId,
-				{
-					from: [MailboxSyncStatus.synced, MailboxSyncStatus.failed],
-					to: MailboxSyncStatus.pending,
-					newPath: "Projects",
-				},
-			);
-			return (written ?? []).map(({ updatedAt }) => updatedAt);
-		};
-		const end = (mailboxId: string, recordedBy: number) =>
-			repo.transition(accountId, mailboxId, {
-				from: [MailboxSyncStatus.pending],
-				recordedBy,
-				to: MailboxSyncStatus.failed,
-			});
-
-		const first = await rename();
-		assert.deepEqual(first, [5001, 5001]);
-		t.mock.timers.setTime(9000);
-		await repo.update(accountId, parent.mailboxId, { messageCount: 2 });
-		assert.ok(await end(child.mailboxId, 5001));
-		assert.ok(await end(parent.mailboxId, 5001));
-
-		const [second] = await rename();
-		assert.ok(second > 5001);
-		assert.equal(await end(parent.mailboxId, 5001), null);
-		assert.ok(await end(parent.mailboxId, second));
-	});
-
 	test("highestModseq round-trips a value above 2^53 without loss (reader#9)", async () => {
 		const accountId = await savedAccount(db);
 		const modseq = "18446744073709551615";
@@ -207,7 +163,7 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.equal(reread.highestModseq, "9007199254740993");
 	});
 
-	test("a row written without a state reads back synced (D1)", async () => {
+	test("a row written without a state reads back synced", async () => {
 		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Discovered")),
@@ -215,33 +171,6 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.equal(created.syncStatus, MailboxSyncStatus.synced);
 		const fetched = await repo.get(accountId, created.mailboxId);
 		assert.equal(fetched.syncStatus, MailboxSyncStatus.synced);
-	});
-
-	test("pendingPath round-trips and clears", async () => {
-		const accountId = await savedAccount(db);
-		const created = mailboxCreated(
-			await repo.create(makeMailboxInput(accountId, "Archive")),
-		);
-		assert.equal(created.pendingPath, undefined);
-
-		const claimed = await repo.transition(accountId, created.mailboxId, {
-			from: [MailboxSyncStatus.synced],
-			to: MailboxSyncStatus.pending,
-			set: { pendingPath: "Records" },
-		});
-		assert.equal(claimed?.pendingPath, "Records");
-		assert.equal(
-			(await repo.get(accountId, created.mailboxId)).pendingPath,
-			"Records",
-		);
-
-		const settled = await repo.transition(accountId, created.mailboxId, {
-			from: [MailboxSyncStatus.pending],
-			to: MailboxSyncStatus.synced,
-			set: { fullPath: "Records", pendingPath: null },
-		});
-		assert.equal(settled?.pendingPath, undefined);
-		assert.equal(settled?.fullPath, "Records");
 	});
 
 	test("a second row at a path the account holds is refused as PathTaken", async () => {
@@ -266,31 +195,6 @@ describe("MailboxRepo (sqlite)", () => {
 			makeMailboxInput(await savedAccount(db), "Notifications"),
 		);
 		assert.equal(created.outcome, "Created");
-	});
-
-	test("a write that moves a row onto a path another row holds is rejected", async () => {
-		const accountId = await savedAccount(db);
-		mailboxCreated(
-			await repo.create(makeMailboxInput(accountId, "INBOX/Notifications")),
-		);
-		const recreated = mailboxCreated(
-			await repo.create({
-				...makeMailboxInput(accountId, "Notifications"),
-				syncStatus: MailboxSyncStatus.pending,
-			}),
-		);
-
-		await assert.rejects(
-			repo.transition(accountId, recreated.mailboxId, {
-				from: [MailboxSyncStatus.pending],
-				wherePendingPath: null,
-				to: MailboxSyncStatus.synced,
-				set: { fullPath: "INBOX/Notifications" },
-			}),
-			failedWith(
-				/UNIQUE constraint failed: mailbox\.account_id, mailbox\.full_path/,
-			),
-		);
 	});
 
 	test("syncFailureReason is written on failed and cleared by any other state", async () => {
@@ -416,9 +320,41 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 		const cleared = await repo.transition(accountId, created.mailboxId, {
 			from: [MailboxSyncStatus.pending],
 			to: MailboxSyncStatus.synced,
-			set: { pendingPath: null },
 		});
 		assert.equal(cleared?.pendingPath, undefined);
+	});
+
+	test("settleAt moves a folder with the folders in it, unless another one has the path", async () => {
+		const accountId = await savedAccount(db);
+		const add = async (path: string) =>
+			mailboxCreated(await repo.create(makeMailboxInput(accountId, path)));
+		const work = await add("Wérk");
+		const paths = async () =>
+			(await repo.listAllByAccount(accountId)).map((row) => row.fullPath);
+		for (const path of ["Wérk/Clients", "Wérk/Clients/Old", "Wérk 2"]) {
+			await add(path);
+		}
+		await repo.transition(accountId, work.mailboxId, {
+			from: [MailboxSyncStatus.synced],
+			to: MailboxSyncStatus.pending,
+			set: { pendingPath: "Projects" },
+		});
+
+		assert.equal(await repo.settleAt(work, "Projects"), true);
+
+		const moved = ["Projects", "Projects/Clients", "Projects/Clients/Old"];
+		assert.deepEqual((await paths()).sort(), [...moved, "Wérk 2"].sort());
+		const settled = await repo.get(accountId, work.mailboxId);
+		assert.equal(settled.syncStatus, MailboxSyncStatus.synced);
+		assert.equal(settled.pendingPath, undefined);
+
+		assert.equal(await repo.settleAt(work, "Projects"), false);
+		assert.deepEqual((await paths()).sort(), [...moved, "Wérk 2"].sort());
+
+		await add("Archive/2025");
+		assert.equal(await repo.settleAt(settled, "Archive"), false);
+		assert.equal(await repo.settleAt(settled, "Wérk 2"), false);
+		assert.ok((await paths()).includes("Projects/Clients/Old"));
 	});
 
 	test("syncFailureReason round-trips on the shipped shape", async () => {

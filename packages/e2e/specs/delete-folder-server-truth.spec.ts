@@ -94,7 +94,7 @@ test.describe("Deleting a folder", () => {
 		});
 		expect(response.status).toBe(204);
 
-		// The row stays, marked, until the mail server confirms (D11). Hiding it
+		// The row stays, marked, until the mail server confirms. Hiding it
 		// is what made a stuck delete look like a folder that vanished.
 		const recorded = await api.listMailboxes(run.accountId);
 		const marked = recorded.find((box) => box.mailboxId === folder.mailboxId);
@@ -113,7 +113,7 @@ test.describe("Deleting a folder", () => {
 		);
 
 		// The mail went with the folder rather than being orphaned under a dead
-		// mailboxId, where it stayed searchable forever (D8).
+		// mailboxId, where it stayed searchable forever.
 		expect(await api.listThreads(folder.mailboxId)).toHaveLength(0);
 		expect(
 			await api.listAllThreads({ query: subject, accountId: run.accountId }),
@@ -154,6 +154,33 @@ test.describe("Deleting a folder", () => {
 			{ timeoutMs: 120_000, what: `the app to show "${late}"` },
 		);
 		expect(threads.map(({ subject }) => subject)).toEqual([late]);
+	});
+
+	// What the app does for "move the mail and delete the folder".
+	test("deletes the folder right after the app moved its mail out", async () => {
+		test.setTimeout(240_000);
+
+		const path = `Emptied ${STAMP}`;
+		const subject = `Moved out before the delete ${STAMP}`;
+
+		const kept = await api.createSettledMailbox(run.accountId, `Kept ${STAMP}`);
+		const folder = await api.createSettledMailbox(run.accountId, path);
+		await appendMessages(run.imapUser, [{ subject }], path);
+		await readMail(folder, 1);
+		const threads = await api.listThreads(folder.mailboxId);
+
+		await api.moveMessages(
+			threads.map(({ messageId }) => messageId),
+			kept.mailboxId,
+		);
+		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		expect(response.status).toBe(204);
+
+		expect(await settledDelete(folder)).toBeUndefined();
+		expect(await listServerMailboxes(run.imapUser)).not.toContain(path);
+		expect(await listServerSubjects(run.imapUser, kept.fullPath)).toEqual([
+			subject,
+		]);
 	});
 
 	test("keeps a folder that got mail the app has not seen", async () => {

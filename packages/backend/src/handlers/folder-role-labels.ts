@@ -21,7 +21,7 @@ import { loadFolderAppointmentsForAccount } from "./folder-role-appointments.js"
  * branch, or a later third-party delete names a path the user has not seen
  * since the rename.
  *
- * Driven by the settle, not by the intent: under D2 the row keeps the path the
+ * Driven by the settle, not by the intent: the row keeps the path the
  * mail server holds until the rename lands, so a label moved when the intent
  * was recorded would name a path that does not exist — permanently, if the
  * rename then fails.

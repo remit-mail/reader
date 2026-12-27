@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
-import { MailboxManagementService } from "./mailbox-management.js";
 import {
 	type FolderDeleteRequest,
 	fifoMailboxManagement,
@@ -46,25 +45,23 @@ const markAs = (syncStatus: MailboxItem["syncStatus"], pendingPath?: string) =>
 const requestDelete = (request: FolderDeleteRequest = { permanent: true }) =>
 	new MailboxQueueService({
 		mailboxService: store.mailbox,
+		messageService: store.message,
 		enqueue: fifoMailboxManagement(capture.fifo),
 	}).deleteMailbox(receipts.mailboxId, account.accountId, request);
 
 const current = () => store.mailbox.get(account.accountId, receipts.mailboxId);
 
-const management = () =>
-	new MailboxManagementService(store.mailbox, store.message);
-
 describe("MailboxQueueService.deleteMailbox records the intent", () => {
-	it("records deleting and enqueues one DELETE naming the server's folder", async () => {
+	it("records deleting and enqueues one DELETE for the folder it is about", async () => {
 		await requestDelete();
 
 		assert.equal((await current()).syncStatus, MailboxSyncStatus.deleting);
 		assert.deepEqual(
 			queue.map(({ body }) => ({
-				path: body.path,
+				mailboxId: body.mailboxId,
 				uidValidity: body.uidValidity,
 			})),
-			[{ path: "Receipts", uidValidity: receipts.uidValidity }],
+			[{ mailboxId: receipts.mailboxId, uidValidity: receipts.uidValidity }],
 		);
 	});
 
@@ -81,7 +78,6 @@ describe("MailboxQueueService.deleteMailbox records the intent", () => {
 			await requestDelete(request);
 
 			assert.equal(queue[0].body.lastUid, lastUid);
-			assert.equal(queue[0].body.requireEmpty, true);
 		});
 	}
 
@@ -146,23 +142,5 @@ describe("MailboxQueueService.deleteMailbox records the intent", () => {
 			(error: unknown) =>
 				(error as Error).message === 'A rename is in progress for "Receipts".',
 		);
-	});
-});
-
-describe("MailboxManagementService.failDelete", () => {
-	it("marks the row failed and keeps its path, with no rename target", async () => {
-		await requestDelete();
-
-		await management().failDelete(
-			account.accountId,
-			receipts.mailboxId,
-			{ timestamp: (await current()).updatedAt },
-			"Permission denied",
-		);
-
-		const failed = await current();
-		assert.equal(failed.syncStatus, MailboxSyncStatus.failed);
-		assert.equal(failed.fullPath, "Receipts");
-		assert.equal(failed.pendingPath, undefined);
 	});
 });

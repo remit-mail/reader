@@ -95,6 +95,7 @@ export const testClient = (
 		bodySyncQueue,
 		mailboxQueue: new MailboxQueueService({
 			mailboxService: store.mailbox,
+			messageService: store.message,
 			enqueue: fifoMailboxManagement(queue.fifo),
 		}),
 		messageMove: new MessageMoveService({

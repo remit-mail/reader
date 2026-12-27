@@ -261,9 +261,9 @@ export class SpamReportService {
 
 	/** A keyword has no local state, so its wake-up can go right after the marker. */
 	private pushKeyword = async (
-		change: Parameters<FlagPushService["flip"]>[0],
+		change: Parameters<FlagPushService["record"]>[0],
 	): Promise<void> => {
-		await this.flagPushService.wake(await this.flagPushService.flip(change));
+		await this.flagPushService.send(await this.flagPushService.record(change));
 	};
 
 	notSpam = async (

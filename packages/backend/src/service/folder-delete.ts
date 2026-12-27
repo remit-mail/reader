@@ -38,7 +38,7 @@ export interface FolderRef {
 export type FolderDelete = FolderRef & FolderDeleteRequest;
 
 /**
- * The refusals that retrying the same delete cannot lift (D4, D13), cheapest
+ * The refusals that retrying the same delete cannot lift, cheapest
  * first. Records nothing.
  */
 export const deletableFolder = async (
@@ -71,7 +71,7 @@ export const deletableFolder = async (
 	);
 	if (children.length > 0) {
 		// The server would keep the parent's name as a placeholder and leave the
-		// children untouched — an outcome no local row describes (D9).
+		// children untouched — an outcome no local row describes.
 		return invalid(
 			`“${mailbox.fullPath}” has folders inside it. Delete those first.`,
 		);
