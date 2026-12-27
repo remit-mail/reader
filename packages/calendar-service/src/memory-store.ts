@@ -454,13 +454,7 @@ export class MemoryCalendarStore implements ICalendarStore {
 	private async apply(write: CalendarWrite): Promise<boolean> {
 		switch (write.kind) {
 			case "PutObject": {
-				const { calendarId, resourceName } = write.object;
-				if (
-					write.isNew &&
-					(await this.objectRepo.findByResourceName(calendarId, resourceName))
-				) {
-					throw new CalendarOvertakenError();
-				}
+				const { calendarId } = write.object;
 				const syncSequence = await this.collectionRepo.bumpSyncSequence(
 					write.accountConfigId,
 					calendarId,

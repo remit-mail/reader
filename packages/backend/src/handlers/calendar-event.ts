@@ -72,7 +72,6 @@ import {
 	base36uuid,
 	deriveCalendarObjectId,
 	deriveLaterPartId,
-	deriveLaterPartName,
 } from "@remit/data-ports/id";
 import {
 	CalendarChangeKind,
@@ -492,11 +491,10 @@ const LATER_PART = "later-";
  * an id the caller has never seen.
  *
  * Both halves of a split are prepared before either is written, so a refusal
- * of either one commits nothing: half a split is never stored. The remainder
- * only goes where nothing is, so it never takes the place of another event.
+ * of either one commits nothing: half a split is never stored.
  */
 const prepareScopedWrite = async (
-	_deps: CalendarEventDeps,
+	{ recurrenceId }: Pick<ScopedRequest, "recurrenceId">,
 	collection: CalendarCollectionItem,
 	object: CalendarObjectItem,
 	write: ScopedWrite,
@@ -522,18 +520,14 @@ const prepareScopedWrite = async (
 	});
 	if (!head.ok) return head;
 	if (write.kind === "Replace") return { ok: true, value: [head.value] };
-	const { uid } = await parsedOrThrow({ ...object, icalData: write.following });
 	const following = await prepareCalendarObject(collection, {
 		accountConfigId,
 		calendarId,
-		resourceName: `${LATER_PART}${deriveLaterPartName(uid)}.ics`,
+		resourceName: `${LATER_PART}${deriveLaterPartId(object, recurrenceId)}.ics`,
 		icalData: write.following,
 	});
 	if (!following.ok) return following;
-	return {
-		ok: true,
-		value: [head.value, { ...following.value, isNew: true }],
-	};
+	return { ok: true, value: [head.value, following.value] };
 };
 
 /**
@@ -1177,7 +1171,7 @@ export const updateCalendarEventFor = async (
 	}
 
 	const prepared = await prepareScopedWrite(
-		deps,
+		request,
 		collection,
 		object,
 		shaped.value,
@@ -1199,6 +1193,16 @@ export const updateCalendarEventFor = async (
 			request.scope,
 			part.recurrenceId,
 		),
+		// A later part only goes where no other event is.
+		resourcesOf(prepared.value)
+			.slice(1)
+			.map(({ calendarObjectId }) => ({
+				kind: "RequireEvent",
+				accountConfigId,
+				calendarObjectId,
+				object: null,
+				change: null,
+			})),
 	);
 	if (!saved.ok) return saved;
 	const { written, sends } = saved.value;
@@ -1277,7 +1281,7 @@ export const deleteCalendarEventFor = async (
 	});
 	if (!write.ok) return write;
 	const prepared = await prepareScopedWrite(
-		deps,
+		request,
 		collection,
 		object,
 		write.value,
