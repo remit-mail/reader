@@ -27,6 +27,13 @@ PORT=18040 npm start -w @remit/fake-google
 `HOST`, `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` change where it
 listens and which client it knows.
 
+`IMAP_PORT` and `SMTP_PORT` give its mail servers a fixed port, and `ACCOUNT` is an
+address that has an account from the start. With `MAIL_STORE_HOST` and
+`MAIL_STORE_PASSWORD` the mailboxes are on an ordinary IMAP server, where every
+address has that password. The stand-in then checks the sign-in, passes the IMAP
+session on, and files what is sent in `Sent` there.
+`deploy/vps/docker-compose.test-servers.yml` runs it that way.
+
 A test in another process, or inside a Worker, drives it by its address. This
 part needs only `fetch`:
 
