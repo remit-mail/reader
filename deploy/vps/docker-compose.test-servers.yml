@@ -1,0 +1,115 @@
+# Test servers next to an ordinary self-hosted Remit: a mail server, a sink for
+# what is sent, and a stand-in for Google. Every mail and address on them is made
+# up. Never use them for real mail: one password opens every mailbox.
+#
+# Run it from a checkout, because it reads files from docker/test:
+#
+#   cd deploy/vps
+#   echo "E2E_IMAP_PASSWORD=$(openssl rand -hex 16)" >test-servers.env
+#   docker compose -f docker-compose.test-servers.yml --env-file test-servers.env up -d --wait
+#
+# They are a Compose project of their own on Remit's network, so an update of
+# Remit never touches them. Their ports are on loopback only.
+#
+# In Remit an ordinary account is any address with that password, IMAP at
+# dovecot:143 and SMTP at mailpit:1025, both without encryption. What it sends is
+# at http://127.0.0.1:18025. For Google, Remit's own .env needs these lines, and
+# then `remit restart`:
+#
+#   GOOGLE_OAUTH_CLIENT_ID=fake-google.apps.googleusercontent.com
+#   GOOGLE_OAUTH_CLIENT_SECRET=fake-google-secret
+#   GOOGLE_OAUTH_OVERRIDES='{"authorizationEndpoint":"http://127.0.0.1:18095/o/oauth2/v2/auth","tokenEndpoint":"http://fake-google:18095/token","calendarApi":"http://fake-google:18095/calendar/v3","imapServer":{"host":"fake-google","port":1143,"tls":false,"startTls":false},"smtpServer":{"host":"fake-google","port":1025,"tls":false,"startTls":false}}'
+#
+# The browser opens the sign-in page itself, so it needs port 18095 of the server
+# on its own machine: ssh -L 18095:127.0.0.1:18095 <server>
+#
+# Fill a mailbox with made-up mail:
+#
+#   docker compose -f docker-compose.test-servers.yml --env-file test-servers.env run --rm fill large@example.com 50000
+name: remit-test-servers
+
+services:
+  # As in docker-compose.dovecot.yml, but the mail stays when it restarts.
+  dovecot:
+    image: dovecot/dovecot:2.3.21
+    entrypoint: ["/bin/sh", "/etc/dovecot/e2e-entrypoint.sh"]
+    environment:
+      E2E_IMAP_PASSWORD: ${E2E_IMAP_PASSWORD:?set E2E_IMAP_PASSWORD}
+    volumes:
+      - ../../docker/test/dovecot/dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ../../docker/test/dovecot/entrypoint.sh:/etc/dovecot/e2e-entrypoint.sh:ro
+      - mail:/srv/mail
+    ports:
+      - "127.0.0.1:${E2E_IMAP_PORT:-11143}:143"
+    healthcheck:
+      test: ["CMD", "doveadm", "service", "status"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.30.6
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - sent:/data
+    ports:
+      - "127.0.0.1:${E2E_SMTP_PORT:-11025}:1025"
+      - "127.0.0.1:${E2E_SMTP_HTTP_PORT:-18025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # Checks the sign-in and holds the calendar, in memory. Its mail is in Dovecot.
+  # After a restart the calendar is empty and the account signs in again.
+  fake-google:
+    build:
+      dockerfile_inline: |
+        FROM node:24-alpine
+        WORKDIR /srv
+        RUN npm install --no-audit --no-fund @remit/fake-google@latest
+        USER node
+        CMD ["node", "node_modules/@remit/fake-google/dist/main.js"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "18095"
+      IMAP_PORT: "1143"
+      SMTP_PORT: "1025"
+      ACCOUNT: ${FAKE_GOOGLE_ACCOUNT:-ada@example.com}
+      MAIL_STORE_HOST: dovecot
+      MAIL_STORE_PASSWORD: ${E2E_IMAP_PASSWORD:?set E2E_IMAP_PASSWORD}
+    ports:
+      - "127.0.0.1:18095:18095"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "1143"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  fill:
+    image: node:24-alpine
+    profiles: ["fill"]
+    user: "1000:1000"
+    entrypoint: ["node", "/srv/fill-mailbox.mjs"]
+    volumes:
+      - ../../docker/test/dovecot/fill-mailbox.mjs:/srv/fill-mailbox.mjs:ro
+      - mail:/srv/mail
+    depends_on:
+      dovecot:
+        condition: service_healthy
+
+networks:
+  default:
+    name: ${REMIT_PROJECT:-remit}_default
+    external: true
+
+volumes:
+  mail:
+  sent:
