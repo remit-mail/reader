@@ -885,7 +885,7 @@ describe("a flag change that waited", () => {
 		/** What the app reads right before the time moves. */
 		const inAppWhenItMoves = (a: Arranged) => {
 			const read: Awaited<ReturnType<typeof inApp>>[] = [];
-			beforeNext(a.w.client.accountSetting, "upsert", async () => {
+			beforeNext(a.w.client.accountSetting, "upsertOfAccount", async () => {
 				read.push(await inApp(a));
 			});
 			return read;
@@ -948,7 +948,7 @@ describe("a flag change that waited", () => {
 		it("moves at the next attempt when the worker stopped right after the undo", async () => {
 			const { a, event } = await missed(changes[0]);
 			a.w.imap.ignoreNext.add("STORE");
-			beforeNext(a.w.client.accountSetting, "upsert", async () => {
+			beforeNext(a.w.client.accountSetting, "upsertOfAccount", async () => {
 				throw new Error("no database");
 			});
 			await assert.rejects(pushFlag(a, event), /no database/);

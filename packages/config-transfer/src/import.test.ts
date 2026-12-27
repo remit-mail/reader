@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type {
+	AccountAsRead,
 	AccountConfigItem,
 	AccountItem,
 	AccountSettingItem,
@@ -29,7 +30,7 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import type { AccountProvider } from "@remit/mail-oauth-service";
 import {
-	bindImportedFolders,
+	bindImportedFolders as bindFoldersOf,
 	type ConfigBinderDeps,
 	disableFiltersMissingFolders,
 	pendingImportOf,
@@ -214,6 +215,12 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				store.settings.set(input.name, row);
 				return row;
 			},
+			upsertOfAccount: async (
+				_account: AccountAsRead,
+				input: { name: string; value: AccountSettingItem["value"] },
+			) => {
+				store.settings.set(input.name, makeSetting(input.name, input.value));
+			},
 		},
 		mailbox: {
 			listAllByAccount: async (accountId: string) =>
@@ -316,7 +323,7 @@ const appointFolderRoleInto =
 	(store: Store) =>
 	async (
 		_accountConfigId: string,
-		accountId: string,
+		{ accountId }: AccountAsRead,
 		role: string,
 		mailboxId: string,
 		lastKnownPath: string,
@@ -335,6 +342,12 @@ const appointFolderRoleInto =
 			makeSetting(labelled, { kind: "String", value: lastKnownPath }),
 		);
 	};
+
+const bindImportedFolders = (
+	binder: ConfigBinderDeps,
+	accountConfigId: string,
+	accountId: string,
+) => bindFoldersOf(binder, accountConfigId, { accountId, createdAt: NOW });
 
 const createFolderInto =
 	(store: Store) =>

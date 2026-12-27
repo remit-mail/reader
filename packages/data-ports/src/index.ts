@@ -49,7 +49,10 @@ export type {
 	SenderCategoryBackApplyEvent,
 	SenderNeverSpamBackApplyEvent,
 } from "./interfaces/account-fanout-events.js";
-export type { IAccountSettingRepository } from "./interfaces/account-setting.js";
+export type {
+	AccountAsRead,
+	IAccountSettingRepository,
+} from "./interfaces/account-setting.js";
 export type { IAddressRepository } from "./interfaces/address.js";
 export type { ICalendarChangeRepository } from "./interfaces/calendar-change.js";
 export type { ICalendarCollectionRepository } from "./interfaces/calendar-collection.js";

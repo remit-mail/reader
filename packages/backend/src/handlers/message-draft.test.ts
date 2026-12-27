@@ -299,13 +299,13 @@ describe("a draft made from a mail", () => {
 		await upsertAccountSignature(
 			store.accountSetting,
 			accountConfigId,
-			account.accountId,
+			account,
 			{ plainText: "First account" },
 		);
 		await upsertAccountSignature(
 			store.accountSetting,
 			accountConfigId,
-			second.accountId,
+			second,
 			{ plainText: "Second account" },
 		);
 

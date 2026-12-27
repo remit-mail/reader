@@ -1,4 +1,4 @@
-import type { MessageFlagPushItem } from "@remit/data-ports";
+import type { AccountItem, MessageFlagPushItem } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import {
@@ -106,16 +106,19 @@ export const handleFlagPush = async (
 	/**
 	 * The unread count follows the marker, so this comes after the marker is gone.
 	 */
-	const tellUndone = async (): Promise<void> => {
+	const tellUndone = async (account: AccountItem): Promise<void> => {
 		if (!isReadOrStar) return;
-		await tellChangeUndone(ctx.client, { accountId, accountConfigId });
+		await tellChangeUndone(ctx.client, account);
 	};
 
 	const marker = await markerService.find(messageId, flagName);
 	if (!marker) {
 		// The attempt before this one can have stopped between the two. Nothing says
 		// whether it did, and an app that reads once too often shows nothing wrong.
-		if (receiveCount > 1) await tellUndone();
+		if (receiveCount > 1) {
+			const [account] = await accountService.get([accountId]);
+			if (account) await tellUndone(account);
+		}
 		log.info(
 			{ messageId, flagName, accountId },
 			"No pending flag-push marker (already confirmed or superseded); nothing to push",
@@ -260,7 +263,7 @@ export const handleFlagPush = async (
 			await flagQueue.showServerState(marker, present);
 		}
 		await markerService.delete(marker);
-		await tellUndone();
+		await tellUndone(account);
 	};
 
 	// A read or star change is only owed when it turned the flag around. A keyword
