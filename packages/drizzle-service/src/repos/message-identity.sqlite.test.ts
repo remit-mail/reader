@@ -112,37 +112,37 @@ describe("finding the row of a sighted mail", () => {
 	});
 
 	test("listUids and listActivePlacements leave out a row that has the UID of the folder it left", async () => {
-		await store("settled", "inbox", 20, SENT + 20);
-		await store("given up", "inbox", 21, SENT + 21);
-		await store("arriving", "archive", 22, SENT + 22);
+		await store("listed", "inbox", 120, SENT + 120);
+		await store("in doubt", "inbox", 121, SENT + 121);
+		await store("moved in", "archive", 122, SENT + 122);
 		await repos.message.transitionPlacement(
-			"given up",
+			"in doubt",
 			{ status: "active" },
 			{ syncStatus: "abandoned" },
 		);
 		await repos.message.transitionPlacement(
-			"arriving",
+			"moved in",
 			{ status: "active" },
 			{
 				status: "moving",
 				mailboxId: folders.inbox,
 				originalMailboxId: folders.archive,
-				originalUid: 22,
+				originalUid: 122,
 			},
 		);
 
 		assert.deepEqual(
-			await repos.message.listUids(folders.inbox, -1, 10),
-			[20, 21],
+			await repos.message.listUids(folders.inbox, 119, 10),
+			[120, 121],
 		);
 		const placed = await repos.message.listActivePlacements(
 			folders.inbox,
-			[20, 21, 22],
+			[120, 121, 122],
 			10,
 		);
 		assert.deepEqual(
 			placed.map(({ messageId }) => messageId),
-			["settled", "given up"],
+			["listed", "in doubt"],
 		);
 	});
 
