@@ -125,9 +125,8 @@ describe("refreshFolderAppointmentLabels — the label follows a settled rename"
 							name,
 							value: { kind: "String", value: store[name] },
 						} as AccountSettingItem),
-			upsert: async (item: AccountSettingItem) => {
+			upsertOfAccount: async (_account: unknown, item: AccountSettingItem) => {
 				if (item.value.kind === "String") store[item.name] = item.value.value;
-				return item;
 			},
 		} as unknown as Parameters<typeof refreshFolderAppointmentLabels>[0];
 		return { store, accountSetting };
@@ -140,7 +139,7 @@ describe("refreshFolderAppointmentLabels — the label follows a settled rename"
 		refreshFolderAppointmentLabels(
 			accountSetting,
 			"cfg-1",
-			"acc-1",
+			{ accountId: "acc-1", createdAt: 1 },
 			renamed,
 			"/",
 		);

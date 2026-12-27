@@ -108,11 +108,10 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		accountSetting: {
 			get: async () => null,
 			getMany: async () => [],
-			upsert: async (item: unknown) => {
+			upsertOfAccount: async (_account: unknown, item: unknown) => {
 				writes.appointments.push(item);
-				return item;
 			},
-			delete: async () => undefined,
+			deleteOfAccount: async () => undefined,
 		},
 		messageMove: {
 			copyMessages: async (...args: unknown[]) => {

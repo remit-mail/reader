@@ -68,7 +68,7 @@ const placeFromJunk = async (
 		{
 			account,
 			message,
-			parsed: await parseMessageBody(raw),
+			parsed: await parseMessageBody(raw, Number.POSITIVE_INFINITY),
 			contentHash: contentHashOf(raw),
 			placement: FromPlacement.Junk,
 			roles: { inboxMailbox: inbox, junkMailbox: junk },

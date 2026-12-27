@@ -1,3 +1,4 @@
+import type { AccountConfigRemoval } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import type { CascadeServices } from "../cascade.js";
 import type { DeletionCapabilities } from "../deletion-port.js";
@@ -52,8 +53,10 @@ export interface AccountDeleteFinalizeDeps {
  * The AccountConfig row is deleted last: while it exists, a replay finds it
  * and runs the whole erase again. Another delivery can end the erase while this
  * one still runs, so the mark is read again before each step that goes by the
- * account config id alone. Another mark is that of a later removal. The steps
- * before it did not see what that one has to erase, so the job starts over.
+ * account config id alone, and the deletes of the account config and of what is
+ * beside it ask for the mark themselves. Another mark is that of a later removal.
+ * The steps before it did not see what that one has to erase, so the job starts
+ * over.
  */
 export const finalizeAccountDelete = async (
 	event: AccountDeleteFinalizeEvent,
@@ -61,26 +64,26 @@ export const finalizeAccountDelete = async (
 	{ services, capabilities }: AccountDeleteFinalizeDeps,
 ): Promise<void> => {
 	const { accountConfigId } = event;
-	const steps = [
+	const steps: ((removal: AccountConfigRemoval) => Promise<void>)[] = [
 		() => capabilities.assertReady(log),
 		() => capabilities.invalidateContent(accountConfigId, log),
-		() => capabilities.eraseAccountConfig(accountConfigId, log),
+		(removal) => capabilities.eraseAccountConfig(removal, log),
 		() => capabilities.deleteStoragePrefix(`accounts/${accountConfigId}/`, log),
 		() => capabilities.deleteStoragePrefix(`exports/${accountConfigId}/`, log),
-		() => services.accountConfigService.delete(accountConfigId),
+		(removal) => services.accountConfigService.delete(removal),
 	];
-	let removal: number | undefined;
+	let removal: AccountConfigRemoval | undefined;
 	for (const step of steps) {
-		const mark = await removalMark(accountConfigId, services);
-		if (mark === undefined) {
+		const deletedAt = await removalMark(accountConfigId, services);
+		if (deletedAt === undefined) {
 			log.info({ accountConfigId }, "Account erase already complete — no-op");
 			return;
 		}
-		removal ??= mark;
-		if (mark !== removal) {
+		removal ??= { accountConfigId, deletedAt };
+		if (deletedAt !== removal.deletedAt) {
 			throw new Error(`Account config ${accountConfigId} is deleted once more`);
 		}
-		await step();
+		await step(removal);
 	}
 	log.info({ accountConfigId }, "AccountConfig deleted; erase complete");
 };

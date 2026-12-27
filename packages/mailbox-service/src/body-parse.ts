@@ -1,4 +1,3 @@
-import { buffer } from "node:stream/consumers";
 import type { QuarantineItem } from "@remit/data-ports";
 import { QuarantineFailureCode } from "@remit/domain-enums";
 import type { MailParserOptions, ParsedMail } from "mailparser";
@@ -6,6 +5,7 @@ import { isCalendar } from "./calendar-parts.js";
 import { htmlToIndexedText } from "./html-text.js";
 import {
 	MailSource,
+	MailTextTooLargeError,
 	type OpenMail,
 	openBuffer,
 	type TakeFile,
@@ -36,7 +36,10 @@ export class BodyParseError extends Error {
 		const message = cause instanceof Error ? cause.message : String(cause);
 		super(message, { cause });
 		this.name = "BodyParseError";
-		this.failureCode = classifyBodyParseFailure(message);
+		this.failureCode =
+			cause instanceof MailTextTooLargeError
+				? QuarantineFailureCode.TooLarge
+				: classifyBodyParseFailure(message);
 	}
 }
 
@@ -72,6 +75,10 @@ const convertHtml = (part: TextPart, isAlternative = false): void => {
 const parseError = (error: unknown): BodyParseError =>
 	error instanceof BodyParseError ? error : new BodyParseError(error);
 
+/** What a read that broke off ends with: too much text is up to the mail as well. */
+const failureOf = ({ error }: { error: unknown }): unknown =>
+	error instanceof MailTextTooLargeError ? parseError(error) : error;
+
 /** What is made of a mail once it is read. If that fails, the mail is what failed. */
 const madeOf = <T>(make: () => T): T => {
 	try {
@@ -87,14 +94,14 @@ const madeOf = <T>(make: () => T): T => {
  */
 const withPictures = (
 	parser: NonNullable<MailSource["parser"]>,
-	pictures: ReadonlyMap<unknown, Buffer>,
+	pictures: ReadonlyMap<unknown, Buffer | undefined>,
 ): Promise<{ html: string | false; missed: Set<string> }> =>
 	new Promise((resolve, reject) => {
 		const missed = new Set<string>();
 		parser.updateImageLinks(
 			(file, done) => {
 				const picture = pictures.get(file);
-				if (!picture && file.cid) missed.add(file.cid);
+				if (!pictures.has(file) && file.cid) missed.add(file.cid);
 				done(
 					null,
 					picture &&
@@ -109,8 +116,9 @@ const withPictures = (
  * Parse a mail into something in proportion to its text. The plain text is as the
  * sender wrote it, with the text of every HTML part that is no alternative to it in
  * its place; mailparser converts no HTML itself. It writes no more pictures into the
- * HTML than the mail holds: any other stays a `cid:` link, which a client resolves
- * by the content id of the part.
+ * HTML than the mail holds and than fit beside the text in `maxTextBytes`: any other
+ * stays a `cid:` link, which a client resolves by the content id of the part. A mail
+ * with more text than that is refused as `TooLarge`. Its files never count.
  *
  * The mail is read piece by piece. A file goes to `take` as it comes by, and its
  * content is empty in the result unless `take` returns it. A mail whose pictures come
@@ -118,23 +126,29 @@ const withPictures = (
  */
 export const parseMail = async (
 	open: OpenMail,
+	maxTextBytes: number,
 	options: MailParserOptions = {},
 	take?: TakeFile,
 	linked?: Set<string>,
 ): Promise<ParsedMail> => {
 	const { simpleParser } = await import("mailparser");
 	const settings = { ...options, skipHtmlToText: true, keepCidLinks: true };
-	const stream = new MailSource(await open(), take, linked);
+	const stream = new MailSource(await open(), maxTextBytes, take, linked);
 	const parsed = await simpleParser(stream, settings)
 		.catch((error: unknown) => {
-			throw stream.failure ? stream.failure.error : parseError(error);
+			throw stream.failure ? failureOf(stream.failure) : parseError(error);
 		})
 		.finally(() => stream.destroy());
 	const { failure, parser, pictures } = stream;
-	if (failure) throw failure.error;
+	if (failure) throw failureOf(failure);
 	if (!parser) return parsed;
 
-	Object.assign(settings, { maxInlinedImagesSize: stream.bytes });
+	Object.assign(settings, {
+		maxInlinedImagesSize: Math.min(
+			stream.bytes,
+			maxTextBytes - stream.textBytes,
+		),
+	});
 	let { html, missed } = await withPictures(parser, pictures).catch(
 		(error: unknown) => {
 			throw parseError(error);
@@ -142,7 +156,13 @@ export const parseMail = async (
 	);
 	if (missed.size > 0) {
 		pictures.clear();
-		({ html = false } = await parseMail(open, options, undefined, missed));
+		({ html = false } = await parseMail(
+			open,
+			maxTextBytes,
+			options,
+			undefined,
+			missed,
+		));
 	}
 	const mail: ParsedMail = { ...parsed, html };
 	if (!parser.hasText || !parser.hasHtml) return mail;
@@ -154,8 +174,8 @@ export const parseMail = async (
 };
 
 /** Nothing reads the content of a file from the parsed mail, except of an invitation. */
-const keepCalendars: TakeFile = async (file, content) =>
-	isCalendar(file) ? buffer(content) : undefined;
+const keepCalendars: TakeFile = async (file, _content, _at, hold) =>
+	isCalendar(file) ? hold() : undefined;
 
 /**
  * Parse a raw RFC822 body, distinguishing a message defect from everything else: a
@@ -164,9 +184,10 @@ const keepCalendars: TakeFile = async (file, content) =>
  */
 export const parseMessageBody = async (
 	mail: Buffer | OpenMail,
+	maxTextBytes: number,
 ): Promise<ParsedMail> => {
 	const open = Buffer.isBuffer(mail) ? openBuffer(mail) : mail;
-	const parsed = await parseMail(open, {}, keepCalendars);
+	const parsed = await parseMail(open, maxTextBytes, {}, keepCalendars);
 	const { html, text = "" } = parsed;
 	if (!html || text.trim() !== "") return parsed;
 	const textOfHtml = madeOf(() => htmlToIndexedText(html));

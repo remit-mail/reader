@@ -299,12 +299,14 @@ export const mintOutboxAttachmentFor = async (
 	accountConfigId: string,
 	outboxMessageId: string,
 	input: MintOutboxAttachmentInput,
+	mayHaveArrived?: "Send" | "Refuse",
 ): Promise<
 	MintOutboxAttachmentResponse | OutboxAttachmentRejectionResponse
 > => {
 	const result = await client.outboxAttachment.mint({
 		accountConfigId,
 		outboxMessageId,
+		mayHaveArrived,
 		filename: input.filename,
 		contentType: input.contentType,
 		sizeBytes: input.sizeBytes,
@@ -319,12 +321,14 @@ export const storeOutboxAttachmentFor = async (
 	accountConfigId: string,
 	outboxMessageId: string,
 	input: { filename: string; contentType: string; content: Buffer },
+	mayHaveArrived?: "Send" | "Refuse",
 ): Promise<
 	InlineOutboxAttachmentReservation | OutboxAttachmentRejectionResponse
 > => {
 	const result = await client.outboxAttachment.storeInline({
 		accountConfigId,
 		outboxMessageId,
+		mayHaveArrived,
 		...input,
 	});
 	return result.outcome === "Rejected"
@@ -338,10 +342,12 @@ export const completeOutboxAttachmentFor = async (
 	accountConfigId: string,
 	outboxMessageId: string,
 	outboxAttachmentId: string,
+	mayHaveArrived?: "Send" | "Refuse",
 ): Promise<OutboxAttachmentResponse | OutboxAttachmentRejectionResponse> => {
 	const result = await client.outboxAttachment.complete({
 		accountConfigId,
 		outboxMessageId,
+		mayHaveArrived,
 		outboxAttachmentId,
 	});
 	return result.outcome === "Rejected"

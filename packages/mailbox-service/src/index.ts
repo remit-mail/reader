@@ -37,7 +37,6 @@ export {
 	type QuarantineConfig,
 	type SyncBodiesResult,
 	TEXT_IS_LATE_AFTER_MS,
-	toParsedBody,
 } from "./body-sync.js";
 export {
 	type BodySyncQueueConfig,
@@ -81,7 +80,11 @@ export {
 } from "./connection-test.js";
 export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
-export { departedRowsOf, MIN_CUT_OFF } from "./departed-rows.js";
+export {
+	departedOf,
+	MIN_CUT_OFF,
+	unlistedRowsOf,
+} from "./departed-rows.js";
 export {
 	type CreatedFilter,
 	createFilter,
@@ -265,6 +268,7 @@ export {
 	FolderKeptError,
 	FolderRenameSettleError,
 	isFolderClosedUpstream,
+	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	upstreamFailureReason,
@@ -399,6 +403,7 @@ export {
 	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
+	mayBeErased,
 	type PlacementBinding,
 	placementBindingOf,
 	sourcesOfWaitingCopies,
@@ -473,6 +478,7 @@ export {
 	type SpamReportParams,
 	SpamReportService,
 } from "./spam-report.js";
+export { storageUntilRemoved } from "./storage-until-removed.js";
 export {
 	type ServerUids,
 	type SyncWarningContext,
@@ -500,6 +506,7 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";

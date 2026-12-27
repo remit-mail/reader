@@ -86,7 +86,22 @@ _last_check=$(date +%s)
 # or failed request must not crash the watcher, so its status is not fatal.
 _request="$REMIT_UPDATE_CONTROL_DIR/request.json"
 _check_request="$REMIT_UPDATE_CONTROL_DIR/check-request.json"
+# An update at a shell keeps its record beside .env, and holds a lock on the
+# deployment directory for as long as it lives. A record without the lock is an
+# update that was cut off. It is finished here once; after that it takes a
+# command at a shell.
+_shell_state="$REMIT_DIR/.update"
+_finished=""
+finish_shell_update() {
+	grep -qx 'resumable=yes' "$_shell_state/breadcrumb" 2>/dev/null || return 0
+	_run=$(sed -n 's/^runId=//p' "$_shell_state/breadcrumb")
+	[ "$_run" != "$_finished" ] && flock -n "$REMIT_DIR" true || return 0
+	_finished=$_run
+	REMIT_UPDATE_STATE_DIR="$_shell_state" REMIT_UPDATE_STATE_MOUNT="$_shell_state" \
+		remit update --recover || true
+}
 while :; do
+	finish_shell_update
 	# A check asked for from the panel (#599) outranks the cadence: consume it and
 	# restart the clock, the same as a check that fired on its own schedule.
 	if [ -f "$_check_request" ]; then

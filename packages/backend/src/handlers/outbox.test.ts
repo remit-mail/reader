@@ -30,6 +30,7 @@ import {
 import {
 	openStore,
 	type Store,
+	seedAccount,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import {
 	createMockStorageService,
@@ -87,6 +88,10 @@ const installClient = async (
 ): Promise<void> => {
 	const storage = createMockStorageService();
 	attachmentStore = await openStore();
+	await seedAccount(attachmentStore, {
+		accountId: ACCOUNT_ID,
+		accountConfigId: ACCOUNT_CONFIG_ID,
+	});
 	const { outboxMessage } = attachmentStore;
 	const outboxAttachmentService = new OutboxAttachmentService({
 		outboxMessageService: outboxMessage,

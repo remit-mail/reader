@@ -7,6 +7,8 @@ import { MailParser } from "mailparser";
 import { BodyParseError, parseMail, parseMessageBody } from "./body-parse.js";
 import { MailSource, openBuffer, textToHtml } from "./mail-source.js";
 
+const NO_LIMIT = Number.POSITIVE_INFINITY;
+
 it("makes the same HTML of a long text as mailparser makes of the whole", () => {
 	const parser = new MailParser() as unknown as {
 		textToHtml: (text: string) => string;
@@ -29,6 +31,7 @@ it("makes the same HTML of a long text as mailparser makes of the whole", () => 
 it("reads the text of a part in place of mailparser", async () => {
 	const source = new MailSource(
 		Readable.from([Buffer.from("Content-Type: text/plain\r\n\r\none\r\ntwo")]),
+		NO_LIMIT,
 	);
 	const parser = source.pipe(new MailParser());
 	assert.ok(source.parser);
@@ -64,6 +67,7 @@ it("keeps the addresses above a message forwarded inside a mail", async () => {
 				].join("\r\n"),
 			),
 		),
+		NO_LIMIT,
 	);
 
 	assert.match(String(html), /mailto:carol@example\.com/);
@@ -100,6 +104,7 @@ describe("the files of a mail", () => {
 		const taken: string[] = [];
 		const { attachments } = await parseMail(
 			mailOf(HTML, LOGO, FILE),
+			NO_LIMIT,
 			{},
 			async (_file, content, at) => {
 				taken.push(`${at} ${await buffer(content)}`);
@@ -118,7 +123,7 @@ describe("the files of a mail", () => {
 	});
 
 	it("have their size when nothing reads them", async () => {
-		const { attachments } = await parseMail(mailOf(HTML, LOGO, FILE));
+		const { attachments } = await parseMail(mailOf(HTML, LOGO, FILE), NO_LIMIT);
 
 		assert.deepEqual(
 			attachments.map(({ size }) => size),
@@ -131,7 +136,7 @@ describe("the files of a mail", () => {
 		["before", [LOGO, HTML]],
 	] as const) {
 		it(`are written into the HTML that shows them when they come ${when} it`, async () => {
-			const { html } = await parseMail(mailOf(...parts));
+			const { html } = await parseMail(mailOf(...parts), NO_LIMIT);
 
 			assert.equal(
 				html,
@@ -143,9 +148,109 @@ describe("the files of a mail", () => {
 	it("keep an invitation for the calendar", async () => {
 		const invitation = "BEGIN:VCALENDAR\r\nEND:VCALENDAR";
 		const mail = `Content-Type: text/calendar\r\n\r\n${invitation}`;
-		const { attachments } = await parseMessageBody(Buffer.from(mail));
+		const { attachments } = await parseMessageBody(Buffer.from(mail), NO_LIMIT);
 
 		assert.equal(attachments[0]?.content.toString(), invitation);
+	});
+});
+
+describe("a mail with more than the host takes", () => {
+	const html = (links: string) => `Content-Type: text/html\r\n\r\n${links}`;
+	const plain = (length: number) =>
+		`Content-Type: text/plain\r\n\r\n${"a".repeat(length)}`;
+	const photo = (cid: string, length = 300) =>
+		[
+			"Content-Type: image/png",
+			`Content-ID: <${cid}>`,
+			"Content-Transfer-Encoding: base64",
+			"",
+			Buffer.alloc(length, cid).toString("base64"),
+		].join("\r\n");
+	const LINKS = '<img src="cid:one"><img src="cid:two">';
+	const shown = (cid: string) =>
+		`<img src="data:image/png;base64,${Buffer.alloc(300, cid).toString("base64")}">`;
+	const linked = (cid: string) => `<img src="cid:${cid}">`;
+
+	it("is refused for its text and for nothing else", async () => {
+		const tooLarge = (error: unknown) =>
+			error instanceof BodyParseError && error.failureCode === "TooLarge";
+
+		await assert.rejects(parseMail(mailOf(plain(1001)), 1000), tooLarge);
+		await assert.rejects(
+			parseMail(mailOf(plain(600), html("b".repeat(401))), 1000),
+			tooLarge,
+		);
+		const { text } = await parseMail(
+			mailOf(plain(1000), FILE.replace("in the file", "x".repeat(5000))),
+			1000,
+		);
+		assert.equal(text?.length, 1000);
+	});
+
+	for (const [when, parts] of [
+		["after", [html(LINKS), photo("one"), photo("two")]],
+		["before", [photo("one"), photo("two"), html(LINKS)]],
+	] as const) {
+		it(`shows a picture that came ${when} the HTML and does not fit by its link`, async () => {
+			const taken: number[] = [];
+			const { html: written } = await parseMail(
+				mailOf(...parts),
+				LINKS.length + 500,
+				{},
+				async (_file, content) => {
+					taken.push((await buffer(content)).length);
+					return undefined;
+				},
+			);
+
+			assert.ok(
+				[
+					`${shown("one")}${linked("two")}`,
+					`${linked("one")}${shown("two")}`,
+				].includes(String(written)),
+			);
+			assert.deepEqual(taken, [300, 300]);
+		});
+	}
+
+	it("hands on the whole of a picture that is too large to write into the HTML", async () => {
+		const taken: Buffer[] = [];
+		const { html: written } = await parseMail(
+			mailOf(html(LINKS), photo("one", 200_000)),
+			100_000,
+			{},
+			async (_file, content) => {
+				taken.push(await buffer(content));
+				return undefined;
+			},
+		);
+
+		assert.equal(written, LINKS);
+		assert.ok(taken[0]?.equals(Buffer.alloc(200_000, "one")));
+	});
+
+	it("leaves a picture out for text that comes after it", async () => {
+		const { html: written, text } = await parseMail(
+			mailOf(html(linked("one")), photo("one"), plain(500)),
+			600,
+		);
+
+		assert.match(String(written), /cid:one/);
+		assert.ok(text?.includes("a".repeat(500)));
+	});
+
+	it("takes an invitation only if it fits beside the text", async () => {
+		const invitation = `Content-Type: text/calendar\r\n\r\n${"C".repeat(300)}`;
+		const contentWith = async (length: number) => {
+			const { attachments } = await parseMessageBody(
+				mailOf(plain(length), invitation),
+				1000,
+			);
+			return attachments[0]?.content.length;
+		};
+
+		assert.equal(await contentWith(500), 300);
+		assert.equal(await contentWith(900), 0);
 	});
 });
 
@@ -153,7 +258,10 @@ it("reads a mail that ends in the headers of a file", async () => {
 	const mail =
 		'Subject: half\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: ';
 
-	assert.equal((await parseMessageBody(Buffer.from(mail))).subject, "half");
+	assert.equal(
+		(await parseMessageBody(Buffer.from(mail), NO_LIMIT)).subject,
+		"half",
+	);
 });
 
 describe("a read that breaks off", () => {
@@ -168,16 +276,24 @@ describe("a read that breaks off", () => {
 				})(),
 			);
 
-		await assert.rejects(parseMail(open), (error) => error === broken);
+		await assert.rejects(
+			parseMail(open, NO_LIMIT),
+			(error) => error === broken,
+		);
 	});
 
 	it("ends with the error of the file that could not be stored", async () => {
 		const taken: number[] = [];
 		await assert.rejects(
-			parseMail(mailOf(FILE, FILE), {}, async (_file, _content, at) => {
-				taken.push(at);
-				throw broken;
-			}),
+			parseMail(
+				mailOf(FILE, FILE),
+				NO_LIMIT,
+				{},
+				async (_file, _content, at) => {
+					taken.push(at);
+					throw broken;
+				},
+			),
 			(error) => error === broken && !(error instanceof BodyParseError),
 		);
 		assert.deepEqual(taken, [0]);
@@ -191,6 +307,7 @@ describe("a read that breaks off", () => {
 		await assert.rejects(
 			parseMail(
 				() => halted,
+				NO_LIMIT,
 				{},
 				() => Promise.reject(broken),
 			),

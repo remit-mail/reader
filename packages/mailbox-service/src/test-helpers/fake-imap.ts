@@ -22,6 +22,7 @@ import {
 	FETCHED_PIECE_BYTES,
 	FlagRefusedError,
 	MailCutOffError,
+	MailLeftFolderError,
 	OtherMailMarkedError,
 } from "../types.js";
 
@@ -413,6 +414,9 @@ export class FakeImapConnection implements IImapConnection {
 
 	openBox = async (path: string, readOnly = true): Promise<ImapBoxStatus> => {
 		this.server.run(readOnly ? "EXAMINE" : "SELECT", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(nonexistent(path), { mailboxMissing: true });
+		}
 		const folder = this.server.folder(path);
 		this.selected = path;
 		this.selectedReadOnly = readOnly;
@@ -467,6 +471,23 @@ export class FakeImapConnection implements IImapConnection {
 			);
 		}
 		const [since, before] = rest;
+		if (
+			rest.length === 2 &&
+			Array.isArray(since) &&
+			Array.isArray(before) &&
+			since[0] === "SEQ" &&
+			before[0] === "BEFORE"
+		) {
+			const inOrder = all.toSorted((a, b) => a - b);
+			return inOrder.filter((uid, at) => {
+				const day = folder.messages.get(uid)?.internalDate;
+				return (
+					day !== undefined &&
+					day < before[1] &&
+					inUidSet(String(since[1]), at + 1, inOrder.length)
+				);
+			});
+		}
 		if (
 			rest.length === 2 &&
 			Array.isArray(since) &&
@@ -631,7 +652,7 @@ export class FakeImapConnection implements IImapConnection {
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<void> => {
+	): Promise<{ isMarkedDeleted: boolean }> => {
 		const { selected } = this;
 		this.server.run(
 			"STORE",
@@ -642,10 +663,18 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const folder = this.writable();
 		const stored = folder.messages.get(uid);
-		if (!stored) return;
-		if (operation === "add") stored.flags.add(flagName);
-		else stored.flags.delete(flagName);
-		stored.modseq = this.server.bumpModseq(folder);
+		const isChecked = flagName === "\\Seen" || flagName === "\\Flagged";
+		if (!stored) {
+			if (!isChecked) return { isMarkedDeleted: false };
+			throw new MailLeftFolderError(`${selected}`, uid);
+		}
+		// As on Dovecot, a STORE that changes nothing leaves the mod-sequences alone.
+		if (stored.flags.has(flagName) !== (operation === "add")) {
+			if (operation === "add") stored.flags.add(flagName);
+			else stored.flags.delete(flagName);
+			stored.modseq = this.server.bumpModseq(folder);
+		}
+		return { isMarkedDeleted: isChecked && stored.flags.has("\\Deleted") };
 	};
 
 	createMailbox = async (
@@ -774,6 +803,11 @@ export class FakeImapConnection implements IImapConnection {
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {
 		this.server.run("STATUS", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(new Error(`Mailbox doesn't exist: ${path}`), {
+				code: "NotFound",
+			});
+		}
 		const folder = this.server.folder(path);
 		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
 		const messages = [...folder.messages.values()];

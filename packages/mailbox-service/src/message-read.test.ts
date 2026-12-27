@@ -54,6 +54,7 @@ beforeEach(async () => {
 		store.envelope,
 		new SyncWarningService(store.syncWarning),
 		spamConfigFor(store),
+		Number.POSITIVE_INFINITY,
 		silentLog,
 	);
 });

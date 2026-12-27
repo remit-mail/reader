@@ -10,13 +10,18 @@
 # $FAKE_DOCKER_DIR/scenario is key=value lines:
 #
 #   pull=ok|fail              the compose pull
-#   snapshot=ok|fail          the VACUUM INTO helper container
+#   snapshot=ok|fail          the helper container that copies the databases
+#   stop_leaves=...           services that `stop` does not get to stop
+#   stop_stores=...           a message that a service stores while it stops
 #   restore=ok|fail           the restore helper container
 #   migrate_exit=N            this run's migrate exit code
 #   migrate_exit2=N           the same after a restore, for the rollback's gate
 #   migrate_blocks_up=yes|no  whether a failed migrate fails the `up` too
 #   migrate_starts=yes|no     whether `up -d` starts the migrate one-shot
 #   run_exit=N                exit code of the `compose run` one-shot
+#   gateway=ok|fail           whether the gateway answers. It never does while the
+#                             backend has started later than the gateway, which
+#                             then still calls the backend's old address
 #   parse=ok|refused          whether docker accepts the `node -e` parse at all
 #   health=healthy|unhealthy  what the gate's healthchecks report
 #   health2=...               the same after a restore
@@ -157,6 +162,13 @@ recreate() {
 		cp "$_env_file" "$S/env-seen-$1"
 		cp "$_compose_file" "$S/compose-seen-$1"
 	fi
+}
+
+# When a service last started. Fixed width, so the times sort as text.
+started() {
+	_t=$(($(cat "$S/clock" 2>/dev/null || printf 0) + 1))
+	printf '%s' "$_t" >"$S/clock"
+	printf 'started%06d' "$_t" >"$S/started-$1"
 }
 
 svc_of() { cat "$S/svc-$1" 2>/dev/null || printf unknown; }
@@ -447,7 +459,16 @@ compose_cmd() {
 		done
 		if [ -n "$_named" ]; then
 			if [ -f "$S/hang-stop" ]; then sleep 30; fi
-			for _s in $_named; do rm -f "$S/up-$_s"; done
+			_stores=$(val stop_stores "")
+			if [ -n "$_stores" ]; then
+				sqlite3 "$FAKE_SQLITE_DIR/remit.db" "INSERT OR IGNORE INTO message (id, subject) VALUES (2, '$_stores')"
+			fi
+			for _s in $_named; do
+				case " $(val stop_leaves "") " in
+				*" $_s "*) ;;
+				*) rm -f "$S/up-$_s" ;;
+				esac
+			done
 			exit 0
 		fi
 		# An unscoped stop skips services behind an inactive profile, which is
@@ -524,8 +545,10 @@ compose_cmd() {
 				ln -f "$(dirname "$_compose_file")/queues.json" "$S/queue-bind"
 				cat "$S/queue-bind" >>"$S/queue-starts"
 			fi
-			if [ "$_s" = "migrate" ] && [ "$(pick migrate_starts yes)" = "yes" ]; then
-				next_id started >"$S/started-migrate"
+			if [ "$_s" = "migrate" ]; then
+				if [ "$(pick migrate_starts yes)" = "yes" ]; then started migrate; fi
+			elif [ ! -f "$S/up-$_s" ] || [ "$(cat "$S/cid-$_s")" != "$_cidbefore" ]; then
+				started "$_s"
 			fi
 			: >"$S/up-$_s"
 		done
@@ -758,6 +781,18 @@ compose_cmd() {
 		if [ "$(val exec_mode run)" = "updater" ]; then
 			become_updater "$@"
 		fi
+		case " $* " in
+		*" http://apisix:9080/health "*)
+			_gw=$(cat "$S/started-apisix" 2>/dev/null || true)
+			_be=$(cat "$S/started-backend" 2>/dev/null || true)
+			if [ "$(val gateway ok)" = "fail" ] ||
+				[ "$(printf '%s\n%s\n' "$_gw" "$_be" | sort | tail -n 1)" != "$_gw" ]; then
+				printf 'wget: server returned error: HTTP/1.1 502 Bad Gateway\n' >&2
+				exit 1
+			fi
+			exit 0
+			;;
+		esac
 		_outfile="$S/exec-out"
 		if [ "$_wantjson" = "1" ]; then _outfile="$S/exec-out-json"; fi
 		if [ -f "$_outfile" ]; then cat "$_outfile"; fi
@@ -810,6 +845,15 @@ compose_cmd() {
 		if [ -f "$S/run-out" ]; then cat "$S/run-out"; fi
 		if [ -f "$S/run-err" ]; then cat "$S/run-err" >&2; fi
 		exit "$(val run_exit 0)"
+		;;
+	restart)
+		for _s in "$@"; do
+			case "$_s" in
+			-*) ;;
+			*) started "$_s" ;;
+			esac
+		done
+		exit 0
 		;;
 	# `rm --force --stop <service>`: the container goes, not just its process.
 	# The wrapper uses it to take a profile service out of the deployment rather
@@ -1075,10 +1119,11 @@ run_cmd() {
 		printf '%s' "$(pick current_schema "")"
 		exit 0
 		;;
-	*snapshot_db*)
+	*copy_db*)
 		# The mount source is part of what a snapshot is: a helper that binds the
 		# wrong volume writes a snapshot of an empty database and reports success.
 		log "run snapshot sqlite=$FR_SQLITE"
+		if [ -f "$S/hang-snapshot" ]; then sleep 30; fi
 		if [ "$(val snapshot ok)" != "ok" ]; then exit 1; fi
 		# The one place the helper's rootness is modelled. The snapshot chowns the
 		# snapshots parent so a directory an older release left root-owned is
@@ -1094,7 +1139,7 @@ run_cmd() {
 			;;
 		esac
 		# This run's own snapshot directory, which the prune has to keep.
-		_snapdir=$(printf '%s\n' "$_script" | sed -n 's#^mkdir -p /state/snapshots/##p' | sed -n 1p)
+		_snapdir=$(printf '%s\n' "$_script" | sed -n 's#^snap=/state/snapshots/##p' | sed -n 1p)
 		if [ -n "$_snapdir" ]; then
 			mkdir -p "$_statesrc/snapshots/$_snapdir"
 		fi

@@ -195,17 +195,11 @@ export const importConfigFor = async (
 		{
 			repositories: client,
 			providers,
-			appointFolderRole: (
-				configId,
-				accountId,
-				role,
-				mailboxId,
-				lastKnownPath,
-			) =>
+			appointFolderRole: (configId, account, role, mailboxId, lastKnownPath) =>
 				writeFolderRoleAppointment(
 					client.accountSetting,
 					configId,
-					accountId,
+					account,
 					role as CanonicalMailboxRoleValue,
 					mailboxId,
 					lastKnownPath,

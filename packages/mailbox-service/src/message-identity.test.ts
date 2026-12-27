@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
-import { MessageSystemFlag } from "@remit/domain-enums";
+import { MailboxSpecialUse, MessageSystemFlag } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import { contentHashOf } from "./content-hash.js";
 import { MAX_COMPARED_BYTES } from "./identify-sightings.js";
@@ -315,6 +315,48 @@ describe("a Message-ID that two mails share", () => {
 	});
 });
 
+describe("All Mail, after another mail program removed a label", () => {
+	const removeFolder = async (mailbox: MailboxItem) => {
+		imap.removeFolder(mailbox.fullPath);
+		await store.mailbox.delete(account.accountId, mailbox.mailboxId);
+	};
+
+	const seedAllMail = async () => {
+		imap.addFolder("[Gmail]/All Mail");
+		return seedMailbox(store, account, "[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+	};
+
+	it("lists the mail on the row it had", async () => {
+		const { messageId } = await arrive(archive, NAMED);
+		const allMail = await seedAllMail();
+		await removeFolder(archive);
+
+		const listed = await arrive(allMail, NAMED);
+
+		assert.equal(listed.messageId, messageId);
+	});
+
+	it("lists another version of the mail, also when the inbox has one too", async () => {
+		const first = await arrive(archive, NAMED);
+		const second = await arrive(inbox, eml(SHARED, "a longer second body"));
+		const allMail = await seedAllMail();
+		await removeFolder(archive);
+
+		const third = await arrive(
+			allMail,
+			eml(SHARED, "a third body, longer than both others"),
+		);
+
+		assert.equal(
+			new Set([first.messageId, second.messageId, third.messageId]).size,
+			3,
+		);
+		assert.equal(await watermark(allMail), third.uid);
+	});
+});
+
 describe("what identifying a batch costs", () => {
 	it("is no body download for an ordinary move", async () => {
 		const { uid, messageId } = await arrive(inbox, NAMED);
@@ -445,8 +487,8 @@ describe("a UIDVALIDITY change", () => {
 	};
 
 	it("leaves every mail its row, and a flag change afterwards adds none", async () => {
-		imap.deliver(
-			"INBOX",
+		const gone = await arrive(
+			inbox,
 			eml({ Date: DATE, "Message-ID": "<gone@example.com>" }),
 		);
 		const plain = await arrive(inbox, PLAIN);
@@ -461,6 +503,7 @@ describe("a UIDVALIDITY change", () => {
 		assert.deepEqual(
 			(await rows()).map(({ messageId, uid }) => [uid, messageId]).sort(),
 			[
+				[0, gone.messageId],
 				[1, plain.messageId],
 				[2, first.messageId],
 				[3, second.messageId],

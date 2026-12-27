@@ -10,6 +10,7 @@ const people = (count: number): string[] =>
 const mailWith = (...headers: string[]) =>
 	parseMessageBody(
 		Buffer.from([...headers, "Subject: Lunch", "", "See you."].join("\r\n")),
+		Number.POSITIVE_INFINITY,
 	);
 
 const addressesOf = (header: AddressObject | AddressObject[] | undefined) =>

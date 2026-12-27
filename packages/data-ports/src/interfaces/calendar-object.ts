@@ -53,6 +53,11 @@ export interface ICalendarObjectRepository {
 		prefix: string,
 	): Promise<CalendarObjectItem[]>;
 	listByCalendar(calendarId: string): Promise<CalendarObjectItem[]>;
+	/** Up to `limit` resources in id order, starting after the id `after`. */
+	listInIdOrder(
+		calendarId: string,
+		options: { after?: string; limit: number },
+	): Promise<CalendarObjectItem[]>;
 	/** The version of every resource in the collection, in one read. */
 	listVersions(calendarId: string): Promise<CalendarObjectVersion[]>;
 	/**

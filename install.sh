@@ -557,15 +557,16 @@ get_var() {
 }
 
 set_var() {
-	local k="$1" v="$2" f="$3"
+	local k="$1" v="$2" f="$3" new
 	rm -f "$f.tmp"
-	( umask 077
-	  awk -v k="$k" -v v="$v" '
+	# Not awk's own output: busybox's says nothing when a disk is full.
+	new=$(awk -v k="$k" -v v="$v" '
 		BEGIN { done = 0 }
 		!done && index($0, k "=") == 1 { print k "=" v; done = 1; next }
 		{ print }
 		END { if (!done) print k "=" v }
-	  ' "$f" >"$f.tmp" )
+	  ' "$f")
+	( umask 077; printf '%s\n' "$new" >"$f.tmp" )
 	mv "$f.tmp" "$f"
 }
 

@@ -61,6 +61,7 @@ import {
 	type SpamConfig,
 	SpamReportService,
 	SyncWarningService,
+	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import {
@@ -182,6 +183,8 @@ export interface RemitClientCore {
 
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 	providers: ProviderList;
+	/** How much text of one mail this host takes. */
+	maxMailTextBytes: number;
 	classificationDefault: ClassificationDefaultStore;
 
 	// RFC 041: the spam service body sync asks, and the evidence it gathers
@@ -283,6 +286,11 @@ export interface RemitClientSharedDeps {
 	spamPipeline: SpamPipeline;
 	/** Every provider this host knows. The gate for outside services and the spam check read it here. */
 	providers: ProviderList;
+	/**
+	 * How much text of one mail this host takes, with the pictures that are written
+	 * into it. A mail with more text is listed, but its content is not shown.
+	 */
+	maxMailTextBytes: number;
 }
 
 export interface RemitClientDeps extends RemitClientSharedDeps {
@@ -375,6 +383,7 @@ export const createRemitCore = (
 		classificationDefault,
 		spamPipeline,
 		providers,
+		maxMailTextBytes,
 	} = deps;
 	return {
 		accountConfig: repositories.accountConfig,
@@ -415,7 +424,7 @@ export const createRemitCore = (
 		outboxAttachment: new OutboxAttachmentService({
 			outboxMessageService: repositories.outboxMessage,
 			outboxAttachmentService: repositories.outboxAttachment,
-			storage,
+			storage: storageUntilRemoved(storage, repositories.account),
 		}),
 		createConnectionScope: connectionScope(repositories.account, secrets),
 		mailTransports,
@@ -423,6 +432,7 @@ export const createRemitCore = (
 		getClassificationDefault: async () =>
 			(await classificationDefault.get()).value,
 		providers,
+		maxMailTextBytes,
 		spam: {
 			spamPipeline,
 			providers,
@@ -526,13 +536,14 @@ export const composeReadPathServices = (
 		// same `FlagQueueService.markAsRead` a manual mark-as-read goes through.
 		bodySync: new BodySyncService(
 			core.message,
-			core.storage,
+			storageUntilRemoved(core.storage, core.account),
 			core.threadMessage,
 			core.address,
 			core.mailboxSpecialUse,
 			core.envelope,
 			new SyncWarningService(core.syncWarning),
 			core.spam,
+			core.maxMailTextBytes,
 			logger,
 			undefined,
 			buildReadPathFilterConfig(core, queues),

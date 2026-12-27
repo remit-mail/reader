@@ -1,32 +1,112 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { MessageItem } from "@remit/data-ports";
-import { departedRowsOf } from "./departed-rows.js";
+import type { RowPlacement } from "@remit/data-ports";
+import { MessageStatus } from "@remit/domain-enums";
+import { departedOf, MIN_CUT_OFF, unlistedRowsOf } from "./departed-rows.js";
+import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
+import {
+	openStore,
+	seedAccount,
+	seedMailbox,
+	seedMessage,
+} from "./test-helpers/test-store.js";
 
-const row = (uid: number) => ({ uid, status: "active" }) as MessageItem;
-
-test("a mail that a move brings while the folder is read has not left it", async () => {
-	const rows = [row(1)];
-	const messageService = {
-		// The row of the move has the new folder, and still its old number 2.
-		listUids: async () => [1, 2],
-		listByUids: async (_mailboxId: string, uids: number[]) =>
-			rows.filter(({ uid }) => uids.includes(uid)),
-	};
-	const connection = {
-		fetchEnvelopeSnapshots: async () => [],
-		search: async ([asked]: unknown[]) => {
-			if (asked === "ALL") return [];
-			// The mail arrives as 2 right after this answer, and its row says so.
-			rows.push(row(2));
-			return [];
+test("a mail that a move brings while the folder is read has not left it", async (t) => {
+	const store = await openStore();
+	t.after(() => store.close());
+	const account = await seedAccount(store);
+	const inbox = await seedMailbox(store, account, "INBOX");
+	const { mailboxId } = await seedMailbox(store, account, "Archive");
+	const erased = await seedMessage(store, account, { mailboxId }, 1);
+	// The move has given its row the new folder, and the row still has its old number.
+	const moved = await seedMessage(store, account, { mailboxId }, 2, {
+		message: {
+			status: MessageStatus.moving,
+			originalMailboxId: inbox.mailboxId,
+			originalUid: 2,
 		},
-	};
+	});
+	const imap = new FakeImapServer();
+	imap.addFolder("Archive");
+	const connection = imap.connection();
+	await connection.openBox("Archive", true);
 
-	const departed = await departedRowsOf(connection, messageService, "archive");
+	// The mail arrives with that same number right after the server says what is gone.
+	const listed = new Set(await connection.search(["ALL"]));
+	const unlisted: RowPlacement[] = [];
+	for await (const rows of unlistedRowsOf(
+		listed,
+		store.message,
+		mailboxId,
+		"All",
+	)) {
+		unlisted.push(...rows);
+	}
+	const departed = await departedOf(
+		{
+			search: async (criteria) => {
+				const uids = await connection.search(criteria);
+				if (criteria[0] !== "ALL") {
+					imap.deliver("Archive", eml({}), { uid: 2 });
+					await store.message.updateUid(moved.message.messageId, 2, mailboxId);
+				}
+				return uids;
+			},
+			fetchEnvelopeSnapshots: connection.fetchEnvelopeSnapshots,
+		},
+		unlisted,
+	);
 
 	assert.deepEqual(
-		departed.map(({ uid }) => uid),
-		[1],
+		departed.map(({ messageId }) => messageId),
+		[erased.message.messageId],
+	);
+});
+
+test("a row without a UID is found in a folder that is shown whole, and the server is never asked for UID 0", async (t) => {
+	const store = await openStore();
+	t.after(() => store.close());
+	const account = await seedAccount(store);
+	const { mailboxId } = await seedMailbox(store, account, "Archive");
+	const seed = async (uid: number) =>
+		(await seedMessage(store, account, { mailboxId }, uid)).message.messageId;
+	const bare = await seed(0);
+	const bareToo = await seed(0);
+	const numbered = await seed(3);
+	const imap = new FakeImapServer();
+	imap.addFolder("Archive");
+	const connection = imap.connection();
+	await connection.openBox("Archive", true);
+	const departed = async (
+		listed: number[],
+		among?: ReadonlyMap<string, number>,
+	) => {
+		const ids: string[] = [];
+		for await (const some of unlistedRowsOf(
+			new Set(listed),
+			store.message,
+			mailboxId,
+			"All",
+			among,
+		)) {
+			for (const { messageId } of await departedOf(connection, some)) {
+				ids.push(messageId);
+			}
+		}
+		return ids.sort();
+	};
+
+	assert.deepEqual(await departed([1, 2]), [bare, bareToo, numbered].sort());
+	const among = new Map([
+		[bareToo, 0],
+		[numbered, 4],
+	]);
+	assert.deepEqual(await departed([1, 2], among), [bareToo]);
+	// The older mails of a large folder can be out of view.
+	const newest = Array.from({ length: MIN_CUT_OFF }, (_, n) => n + 10);
+	assert.deepEqual(await departed(newest), []);
+	assert.deepEqual(
+		new Set(imap.commands("FETCH")),
+		new Set(["FETCH Archive 3 ENVELOPE"]),
 	);
 });

@@ -5,12 +5,18 @@ import type {
 	CreateExportResponse,
 	QuarantineListResponse,
 } from "@remit/api-openapi-types";
+import type { QuarantineItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	QuarantineFailureCode,
 	QuarantineFailureStage,
 	SyncWarningStage,
 } from "@remit/domain-enums";
+import {
+	openSqliteDatabases,
+	sqliteDatabasePathsFromEnv,
+} from "@remit/drizzle-service";
+import { savedFolder } from "@remit/drizzle-service/test-sqlite";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
@@ -43,7 +49,11 @@ const callerOf = (sub: string): HandlerContext<QueueName> => ({
 let client: RemitClient;
 let cleanup: () => void;
 
-const quarantine = (sub: string, uid: number) =>
+const quarantine = (
+	sub: string,
+	uid: number,
+	failureCode: QuarantineItem["failureCode"] = QuarantineFailureCode.UnreadableBody,
+) =>
 	client.quarantine.upsert({
 		accountConfigId: deriveAccountConfigId(sub),
 		accountId: `acct-${sub}`,
@@ -54,7 +64,7 @@ const quarantine = (sub: string, uid: number) =>
 		quarantinedAt: uid,
 		attempts: 3,
 		failureStage: QuarantineFailureStage.BodyParse,
-		failureCode: QuarantineFailureCode.UnreadableBody,
+		failureCode,
 		failureMessage: "multipart boundary was never closed",
 		workerVersion: "worker 1.0.0",
 	});
@@ -74,7 +84,7 @@ const failRounds = async (
 				mailboxId: `mbx-${sub}`,
 				uidValidity: 1_712_000_000,
 				uid,
-				stage: SyncWarningStage.Body,
+				stage: SyncWarningStage.Header,
 			})),
 		);
 	}
@@ -83,6 +93,19 @@ const failRounds = async (
 
 before(async () => {
 	({ client, cleanup } = await createCalendarSqliteClient());
+	const { mail, close } = await openSqliteDatabases(
+		sqliteDatabasePathsFromEnv(),
+	);
+	for (const sub of [
+		"me-caller",
+		"me-stranger",
+		"warn-caller",
+		"warn-stranger",
+		"warn-flood",
+	]) {
+		await savedFolder(mail, `mbx-${sub}`);
+	}
+	await close();
 });
 
 after(() => {
@@ -90,8 +113,9 @@ after(() => {
 });
 
 describe("MeOperations_listQuarantine", () => {
-	it("lists the caller's quarantined messages and nobody else's", async () => {
+	it("lists the caller's quarantined messages to report and nobody else's", async () => {
 		await quarantine("me-caller", 40217);
+		await quarantine("me-caller", 40218, QuarantineFailureCode.TooLarge);
 		await quarantine("me-stranger", 99);
 
 		const response = await listQuarantine({} as Context, callerOf("me-caller"));

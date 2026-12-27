@@ -62,16 +62,22 @@ export type DescribedPart = MessagePart & {
 	disposition?: string;
 };
 
+const isText =
+	(...subtypes: string[]) =>
+	(part: DescribedPart): boolean =>
+		!part.isMultipart &&
+		part.disposition !== "attachment" &&
+		part.mediaType === "TEXT" &&
+		subtypes.includes(part.mediaSubtype.toUpperCase());
+
+/** The HTML and plain text the message itself has, attachments left out. */
+export const textParts = <T extends DescribedPart>(parts: readonly T[]): T[] =>
+	ownParts(parts).filter(isText("HTML", "PLAIN"));
+
 const firstText =
 	(subtype: "HTML" | "PLAIN") =>
 	<T extends DescribedPart>(parts: readonly T[]): T | undefined =>
-		ownParts(parts).find(
-			(part) =>
-				!part.isMultipart &&
-				part.disposition !== "attachment" &&
-				part.mediaType === "TEXT" &&
-				part.mediaSubtype.toUpperCase() === subtype,
-		);
+		ownParts(parts).find(isText(subtype));
 
 /** The first HTML part the message itself has, attachments left out. */
 export const htmlPart = firstText("HTML");

@@ -12,6 +12,7 @@ import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
+import { savedAccount } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
@@ -141,6 +142,11 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 					{ uid: 2 },
 					mail,
 				);
+				await repos.message.deleteErased(
+					"inbox",
+					[{ messageId, uid: 2 }],
+					mail,
+				);
 
 				assert.equal(isRemoved, false);
 				assert.deepEqual(await leftOf(messageId), EVERYTHING);
@@ -148,6 +154,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 		}
 
 		test("a folder takes the traces of the mail erased with it, not of mail that left or was still arriving", async () => {
+			await savedAccount(stores.app.db, "account");
 			const created = await repos.mailbox.create({
 				accountId: "account",
 				namespacePrefix: "",

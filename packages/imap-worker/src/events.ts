@@ -156,10 +156,14 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * then don't keep the row when another row lists a copy.
  *
  * `soughtBefore`, together with `departedFrom`, makes it the second look for the
- * mails that had these UIDs there, and for no other: a search found them nowhere,
- * and that was no proof yet. A folder never gives a UID out twice, so a mail that
- * came back and left again isn't one of them. The first delivery only waits, so
- * that the server's search can catch up.
+ * rows that still have these UIDs there, and for no other: a search found their mail
+ * nowhere, and that was no proof yet. A folder never gives a UID out twice, so a mail
+ * that came back and left again isn't one of them. Rows without a UID share the 0, so
+ * each is listed by its id too. The first delivery only waits, so that the server's
+ * search can catch up.
+ *
+ * `isMoreLeft` says that the search before this second look left mail for another
+ * round of the folder, and that nothing else asks for it. One search sends it once.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
@@ -167,7 +171,8 @@ export interface PlacementMovePushEvent extends BaseEvent {
 	messageId: string;
 	departedFrom?: string;
 	isErase?: boolean;
-	soughtBefore?: number[];
+	soughtBefore?: { messageId: string; uid: number }[];
+	isMoreLeft?: boolean;
 }
 
 /**
@@ -185,6 +190,8 @@ export interface FlagPushEvent extends BaseEvent {
 	accountConfigId: string;
 	messageId: string;
 	flagName: string;
+	/** Sync has followed all that was on the server before this time. Only a sync round knows it. */
+	followedUntil?: number;
 }
 
 export interface DeleteAccountObjectsEvent {

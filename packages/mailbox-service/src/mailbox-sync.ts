@@ -11,7 +11,6 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import {
-	MailboxCursorState,
 	type MailboxSpecialUse,
 	MailboxSyncStatus,
 	NamespaceType,
@@ -23,6 +22,7 @@ import {
 	isFolderMutationInFlight,
 	isMailboxMutationInFlight,
 } from "./mailbox-presence.js";
+import { isFolderUnlistedUpstream } from "./mailbox-upstream.js";
 import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
@@ -135,12 +135,16 @@ export class MailboxSyncService {
 	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
 	 *   before each new folder is stored, because its clean-up may be over by then.
+	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
+	 *   longer has, or only keeps for its subfolders. While the row is there, it
+	 *   leads to the mail that waits in it.
 	 */
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
 		repairMailboxIds: ReadonlySet<string>,
 		stopWhenRemoved: () => Promise<void>,
+		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
 			created: 0,
@@ -187,6 +191,17 @@ export class MailboxSyncService {
 		// Track which paths we've seen from remote
 		const seenPaths = new Set<string>();
 
+		// A listed folder that is gone by the time of its STATUS makes the list out
+		// of date, so the next round's list decides which rows go. INBOX can't be
+		// deleted: a server without it is failing.
+		let isListOutdated = false;
+		const leftSinceList = (error: unknown, path: string): boolean => {
+			if (path.toUpperCase() === "INBOX") return false;
+			if (!isFolderUnlistedUpstream(error)) return false;
+			isListOutdated = true;
+			return true;
+		};
+
 		// Process each remote mailbox (concurrency 3 for IMAP pipelining)
 		await pMap(
 			remoteMailboxes,
@@ -202,6 +217,7 @@ export class MailboxSyncService {
 					// documented. The state check goes before the delete, through the
 					// same predicate the rest of the sweep asks.
 					if (existing && !isFolderMutationInFlight(existing)) {
+						await beforeRemoval(existing);
 						// Remove special-use entries alongside the non-selectable row.
 						await this.specialUseService.deleteByMailboxId(existing.mailboxId);
 						await this.mailboxService.delete(
@@ -233,13 +249,13 @@ export class MailboxSyncService {
 					if (isFolderMutationInFlight(existing)) {
 						return;
 					}
-					// The folder set can change under this sweep. A delete that lands
-					// between the LIST above and this mailbox's STATUS fails on the
-					// server or on the row, and that would abort the enumeration of every
-					// other folder and the SYNC_MESSAGES fan-out behind it — on a
-					// per-account FIFO queue, for the whole visibility window (issue
-					// #339). One folder leaving is not a failed account sync. Anything
-					// else still propagates.
+					// The folder set can change under this sweep. A delete, here or in
+					// another mail program, that lands between the LIST above and this
+					// mailbox's STATUS fails on the server or on the row, and that would
+					// abort the enumeration of every other folder and the SYNC_MESSAGES
+					// fan-out behind it — on a per-account FIFO queue, for the whole
+					// visibility window (issue #339). One folder leaving is not a failed
+					// account sync. Anything else still propagates.
 					const swept = await this.updateMailbox(
 						account.accountId,
 						existing,
@@ -247,6 +263,9 @@ export class MailboxSyncService {
 						connection,
 						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
+						if (leftSinceList(error, existing.fullPath)) {
+							return { updated: false, unsynced: false };
+						}
 						// The read only classifies the failure in hand; one that cannot
 						// answer must not replace it.
 						const gone = await isMailboxMutationInFlight(
@@ -268,7 +287,10 @@ export class MailboxSyncService {
 						namespaces,
 						connection,
 						stopWhenRemoved,
-					);
+					).catch((error: unknown) => {
+						if (leftSinceList(error, mailboxInfo.fullPath)) return null;
+						throw error;
+					});
 					if (created) {
 						result.created++;
 						result.unsyncedMailboxIds.push(created.mailboxId);
@@ -277,6 +299,11 @@ export class MailboxSyncService {
 			},
 			{ concurrency: 3 },
 		);
+
+		if (isListOutdated) return result;
+
+		// Some servers answer to a folder's old name when only its capitals changed.
+		const listed = new Set([...seenPaths].map((path) => path.toLowerCase()));
 
 		// Handle deleted mailboxes (exist in DB but not on server)
 		for (const existing of existingMailboxes) {
@@ -295,6 +322,14 @@ export class MailboxSyncService {
 			// folder's mail, which is the worker's job (D8). Leave both to the flow
 			// that owns them.
 			if (isFolderMutationInFlight(existing)) continue;
+			// A server can leave a folder out of its list for a moment.
+			if (
+				!listed.has(existing.fullPath.toLowerCase()) &&
+				(await this.isOnServer(connection, existing.fullPath))
+			) {
+				continue;
+			}
+			await beforeRemoval(existing);
 			await this.mailboxService.delete(account.accountId, existing.mailboxId);
 			this.log.info(
 				{
@@ -309,6 +344,19 @@ export class MailboxSyncService {
 
 		return result;
 	};
+
+	/** Whether the server has the folder. Any answer but a clear "no" fails the round or keeps the row. */
+	private isOnServer = (
+		connection: IImapConnection,
+		path: string,
+	): Promise<boolean> =>
+		connection.readMailboxStatus(path).then(
+			() => true,
+			(error: unknown) => {
+				if (isFolderUnlistedUpstream(error)) return false;
+				throw error;
+			},
+		);
 
 	/**
 	 * Get all mailboxes for an account, handling pagination
@@ -533,18 +581,19 @@ export class MailboxSyncService {
 			parsed.specialUse,
 		);
 
-		// UIDVALIDITY detection (#1272): this STATUS-based sweep persists a fresh
-		// uidValidity below regardless (harmless — it never touches a stored UID),
-		// but if the server's value disagrees with what's stored and the mailbox
-		// was still `normal`, the axis just changed. Trip the cursor here so the
+		// UIDVALIDITY detection (#1272): when the server's value disagrees with the
+		// stored one, the axis changed. Trip the cursor here so the
 		// message-sync/flag-push/move/body-fetch paths pause outbound IMAP until
-		// the rebuild resolves it, instead of silently overwriting the old value
-		// and erasing the only evidence a bump happened.
+		// the rebuild resolves it and stores the new value. The row was read at the
+		// start of the sweep, so a rebuild that finished since then stands.
 		const uidValidityChanged = existing.uidValidity !== status.uidValidity;
-		const cursorTrip =
-			uidValidityChanged && !isCursorRebuildNeeded(existing.cursorState)
-				? { cursorState: MailboxCursorState.cursor_invalid }
-				: {};
+		if (uidValidityChanged && !isCursorRebuildNeeded(existing.cursorState)) {
+			await this.mailboxService.markCursorInvalid(
+				accountId,
+				existing.mailboxId,
+				existing.uidValidity,
+			);
+		}
 
 		// Check if anything actually changed
 		const hasChanges =
@@ -596,7 +645,9 @@ export class MailboxSyncService {
 		// pass undefined when no flags are present rather than [].
 		await this.mailboxService.update(accountId, existing.mailboxId, {
 			hierarchyDelimiter: mailboxInfo.delimiter,
-			uidValidity: status.uidValidity,
+			// Only a folder that was never identified (0) gets its value here. The
+			// rebuild stores any other new one.
+			uidValidity: existing.uidValidity === 0 ? status.uidValidity : undefined,
 			// `uidNext` and `highestModseq` are deliberately absent: they are
 			// message sync's cursors over this mailbox's own applied changes, and
 			// overwriting them with the server's current values here would step
@@ -606,7 +657,6 @@ export class MailboxSyncService {
 			unseenCount: status.unseen,
 			specialUse: parsed.specialUse.length > 0 ? parsed.specialUse : undefined,
 			statusRefused: false,
-			...cursorTrip,
 		});
 		return { updated: true, unsynced: true };
 	};

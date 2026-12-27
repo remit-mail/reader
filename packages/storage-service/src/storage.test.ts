@@ -14,7 +14,6 @@ import {
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
-	buildParsedBodyKey,
 	computeChecksum,
 	createMockStorageService,
 	isStorageNotFoundError,
@@ -75,14 +74,6 @@ describe("path builders", () => {
 		const hash = "abcdef1234567890";
 		const key = buildDeduplicatedKey("cfg1", "acc123", hash);
 		assert.strictEqual(key, "accounts/cfg1/acc123/dedup/ab/abcdef1234567890");
-	});
-
-	test("buildParsedBodyKey nests accountId under accountConfigId", () => {
-		const key = buildParsedBodyKey("cfg1", "acc123", "msg456");
-		assert.strictEqual(
-			key,
-			"accounts/cfg1/acc123/messages/msg456/parsed.json.gz",
-		);
 	});
 
 	test("buildOutboxAttachmentKey hangs the file off its own draft, under the same tenant prefix", () => {
@@ -270,48 +261,6 @@ describe("createMockStorageService", () => {
 		assert.strictEqual(await storage.exists(ref.uri), false);
 	});
 
-	test("storeParsedBody / retrieveParsedBody round-trip", async () => {
-		const storage = createMockStorageService();
-		const parsed = {
-			text: "hello",
-			html: "<p>hello</p>",
-			attachments: [
-				{
-					filename: "a.pdf",
-					contentType: "application/pdf",
-					contentDisposition: "attachment",
-					contentId: null,
-					size: 1234,
-				},
-			],
-		};
-
-		const ref = await storage.storeParsedBody({
-			accountConfigId: "cfg1",
-			accountId: "acc123",
-			messageId: "msg456",
-			parsed,
-		});
-
-		assert.strictEqual(
-			ref.storageKey,
-			"accounts/cfg1/acc123/messages/msg456/parsed.json.gz",
-		);
-
-		const retrieved = await storage.retrieveParsedBody(
-			"cfg1",
-			"acc123",
-			"msg456",
-		);
-		assert.deepStrictEqual(retrieved, parsed);
-	});
-
-	test("retrieveParsedBody returns null on miss", async () => {
-		const storage = createMockStorageService();
-		const result = await storage.retrieveParsedBody("cfg1", "acc123", "nope");
-		assert.strictEqual(result, null);
-	});
-
 	test("retrieveBodyPart round-trips stored content and returns null on miss", async () => {
 		const storage = createMockStorageService();
 		const content = Buffer.from("attachment bytes");
@@ -439,44 +388,6 @@ describe("createFilesystemStorageService", () => {
 
 		await storage.delete(ref.uri);
 		assert.strictEqual(await storage.exists(ref.uri), false);
-	});
-
-	test("storeParsedBody / retrieveParsedBody round-trip with gzip", async () => {
-		const storage = createFilesystemStorageService(testBasePath);
-		const parsed = {
-			text: "hello fs",
-			html: "<p>hello fs</p>",
-			attachments: [],
-		};
-
-		const ref = await storage.storeParsedBody({
-			accountConfigId: "cfg1",
-			accountId: "acc123",
-			messageId: "msg-parsed",
-			parsed,
-		});
-
-		assert.strictEqual(
-			ref.storageKey,
-			"accounts/cfg1/acc123/messages/msg-parsed/parsed.json.gz",
-		);
-
-		const retrieved = await storage.retrieveParsedBody(
-			"cfg1",
-			"acc123",
-			"msg-parsed",
-		);
-		assert.deepStrictEqual(retrieved, parsed);
-	});
-
-	test("retrieveParsedBody returns null on miss (ENOENT)", async () => {
-		const storage = createFilesystemStorageService(testBasePath);
-		const result = await storage.retrieveParsedBody(
-			"cfg1",
-			"acc123",
-			"missing",
-		);
-		assert.strictEqual(result, null);
 	});
 
 	test("retrieveBodyPart round-trips gzipped content and returns null on miss (ENOENT)", async () => {

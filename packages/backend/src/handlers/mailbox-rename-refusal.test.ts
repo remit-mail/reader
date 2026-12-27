@@ -50,9 +50,8 @@ const clientOver = (
 		},
 		accountSetting: {
 			get: async () => null,
-			upsert: async (item) => {
+			upsertOfAccount: async (_account, item) => {
 				settings.push(item.name);
-				return item as never;
 			},
 			delete: async (_configId, name) => {
 				settings.push(name);

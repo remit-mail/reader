@@ -28,7 +28,7 @@ export interface CursorRebuildMatchResult {
 	newUids: number[];
 	/** Rows one of the `newUids` could be; sync settles them by content. */
 	inDoubt: RowToRebuild[];
-	/** Rows no mail on the server could be — expunged (#1283). */
+	/** Rows that no mail in the list could be. Only a search of every folder removes them. */
 	gone: RowToRebuild[];
 }
 

@@ -60,7 +60,7 @@ test.describe("A message whose body fails to sync", () => {
 		await context.close();
 	});
 
-	test("lights the dot and lists the warning, then clears both once a sync finds the message gone", async () => {
+	test("lights the dot and lists the warning, then clears both once the message is found to be gone", async () => {
 		test.setTimeout(300_000);
 		const messageId = await api.messageIdForSubject(mailboxId, SUBJECT);
 		const noWarning = await api.listWarnings();
@@ -105,8 +105,12 @@ test.describe("A message whose body fails to sync", () => {
 		await expect(page.getByText("Gave up").first()).toBeVisible();
 
 		await api.completeSyncRound(run.accountId);
-		const cleared = await api.listWarnings();
-		expect(cleared.warnings).toEqual([]);
+		// The round only misses the message. The search of every folder removes it.
+		const cleared = await waitFor(
+			() => api.listWarnings(),
+			(list) => list.warnings.length === 0,
+			{ timeoutMs: 60_000, what: "the warning to go with its message" },
+		);
 		expect(cleared.entries).toEqual([]);
 
 		await page.goto("/mail/flagged");

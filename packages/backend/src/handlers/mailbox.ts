@@ -73,7 +73,10 @@ export const pickMailboxOverrideChanges = (
 };
 
 export type MailboxPatchClient = FolderPathDeps & {
-	accountSetting: Pick<IAccountSettingRepository, "get" | "upsert" | "delete">;
+	accountSetting: Pick<
+		IAccountSettingRepository,
+		"get" | "upsertOfAccount" | "delete"
+	>;
 };
 
 // Overrides land first and independently, so an override-only PATCH never
@@ -86,12 +89,17 @@ export const applyMailboxPatch = async (
 	body: RenameMailboxInput,
 ): Promise<MailboxItem> => {
 	const { fullPath } = body;
+	const changes = pickMailboxOverrideChanges(body);
+	const account =
+		Object.keys(changes).length === 0
+			? undefined
+			: await client.account.get(accountId);
 	const applyOverrides = async (): Promise<void> => {
-		const changes = pickMailboxOverrideChanges(body);
-		if (Object.keys(changes).length === 0) return;
+		if (!account) return;
 		await applyMailboxOverrideChanges(
 			client.accountSetting,
 			accountConfigId,
+			account,
 			mailboxId,
 			changes,
 		);

@@ -1,6 +1,6 @@
 import { refreshFolderAppointmentLabels } from "@remit/backend/folder-role-labels";
 import type { AccountItem, IMailboxRepository } from "@remit/data-ports";
-import { isNotFoundError } from "@remit/data-ports/errors";
+import { AccountRemovedError, isNotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	FolderCreateSettleError,
@@ -14,7 +14,7 @@ import {
 	MoveBrokenOffError,
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
-import { isAccountDeleted } from "../account-check.js";
+import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
 import type { DeliveryLimit, ProcessContext } from "../context.js";
 import type {
 	MailboxCreateEvent,
@@ -66,10 +66,10 @@ const SIGN_IN_NEEDED = "The account has to sign in to its mail server again";
  * and keeps the invariant by treating a lost predicate as an outcome rather than
  * an error: a descendant deleted mid-settle is skipped, never raised. The
  * appointment-label refresh writes `account_setting` rows, whose reads answer
- * absent rather than throwing. The account was read before the event got here
- * (`processEvent`), and a removed one takes its folders along. Any sync method
- * that reads or writes a second entity owes the same, or this guard must be
- * narrowed before a NotFoundError from elsewhere is silently acked.
+ * absent rather than throwing. A removed account takes its folders along, so it
+ * ends the change too. Any sync method that reads or writes a second entity owes
+ * the same, or this guard must be narrowed before a NotFoundError from elsewhere
+ * is silently acked.
  */
 
 interface FolderChange {
@@ -93,9 +93,16 @@ const runAttempt = async (
 	attempt: FolderChange["attempt"],
 ): Promise<boolean> => {
 	const { log, pool } = ctx;
-	const { account: accountService, secrets } = ctx.client;
+	const { account: accountService, accountConfig, secrets } = ctx.client;
 	const account = await accountService.get(event.accountId);
 	if (isAccountDeleted(account, log)) return true;
+	const refuseRemoved = async (): Promise<void> => {
+		await stopWhenRemoved(accountService, account)();
+		const [config] = await accountConfig.get([account.accountConfigId]);
+		if (config?.deletedAt !== undefined) {
+			throw new AccountRemovedError(account.accountId);
+		}
+	};
 
 	return withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -103,7 +110,14 @@ const runAttempt = async (
 		log,
 		async (credentials) => {
 			const scope = pool.borrow(account, credentials);
-			await attempt(serviceOf(ctx), scope.getConnection, account).finally(() =>
+			// Asked after the wait for the connection, because that is the long part:
+			// the account can be removed while it waits.
+			const getConnection = async (): Promise<IImapConnection> => {
+				const connection = await scope.getConnection();
+				await refuseRemoved();
+				return connection;
+			};
+			await attempt(serviceOf(ctx), getConnection, account).finally(() =>
 				scope.release(),
 			);
 		},
@@ -169,7 +183,7 @@ const runChange = async (
 			if (!isNotFoundError(error)) throw error;
 			log.warn(
 				{ event: type, accountId, mailboxId, eventId },
-				"Skipping the folder change: mailbox no longer exists (deleted)",
+				"Skipping the folder change: the mailbox or its account no longer exists",
 			);
 		});
 };
@@ -229,7 +243,7 @@ const renameChange = (
 		await refreshFolderAppointmentLabels(
 			ctx.client.accountSetting,
 			account.accountConfigId,
-			accountId,
+			account,
 			{ mailboxId, oldPath: renamed.oldPath, newPath: renamed.newPath },
 			renamed.delimiter,
 		).catch((error: unknown) => {

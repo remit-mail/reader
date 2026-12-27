@@ -73,7 +73,10 @@ const removeAndCleanUp = async (w: World): Promise<void> => {
 	assert.deepEqual(await w.client.account.get([accountId]), []);
 };
 
-/** An import keeps the mailbox's id, and its first sync gives the folders new ones. */
+/**
+ * An import keeps the mailbox's id. Its first sync gives the folders new ones, and
+ * stores the text of the mails under the keys that it had before.
+ */
 const importAgain = async (w: World): Promise<void> => {
 	const { createdAt: _, updatedAt: __, ...input } = w.account;
 	await w.client.account.create(input);
@@ -88,12 +91,26 @@ const importAgain = async (w: World): Promise<void> => {
 		accountId,
 	)) {
 		await w.sync(mailboxId);
+		await processEvent(
+			jobOf(w, await textJob(w, mailboxId)),
+			w.ctx(),
+			1,
+			async () => 3,
+		);
 	}
 };
 
+const storedFiles = async (): Promise<string[]> =>
+	(await readdir(files, { recursive: true, withFileTypes: true }))
+		.filter((entry) => entry.isFile())
+		.map((entry) => relative(files, join(entry.parentPath, entry.name)));
+
+/** Whether this is a stored file, and not a row. */
+const isFile = (one: string): boolean => !one.includes(" {");
+
 /** Every row of the three databases, and every stored file. */
 const held = async (): Promise<Set<string>> => {
-	const all = new Set<string>();
+	const all = new Set(await storedFiles());
 	for (const db of [databases.app, databases.mail, databases.search]) {
 		const tables = await db.all<{ name: string }>(
 			sql`select name from sqlite_master where type = 'table' and name not like 'thread_message_fts_%'`,
@@ -102,14 +119,6 @@ const held = async (): Promise<Set<string>> => {
 			const rows = await db.all(sql.raw(`select * from "${name}"`));
 			for (const row of rows) all.add(`${name} ${JSON.stringify(row)}`);
 		}
-	}
-	const entries = await readdir(files, {
-		recursive: true,
-		withFileTypes: true,
-	});
-	for (const entry of entries) {
-		if (entry.isFile())
-			all.add(relative(files, join(entry.parentPath, entry.name)));
 	}
 	return all;
 };
@@ -123,7 +132,8 @@ const isShared = (row: string): boolean =>
 
 /**
  * Run a job, and `remove` once in the middle of it: where it calls `halfway`.
- * Whatever is stored after that is stored too late.
+ * Whatever is stored after that is stored too late. Every file that is there then
+ * has to stay.
  */
 const storedAfter = async (
 	w: World,
@@ -148,6 +158,11 @@ const storedAfter = async (
 		[],
 	);
 	const before = await atRemoval;
+	const left = new Set(await storedFiles());
+	assert.deepEqual(
+		[...before].filter((one) => isFile(one) && !left.has(one)),
+		[],
+	);
 	return [...(await held())].filter(
 		(one) => !before.has(one) && !isShared(one),
 	);
@@ -347,14 +362,16 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 		assert.deepEqual(late, []);
 	});
 
-	it("gets nothing more of a text whose first file is stored", async () => {
+	/** Takes the text of one mail, and runs `remove` right after its first file. */
+	const removedAfterFirstFile = async (
+		remove: (w: World) => Promise<void>,
+	): Promise<string[]> => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		await w.message(inbox);
-
-		const late = await storedAfter(
+		return storedAfter(
 			w,
-			() => removeAndCleanUp(w),
+			() => remove(w),
 			await textJob(w, inbox.mailboxId),
 			(halfway) => {
 				const { storage } = w.client;
@@ -373,7 +390,28 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 				};
 			},
 		);
+	};
 
-		assert.deepEqual(late, []);
+	it("gets nothing more of a text whose first file is stored", async () => {
+		assert.deepEqual(await removedAfterFirstFile(removeAndCleanUp), []);
+	});
+
+	it("keeps its files and rows when it was imported again meanwhile", async () => {
+		const late = await removedAfterFirstFile(async (w) => {
+			await removeAndCleanUp(w);
+			await importAgain(w);
+			assert.equal(
+				(await storedFiles()).some((file) =>
+					file.includes(w.account.accountId),
+				),
+				true,
+			);
+		});
+
+		// The text to search by is the same mail's, and is saved before the job looks.
+		assert.deepEqual(
+			late.filter((one) => !one.startsWith("message_search_text ")),
+			[],
+		);
 	});
 });

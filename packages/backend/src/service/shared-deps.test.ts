@@ -3,10 +3,10 @@ import { it } from "node:test";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { calendarJobsOn } from "./shared-deps.js";
 
-it("sends a read of a calendar where mailboxes sync, in a group apart from the mail, and a change where the moves go", async () => {
-	const sync = recordingQueue();
+it("sends a read of a calendar to a queue of its own, one group per calendar, and a change where the moves go", async () => {
+	const reads = recordingQueue();
 	const messageManagement = recordingQueue();
-	const queue = calendarJobsOn({ sync: sync.fifo, messageManagement });
+	const queue = calendarJobsOn({ reads: reads.fifo, messageManagement });
 	const job = {
 		eventId: "job",
 		timestamp: 1_000,
@@ -24,7 +24,7 @@ it("sends a read of a calendar where mailboxes sync, in a group apart from the m
 
 	for (const body of [list, one, change]) await queue.send({ body });
 
-	assert.deepEqual(sync.sent, [
+	assert.deepEqual(reads.sent, [
 		{ body: list, groupId: "calendars:account", deduplicationId: "job" },
 		{ body: one, groupId: "team", deduplicationId: "job" },
 	]);

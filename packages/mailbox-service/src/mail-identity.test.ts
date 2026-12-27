@@ -144,6 +144,34 @@ describe("what a sighting of a mail is", () => {
 		);
 	});
 
+	it("is a move into the copy of everything when its folder was renamed or removed", () => {
+		const allMail = { ...ARCHIVE, holdsEverything: true };
+		const stray = row({ messageId: "stray", folderIsGone: true });
+		const said = { departed: ["stray"] };
+		assert.deepEqual(resolve(mail(), [stray], said, allMail), {
+			kind: "Moved",
+			row: stray,
+		});
+		assert.deepEqual(resolve(mail(), [stray, row()], said, allMail), {
+			kind: "ThisRow",
+			row: row(),
+		});
+	});
+
+	it("never waits in the copy of everything for a row in another folder", () => {
+		const allMail = { ...ARCHIVE, holdsEverything: true };
+		const stray = row({ messageId: "stray", folderIsGone: true });
+		assert.deepEqual(
+			resolve(
+				mail({ rfc822Size: 101 }),
+				[stray, row()],
+				{ departed: ["stray"] },
+				allMail,
+			),
+			{ kind: "InDoubt", rows: [stray] },
+		);
+	});
+
 	it("waits when the old folder could not be asked", () => {
 		assert.equal(resolve(mail(), [row()]).kind, "NotYet");
 	});

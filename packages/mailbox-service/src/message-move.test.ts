@@ -909,6 +909,7 @@ describe("copying a message", () => {
 			store.envelope,
 			new SyncWarningService(store.syncWarning),
 			spamConfigFor(store),
+			Number.POSITIVE_INFINITY,
 			silentLog,
 		).syncBodies(
 			[messageId],

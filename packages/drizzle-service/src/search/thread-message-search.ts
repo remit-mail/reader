@@ -283,7 +283,11 @@ export class SearchIndex {
 			: { db: mail, documents: sql`${threadMessageSearchTable}` };
 	}
 
-	/** Make the index match the mail database for these thread messages. */
+	/**
+	 * Make the index match the mail database for these thread messages. Another
+	 * process can delete one between the read and the write, and nothing leads to
+	 * its document after that, so it is looked up once more.
+	 */
 	async sync(threadMessageIds: readonly string[]): Promise<void> {
 		for (const ids of chunk(
 			[...new Set(threadMessageIds)],
@@ -298,6 +302,19 @@ export class SearchIndex {
 				)
 				.where(inList(threadMessageTable.threadMessageId, ids));
 			await this.replace(ids, rows);
+			if (rows.length === 0) continue;
+			const indexed = rows.map((row) => row.threadMessageId);
+			const left = await this.mail
+				.select({ threadMessageId: threadMessageTable.threadMessageId })
+				.from(threadMessageTable)
+				.where(inList(threadMessageTable.threadMessageId, indexed));
+			if (left.length < rows.length) {
+				const leftIds = new Set(left.map((row) => row.threadMessageId));
+				await this.replace(
+					indexed.filter((id) => !leftIds.has(id)),
+					[],
+				);
+			}
 		}
 	}
 

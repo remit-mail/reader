@@ -94,6 +94,7 @@ before(async () => {
 
 	setClient({
 		storage,
+		account: { get: async () => [{ accountId: ACC }] },
 		outboxAttachment: new OutboxAttachmentService({
 			outboxMessageService: {} as never,
 			outboxAttachmentService: repository(),

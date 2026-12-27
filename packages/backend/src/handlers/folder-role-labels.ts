@@ -1,4 +1,7 @@
-import type { IAccountSettingRepository } from "@remit/data-ports";
+import type {
+	AccountAsRead,
+	IAccountSettingRepository,
+} from "@remit/data-ports";
 import {
 	type CanonicalMailboxRoleValue,
 	composeFolderRoleAppointmentLabelName,
@@ -27,16 +30,16 @@ import { loadFolderAppointmentsForAccount } from "./folder-role-appointments.js"
  * each label already holds.
  */
 export const refreshFolderAppointmentLabels = async (
-	accountSetting: Pick<IAccountSettingRepository, "get" | "upsert">,
+	accountSetting: Pick<IAccountSettingRepository, "get" | "upsertOfAccount">,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	renamed: { mailboxId: string; oldPath: string; newPath: string },
 	delimiter: string,
 ): Promise<void> => {
 	const persisted = await loadFolderAppointmentsForAccount(
 		accountSetting,
 		accountConfigId,
-		accountId,
+		account.accountId,
 	);
 	for (const [role, appointment] of persisted) {
 		const moved =
@@ -51,10 +54,10 @@ export const refreshFolderAppointmentLabels = async (
 							delimiter,
 						);
 		if (moved === undefined || moved === appointment.lastKnownPath) continue;
-		await accountSetting.upsert({
+		await accountSetting.upsertOfAccount(account, {
 			accountConfigId,
 			name: composeFolderRoleAppointmentLabelName(
-				accountId,
+				account.accountId,
 				role as CanonicalMailboxRoleValue,
 			),
 			value: { kind: "String", value: moved },
