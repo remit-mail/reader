@@ -337,6 +337,9 @@ test.describe("Composing in plain text and in rich text", () => {
 				timeout: 30_000,
 			});
 
+			await phone.getByRole("button", { name: "Formatting" }).click();
+			await expect(phone.getByTestId("compose-format-cluster")).toBeVisible();
+
 			// Every button of the cluster is in view, so none is cut.
 			const overflows = await phone
 				.getByTestId("compose-format-cluster")

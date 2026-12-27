@@ -86,7 +86,7 @@ const longPress = async (page: Page, row: Locator): Promise<void> => {
 	await page.mouse.up();
 };
 
-/** The control in each row's leading avatar slot, reachable without a long press. */
+/** The control at the start of each row while mail is being selected. */
 const rowToggle = (row: Locator): Locator =>
 	row.getByRole("button", { name: /^(Select|Deselect) message$/ });
 
@@ -327,16 +327,6 @@ test.describe("Entering selection mode", () => {
 		await expect(selectionStatus(page)).toBeHidden();
 	});
 
-	test("avatar tap enters selection mode — long-press is not the only way in", async ({
-		page,
-	}) => {
-		await rowToggle(rows(page).first()).click();
-
-		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
-			"Deselect message",
-		);
-	});
-
 	test("in selection mode, tapping a row's toggle affordance selects and deselects it", async ({
 		page,
 	}) => {
@@ -449,10 +439,7 @@ test.describe("Bounded select-all", () => {
 
 		await rowToggle(rows(page).first()).click();
 
-		// Back to the idle affordance — selection mode exited.
-		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
-			"Select message",
-		);
+		await expect(rowToggle(rows(page).first())).toHaveCount(0);
 		await expect(selectionStatus(page)).toBeHidden();
 	});
 });

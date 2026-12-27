@@ -110,9 +110,7 @@ test.describe("Mobile selection bar", () => {
 		await cancelSelectionButton(page).click();
 
 		await expect(selectionStatus(page)).toBeHidden();
-		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
-			"Select message",
-		);
+		await expect(rowToggle(rows(page).first())).toHaveCount(0);
 	});
 
 	test("a second delete through the bar commits like the first", async ({

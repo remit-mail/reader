@@ -1124,14 +1124,14 @@ test.describe("A reply lives under its message (#720)", () => {
 				.first()
 				.click();
 
-			await expect(page.locator("[data-subject-field]")).toHaveValue(/^Re: /, {
-				timeout: 30_000,
-			});
+			const folded = page.getByTestId("compose-header-collapsed");
+			await expect(folded).toContainText("To: ", { timeout: 30_000 });
 			await expect(page).toHaveURL(REPLY_URL);
 
 			// Assert again after something unrelated: the conversation is still
 			// under the reply, and the list has not taken the pane back.
 			await expect(page.getByTestId("conversation-messages")).toBeVisible();
+			await folded.click();
 			await expect(page.locator("[data-subject-field]")).toHaveValue(/^Re: /);
 			await expect(page).toHaveURL(REPLY_URL);
 		});

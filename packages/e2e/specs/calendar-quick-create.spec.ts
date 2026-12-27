@@ -63,7 +63,7 @@ test("a drag opens quick-create on the range, and Enter saves the event there", 
 	);
 });
 
-test("an outside click removes an untouched event, and a typed one stays until it is closed", async ({
+test("an outside click removes the new event, also a typed one", async ({
 	page,
 }) => {
 	await page.goto(week);
@@ -74,10 +74,8 @@ test("an outside click removes an untouched event, and a typed one stays until i
 	await expect(block(page)).toHaveCount(0);
 
 	await dragRange(page, 2, 9 * 60, 10 * 60);
-	await title(page).fill("Keep me");
+	await title(page).fill("Gone after a press outside");
 	await clickSlot(page, 0, 18 * 60);
-	await expect(title(page)).toHaveValue("Keep me");
-	await quick(page).getByRole("button", { name: "Close" }).click();
 	await expect(quick(page)).toHaveCount(0);
 	await expect(block(page)).toHaveCount(0);
 
