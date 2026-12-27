@@ -297,12 +297,19 @@ const search = async (
 	}
 
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0, handedOver: 0 };
-	const keep = (row: RowPlacement) =>
-		messageService.transitionPlacement(row.messageId, asRead(row), {
-			syncStatus: MessageSyncStatus.abandoned,
-			// Nobody sees a row in a folder that is gone, and no later round asks again.
-			...(isSourceGone ? { abandonedMutation: MessageMutation.none } : {}),
-		});
+	let hasKept = false;
+	const keep = async (row: RowPlacement) => {
+		const kept = await messageService.transitionPlacement(
+			row.messageId,
+			asRead(row),
+			{
+				syncStatus: MessageSyncStatus.abandoned,
+				// Nobody sees a row in a folder that is gone, and no later round asks again.
+				...(isSourceGone ? { abandonedMutation: MessageMutation.none } : {}),
+			},
+		);
+		if (kept) hasKept = true;
+	};
 	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
 	const isAsked = (row: RowPlacement) =>
 		isOwn(row) ||
@@ -485,10 +492,12 @@ const search = async (
 		);
 	}
 	if (isSourceGone) {
-		// No round of the folder can find the rest. When no row left the folder, the same
-		// search would only be repeated, so a later folder sync asks for that one.
-		const hasLeft = count.found + count.gone + count.handedOver > 0;
-		if (isMoreLeft && hasLeft && unproven.length === 0) {
+		// No round of the folder can find the rest. The next search leaves out each row
+		// that this one wrote. When this one wrote none, it would only be repeated, so a
+		// later folder sync asks for that one.
+		const hasWritten =
+			hasKept || count.found + count.gone + count.handedOver > 0;
+		if (isMoreLeft && hasWritten && unproven.length === 0) {
 			await requestSearch(emitFrom(ctx), account, messageId, {
 				departedFrom: mailboxId,
 			});

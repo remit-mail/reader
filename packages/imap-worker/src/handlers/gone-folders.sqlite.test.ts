@@ -6,11 +6,12 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { MailboxItem } from "@remit/data-ports";
+import type { MailboxItem, MessageItem } from "@remit/data-ports";
 import {
 	MailboxSyncStatus,
 	MessageCategory,
 	MessageMutation,
+	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
@@ -25,6 +26,7 @@ import {
 	mail,
 	openStore,
 	type SeededMessage,
+	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
 import { requestSearch } from "./departed-message.js";
@@ -327,6 +329,58 @@ describe("a folder that another mail program deleted", () => {
 		);
 		assert.deepEqual(await a.hidden(), []);
 		assert.deepEqual(await w.client.mailboxLock.listByAccount(accountId), []);
+	});
+
+	it("asks for the next search only when this one wrote on a row, also on one that stays", async () => {
+		const a = await arrange();
+		const { w, projects, archive, message } = a;
+		const { accountConfigId } = w.account;
+		w.imap.expunge("Projects", message.uid);
+		// Nothing shows that a copy is the same mail, so each row keeps its label.
+		for (let n = 0; n < 301; n += 1) {
+			const raw = unnamedMail()
+				.toString()
+				.replace(/Date: .*/, `Date: ${new Date(n * 60_000).toUTCString()}`);
+			w.imap.deliver("Projects", Buffer.from(raw));
+			w.imap.deliver("Archive", Buffer.from(raw));
+		}
+		await a.round();
+		const mails = await w.client.message.listAllByMailbox(projects.mailboxId);
+		const { labelId } = await w.client.label.create({
+			accountConfigId,
+			name: "Taxes",
+		});
+		for (const { messageId } of mails) {
+			await w.client.messageLabel.apply({
+				accountConfigId,
+				messageId,
+				labelId,
+			});
+		}
+		const copies = await w.client.message.listAllByMailbox(archive.mailboxId);
+		const markCopies = async (status: MessageItem["status"]) => {
+			for (const { messageId } of copies) {
+				await w.client.message.transitionPlacement(messageId, {}, { status });
+			}
+		};
+		w.imap.removeFolder("Projects");
+		await a.round();
+		await a.listFolders();
+		const asked = a.searches();
+		const lastTry = () =>
+			handlePlacementMovePush(
+				asked[asked.length - 1],
+				w.ctx(),
+				w.ctx().config.attempts.placementMove,
+			);
+
+		await markCopies(MessageStatus.deleting);
+		await lastTry();
+		assert.equal(a.searches().length, asked.length, "no row got an answer");
+
+		await markCopies(MessageStatus.active);
+		await lastTry();
+		assert.equal(a.searches().length, asked.length + 1, "300 stay in doubt");
 	});
 
 	it("searches for a filing that was given back right before the folder was hidden", async () => {
