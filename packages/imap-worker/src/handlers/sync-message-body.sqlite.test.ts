@@ -75,17 +75,6 @@ const arrange = async (): Promise<Arranged> => {
 const run = (a: Arranged, receiveCount = 1) =>
 	syncMessageBody(a.event, a.w.ctx(), receiveCount);
 
-/** Runs the search that a job asked for. */
-const searchDeparted = async (w: World): Promise<void> => {
-	const event = w.queued().find(({ type }) => type === "PLACEMENT_MOVE_PUSH");
-	assert.ok(event, "a search was asked for");
-	await handlePlacementMovePush(
-		event as unknown as PlacementMovePushEvent,
-		w.ctx(),
-		1,
-	);
-};
-
 const bodyFetches = (a: Arranged): string[] => a.w.imap.commands("BODY");
 
 describe("a body sync", () => {
@@ -542,7 +531,7 @@ describe("a body batch with a mail whose text cannot be handled", () => {
 		assert.deepEqual(await failures(), []);
 	});
 
-	it("asks where a mail is that left the folder, also when another one fails", async () => {
+	it("has the folder read when a mail left it, also when another one fails", async () => {
 		const { w, mails, attempt, failing } = await arrange(3);
 		w.imap.expunge("INBOX", mails[1].uid);
 
@@ -554,7 +543,7 @@ describe("a body batch with a mail whose text cannot be handled", () => {
 			/made up/,
 		);
 
-		await searchDeparted(w);
+		await w.syncQueued();
 		assert.equal(await w.row(mails[1].messageId), undefined);
 		assert.ok(await w.row(mails[0].messageId));
 	});
@@ -917,7 +906,7 @@ describe("a body batch on its last attempt while something else changes the mail
 			(await listedIn(w, inbox)).map(({ messageId }) => messageId),
 			[gone.messageId],
 		);
-		await searchDeparted(w);
+		await w.syncQueued();
 		assert.deepEqual(await listedIn(w, inbox), []);
 	});
 

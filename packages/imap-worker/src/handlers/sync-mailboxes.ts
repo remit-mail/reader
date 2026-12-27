@@ -16,6 +16,7 @@ import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import {
 	ConnectionState,
+	MailboxSyncStatus,
 	SyncPhase,
 	SyncWarningStage,
 } from "@remit/domain-enums";
@@ -51,10 +52,10 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { giveBackMailWaitingIn } from "./give-back-waiting.js";
-import { listGoneFolders, searchGoneFolders } from "./gone-folders.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
+import { emitMailboxResync } from "./message-move.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
 
@@ -205,7 +206,6 @@ const syncMailboxesForAccount = async (
 	{
 		mailboxFreshnessMs: freshnessMs,
 		folderChangeOutlivesMs,
-		isDepartedMailSearched,
 	}: ProcessContext["config"],
 	stop: () => Promise<void>,
 ): Promise<void> => {
@@ -216,7 +216,10 @@ const syncMailboxesForAccount = async (
 		await envelope.listStructureRefetchMailboxIds(),
 	);
 
-	const gone = await listGoneFolders(client, account);
+	const gone = await mailboxService.findBySyncStatus(
+		accountId,
+		MailboxSyncStatus.gone,
+	);
 	const borrowed = pool.borrow(account, credentials);
 	const { unsyncedMailboxIds, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
@@ -314,12 +317,6 @@ const syncMailboxesForAccount = async (
 			)
 			.map((lock) => lock.mailboxId),
 	);
-	// A folder that waits for its job hasn't been read.
-	if (queuedAlready.size === 0) {
-		await searchGoneFolders(client, emit, account, gone, stored, {
-			isDepartedMailSearched,
-		});
-	}
 	const mailboxes = allMailboxes.filter(
 		(mailbox) =>
 			queuedAlready.has(mailbox.mailboxId) ||
@@ -332,6 +329,20 @@ const syncMailboxesForAccount = async (
 	if (skipped > 0) {
 		log.info({ accountId, skipped }, "Skipped mailboxes with nothing to sync");
 	}
+
+	// The other folders come first, because a mail that moved takes its row along. A
+	// folder with news that got no job can still have some of it, and so can a new one
+	// that the server refused.
+	const syncGoneFolders = async (): Promise<void> => {
+		const queued = new Set(mailboxes.map(({ mailboxId }) => mailboxId));
+		const isLeftDue = allMailboxes.some(
+			({ mailboxId }) => unsynced.has(mailboxId) && !queued.has(mailboxId),
+		);
+		if (isLeftDue || result.isNewFolderUnread) return;
+		for (const { mailboxId } of gone) {
+			await emitMailboxResync(emit, { accountId, mailboxId });
+		}
+	};
 
 	// One write begins the round and sets its count. A folder that is done between
 	// two writes would count towards the new round, and the reset would lose it.
@@ -364,6 +375,7 @@ const syncMailboxesForAccount = async (
 			mailboxCountTotal: allMailboxes.length,
 			mailboxCountSynced: allMailboxes.length,
 		});
+		await syncGoneFolders();
 		return;
 	}
 
@@ -407,6 +419,7 @@ const syncMailboxesForAccount = async (
 	);
 
 	await emitSyncMessagesEvents(accountId, mailboxes, emit);
+	await syncGoneFolders();
 };
 
 /**

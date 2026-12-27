@@ -35,7 +35,11 @@ import {
 	openSqliteDatabases,
 	sqliteDatabasePathsFromEnv,
 } from "@remit/drizzle-service";
-import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
+import {
+	applyMigration,
+	createShippedSqliteFiles,
+} from "@remit/drizzle-service/test-sqlite";
 import type { Logger } from "@remit/logger";
 import type { ProviderList } from "@remit/mail-oauth-service";
 import {
@@ -130,10 +134,11 @@ export const openStore = async (
 		accountConfigId?: string,
 		account?: Partial<CreateAccountInput>,
 	) => Promise<World>;
+	runMailMigration: (name: string) => void;
 	close: () => void;
 }> => {
 	const directory = mkdtempSync(join(tmpdir(), "imap-worker-world-"));
-	createShippedSqliteFiles(directory);
+	const files = createShippedSqliteFiles(directory);
 	delete process.env.S3_BUCKET_NAME;
 	process.env.STORAGE_LOCAL_PATH = join(directory, "storage");
 	process.env.BETTER_AUTH_URL = "https://mail.example.com";
@@ -178,6 +183,11 @@ export const openStore = async (
 			setClient(worldClient);
 			return createWorld(worldClient, queue, accountConfigId, account);
 		},
+		runMailMigration: (name) => {
+			const mailStore = openSqlite({ filename: files.mail, mode: "open" });
+			applyMigration(mailStore, "mail", name);
+			mailStore.close();
+		},
 		close: () => {
 			_resetForTest();
 			rmSync(directory, { recursive: true, force: true });
@@ -205,6 +215,8 @@ export interface World {
 	) => Promise<SeededMessage>;
 	/** One SYNC_MESSAGES round of a folder. */
 	sync: (mailboxId: string) => Promise<void>;
+	/** Runs the folder rounds that wait in the queue, and those that they ask for. */
+	syncQueued: () => Promise<void>;
 	row: (messageId: string) => Promise<MessageItem | undefined>;
 	threadRows: (
 		messageId: string,
@@ -407,6 +419,16 @@ const createWorld = async (
 			ctx({ log: capturingLogger([]) }),
 		);
 
+	const syncQueued = async (): Promise<void> => {
+		const next = () =>
+			queue.sent.findIndex(({ body }) => body.type === "SYNC_MESSAGES");
+		for (let ran = 0, at = next(); at !== -1; ran += 1, at = next()) {
+			assert.ok(ran < 100, "the rounds keep asking for each other");
+			const [{ body }] = queue.sent.splice(at, 1);
+			await syncMessages(body as never, ctx({ log: capturingLogger([]) }));
+		}
+	};
+
 	const row = async (messageId: string): Promise<MessageItem | undefined> =>
 		(await client.message.get([messageId]))[0];
 
@@ -514,6 +536,7 @@ const createWorld = async (
 		message,
 		unnamedMessage,
 		sync,
+		syncQueued,
 		row,
 		threadRows,
 		queued,

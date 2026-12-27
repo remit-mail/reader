@@ -111,28 +111,44 @@ describe("finding the row of a sighted mail", () => {
 		);
 	});
 
-	test("listActivePlacements leaves out what has its answer, and not what still waits for one", async () => {
-		await store("untouched", "inbox", 20, SENT + 20);
-		await store("answered", "inbox", 21, SENT + 21);
-		await store("unanswered", "inbox", 22, SENT + 22);
-		const giveBack = (messageId: string, syncStatus: "abandoned" | "failed") =>
-			repos.message.transitionPlacement(
-				messageId,
-				{ status: "active" },
-				{ syncStatus, abandonedMutation: "move" },
-			);
-		await giveBack("answered", "abandoned");
-		await giveBack("unanswered", "failed");
-
-		const placed = await repos.message.listActivePlacements(
-			folders.inbox,
-			[20, 21, 22],
+	test("listUids and listActivePlacements leave out a row that a delete waits on, and one with the UID of the folder it left", async () => {
+		await store("listed", "inbox", 120, SENT + 120);
+		await store("in doubt", "inbox", 121, SENT + 121);
+		await repos.message.transitionPlacement(
+			"in doubt",
+			{ status: "active" },
+			{ syncStatus: "abandoned" },
+		);
+		await store("being deleted", "inbox", 122, SENT + 122);
+		await repos.message.transitionPlacement(
+			"being deleted",
+			{ status: "active" },
+			{ status: "deleting" },
+		);
+		await store("moved in", "archive", 123, SENT + 123);
+		await repos.message.transitionPlacement(
+			"moved in",
+			{ status: "active" },
+			{
+				mailboxId: folders.inbox,
+				originalMailboxId: folders.archive,
+				originalUid: 123,
+			},
 		);
 
-		assert.deepEqual(placed.map(({ messageId }) => messageId).sort(), [
-			"unanswered",
-			"untouched",
-		]);
+		assert.deepEqual(
+			await repos.message.listUids(folders.inbox, 119, 10),
+			[120, 121],
+		);
+		const placed = await repos.message.listActivePlacements(
+			folders.inbox,
+			[120, 121, 122, 123],
+			10,
+		);
+		assert.deepEqual(
+			placed.map(({ messageId }) => messageId),
+			["listed", "in doubt"],
+		);
 	});
 
 	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {

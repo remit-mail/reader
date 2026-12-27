@@ -188,9 +188,9 @@ So the delete is refused with **400**, and the error names what is bound and lin
 
 ### D17. A folder that another program deleted is hidden until its mail is settled
 
-The sweep finds that the server no longer has a folder, and no change of ours is on it. Mail of that folder may be somewhere else now, and its row has the category, the labels and the answers that the server doesn't know. Only the row of the folder leads to that mail. So the sweep removes the row when no mail stands in it, and otherwise sets it to `gone` (`deleteOnceEmpty`). [imap-mutations.md](imap-mutations.md) says how that mail is searched for, and when the row goes.
+The sweep finds that the server no longer has a folder, and no change of ours is on it. Mail of that folder may be somewhere else now, and its row has the category, the labels and the answers that the server doesn't know. Only the row of the folder leads to that mail. So the sweep removes the row when no mail stands in it, and otherwise sets it to `gone` (`deleteOnceEmpty`). [imap-mutations.md](imap-mutations.md) says when that mail and the row go.
 
-- **To everything else the folder is not there.** Every read of folders leaves a `gone` row out, so it is in no answer, no role and no sync round. Only `findBySyncStatus` gives it, for the search and for the removal of a mailbox.
+- **To everything else the folder is not there.** Every read of folders leaves a `gone` row out, so it is in no answer, no role and no sync round. Only `findBySyncStatus` gives it, for the round that removes its mail and for the removal of a mailbox.
 - **Its path is free.** Another program can make a new folder with the same name, and `(accountId, fullPath)` is unique. So `fullPath` becomes the id of the row. This is the one state in which `fullPath` is no path (D2).
 - **A change of ours wins.** The sweep judges a folder that it read before it asked the server. So it hides the folder only while that is still at the same path and no change is recorded on it.
 - **A copy that was given up doesn't hold it.** Its row is `deleted` and stands for no mail, so it goes with the folder.
