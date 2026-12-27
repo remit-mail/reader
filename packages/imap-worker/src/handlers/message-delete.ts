@@ -499,7 +499,9 @@ export const handleMessageDelete = async (
 			// rebuild walks, and a row it cannot match against a fresh envelope
 			// snapshot is one it has searched for.
 			await handBackDelete(
-				MessageSyncStatus.synced,
+				operation === "permanent_delete"
+					? MessageSyncStatus.abandoned
+					: MessageSyncStatus.synced,
 				{ metric: "message_delete_dropped_on_pause" },
 				`source mailbox cursor paused, placement ${placement.kind}`,
 			);

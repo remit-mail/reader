@@ -399,6 +399,29 @@ describe("a permanent delete", () => {
 		assert.ok(await a.w.undoneAt());
 	});
 
+	// The first sync notices the new UIDVALIDITY, and the second renumbers the row.
+	for (const [when, syncs] of [
+		["before a sync noticed", 0],
+		["while it waits for its rebuild", 1],
+		["after its rebuild", 2],
+	] as const) {
+		it(`says that nothing was deleted when the folder was made anew, ${when}`, async () => {
+			const a = await arrange({ permanent: true });
+			a.w.imap.setUidValidity("INBOX", 2);
+			for (let i = 0; i < syncs; i += 1) await a.w.sync(a.inboxId);
+
+			await run(a);
+
+			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+			assert.ok(await a.w.undoneAt());
+			await assertNotDeleted(a);
+
+			await a.w.sync(a.inboxId);
+			await a.w.sync(a.inboxId);
+			await assertNotDeleted(a);
+		});
+	}
+
 	it("gives the mail back while a copy of it still has to be made", async () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");

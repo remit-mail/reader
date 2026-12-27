@@ -4,6 +4,7 @@ import { handlers } from "@remit/backend/handlers";
 import { type ApiConfig, serveApi } from "@remit/backend/serve";
 import type { MailboxItem } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
+import { abandonedMutationOf } from "@remit/data-ports/message-settlement";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
 	MailboxCursorState,
@@ -91,6 +92,16 @@ const visible = async (a: Arranged): Promise<boolean[]> =>
 		}),
 	);
 
+const assertAllNotDeleted = async (a: Arranged): Promise<void> => {
+	assert.deepEqual(await visible(a), [true, true]);
+	for (const { messageId } of a.trashed) {
+		const row = await a.w.row(messageId);
+		assert.ok(row);
+		assert.equal(abandonedMutationOf(row), MessageMutation.delete);
+	}
+	assert.ok(await a.w.undoneAt());
+};
+
 describe("Empty Trash", () => {
 	it("expunges every message on the server and removes both local rows", async () => {
 		const a = await arrange();
@@ -128,6 +139,9 @@ describe("Empty Trash", () => {
 
 		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, newUid]);
 		assert.deepEqual(await visible(a), [false, true]);
+		const kept = await a.w.row(other.messageId);
+		assert.ok(kept);
+		assert.equal(abandonedMutationOf(kept), MessageMutation.delete);
 		await a.w.sync(a.trash.mailboxId);
 		assert.equal((await a.w.row(other.messageId))?.uid, other.uid);
 
@@ -202,16 +216,31 @@ describe("Empty Trash", () => {
 		assert.equal(await a.w.row(a.trashed[0]?.messageId ?? ""), undefined);
 	});
 
-	it("expunges nothing and hands the rows back when the folder at the path is not the one emptied", async () => {
-		const a = await arrange();
-		const event = await emptyTrash(a);
-		a.w.imap.setUidValidity("Trash", 99);
+	// The first sync notices the new UIDVALIDITY, and the second renumbers the rows.
+	for (const [when, syncs] of [
+		["before a sync noticed", 0],
+		["while it waits for its rebuild", 1],
+		["after its rebuild", 2],
+	] as const) {
+		it(`says that nothing was deleted when the folder was made anew, ${when}`, async () => {
+			const a = await arrange();
+			const event = await emptyTrash(a);
+			a.w.imap.setUidValidity("Trash", 99);
+			for (let i = 0; i < syncs; i += 1) await a.w.sync(a.trash.mailboxId);
 
-		await run(a, event);
+			await run(a, event);
 
-		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
-		assert.deepEqual(await visible(a), [true, true]);
-	});
+			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+			await assertAllNotDeleted(a);
+
+			await a.w.sync(a.trash.mailboxId);
+			await a.w.sync(a.trash.mailboxId);
+			await assertAllNotDeleted(a);
+
+			await run(a, await emptyTrash(a));
+			assert.deepEqual(a.w.imap.uids("Trash"), []);
+		});
+	}
 
 	it("expunges nothing when the Trash role becomes an ambiguous proposal", async () => {
 		const a = await arrange();
@@ -222,7 +251,7 @@ describe("Empty Trash", () => {
 		await run(a, event);
 
 		assert.equal(a.w.imap.connections, 0);
-		assert.deepEqual(await visible(a), [true, true]);
+		await assertAllNotDeleted(a);
 	});
 
 	it("hands the rows back without connecting while the cursor is rebuilding", async () => {
@@ -235,7 +264,7 @@ describe("Empty Trash", () => {
 		await run(a, event);
 
 		assert.equal(a.w.imap.connections, 0);
-		assert.deepEqual(await visible(a), [true, true]);
+		await assertAllNotDeleted(a);
 	});
 
 	it("refuses an event minted under an unknown contract and hands the rows back", async () => {
@@ -245,7 +274,7 @@ describe("Empty Trash", () => {
 		await run(a, { ...event, schemaVersion: 2 } as unknown as EmptyTrashEvent);
 
 		assert.equal(a.w.imap.connections, 0);
-		assert.deepEqual(await visible(a), [true, true]);
+		await assertAllNotDeleted(a);
 	});
 
 	it("acks without connecting when the Trash mailbox was deleted", async () => {
