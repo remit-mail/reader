@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { MailboxItem } from "@remit/data-ports";
+import type { MailboxItem, MessageItem } from "@remit/data-ports";
 import {
 	CalendarInviteMethod,
 	CalendarSuggestionSource,
 	CalendarSuggestionState,
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MailboxSyncStatus,
 	MessageCategory,
 	MessageMutation,
 	MessageStatus,
@@ -98,8 +99,56 @@ const label = async (w: World, { messageId }: SeededMessage): Promise<void> => {
 	await w.client.messageLabel.apply({ accountConfigId, messageId, labelId });
 };
 
-const labels = async (w: World, { messageId }: SeededMessage) =>
+const labels = async (w: World, { messageId }: { messageId: string }) =>
 	(await w.client.messageLabel.listByMessageId(messageId)).length;
+
+/** The mail has an invitation that the person answered. */
+const answerInvitation = async (
+	w: World,
+	{ messageId }: SeededMessage,
+): Promise<void> => {
+	const { accountConfigId } = w.account;
+	const { suggestionId } = await w.client.calendarSuggestion.put({
+		accountConfigId,
+		messageId,
+		bodyPartId: "1",
+		source: CalendarSuggestionSource.IcalendarPart,
+		icalUid: "meeting@example.com",
+		sequence: 0,
+		method: CalendarInviteMethod.Request,
+		summary: "Meeting",
+		dtStart: "20260110T090000Z",
+		dtEnd: "20260110T100000Z",
+		endsAtUtc: "20260110T100000Z",
+		allDay: false,
+		location: "",
+		organizer: "",
+		zoneCertainty: ZoneCertainty.Explicit,
+		icalData: "BEGIN:VCALENDAR",
+	});
+	await w.client.calendarSuggestion.settle(accountConfigId, suggestionId, {
+		state: CalendarSuggestionState.Dismissed,
+		acceptedCalendarObjectId: "",
+	});
+};
+
+/** Another copy of the mail arrives in this folder, and sync lists it. */
+const copyIn = async (
+	w: World,
+	{ fullPath, mailboxId }: MailboxItem,
+	{ messageIdHeader }: SeededMessage,
+	subject?: string,
+): Promise<MessageItem> => {
+	// So that no two rows were made in the same millisecond.
+	await setTimeout(2);
+	const uid = w.imap.deliver(fullPath, mail(messageIdHeader, subject));
+	await w.sync(mailboxId);
+	const copy = (await w.client.message.listAllByMailbox(mailboxId)).find(
+		(row) => row.uid === uid,
+	);
+	assert.ok(copy);
+	return copy;
+};
 
 const placeOf = async (w: World, { messageId }: SeededMessage) => {
 	const row = await w.row(messageId);
@@ -264,21 +313,6 @@ describe("a mail that left its folder without Remit", () => {
 		await drain(w.ctx({ pool: behind(w) }));
 
 		assert.deepEqual(await placeOf(w, moved), [projects.mailboxId, uid]);
-	});
-
-	it("keeps its row and labels when a copy has a row, also one that the search doesn't show", async () => {
-		const { w, inbox, archive, drain } = await arrange();
-		const original = await w.message(inbox);
-		await label(w, original);
-		w.imap.deliver("Archive", mail(original.messageIdHeader));
-		await w.sync(archive.mailboxId);
-		w.imap.expunge("INBOX", original.uid);
-
-		await w.sync(inbox.mailboxId);
-		await drain(w.ctx({ pool: behind(w) }));
-
-		assert.equal(await labels(w, original), 1);
-		assert.ok(await w.row(original.messageId));
 	});
 
 	it("keeps its row when a folder can't be asked, and isn't searched for in each later round", async () => {
@@ -516,28 +550,7 @@ describe("a mail that left its folder without Remit", () => {
 		const { w, inbox, archive, drain } = await arrange();
 		const { accountConfigId } = w.account;
 		const original = await w.message(inbox);
-		const { suggestionId } = await w.client.calendarSuggestion.put({
-			accountConfigId,
-			messageId: original.messageId,
-			bodyPartId: "1",
-			source: CalendarSuggestionSource.IcalendarPart,
-			icalUid: "meeting@example.com",
-			sequence: 0,
-			method: CalendarInviteMethod.Request,
-			summary: "Meeting",
-			dtStart: "20260110T090000Z",
-			dtEnd: "20260110T100000Z",
-			endsAtUtc: "20260110T100000Z",
-			allDay: false,
-			location: "",
-			organizer: "",
-			zoneCertainty: ZoneCertainty.Explicit,
-			icalData: "BEGIN:VCALENDAR",
-		});
-		await w.client.calendarSuggestion.settle(accountConfigId, suggestionId, {
-			state: CalendarSuggestionState.Dismissed,
-			acceptedCalendarObjectId: "",
-		});
+		await answerInvitation(w, original);
 		w.imap.deliver("Archive", mail(original.messageIdHeader));
 		await w.sync(archive.mailboxId);
 		w.imap.expunge("INBOX", original.uid);
@@ -1173,4 +1186,198 @@ describe("a mail without a Message-ID that left its folder without Remit", () =>
 
 		assert.equal(w.imap.commands("LIST").length, 2);
 	});
+});
+
+describe("a labelled mail that left, with a copy of its own in the list", () => {
+	const labelledIn = async () => {
+		const a = await arrange();
+		const trash = await a.w.folder("Trash", {
+			specialUse: MailboxSpecialUse.Trash,
+		});
+		const old = await a.w.message(a.inbox);
+		await label(a.w, old);
+		/** Another program takes the labelled mail, and the searches run. */
+		const leave = async (ctx?: ProcessContext) => {
+			a.w.imap.expunge("INBOX", old.uid);
+			await a.w.sync(a.inbox.mailboxId);
+			await a.drain(ctx);
+		};
+		const assertStays = async () => {
+			const row = await a.w.row(old.messageId);
+			assert.equal(row?.status, MessageStatus.active);
+			assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+			assert.equal(await labels(a.w, old), 1);
+		};
+		return { ...a, trash, old, leave, assertStays };
+	};
+
+	it("gives its labels to a copy, also one that the search doesn't show, and only once", async () => {
+		const { w, archive, old, leave } = await labelledIn();
+		const copy = await copyIn(w, archive, old);
+
+		await leave(w.ctx({ pool: behind(w) }));
+
+		assert.equal(await w.row(old.messageId), undefined);
+		assert.deepEqual(await w.threadRows(old.messageId), []);
+		const [given] = await w.client.messageLabel.listByMessageId(copy.messageId);
+		assert.ok(given);
+
+		await w.client.messageLabel.remove(copy.messageId, given.labelId);
+		await push(w, 1);
+		await push(w, 2);
+		assert.equal(await labels(w, copy), 0);
+	});
+
+	it("gives nothing while it is still in its folder", async () => {
+		const { w, inbox, archive, old } = await labelledIn();
+		const copy = await copyIn(w, archive, old);
+
+		await secondRound(w, inbox);
+		await requestSearch(emitFrom(w.ctx()), w.account, old.messageId, {
+			departedFrom: inbox.mailboxId,
+		});
+		await push(w, 1);
+
+		assert.deepEqual(await placeOf(w, old), [inbox.mailboxId, old.uid]);
+		assert.equal(await labels(w, old), 1);
+		assert.equal(await labels(w, copy), 0);
+	});
+
+	it("chooses the copy listed last that is the same mail, and none in Trash or Junk while another is elsewhere", async () => {
+		const { w, archive, trash, old, leave } = await labelledIn();
+		const projects = await w.folder("Projects");
+		const junk = await w.folder("Junk", { specialUse: MailboxSpecialUse.Junk });
+		const first = await copyIn(w, archive, old);
+		const last = await copyIn(w, projects, old);
+		const others = [
+			first,
+			await copyIn(w, archive, old, "[LIST] test"),
+			await copyIn(w, trash, old),
+			await copyIn(w, junk, old),
+		];
+
+		await leave();
+
+		assert.equal(await w.row(old.messageId), undefined);
+		assert.equal(await labels(w, last), 1);
+		for (const other of others) assert.equal(await labels(w, other), 0);
+	});
+
+	it("gives its labels to a copy in Trash when no other row lists one elsewhere", async () => {
+		const { w, trash, old, leave } = await labelledIn();
+		const copy = await copyIn(w, trash, old);
+
+		await leave();
+
+		assert.equal(await w.row(old.messageId), undefined);
+		assert.equal(await labels(w, copy), 1);
+	});
+
+	it("stays when the only copy outside Trash is another mail", async () => {
+		const { w, archive, trash, old, leave, assertStays } = await labelledIn();
+		const other = await copyIn(w, archive, old, "[LIST] test");
+		const inTrash = await copyIn(w, trash, old);
+
+		await leave();
+
+		await assertStays();
+		assert.equal(await labels(w, other), 0);
+		assert.equal(await labels(w, inTrash), 0);
+	});
+
+	it("stays when its copy has left the server as well", async () => {
+		const { w, archive, old, leave, assertStays } = await labelledIn();
+		const copy = await copyIn(w, archive, old);
+		w.imap.empty("Archive");
+
+		await leave();
+
+		await assertStays();
+		assert.equal(await labels(w, copy), 0);
+	});
+
+	it("gives its labels to its own copy when the person deletes it together with another one", async () => {
+		const { w, inbox, archive, old, drain } = await labelledIn();
+		const mails = [old, await w.message(inbox)];
+		const copies = [await copyIn(w, archive, old)];
+		await w.client.messageLabel.apply({
+			accountConfigId: w.account.accountConfigId,
+			messageId: mails[1].messageId,
+			labelId: "another label",
+		});
+		copies.push(await copyIn(w, archive, mails[1]));
+		await drain();
+		for (const { messageId } of mails) {
+			await w.client.messageMove.deleteMessage(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+			);
+		}
+		w.imap.empty("INBOX");
+
+		await drain();
+
+		for (const [at, { messageId }] of mails.entries()) {
+			assert.equal(await w.row(messageId), undefined);
+			assert.equal(await labels(w, copies[at]), 1);
+		}
+	});
+
+	it("stays with an answered invitation, also when the person deletes it", async () => {
+		const { w, archive, old, leave, drain, assertStays } = await labelledIn();
+		await answerInvitation(w, old);
+		const copy = await copyIn(w, archive, old);
+
+		await leave();
+		await assertStays();
+
+		await w.client.messageMove.deleteMessage(
+			w.account.accountConfigId,
+			old.messageId,
+			w.account.accountId,
+		);
+		await drain();
+		await assertStays();
+		assert.equal(await labels(w, copy), 0);
+	});
+
+	const passing: Record<
+		string,
+		(w: World, copy: MessageItem) => Promise<unknown>
+	> = {
+		"the copy is on its way out": (w, { messageId }) =>
+			w.client.message.transitionPlacement(
+				messageId,
+				{},
+				{ status: MessageStatus.deleting },
+			),
+		"the folder of the copy is being deleted": (w, { mailboxId }) =>
+			w.client.mailbox.transition(w.account.accountId, mailboxId, {
+				from: [MailboxSyncStatus.synced],
+				to: MailboxSyncStatus.deleting,
+			}),
+		"the folder of the copy is being renumbered": (w, { mailboxId }) =>
+			w.client.mailbox.update(w.account.accountId, mailboxId, {
+				cursorState: MailboxCursorState.rebuilding,
+			}),
+	};
+	for (const [name, happen] of Object.entries(passing)) {
+		it(`is tried again while ${name}, and stays after the last try`, async () => {
+			const { w, archive, old, leave, assertStays } = await labelledIn();
+			const copy = await copyIn(w, archive, old);
+			await happen(w, copy);
+
+			await assert.rejects(leave(), /asking once more/);
+			await assert.rejects(push(w, 2), /asking once more/);
+			assert.notEqual(
+				(await w.row(old.messageId))?.syncStatus,
+				MessageSyncStatus.abandoned,
+			);
+
+			await push(w, 3);
+			await assertStays();
+			assert.equal(await labels(w, copy), 0);
+		});
+	}
 });
