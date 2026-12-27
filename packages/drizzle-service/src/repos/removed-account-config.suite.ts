@@ -187,7 +187,7 @@ export const removedAccountConfigSuite = (open: OpenTestStores): void => {
 			};
 		};
 
-		test("one is only removed with the open changes that were seen, and gets no other after that", async () => {
+		test("one is removed with the changes of all its accounts, and gets no other after that", async () => {
 			const { calendarChange } = repos.calendarStore.repos;
 			const accountConfigId = await savedAccountConfig(stores.app.db);
 			const other = await savedAccountConfig(stores.app.db);
@@ -195,19 +195,13 @@ export const removedAccountConfigSuite = (open: OpenTestStores): void => {
 				await connected(accountConfigId),
 				await connected(accountConfigId),
 			];
-			const seen = [await change(), await changeElsewhere()];
-			const kept = await (await connected(other))();
-			const removeWith = (changeIds: string[]) =>
-				repos.calendarStore.commit([
-					{ kind: "RemoveAccountConfig", accountConfigId, changeIds },
-				]);
+			await change();
+			await changeElsewhere();
+			await (await connected(other))();
 
-			const before = await everything();
-			for (const changeIds of [[], seen.slice(1), [kept]])
-				await assert.rejects(removeWith(changeIds), CalendarOvertakenError);
-			assert.equal(await everything(), before);
-
-			await removeWith(seen);
+			await repos.calendarStore.commit([
+				{ kind: "RemoveAccountConfig", accountConfigId },
+			]);
 
 			assert.deepEqual(await calendarChange.list(accountConfigId), []);
 			const { deletedAt } = await repos.accountConfig.get(accountConfigId);

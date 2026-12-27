@@ -1139,7 +1139,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}/change")
   namespace CalendarEventChangeOperations {
-    @doc("Do something with a change in a connected calendar that was put back. `Mine` sends your version again, and `Theirs` only takes the change off the list. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the change of the event is no longer the one in `changeId`, or is on its way. `Mine` is refused (400 `series_has_changed_dates`) for a deleted series with dates that were changed on their own.")
+    @doc("Do something with a change in a connected calendar that was put back. `Mine` sends your version again, and `Theirs` only takes the change off the list. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the change of the event is no longer the one in `changeId`, or is on its way.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes resolve")

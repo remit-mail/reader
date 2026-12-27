@@ -233,7 +233,7 @@ describe("account delete on a host that runs the finalize step from its own queu
 		await repositories.accountConfig.deleteMany([accountConfigId]);
 
 		await repositories.calendarStore.commit([
-			{ kind: "RemoveAccountConfig", accountConfigId, changeIds: [] },
+			{ kind: "RemoveAccountConfig", accountConfigId },
 		]);
 		await finalizeWith(accountConfigId);
 

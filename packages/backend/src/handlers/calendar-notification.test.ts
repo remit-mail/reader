@@ -202,7 +202,7 @@ describe("a report of a change", () => {
 				authType: AccountAuthType.Password,
 			});
 			await client.calendarStore.commit([
-				{ kind: "RemoveSignIn", accountConfigId, accountId, changeIds: [] },
+				{ kind: "RemoveSignIn", accountConfigId, accountId },
 			]);
 		},
 		"account whose calendar is off": () =>

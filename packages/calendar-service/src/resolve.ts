@@ -18,8 +18,8 @@ import {
 } from "@remit/domain-enums";
 import { keepMine } from "./compare.js";
 import { type ConnectedUndo, organizedElsewhere } from "./connected.js";
-import { type CalendarResult, calendarFailure } from "./errors.js";
-import { parseCalendar, parseEventPart, serializeCalendar } from "./parse.js";
+import type { CalendarResult } from "./errors.js";
+import { parseEventPart, serializeCalendar } from "./parse.js";
 import { mergeEventParts } from "./provider-event.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
@@ -243,14 +243,6 @@ export const planConnectedAnswer = async ({
 	}
 
 	if (open.state === CalendarChangeState.Conflict && baseIcalData === "") {
-		const stored = object && (await parseCalendar(object.icalData));
-		if (stored && !stored.ok) return stored;
-		if (!isDate && stored && stored.value.overrides.length > 0) {
-			return calendarFailure(
-				"SeriesHasChangedDates",
-				"some dates of this series were changed on their own, and Remit can't make those again",
-			);
-		}
 		// The provider never takes the id of a deleted event again.
 		const name = deriveRemadeEventName(calendarObjectId, open.icalData);
 		const newId = deriveCalendarObjectId(calendarId, name);

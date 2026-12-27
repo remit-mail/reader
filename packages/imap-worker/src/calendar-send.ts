@@ -372,14 +372,6 @@ const decide = async (
 	};
 
 	if (landed?.isWhole) return settle();
-	// The person took back a delete whose answer never came. It isn't repeated.
-	const isTakenBack =
-		kind === CalendarChangeKind.Put && attempt?.icalData === "";
-	if (isTakenBack && icalData === open.baseIcalData) {
-		if (!isGone) return settle();
-		const { step } = await putBack("Your own delete did arrive.");
-		return { change: { ...change, baseIcalData: "" }, step };
-	}
 	let unknown = "";
 	const isAnswered =
 		attempt && answer !== null && copyOf(answer.attempt) === copyOf(attempt);
@@ -407,7 +399,7 @@ const decide = async (
 				!isRemake &&
 				attempt.version !== "" &&
 				attempt.icalData !== "";
-			if (isUntouched && !isOvertaken && !isTakenBack) {
+			if (isUntouched && !isOvertaken) {
 				const again = { ...attempt, sentAgain: true };
 				return { change, step: { kind: "Send", attempt: again } };
 			}
@@ -579,15 +571,8 @@ export const sendOpenChange = async (
 
 		const { change, step } = await decide(open, signIn, part, answer);
 		const isPartDone = change.baseIcalData !== before.baseIcalData;
-		// Only a full read knows that a date whose delete was taken back isn't apart.
-		const isDateKept =
-			step.kind === "Settle" &&
-			before.recurrenceId !== "" &&
-			before.kind === CalendarChangeKind.Put &&
-			before.attempt?.icalData === "";
 		const dates =
-			isDateKept ||
-			((step.kind === "Settle" || isPartDone) && (await hasMoved(open, part)))
+			(step.kind === "Settle" || isPartDone) && (await hasMoved(open, part))
 				? [readInFull(open)]
 				: [];
 		log.info(
@@ -613,7 +598,7 @@ export const sendOpenChange = async (
 			const isThere = part?.state === "Present";
 			const back = {
 				...change,
-				...(!isThere && { baseIcalData: "" }),
+				baseIcalData: isThere ? change.baseIcalData || part.icalData : "",
 				state,
 				reason,
 			};
