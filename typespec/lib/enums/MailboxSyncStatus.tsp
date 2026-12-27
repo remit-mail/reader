@@ -13,4 +13,7 @@ enum MailboxSyncStatus {
 
   @doc("Mailbox is marked for deletion")
   deleting,
+
+  @doc("The mail server no longer has this folder, and rows of its mail still stand in it. Internal: no response carries a mailbox in this state.")
+  gone,
 }

@@ -269,12 +269,10 @@ export const handlePlacementMovePush = async (
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid,
-				syncStatus:
-					gone === "source"
-						? MessageSyncStatus.abandoned
-						: isToBeSearched
-							? MessageSyncStatus.failed
-							: MessageSyncStatus.synced,
+				// The search for all mail of a folder that is gone takes this one in.
+				syncStatus: isToBeSearched
+					? MessageSyncStatus.failed
+					: MessageSyncStatus.synced,
 				abandonedMutation: MessageMutation.none,
 				expected: placementRead,
 			},

@@ -364,7 +364,7 @@ export const handleMessageMove = async (
 	// is read again.
 	if (source.kind === "gone") {
 		await handBackToSource(
-			MessageSyncStatus.abandoned,
+			MessageSyncStatus.failed,
 			{ metric: "message_move_source_gone" },
 			"source mailbox no longer exists (deleted)",
 		);

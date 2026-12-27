@@ -1,5 +1,6 @@
 import type { AccountAsRead } from "@remit/data-ports";
-import { and, eq, exists, isNull, type SQL } from "drizzle-orm";
+import { MailboxSyncStatus } from "@remit/domain-enums";
+import { and, eq, exists, isNull, ne, type SQL } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import {
 	accountConfigTable,
@@ -58,13 +59,27 @@ export const calendarExists = (db: RepositoryDb, calendarId: string): SQL =>
 			.where(eq(calendarTable.calendarId, calendarId)),
 	);
 
-export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
+/**
+ * Leaves out a folder that the mail server no longer has. Its row only stays to lead
+ * to the mail that still stands in it (`deleteOnceEmpty`), so a read that asks for
+ * folders has to answer as if it isn't there.
+ */
+export const isFolderHere = ne(mailboxTable.syncStatus, MailboxSyncStatus.gone);
+
+const folderRow = (db: RepositoryDb, condition: SQL | undefined): SQL =>
 	exists(
 		db
 			.select({ mailboxId: mailboxTable.mailboxId })
 			.from(mailboxTable)
-			.where(eq(mailboxTable.mailboxId, mailboxId)),
+			.where(condition),
 	);
+
+export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
+	folderRow(db, and(eq(mailboxTable.mailboxId, mailboxId), isFolderHere));
+
+/** For a lock: the search for the mail of a folder that is gone holds one. */
+export const folderHasRow = (db: RepositoryDb, mailboxId: string): SQL =>
+	folderRow(db, eq(mailboxTable.mailboxId, mailboxId));
 
 export const messageExists = (db: RepositoryDb, messageId: string): SQL =>
 	exists(

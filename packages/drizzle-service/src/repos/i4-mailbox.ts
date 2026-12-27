@@ -13,7 +13,7 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
-import { MailboxCursorState } from "@remit/domain-enums";
+import { MailboxCursorState, MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -25,7 +25,9 @@ import {
 	isNull,
 	lt,
 	lte,
+	ne,
 	not,
+	notExists,
 	notInArray,
 	or,
 	type SQL,
@@ -47,8 +49,13 @@ import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.j
 import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
-import { type DrizzleMessageRepository, ownsItsUid } from "./message.js";
+import {
+	type DrizzleMessageRepository,
+	isLeaving,
+	ownsItsUid,
+} from "./message.js";
 import { takeBackWhenRemoved } from "./removed-account.js";
+import { isFolderHere } from "./still-there.js";
 
 const generateMailboxId = () => base36uuid();
 
@@ -234,6 +241,7 @@ export class MailboxRepo implements IMailboxRepository {
 						// use an index on. Without it every folder of the account is read.
 						sql`+${mailboxTable.accountId} = ${accountId}`,
 						inList(mailboxTable.mailboxId, mailboxId),
+						isFolderHere,
 					),
 				);
 			return rows.map(rowToMailbox);
@@ -245,6 +253,7 @@ export class MailboxRepo implements IMailboxRepository {
 				and(
 					eq(mailboxTable.accountId, accountId),
 					eq(mailboxTable.mailboxId, mailboxId),
+					isFolderHere,
 				),
 			);
 		if (!row) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
@@ -307,6 +316,7 @@ export class MailboxRepo implements IMailboxRepository {
 				and(
 					eq(mailboxTable.accountId, accountId),
 					eq(mailboxTable.mailboxId, mailboxId),
+					isFolderHere,
 				),
 			)
 			.returning();
@@ -464,7 +474,7 @@ export class MailboxRepo implements IMailboxRepository {
 		const [row] = await this.db
 			.select({ accountId: mailboxTable.accountId })
 			.from(mailboxTable)
-			.where(eq(mailboxTable.mailboxId, mailboxId));
+			.where(and(eq(mailboxTable.mailboxId, mailboxId), isFolderHere));
 		return row?.accountId ?? null;
 	}
 
@@ -478,29 +488,105 @@ export class MailboxRepo implements IMailboxRepository {
 			eq(mailboxTable.accountId, accountId),
 			inList(mailboxTable.mailboxId, mailboxIds),
 		);
-		const owned = this.db
+		await this.batch([
+			...this.deleteBelongings(ofFolders),
+			this.db
+				.delete(mailboxLockTable)
+				.where(inArray(mailboxLockTable.mailboxId, this.idsOf(ofFolders))),
+			this.db.delete(mailboxTable).where(ofFolders),
+		]);
+	}
+
+	async deleteOnceEmpty({
+		accountId,
+		mailboxId,
+		fullPath,
+	}: Pick<MailboxItem, "accountId" | "mailboxId" | "fullPath">): Promise<void> {
+		// A rename or delete can have been recorded, or be over, since the caller read it.
+		const asRead = and(
+			eq(mailboxTable.accountId, accountId),
+			eq(mailboxTable.mailboxId, mailboxId),
+			eq(mailboxTable.fullPath, fullPath),
+			notInArray(mailboxTable.syncStatus, [
+				MailboxSyncStatus.pending,
+				MailboxSyncStatus.deleting,
+				MailboxSyncStatus.gone,
+			]),
+		);
+		const hidden = and(
+			eq(mailboxTable.accountId, accountId),
+			eq(mailboxTable.mailboxId, mailboxId),
+			eq(mailboxTable.syncStatus, MailboxSyncStatus.gone),
+		);
+		await this.batch([
+			...this.deleteBelongings(asRead),
+			// The id stands in for the path, which a new folder may take.
+			this.db
+				.update(mailboxTable)
+				.set({
+					...transitionSet(MailboxSyncStatus.gone, { fullPath: mailboxId }),
+					specialUse: null,
+					updatedAt: Date.now(),
+				})
+				.where(asRead),
+		]);
+		const inHidden = inArray(messageTable.mailboxId, this.idsOf(hidden));
+		// Every folder sync asks this, so it stops at the first mail.
+		const [mail] = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(ne(messageTable.status, "deleted"), inHidden))
+			.limit(1);
+		if (mail) return;
+		const givenUp = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.status, "deleted"), inHidden));
+		await this.messages.deleteMany(
+			givenUp.map(({ messageId }) => messageId),
+			"MayReturn",
+		);
+		// One OR over both halves reads every message; each half has an index.
+		const isEmpty = [
+			eq(messageTable.mailboxId, mailboxId),
+			isLeaving(mailboxId),
+		].map((mail) =>
+			notExists(
+				this.db
+					.select({ messageId: messageTable.messageId })
+					.from(messageTable)
+					.where(mail),
+			),
+		);
+		const emptied = and(hidden, ...isEmpty);
+		await this.batch([
+			// The search for its mail holds one, so they stay as long as the row does.
+			this.db
+				.delete(mailboxLockTable)
+				.where(inArray(mailboxLockTable.mailboxId, this.idsOf(emptied))),
+			this.db.delete(mailboxTable).where(emptied),
+		]);
+	}
+
+	private idsOf(ofFolders: SQL | undefined) {
+		return this.db
 			.select({ mailboxId: mailboxTable.mailboxId })
 			.from(mailboxTable)
 			.where(ofFolders);
-		await this.batch([
-			...[
-				mailboxSpecialUseTable,
-				mailboxAttributeTable,
-				mailboxFlagTable,
-				mailboxLockTable,
-			].map((table) =>
-				this.db.delete(table).where(inArray(table.mailboxId, owned)),
-			),
+	}
+
+	/** What goes with these folders, whether their rows go or wait for their mail. */
+	private deleteBelongings(ofFolders: SQL | undefined) {
+		return [
+			mailboxSpecialUseTable,
+			mailboxAttributeTable,
+			mailboxFlagTable,
+			syncWarningTable,
+		].map((table) =>
 			this.db
-				.delete(syncWarningTable)
-				.where(
-					and(
-						eq(syncWarningTable.accountId, accountId),
-						inList(syncWarningTable.mailboxId, mailboxIds),
-					),
-				),
-			this.db.delete(mailboxTable).where(ofFolders),
-		]);
+				.delete(table)
+				.where(inArray(table.mailboxId, this.idsOf(ofFolders))),
+		);
 	}
 
 	async listByAccount(
@@ -524,6 +610,7 @@ export class MailboxRepo implements IMailboxRepository {
 			.where(
 				and(
 					eq(mailboxTable.accountId, accountId),
+					isFolderHere,
 					after
 						? or(
 								gt(mailboxTable.createdAt, after.createdAt),
@@ -554,7 +641,7 @@ export class MailboxRepo implements IMailboxRepository {
 		const rows = await this.db
 			.select()
 			.from(mailboxTable)
-			.where(eq(mailboxTable.accountId, accountId));
+			.where(and(eq(mailboxTable.accountId, accountId), isFolderHere));
 		return rows.map(rowToMailbox);
 	}
 
@@ -570,7 +657,7 @@ export class MailboxRepo implements IMailboxRepository {
 				syncStatus: mailboxTable.syncStatus,
 			})
 			.from(mailboxTable)
-			.where(inList(mailboxTable.accountId, accountIds));
+			.where(and(inList(mailboxTable.accountId, accountIds), isFolderHere));
 		return rows.map((row) => ({
 			...row,
 			syncStatus: row.syncStatus as MailboxItem["syncStatus"],
@@ -604,12 +691,13 @@ export class MailboxRepo implements IMailboxRepository {
 					and(
 						eq(mailboxTable.accountId, first),
 						gt(mailboxTable.fullPath, path),
+						isFolderHere,
 					),
 				),
 			this.db
 				.select()
 				.from(mailboxTable)
-				.where(inList(mailboxTable.accountId, later)),
+				.where(and(inList(mailboxTable.accountId, later), isFolderHere)),
 		)
 			.orderBy(asc(mailboxTable.accountId), asc(mailboxTable.fullPath))
 			.limit(limit);
@@ -627,6 +715,7 @@ export class MailboxRepo implements IMailboxRepository {
 				and(
 					eq(mailboxTable.accountId, accountId),
 					eq(mailboxTable.fullPath, fullPath),
+					isFolderHere,
 				),
 			);
 		return row ? rowToMailbox(row) : null;
@@ -660,6 +749,7 @@ export class MailboxRepo implements IMailboxRepository {
 				and(
 					eq(mailboxTable.accountId, accountId),
 					descendantOf(pathPrefix, delimiter),
+					isFolderHere,
 				),
 			);
 		return rows.map(rowToMailbox);

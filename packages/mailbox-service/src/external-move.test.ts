@@ -57,7 +57,10 @@ const probe = async (sightedIn: MailboxItem, messageIds: string[]) => {
 		},
 		account.accountId,
 		sightedIn,
-		await store.message.get(messageIds),
+		(await store.message.get(messageIds)).map((row) => ({
+			...row,
+			folderIsGone: false,
+		})),
 	);
 	const asked = imap.log.slice(before);
 	return {

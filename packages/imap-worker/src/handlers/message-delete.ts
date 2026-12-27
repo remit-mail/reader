@@ -557,7 +557,7 @@ export const handleMessageDelete = async (
 	if (source.kind === "gone") {
 		eraseAnswered();
 		await handBackDelete(
-			MessageSyncStatus.abandoned,
+			MessageSyncStatus.failed,
 			{ metric: "message_delete_source_gone" },
 			"source mailbox no longer exists (deleted)",
 		);

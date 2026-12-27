@@ -63,6 +63,19 @@ const areSpecialUseSetsEqual = (
 	return true;
 };
 
+/** Whether message sync has read all that this folder held when it last read it. */
+export const isReadToTheEnd = ({
+	cursorState,
+	lastMessageSyncAt,
+	initialSyncCompletedAt = 0,
+}: Pick<
+	MailboxItem,
+	"cursorState" | "lastMessageSyncAt" | "initialSyncCompletedAt"
+>): boolean =>
+	initialSyncCompletedAt > 0 &&
+	initialSyncCompletedAt >= lastMessageSyncAt &&
+	!isCursorRebuildNeeded(cursorState);
+
 /**
  * Whether the server holds something message sync has not applied to this row.
  *
@@ -74,17 +87,11 @@ const areSpecialUseSetsEqual = (
 const isBehindServer = (
 	mailbox: MailboxItem,
 	status: ImapStatusReply,
-): boolean => {
-	const completedAt = mailbox.initialSyncCompletedAt ?? 0;
-	return (
-		completedAt === 0 ||
-		completedAt < mailbox.lastMessageSyncAt ||
-		isCursorRebuildNeeded(mailbox.cursorState) ||
-		mailbox.uidNext !== status.uidNext ||
-		parseChangeCursor(mailbox.highestModseq).modseq <
-			parseModseq(status.highestModseq)
-	);
-};
+): boolean =>
+	!isReadToTheEnd(mailbox) ||
+	mailbox.uidNext !== status.uidNext ||
+	parseChangeCursor(mailbox.highestModseq).modseq <
+		parseModseq(status.highestModseq);
 
 /**
  * Account info needed for mailbox sync
@@ -256,12 +263,7 @@ export class MailboxSyncService {
 					// same predicate the rest of the sweep asks.
 					if (existing && !isFolderMutationInFlight(existing)) {
 						await beforeRemoval(existing);
-						// Remove special-use entries alongside the non-selectable row.
-						await this.specialUseService.deleteByMailboxId(existing.mailboxId);
-						await this.mailboxService.delete(
-							account.accountId,
-							existing.mailboxId,
-						);
+						await this.mailboxService.deleteOnceEmpty(existing);
 						this.log.info(
 							{
 								mailboxId: existing.mailboxId,
@@ -368,7 +370,7 @@ export class MailboxSyncService {
 				continue;
 			}
 			await beforeRemoval(existing);
-			await this.mailboxService.delete(account.accountId, existing.mailboxId);
+			await this.mailboxService.deleteOnceEmpty(existing);
 			this.log.info(
 				{
 					mailboxId: existing.mailboxId,

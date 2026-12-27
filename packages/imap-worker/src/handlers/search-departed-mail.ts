@@ -7,6 +7,7 @@ import type {
 } from "@remit/data-ports";
 import {
 	CalendarSuggestionState,
+	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -46,6 +47,7 @@ import {
 	type Whereabouts,
 	whereaboutsOf,
 } from "./departed-message.js";
+import { listGoneFolders } from "./gone-folders.js";
 import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
@@ -145,12 +147,21 @@ export const searchDepartedMail = async (
 		);
 		return;
 	}
-	const source = await findMailboxRow(
+	const row = await findMailboxRow(
 		ctx.client.mailbox,
 		account.accountId,
 		mailboxId,
 	);
-	if (source.kind === "gone") {
+	// For one mail of a folder that is gone, the search of all its mail is enough.
+	const gone =
+		row.kind === "gone" && departedFrom
+			? await listGoneFolders(ctx.client, account)
+			: [];
+	const source =
+		row.kind === "present"
+			? row.mailbox
+			: gone.find((folder) => folder.mailboxId === mailboxId);
+	if (!source) {
 		await tellChangeUndone(ctx.client, account);
 		return;
 	}
@@ -169,7 +180,7 @@ export const searchDepartedMail = async (
 					.finally(() => scope.release());
 			};
 			hasNews = await search(
-				source.mailbox,
+				source,
 				isAnswered ? undefined : givenBack,
 				event,
 				ctx,
@@ -238,17 +249,21 @@ const search = async (
 			await guarded.openBox(source.fullPath, true, true);
 			return question(guarded);
 		});
+	// Nobody can ask a folder that is gone, and all its mail has left it.
+	const isSourceGone = source.syncStatus === MailboxSyncStatus.gone;
 	const listed = new Set(
-		await askSource((connection) => connection.search(["ALL"])),
+		isSourceGone
+			? []
+			: await askSource((connection) => connection.search(["ALL"])),
 	);
 	const among =
 		soughtBefore &&
 		new Map(soughtBefore.map(({ messageId, uid }) => [messageId, uid]));
 	const rows = new Map<string, RowPlacement>();
 	const addDeparted = async (some: readonly RowPlacement[]) => {
-		const departed = await askSource((connection) =>
-			departedOf(connection, some),
-		);
+		const departed = isSourceGone
+			? some
+			: await askSource((connection) => departedOf(connection, some));
 		for (const row of departed) rows.set(row.messageId, row);
 	};
 	// It can stand below all that the folder shows, or have no UID.
@@ -271,17 +286,30 @@ const search = async (
 		await addDeparted(some);
 	}
 	if (rows.size === 0) {
-		if (isMoreLeft) {
+		if (isMoreLeft && isSourceGone) {
+			await requestSearch(emitFrom(ctx), account, messageId, {
+				departedFrom: mailboxId,
+			});
+		} else if (isMoreLeft) {
 			await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 		}
 		return true;
 	}
 
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0, handedOver: 0 };
-	const keep = (row: RowPlacement) =>
-		messageService.transitionPlacement(row.messageId, asRead(row), {
-			syncStatus: MessageSyncStatus.abandoned,
-		});
+	let hasKept = false;
+	const keep = async (row: RowPlacement) => {
+		const kept = await messageService.transitionPlacement(
+			row.messageId,
+			asRead(row),
+			{
+				syncStatus: MessageSyncStatus.abandoned,
+				// Nobody sees a row in a folder that is gone, and no later round asks again.
+				...(isSourceGone ? { abandonedMutation: MessageMutation.none } : {}),
+			},
+		);
+		if (kept) hasKept = true;
+	};
 	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
 	const isAsked = (row: RowPlacement) =>
 		isOwn(row) ||
@@ -323,7 +351,11 @@ const search = async (
 				(!isAsked(row) && (await hasAnswer(ctx, account, row)))) &&
 			(await copiesOf(ctx, account, row))?.length !== 0
 		) {
-			if (!isOwn(row) && row.abandonedMutation === MessageMutation.delete) {
+			if (
+				!isSourceGone &&
+				!isOwn(row) &&
+				row.abandonedMutation === MessageMutation.delete
+			) {
 				// Only the job of that delete knows whether it was for good. When its search
 				// got no answer, the next search of a sync round can be about this mail.
 				count.hasCopy += 1;
@@ -419,7 +451,7 @@ const search = async (
 			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
 			isMoreLeft:
 				isMoreLeft &&
-				isRoundLater &&
+				(isRoundLater || isSourceGone) &&
 				at + MAILS_PER_SECOND_LOOK >= unproven.length,
 		});
 	}
@@ -459,7 +491,18 @@ const search = async (
 			`Some mail that left ${mailboxId} has no answer yet; asking once more`,
 		);
 	}
-	if (isMoreLeft && !isRoundLater) {
+	if (isSourceGone) {
+		// No round of the folder can find the rest. The next search leaves out each row
+		// that this one wrote. When this one wrote none, it would only be repeated, so a
+		// later folder sync asks for that one.
+		const hasWritten =
+			hasKept || count.found + count.gone + count.handedOver > 0;
+		if (isMoreLeft && hasWritten && unproven.length === 0) {
+			await requestSearch(emitFrom(ctx), account, messageId, {
+				departedFrom: mailboxId,
+			});
+		}
+	} else if (isMoreLeft && !isRoundLater) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 	}
 	const isOwnUnproven = unproven.some(
@@ -509,6 +552,7 @@ const copiesOf = async (
 		(other) =>
 			other.messageId !== messageId &&
 			other.status !== MessageStatus.deleted &&
+			!other.folderIsGone &&
 			couldBeSameMail(other, own),
 	);
 };
