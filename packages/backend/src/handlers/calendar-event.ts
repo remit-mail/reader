@@ -53,6 +53,7 @@ import {
 	saysTheSame,
 	selfAddressSet,
 	selfIn,
+	shapeScheduledDelete,
 	shapeScheduledUpdate,
 	toOffsetIso,
 	toUtcIso,
@@ -1266,11 +1267,15 @@ export const deleteCalendarEventFor = async (
 		followingUid: "",
 	});
 	if (!write.ok) return write;
+	const accounts = await accountsOf(deps, accountConfigId);
 	const prepared = await prepareScopedWrite(
 		deps,
 		collection,
 		object,
-		write.value,
+		// A provider numbers the revisions of a connected calendar itself.
+		isConnected(collection)
+			? write.value
+			: await shapeScheduledDelete(write.value, parsed, accounts),
 	);
 	if (!prepared.ok) return prepared;
 	// Without its later dates a series is still there, so that is an edit of it.
@@ -1287,7 +1292,7 @@ export const deleteCalendarEventFor = async (
 		),
 		planDeleteSends(
 			parsed,
-			await accountsOf(deps, accountConfigId),
+			accounts,
 			object,
 			resourcesOf(prepared.value).at(-1) ?? null,
 			collection.timezone,

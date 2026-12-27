@@ -496,6 +496,24 @@ export const planUpdateSends = async <A extends Account>(
 	};
 };
 
+/**
+ * The bytes a delete leaves. A series that lost dates has a new schedule, so
+ * SEQUENCE moves past the last revision, also while nobody is invited. Somebody
+ * else's series keeps the revision its organizer gave it.
+ */
+export const shapeScheduledDelete = async (
+	write: ScopedWrite,
+	{ master }: ParsedCalendar,
+	accounts: readonly Account[],
+): Promise<ScopedWrite> => {
+	const organizer = organizerOf(master);
+	const self = selfAddressSet(accounts.map((account) => account.email));
+	const isOwn = organizer === "" || self.has(organizer);
+	return write.kind === "Replace" && isOwn
+		? { kind: "Replace", icalData: await bumpSequence(write.icalData) }
+		: write;
+};
+
 /** The messages a delete owes, only on an event the reader organizes. */
 export const planDeleteSends = <A extends Account>(
 	calendar: ParsedCalendar,
