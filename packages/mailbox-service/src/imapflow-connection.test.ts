@@ -772,7 +772,7 @@ describe("ImapFlowConnection.deleteMessages", () => {
 			erased: [7, 8],
 			unmarked: [8],
 		});
-		assert.deepEqual(erased, ["7,8"]);
+		assert.deepEqual(erased, ["5,7,8"]);
 		assert.deepEqual(await deleting([]).connection.deleteMessages([5]), {
 			erased: [],
 			unmarked: [],

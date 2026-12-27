@@ -43,7 +43,9 @@ const ask = {
 		return queued().at(-1) as unknown as Change;
 	},
 	delete: async ({ client, account, queued }: World, mailboxId: string) => {
-		await client.mailboxQueue.deleteMailbox(mailboxId, account.accountId);
+		await client.mailboxQueue.deleteMailbox(mailboxId, account.accountId, {
+			permanent: true,
+		});
 		return queued().at(-1) as unknown as Change;
 	},
 };
@@ -382,12 +384,11 @@ describe("a folder sync finishes a delete that already happened on the server", 
 		const work = await w.folder("Work");
 		await w.message(work);
 		await w.client.mailboxQueue.deleteMailbox(work.mailboxId, accountId, {
-			requireEmpty: true,
 			moveMailTo: "Archive",
 		});
 		const connection = w.imap.connection();
 		await connection.openBox("Work", false);
-		await connection.moveAllMessages("Archive");
+		await connection.moveOut(["1:1"], "Archive");
 		w.imap.removeFolder("Work");
 		const event = w.queued().at(-1) as unknown as Change;
 		await recordGivenUpChange(w.client, event);

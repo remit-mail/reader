@@ -356,9 +356,8 @@ export const MailboxDetailOperations = {
 			await deleteFolder(ctx.client, accountConfigId, {
 				accountId,
 				mailboxId,
-				requireEmpty: !permanent,
-				moveMailTo: null,
-				confirmedCount: permanent ? confirmation : undefined,
+				permanent,
+				confirmation: permanent ? confirmation : undefined,
 			}),
 		);
 		return { statusCode: 204 };

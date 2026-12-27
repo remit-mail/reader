@@ -33,6 +33,7 @@ export interface Mailbox {
 	/** The RFC 6154 designations the server advertises, e.g. `["\\Sent"]`. */
 	specialUse?: string[];
 	messageCount?: number;
+	highWaterMarkUid: number;
 	/** `pending` until the imap-worker confirms the folder on the server, then `synced`. */
 	syncStatus?: "synced" | "pending" | "failed" | "deleting";
 	/**
