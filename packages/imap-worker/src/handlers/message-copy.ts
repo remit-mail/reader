@@ -1,6 +1,5 @@
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
-	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -24,6 +23,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { showCopyNotMade } from "./copy-not-made.js";
+import { keepFolder } from "./keep-folder.js";
 import { emitMoveResync } from "./message-move.js";
 import { ownUidOf } from "./second-row.js";
 
@@ -124,25 +124,12 @@ export const handleMessageCopy = async (
 		mailboxId: copyRow.mailboxId,
 		uid: copyRow.uid,
 	};
-	// Any delete of the folder that waits by now counted on the copy, so this ends it
-	// without the time of one delete (folder-rename-and-delete D13).
-	const keepFolderOfOriginal = async (): Promise<void> => {
-		const [original] = await messageService.get([sourceMessageId]);
-		if (!original) return;
-		await mailboxService.transition(accountId, original.mailboxId, {
-			from: [MailboxSyncStatus.deleting],
-			to: MailboxSyncStatus.failed,
-			set: {
-				syncFailureReason:
-					"A copy of mail in this folder could not be made, so the folder was not deleted",
-			},
-		});
-	};
-	// The folder is kept while the copy's row still holds it, so a delete that runs
-	// at the same time finds the one or the other.
 	const finishGivingUp = async (): Promise<boolean> => {
 		await showCopyNotMade(messageService, sourceMessageId);
-		await keepFolderOfOriginal();
+		const [original] = await messageService.get([sourceMessageId]);
+		if (original) {
+			await keepFolder(mailboxService, accountId, original.mailboxId);
+		}
 		const isRemoved = await messageService.deleteIfPlacement(
 			newMessageId,
 			copyPlacement,

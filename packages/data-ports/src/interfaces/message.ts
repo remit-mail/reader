@@ -130,7 +130,10 @@ export interface IMessageRepository {
 	 * a mail in it: `listWaitingCopies` does.
 	 */
 	hasPlacementOnTheWay(mailboxId: string): Promise<boolean>;
-	/** Every row of this account that waits for its copy to be made on the server. */
+	/**
+	 * Every row of this account that waits for its copy to be made on the server, also
+	 * in a folder that is gone: its job still has to say that the copy was not made.
+	 */
 	listWaitingCopies(accountId: string): Promise<MessageItem[]>;
 	/**
 	 * Claim the mails of these rows right before they are erased (imap-mutations

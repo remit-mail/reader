@@ -29,6 +29,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { requestSearch } from "./departed-message.js";
+import { keepFolder } from "./keep-folder.js";
 import { ownUidOf } from "./second-row.js";
 
 type EmitSyncMessages = (
@@ -341,6 +342,7 @@ export const handleMessageMove = async (
 			);
 		}
 
+		await keepFolder(mailboxService, accountId, sourceMailboxId);
 		const outcome = await restoreSourcePlacement(
 			{ messageService },
 			{
