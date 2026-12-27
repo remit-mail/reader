@@ -174,6 +174,7 @@ export const handleEmptyTrash = async (
 			rows.filter((row) => !isBeingErased(row)),
 			handedBackAs,
 		);
+		await tellChangeUndone(ctx.client, account);
 	};
 
 	if (!isAcceptedEmptyTrashVersion(event.schemaVersion)) {
@@ -406,7 +407,6 @@ export const handleEmptyTrash = async (
 							{ error: error.message },
 							NOT_DELETED,
 						);
-						await tellChangeUndone(ctx.client, account);
 						return;
 					}
 					throw error;

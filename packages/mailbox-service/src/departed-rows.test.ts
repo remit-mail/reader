@@ -63,24 +63,20 @@ test("a mail that a move brings while the folder is read has not left it", async
 	);
 });
 
-test("a row without a UID is found in a folder that is shown whole, and the server is never asked for UID 0", async () => {
-	const row = (messageId: string, uid: number) =>
-		({ messageId, uid }) as RowPlacement;
-	const rows = [row("a", 0), row("b", 0), row("c", 3)];
-	const messageService = {
-		listUids: async (_: string, after: number) =>
-			[0, 3].filter((uid) => uid > after),
-		listActivePlacements: async (_: string, uids: readonly number[]) =>
-			rows.filter(({ uid }) => uids.includes(uid)),
-	};
-	const asked: number[] = [];
-	const connection = {
-		fetchEnvelopeSnapshots: async (uids: number[]) => {
-			asked.push(...uids);
-			return [];
-		},
-		search: async () => [],
-	};
+test("a row without a UID is found in a folder that is shown whole, and the server is never asked for UID 0", async (t) => {
+	const store = await openStore();
+	t.after(() => store.close());
+	const account = await seedAccount(store);
+	const { mailboxId } = await seedMailbox(store, account, "Archive");
+	const seed = async (uid: number) =>
+		(await seedMessage(store, account, { mailboxId }, uid)).message.messageId;
+	const bare = await seed(0);
+	const bareToo = await seed(0);
+	const numbered = await seed(3);
+	const imap = new FakeImapServer();
+	imap.addFolder("Archive");
+	const connection = imap.connection();
+	await connection.openBox("Archive", true);
 	const departed = async (
 		listed: number[],
 		among?: ReadonlyMap<string, number>,
@@ -88,8 +84,8 @@ test("a row without a UID is found in a folder that is shown whole, and the serv
 		const ids: string[] = [];
 		for await (const some of unlistedRowsOf(
 			new Set(listed),
-			messageService,
-			"archive",
+			store.message,
+			mailboxId,
 			"All",
 			among,
 		)) {
@@ -97,17 +93,20 @@ test("a row without a UID is found in a folder that is shown whole, and the serv
 				ids.push(messageId);
 			}
 		}
-		return ids;
+		return ids.sort();
 	};
 
-	assert.deepEqual(await departed([1, 2]), ["a", "b", "c"]);
+	assert.deepEqual(await departed([1, 2]), [bare, bareToo, numbered].sort());
 	const among = new Map([
-		["b", 0],
-		["c", 4],
+		[bareToo, 0],
+		[numbered, 4],
 	]);
-	assert.deepEqual(await departed([1, 2], among), ["b"]);
+	assert.deepEqual(await departed([1, 2], among), [bareToo]);
 	// The older mails of a large folder can be out of view.
 	const newest = Array.from({ length: MIN_CUT_OFF }, (_, n) => n + 10);
 	assert.deepEqual(await departed(newest), []);
-	assert.deepEqual(new Set(asked), new Set([3]));
+	assert.deepEqual(
+		new Set(imap.commands("FETCH")),
+		new Set(["FETCH Archive 3 ENVELOPE"]),
+	);
 });
