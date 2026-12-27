@@ -1127,7 +1127,7 @@ describe("a placement move push", () => {
 		const row = await a.w.row(a.message.messageId);
 		assert.equal(row?.mailboxId, a.inbox.mailboxId);
 		assert.equal(row?.uid, a.message.uid);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.none);
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
@@ -1146,7 +1146,7 @@ describe("a placement move push", () => {
 
 		const row = await a.w.row(a.message.messageId);
 		assert.equal(row?.mailboxId, a.inbox.mailboxId);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(pushesOf(a), 2);
 	});
 
@@ -1225,7 +1225,7 @@ describe("a placement move push", () => {
 		const row = await a.w.row(a.message.messageId);
 		assert.equal(row?.mailboxId, a.inbox.mailboxId);
 		assert.equal(row?.status, MessageStatus.active);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.none);
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),

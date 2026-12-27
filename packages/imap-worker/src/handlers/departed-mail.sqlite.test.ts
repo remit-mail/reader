@@ -92,7 +92,9 @@ const move = async (
 /** The mail has left INBOX, and Remit's move of it has given its row back. */
 const giveBack = async (a: Arranged, message = a.message): Promise<void> => {
 	const event = await move(a, message);
-	a.w.imap.expunge("INBOX", message.uid);
+	if (a.w.imap.uids("INBOX").includes(message.uid)) {
+		a.w.imap.expunge("INBOX", message.uid);
+	}
 	await handleMessageMove(event, a.w.ctx(), 1);
 };
 
@@ -116,17 +118,22 @@ const pushes = (w: World): number =>
 const assertGivenBack = async (
 	{ w, inbox, message }: Arranged,
 	mutation: string = MessageMutation.move,
+	syncStatus: string = MessageSyncStatus.failed,
 ): Promise<void> => {
 	const row = await w.row(message.messageId);
 	assert.equal(row?.mailboxId, inbox.mailboxId);
 	assert.equal(row?.uid, message.uid);
 	assert.equal(row?.status, MessageStatus.active);
-	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(row?.syncStatus, syncStatus);
 	assert.equal(row?.abandonedMutation, mutation);
 	assert.deepEqual(await w.threadRows(message.messageId), [
 		{ mailboxId: inbox.mailboxId, uid: message.uid, isDeleted: false },
 	]);
 };
+
+/** Given back, and the server or a search has said what there is to say. */
+const assertAnswered = (a: Arranged): Promise<void> =>
+	assertGivenBack(a, MessageMutation.move, MessageSyncStatus.abandoned);
 
 const assertFollowed = async (
 	{ w, message }: Arranged,
@@ -376,7 +383,7 @@ describe("the search for a departed mail", () => {
 		await search(refused);
 		refused.w.imap.log.length = 0;
 		await search(refused, 2, refused.message.messageId);
-		await assertGivenBack(refused);
+		await assertAnswered(refused);
 		assert.deepEqual(refused.w.imap.commands("LIST"), []);
 	});
 
@@ -384,7 +391,7 @@ describe("the search for a departed mail", () => {
 		const searchedTwice = async (a: Arranged): Promise<void> => {
 			await search(a);
 			await search(a, 2);
-			await assertGivenBack(a);
+			await assertAnswered(a);
 			assert.ok(await a.w.undoneAt());
 		};
 
@@ -397,16 +404,15 @@ describe("the search for a departed mail", () => {
 				});
 			failArchive();
 			await search(a);
-			failArchive();
-			await search(a, 2);
-			await assertGivenBack(a);
+			await assertAnswered(a);
 
 			const movedTo = a.w.imap.deliver(
 				"Projects",
 				mail(a.message.messageIdHeader),
 			);
+			await giveBack(a);
 			failArchive();
-			await search(a, 3);
+			await search(a);
 			await assertFollowed(a, a.projects, movedTo);
 		});
 
@@ -433,7 +439,8 @@ describe("the search for a departed mail", () => {
 			const movedTo = a.w.imap.deliver("Projects", unnamedMail(), {
 				internalDate: new Date("2026-01-01"),
 			});
-			await search(a, 3);
+			await giveBack(a);
+			await search(a);
 			await assertFollowed(a, a.projects, movedTo);
 		});
 
@@ -465,9 +472,10 @@ describe("the search for a departed mail", () => {
 			await giveBack(a);
 
 			await search(a, 2);
-			await assertGivenBack(a);
+			await assertAnswered(a);
 
 			await a.w.client.messageLabel.remove(messageId, labelId);
+			await giveBack(a);
 			await search(a, 2);
 			assert.equal(await a.w.row(messageId), undefined);
 		});
@@ -560,7 +568,7 @@ describe("the search for a departed mail", () => {
 			a.projects.mailboxId,
 			"SYNC_MESSAGES",
 			a.w.account.accountId,
-			() => assert.rejects(search(a), /being synced/),
+			() => assert.rejects(search(a), /asking once more/),
 		);
 		await assertGivenBack(a);
 

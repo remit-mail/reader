@@ -57,9 +57,9 @@ export const giveBackDelete = async (
 			uid,
 			syncStatus,
 			abandonedMutation:
-				syncStatus === MessageSyncStatus.abandoned
-					? MessageMutation.delete
-					: MessageMutation.none,
+				syncStatus === MessageSyncStatus.synced
+					? MessageMutation.none
+					: MessageMutation.delete,
 			expected,
 		},
 	);

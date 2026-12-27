@@ -1,4 +1,8 @@
-import { MessageMutation, MessageSyncStatus } from "@remit/domain-enums";
+import {
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 import type { MessageItem } from "./types.js";
 
 /**
@@ -15,12 +19,12 @@ export type MessageSettlementFields = Pick<
 /**
  * Which mutation gave up on this row, and `none` where none did.
  *
- * `syncStatus: abandoned` is the gate and the only gate: it is the give-up
- * value of the placement state model (docs/architecture/imap-mutations.md R3),
- * written only after the row has been put back on a placement the mail server
- * confirmed. Every settle overwrites it, and the settle in `updateUid` clears
- * `abandonedMutation` alongside it. A transient attempt writes
- * `failed` and re-throws for redelivery, so `failed` never reaches here.
+ * Two pairs are the gate, and both are written only when the row is put back in its
+ * folder (docs/architecture/imap-mutations.md R3): `abandoned` when the mail server
+ * has answered, and `active` + `failed` while no search has answered yet. A transient
+ * attempt writes `failed` too, on a row that is still `moving` or `deleting`, and that
+ * says nothing. Every settle overwrites the gate, and the settle in `updateUid` clears
+ * `abandonedMutation` alongside it.
  *
  * `abandonedMutation` behind that gate says WHICH mutation, which the row
  * otherwise cannot say: the hand-back sets `status` back to `active`, and
@@ -43,7 +47,9 @@ export type MessageSettlementFields = Pick<
 export const abandonedMutationOf = (
 	message: MessageSettlementFields,
 ): MessageItem["abandonedMutation"] =>
-	message.syncStatus === MessageSyncStatus.abandoned
+	message.syncStatus === MessageSyncStatus.abandoned ||
+	(message.status === MessageStatus.active &&
+		message.syncStatus === MessageSyncStatus.failed)
 		? message.abandonedMutation
 		: MessageMutation.none;
 

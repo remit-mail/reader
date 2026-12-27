@@ -40,12 +40,7 @@ test("a mail that a move brings while the folder is read has not left it", async
 	// The mail arrives with that same number right after the server says what is gone.
 	const listed = new Set(await connection.search(["ALL"]));
 	const unlisted: RowPlacement[] = [];
-	for await (const rows of unlistedRowsOf(
-		listed,
-		store.message,
-		mailboxId,
-		"Settled",
-	)) {
+	for await (const rows of unlistedRowsOf(listed, store.message, mailboxId)) {
 		unlisted.push(...rows);
 	}
 	const departed = await departedOf(
@@ -91,7 +86,7 @@ test("every row without a UID is found in a folder that is shown whole, and the 
 		const shown = new Set(listed);
 		for await (const some of among
 			? [await stillUnlistedOf(shown, store.message, mailboxId, among)]
-			: unlistedRowsOf(shown, store.message, mailboxId, "Settled")) {
+			: unlistedRowsOf(shown, store.message, mailboxId)) {
 			for (const { messageId } of await departedOf(connection, some)) {
 				ids.push(messageId);
 			}

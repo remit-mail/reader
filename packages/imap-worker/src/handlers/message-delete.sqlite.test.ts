@@ -135,10 +135,13 @@ const sync = (a: Arranged, mailboxId: string) =>
 	);
 
 /** Back in the folder it was deleted from, visible, with the "Not deleted" mark. */
-const assertNotDeleted = async (a: Arranged): Promise<void> => {
+const assertNotDeleted = async (
+	a: Arranged,
+	syncStatus: string = MessageSyncStatus.abandoned,
+): Promise<void> => {
 	const row = await a.w.row(a.messageId);
 	assert.equal(row?.status, MessageStatus.active);
-	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(row?.syncStatus, syncStatus);
 	assert.equal(row?.abandonedMutation, MessageMutation.delete);
 	assert.deepEqual(await a.w.threadRows(a.messageId), [
 		{ mailboxId: a.inboxId, uid: a.uid, isDeleted: false },
@@ -231,7 +234,7 @@ describe("a move to Trash", () => {
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
 		assert.equal(row?.status, MessageStatus.active);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.delete);
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.trashId]);
 	});
@@ -303,8 +306,9 @@ describe("a move to Trash", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.delete);
+		assert.equal(a.w.queued().at(-1)?.type, "PLACEMENT_MOVE_PUSH");
 	});
 
 	it("hands the row back without connecting while the source cursor is rebuilding", async () => {
@@ -499,7 +503,7 @@ describe("a permanent delete", () => {
 		a.w.imap.addFolder("[Gmail]", { attributes: ["\\Noselect"] });
 
 		await run(a);
-		await assertNotDeleted(a);
+		await assertNotDeleted(a, MessageSyncStatus.failed);
 		await search(a.w);
 
 		assert.equal(await a.w.row(a.messageId), undefined);
@@ -565,7 +569,7 @@ describe("a permanent delete", () => {
 		await run(a);
 
 		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
-		await assertNotDeleted(a);
+		await assertNotDeleted(a, MessageSyncStatus.failed);
 
 		await sync(a, projects.mailboxId);
 		assert.deepEqual(await a.w.threadRows(a.messageId), [
@@ -583,7 +587,7 @@ describe("a permanent delete", () => {
 		await assert.rejects(search(a.w), /in a folder without a row/);
 
 		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
-		await assertNotDeleted(a);
+		await assertNotDeleted(a, MessageSyncStatus.failed);
 	});
 
 	it("keeps the row when the mail landed on the uid of another mail's stale row", async () => {
@@ -614,7 +618,7 @@ describe("a permanent delete", () => {
 		for (const receiveCount of [1, 2, 3]) {
 			a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
 			await assert.rejects(search(a.w, receiveCount), /NONEXISTENT/);
-			await assertNotDeleted(a);
+			await assertNotDeleted(a, MessageSyncStatus.failed);
 		}
 	});
 
@@ -842,7 +846,7 @@ describe("a permanent delete", () => {
 			await run(a);
 
 			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
-			await assertNotDeleted(a);
+			await assertNotDeleted(a, MessageSyncStatus.failed);
 			assert.equal(
 				(await a.w.row(a.messageId))?.category,
 				MessageCategory.newsletter,
@@ -861,7 +865,7 @@ describe("a permanent delete", () => {
 
 			await run(a);
 
-			await assertNotDeleted(a);
+			await assertNotDeleted(a, MessageSyncStatus.failed);
 			assert.equal(
 				(await a.w.row(a.messageId))?.category,
 				MessageCategory.newsletter,

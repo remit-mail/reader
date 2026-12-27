@@ -255,11 +255,14 @@ export const handlePlacementMovePush = async (
 	/**
 	 * A folder of this move is gone, so the row goes back to where it stood. When
 	 * that is the folder that is gone, a sync finds the row by its mail, as in
-	 * MESSAGE_MOVE.
+	 * MESSAGE_MOVE. When the destination is gone, an earlier attempt can have moved
+	 * the mail. The sync of the source finds that out by the UID, and a row without
+	 * one is searched for.
 	 */
 	const settleFolderGone = async (
 		gone: "source" | "destination",
 	): Promise<void> => {
+		const isToBeSearched = gone === "destination" && uid === 0;
 		await restoreSourcePlacement(
 			{ messageService },
 			{
@@ -269,7 +272,9 @@ export const handlePlacementMovePush = async (
 				syncStatus:
 					gone === "source"
 						? MessageSyncStatus.abandoned
-						: MessageSyncStatus.synced,
+						: isToBeSearched
+							? MessageSyncStatus.failed
+							: MessageSyncStatus.synced,
 				abandonedMutation: MessageMutation.none,
 				expected: placementRead,
 			},
@@ -285,7 +290,8 @@ export const handlePlacementMovePush = async (
 			},
 			`Placement move not pushed: its ${gone} folder is gone; the row was handed back to its source`,
 		);
-		await tellChangeUndone(ctx.client, account);
+		if (isToBeSearched) await requestSearch(emit, account, messageId);
+		else await tellChangeUndone(ctx.client, account);
 		await emitMailboxResync(emit, {
 			accountId,
 			mailboxId:
@@ -395,7 +401,7 @@ export const handlePlacementMovePush = async (
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid,
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation: MessageMutation.none,
 			},
 		);

@@ -332,6 +332,5 @@ export type {
 	UpdateOutboxMessageInput,
 	UpdateThreadMessageInput,
 	UpsertAccountSettingInput,
-	WhichPlacements,
 	WithMailboxLockResult,
 } from "./types.js";

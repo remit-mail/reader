@@ -15,7 +15,6 @@ import type {
 	ServerFlagsWrite,
 	SightedMailWrite,
 	UpdateMessageInput,
-	WhichPlacements,
 } from "../types.js";
 
 /**
@@ -160,13 +159,13 @@ export interface IMessageRepository {
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
-	 * Where the `active` rows of {@link listByUids} stand. Any number of rows can
+	 * Where the `active` rows of {@link listByUids} stand, without those that a move, a
+	 * delete or a search gave up on with an answer (`abandoned`). Any number of rows can
 	 * have the UID 0, so those are read a page at a time: the first `limit` after a row.
 	 */
 	listActivePlacements(
 		mailboxId: string,
 		uids: readonly number[],
-		which: WhichPlacements,
 		page?: { after?: string | undefined; limit: number },
 	): Promise<RowPlacement[]>;
 	/**

@@ -14,7 +14,6 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { PlacementMoveService } from "@remit/mailbox-service";
 import type {
 	MessageDeleteEvent,
 	MessageMoveEvent,
@@ -24,6 +23,7 @@ import {
 	redriveStrandedPlacements,
 	STRANDED_PLACEMENT_AFTER_MILLIS,
 } from "../scheduler/stranded-placement-redrive.js";
+import { askFor, KINDS, type Kind } from "../test-helpers/changes-of-place.js";
 import {
 	mail,
 	openStore,
@@ -44,10 +44,7 @@ before(async () => {
 
 after(() => store.close());
 
-type Kind = "move to Trash" | "permanent delete" | "move" | "filing";
 type Job = MessageDeleteEvent | MessageMoveEvent | PlacementMovePushEvent;
-
-const KINDS: Kind[] = ["move to Trash", "permanent delete", "move", "filing"];
 
 interface Arranged {
 	w: World;
@@ -59,43 +56,6 @@ interface Arranged {
 	labelId: string;
 	job: Job;
 }
-
-const ask = async (
-	kind: Kind,
-	{ client, account }: World,
-	messageId: string,
-	source: MailboxItem,
-	destination: MailboxItem,
-): Promise<void> => {
-	const { accountId, accountConfigId } = account;
-	if (kind === "move to Trash" || kind === "permanent delete") {
-		await client.messageMove.deleteMessage(
-			accountConfigId,
-			messageId,
-			accountId,
-			{ permanent: kind === "permanent delete" },
-		);
-		return;
-	}
-	const mover =
-		kind === "move"
-			? client.messageMove
-			: new PlacementMoveService({
-					messageService: client.message,
-					markerService: client.placementMove,
-					addressService: client.address,
-					mailboxSpecialUseService: client.mailboxSpecialUse,
-					mailboxService: client.mailbox,
-					queue: client.queues.messageManagement,
-				});
-	await mover.moveMessage(
-		accountConfigId,
-		messageId,
-		destination.mailboxId,
-		accountId,
-		source.mailboxId,
-	);
-};
 
 /** A mail in Projects with a category and a label, and a job that waits for it. */
 const arrange = async (kind: Kind): Promise<Arranged> => {
@@ -122,7 +82,7 @@ const arrange = async (kind: Kind): Promise<Arranged> => {
 		labelId,
 	});
 	const destination = kind === "move to Trash" ? trash : travel;
-	await ask(kind, w, message.messageId, projects, destination);
+	await askFor(kind, w, message.messageId, projects, destination);
 	return {
 		w,
 		projects,
@@ -185,12 +145,13 @@ const pathNow = async ({ w }: Arranged, path: string): Promise<MailboxItem> => {
 const assertGivenBack = async (
 	{ w, projects, message }: Arranged,
 	kind: Kind,
+	syncStatus: string = MessageSyncStatus.abandoned,
 ): Promise<void> => {
 	const row = await w.row(message.messageId);
 	assert.equal(row?.mailboxId, projects.mailboxId);
 	assert.equal(row?.uid, message.uid);
 	assert.equal(row?.status, MessageStatus.active);
-	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(row?.syncStatus, syncStatus);
 	assert.equal(
 		row?.abandonedMutation,
 		kind === "filing"
@@ -290,7 +251,15 @@ for (const kind of KINDS) {
 
 			await syncFolders(a);
 
-			await assertGivenBack(a, kind);
+			// Only a permanent delete is given back by its own last attempt, without an
+			// answer. The folder sync does it for the others.
+			await assertGivenBack(
+				a,
+				kind,
+				kind === "permanent delete"
+					? MessageSyncStatus.failed
+					: MessageSyncStatus.abandoned,
+			);
 			await a.w.sync(a.archive.mailboxId);
 			await assertShownIn(a, a.archive);
 			assertNothingSent(a);

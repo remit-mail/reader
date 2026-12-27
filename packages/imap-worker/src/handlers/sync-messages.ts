@@ -362,7 +362,6 @@ const syncMailboxMessages = async (
 			listed,
 			messageService,
 			mailboxId,
-			"Settled",
 		)) {
 			const [gone] = await departedOf(guarded, rows);
 			if (gone) return gone.messageId;

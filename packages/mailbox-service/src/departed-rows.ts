@@ -1,8 +1,4 @@
-import type {
-	IMessageRepository,
-	RowPlacement,
-	WhichPlacements,
-} from "@remit/data-ports";
+import type { IMessageRepository, RowPlacement } from "@remit/data-ports";
 import { MessageStatus } from "@remit/domain-enums";
 import { ENVELOPES_PER_FETCH, readMails } from "./find-mail.js";
 import { uidMailboxIdOf } from "./placement-settled.js";
@@ -38,17 +34,14 @@ export async function* unlistedRowsOf(
 	listed: ReadonlySet<number>,
 	messageService: Pick<IMessageRepository, "listUids" | "listActivePlacements">,
 	mailboxId: string,
-	which: WhichPlacements,
 ): AsyncGenerator<RowPlacement[]> {
 	let after = lowestShown(listed);
 	// Any number of rows can have no UID.
 	for (let more = after === 0, last: RowPlacement | undefined; more; ) {
-		const rows = await messageService.listActivePlacements(
-			mailboxId,
-			[0],
-			which,
-			{ after: last?.messageId, limit: ENVELOPES_PER_FETCH },
-		);
+		const rows = await messageService.listActivePlacements(mailboxId, [0], {
+			after: last?.messageId,
+			limit: ENVELOPES_PER_FETCH,
+		});
 		if (rows.length > 0) yield rows;
 		last = rows.at(-1);
 		more = rows.length === ENVELOPES_PER_FETCH;
@@ -61,11 +54,7 @@ export async function* unlistedRowsOf(
 		more = uids.length === UIDS_PER_READ;
 		const unlisted = uids.filter((uid) => !listed.has(uid));
 		if (unlisted.length === 0) continue;
-		const rows = await messageService.listActivePlacements(
-			mailboxId,
-			unlisted,
-			which,
-		);
+		const rows = await messageService.listActivePlacements(mailboxId, unlisted);
 		for (let start = 0; start < rows.length; start += ENVELOPES_PER_FETCH) {
 			yield rows.slice(start, start + ENVELOPES_PER_FETCH);
 		}
@@ -74,7 +63,7 @@ export async function* unlistedRowsOf(
 
 /**
  * The rows with one of these ids that {@link unlistedRowsOf} would still give,
- * while they have the UID beside it, also when a search gave up on them.
+ * while they have the UID beside it, also when they have their answer since.
  */
 export const stillUnlistedOf = async (
 	listed: ReadonlySet<number>,

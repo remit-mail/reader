@@ -234,7 +234,7 @@ describe("a message move", () => {
 
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
 	});
 
@@ -385,7 +385,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.status, MessageStatus.active);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.move);
 		assert.equal(logged(a.w, "alert", "message_move_unproven"), 1);
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);

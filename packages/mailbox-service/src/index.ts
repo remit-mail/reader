@@ -401,6 +401,7 @@ export {
 	carriesForeignUid,
 	isBeingErased,
 	isGivenBack,
+	isGivenUp,
 	isPlacementUnsettled,
 	lacksSource,
 	mayBeErased,
