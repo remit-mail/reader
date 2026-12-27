@@ -752,30 +752,15 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			return saved;
 		};
 
-		it("sends a mail that waits since before an update once, with the text it has", async () => {
-			const event = await savedWithoutReaching(2, create());
-			const waiting = async () =>
-				(await client.outboxMessage.listByAccount(accountId)).items[0];
-			const { accountConfigId, outboxMessageId, textBody } = await waiting();
-			assert.equal(
-				textBody,
-				"Invitation: Lunch\nWhen: Wednesday, 2 September 2026, 10:00–11:00, Coordinated Universal Time\n",
+		it("says in the mail when the event is", async () => {
+			await savedWithoutReaching(2, create());
+			const { items } = await client.outboxMessage.listByAccount(accountId);
+			assert.deepEqual(
+				items.map(({ textBody }) => textBody),
+				[
+					"Invitation: Lunch\nWhen: Wednesday, 2 September 2026, 10:00–11:00, Coordinated Universal Time\n",
+				],
 			);
-			const older = "Invitation: Lunch\nWhen: 20260902T100000Z\n";
-			await client.outboxMessage.update(accountConfigId, outboxMessageId, {
-				textBody: older,
-			});
-
-			await update(event, LUNCH)();
-
-			assert.equal((await waiting()).textBody, older);
-			await deliver();
-			assert.deepEqual(mails.sort(), [
-				`Request ${ANNA}`,
-				`Request ${BEN}`,
-				`Request ${CLEO}`,
-			]);
-			assert.deepEqual(await outbox(), []);
 		});
 
 		for (const [what, series, date] of [

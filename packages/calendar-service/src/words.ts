@@ -1,8 +1,14 @@
 import ICAL from "ical.js";
 import { datesOf } from "./expand.js";
 import { type ParsedCalendar, parseReply } from "./parse.js";
-import { canonicalZone, dtStartTzid, durationOf, resolveTime } from "./time.js";
-import { EventRefused } from "./work.js";
+import {
+	canonicalZone,
+	dtEndTzid,
+	dtStartTzid,
+	resolveTime,
+	seriesWallTime,
+} from "./time.js";
+import { refusing } from "./work.js";
 
 const UNITS: Record<string, string> = {
 	DAILY: "day",
@@ -10,7 +16,6 @@ const UNITS: Record<string, string> = {
 	MONTHLY: "month",
 	YEARLY: "year",
 };
-const WEEKDAYS = "MO,TU,WE,TH,FR";
 const DAYS: Record<string, string> = {
 	MO: "Monday",
 	TU: "Tuesday",
@@ -19,7 +24,6 @@ const DAYS: Record<string, string> = {
 	FR: "Friday",
 	SA: "Saturday",
 	SU: "Sunday",
-	[WEEKDAYS]: "weekday",
 };
 const PLACES: Record<string, string> = {
 	"1": "first",
@@ -47,8 +51,8 @@ const dayOfMonth = (picked: string): string | undefined => {
 };
 
 /**
- * A common rule, in the sentences the app has for the rules it offers.
- * Undefined for any other.
+ * A rule in the sentences of the app, also with an interval or several days.
+ * Undefined for any other rule.
  */
 const ruleInWords = (
 	{ freq, interval, parts }: ICAL.Recur,
@@ -62,141 +66,141 @@ const ruleInWords = (
 		BYDAY = [ICAL.Recur.numericDayToIcalDay(start.dayOfWeek())],
 		BYMONTHDAY = [start.day],
 		BYMONTH = [start.month],
-		BYSETPOS,
 	} = parts;
-	const months = listed(
-		BYMONTH.map((month) => MONTH.format(Date.UTC(2026, month - 1))),
-	);
-	const days = listed(
-		(BYSETPOS ? [`${BYSETPOS}${BYDAY}`] : BYDAY).map(dayOfMonth),
+	const dates = listed(
+		BYMONTHDAY.map((day) => (day > 0 ? String(day) : undefined)),
 	);
 	switch ([freq, ...Object.keys(parts).sort()].join(" ")) {
 		case "DAILY":
 			return every;
 		case "WEEKLY":
 		case "WEEKLY BYDAY": {
-			if (interval === 1 && BYDAY.join() === WEEKDAYS) return "Every weekday";
+			if (interval === 1 && BYDAY.join() === "MO,TU,WE,TH,FR") {
+				return "Every weekday";
+			}
 			const names = listed(BYDAY.map((day) => DAYS[day]));
 			return names && `${every} on ${names}`;
 		}
 		case "MONTHLY":
 		case "MONTHLY BYMONTHDAY":
-			if (BYMONTHDAY.join() === "-1") return `${every} on the last day`;
-			if (BYMONTHDAY.some((day) => day < 0)) return undefined;
-			return `${every} on day ${listed(BYMONTHDAY.map(String))}`;
-		case "MONTHLY BYDAY":
-		case "MONTHLY BYDAY BYSETPOS":
+			return dates && `${every} on day ${dates}`;
+		case "MONTHLY BYDAY": {
+			const days = listed(BYDAY.map(dayOfMonth));
 			return days && `${every} on the ${days}`;
+		}
 		case "YEARLY":
 		case "YEARLY BYMONTH":
 		case "YEARLY BYMONTH BYMONTHDAY":
-			if (BYMONTHDAY.some((day) => day < 0)) return undefined;
-			return `${every} on ${listed(BYMONTHDAY.map(String))} ${months}`;
-		case "YEARLY BYDAY BYMONTH":
-		case "YEARLY BYDAY BYMONTH BYSETPOS":
-			return days && `${every} on the ${days} of ${months}`;
+			return dates && BYMONTH.length === 1
+				? `${every} on ${dates} ${MONTH.format(Date.UTC(2026, BYMONTH[0] - 1))}`
+				: undefined;
 		default:
 			return undefined;
 	}
 };
 
-const firstShown = (
-	calendar: ParsedCalendar,
-	collectionTimezone: string,
-): ICAL.Time | undefined => {
-	for (const { time, removed } of datesOf(calendar, collectionTimezone)) {
-		if (!removed) return time;
-	}
-	return undefined;
-};
+/** Work that stays for the rest of the text when a series has too many dates. */
+const WORK_AFTER_DATES = 50_000;
 
 /**
- * Undefined for a series that takes more work than an event may cost: its mail
- * has to go out too. Nothing can be read from the event after that.
+ * The first and the last date that take place. The last one is missing for a
+ * series without an end, and for one that takes too much work to follow.
  */
-const lastShown = (
+const shownDates = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
-): ICAL.Time | undefined => {
+	ends: boolean,
+): { first?: ICAL.Time; last?: ICAL.Time } => {
+	let first: ICAL.Time | undefined;
 	let last: ICAL.Time | undefined;
-	try {
-		for (const { time, removed } of datesOf(calendar, collectionTimezone)) {
-			calendar.work.spend(20);
-			if (!removed) last = time;
+	for (const { time, removed } of datesOf(calendar, collectionTimezone)) {
+		if (first && (!ends || calendar.work.left < WORK_AFTER_DATES)) {
+			return { first };
 		}
-	} catch (error) {
-		if (!(error instanceof EventRefused)) throw error;
-		return undefined;
+		calendar.work.spend(20);
+		if (removed) continue;
+		first ??= time;
+		last = time;
 	}
-	return last;
+	return { first, last };
 };
 
 /** What the clock shows at a time, for a formatter that is set to UTC. */
 const shownAt = (time: ICAL.Time): number =>
 	Date.UTC(time.year, time.month - 1, time.day, time.hour, time.minute);
 
+/** For a series without summer or winter time, because it can have dates in both. */
 const zoneInWords = (
 	time: ICAL.Time,
 	tzid: string,
 	collectionTimezone: string,
+	isSeries: boolean,
 ): string => {
 	const written = tzid || collectionTimezone;
 	const zone =
 		time.zone === ICAL.Timezone.utcTimezone ? "UTC" : canonicalZone(written);
 	if (zone === null) return written;
 	const { instantMs } = resolveTime(time, tzid, collectionTimezone);
-	const name = inWords({ timeZone: zone, timeZoneName: "long" })
+	const timeZoneName = isSeries ? "longGeneric" : "long";
+	const name = inWords({ timeZone: zone, timeZoneName })
 		.formatToParts(instantMs)
 		.find(({ type }) => type === "timeZoneName");
 	return name?.value ?? zone;
 };
 
-/**
- * When the event of a message is, on the clock it was made on, and how it
- * repeats: the text for a mail program that doesn't show the calendar part.
- */
-export const whenInWords = async (
-	icalData: string,
+const textOf = (
+	calendar: ParsedCalendar,
 	collectionTimezone: string,
-): Promise<string> => {
-	const read = await parseReply(icalData);
-	if (!read.ok) {
-		throw new Error(
-			`a message this server wrote no longer parses: ${read.error.message}`,
-		);
-	}
-	const { master, overrides } = read.value;
-	const { startDate } = new ICAL.Event(master);
-	const first = firstShown(read.value, collectionTimezone) ?? startDate;
-	const end = first.clone();
-	end.addDuration(durationOf(master));
-
-	const from = shownAt(first);
-	const when = first.isDate
-		? // The end of whole days is the day after them.
-			`${DAY.formatRange(from, Math.max(from, shownAt(end) - 86_400_000))}, all day`
-		: `${DAY_AND_TIME.formatRange(from, shownAt(end))}, ${zoneInWords(first, dtStartTzid(master), collectionTimezone)}`;
-	const lines = [`When: ${when}`];
-
+): string => {
+	const { master, overrides } = calendar;
+	const { startDate, endDate } = new ICAL.Event(master);
+	const tzid = dtStartTzid(master);
+	// An answer to one date carries that date alone, also when it has a rule.
+	const isSeries =
+		!master.hasProperty("recurrence-id") &&
+		(master.hasProperty("rrule") || master.hasProperty("rdate"));
 	const rules = master
 		.getAllProperties("rrule")
 		.map((property) => property.getFirstValue())
 		.filter((rule) => rule instanceof ICAL.Recur);
-	if (rules.length > 0 || master.hasProperty("rdate")) {
+	const ends = rules.every((rule) => rule.isFinite());
+	const { first, last } = isSeries
+		? shownDates(calendar, collectionTimezone, ends)
+		: { first: startDate };
+	if (!first) return overrides.length === 0 ? "No dates are left.\n" : "";
+
+	const endOnClock = seriesWallTime(
+		endDate,
+		dtEndTzid(master),
+		{ start: startDate, tzid },
+		collectionTimezone,
+	);
+	const end = first.clone();
+	end.addDuration(endOnClock.subtractDate(startDate));
+	const from = shownAt(first);
+	const [when, zone] = first.isDate
+		? // The end of whole days is the day after them.
+			[
+				DAY.formatRange(from, Math.max(from, shownAt(end) - 86_400_000)),
+				"all day",
+			]
+		: [
+				DAY_AND_TIME.formatRange(from, shownAt(end)),
+				zoneInWords(first, tzid, collectionTimezone, isSeries),
+			];
+	const lines = [`When: ${when}${zone && `, ${zone}`}`];
+
+	if (isSeries) {
 		const [rule, ...others] = rules;
 		const repeats =
 			rule && others.length === 0 ? ruleInWords(rule, startDate) : undefined;
+		const lastDate = last
+			? DAY.format(shownAt(last))
+			: "in the calendar part of this mail";
 		lines.push(
 			`Repeats: ${repeats ?? "On the dates in the calendar part of this mail"}`,
+			`Last date: ${ends ? lastDate : "none"}`,
 		);
-		if (rules.every((one) => one.isFinite())) {
-			const last = lastShown(read.value, collectionTimezone);
-			lines.push(
-				`Last date: ${last ? DAY.format(shownAt(last)) : "too far ahead to say"}`,
-			);
-		} else {
-			lines.push("Last date: none");
-		}
 	}
 	if (
 		overrides.length > 0 ||
@@ -206,4 +210,24 @@ export const whenInWords = async (
 		lines.push("Some dates can be different or left out.");
 	}
 	return `${lines.join("\n")}\n`;
+};
+
+/**
+ * When the event of a message is, on the clock it was made on, and how it
+ * repeats: the text for a mail program that doesn't show the calendar part.
+ *
+ * Empty for an event that can't be read or takes too much work. The calendar
+ * part says it all, so the mail and the save go on without the text.
+ */
+export const whenInWords = async (
+	icalData: string,
+	collectionTimezone: string,
+): Promise<string> => {
+	const text = await refusing(async () => {
+		const read = await parseReply(icalData);
+		return read.ok
+			? { ok: true, value: textOf(read.value, collectionTimezone) }
+			: read;
+	});
+	return text.ok ? text.value : "";
 };

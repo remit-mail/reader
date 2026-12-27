@@ -51,10 +51,10 @@ const messagesOf = (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
 	{ from, plans }: Sends,
+) => {
 	/** By event: every guest gets the same one, and a long series takes a while. */
-	texts = new Map<string, Promise<string>>(),
-) =>
-	Promise.all(
+	const texts = new Map<string, Promise<string>>();
+	return Promise.all(
 		plans.map(async (plan) => {
 			const message = await buildSchedulingMessage(plan.icalData, {
 				method: plan.method,
@@ -91,6 +91,7 @@ const messagesOf = (
 			};
 		}),
 	);
+};
 
 /** The mails about an event that are in the outbox. */
 export const mailsAbout = async (

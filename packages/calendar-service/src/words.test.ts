@@ -3,6 +3,13 @@ import { describe, it } from "node:test";
 import { AMSTERDAM_VTIMEZONE, singleEvent } from "./fixtures.js";
 import { whenInWords } from "./words.js";
 
+/** The event with its own definition of the zone of Amsterdam. */
+const withZone = (...lines: string[]): string =>
+	singleEvent(...lines).replace(
+		"BEGIN:VEVENT",
+		[...AMSTERDAM_VTIMEZONE, "BEGIN:VEVENT"].join("\r\n"),
+	);
+
 const textOf = (...lines: string[]): Promise<string> =>
 	whenInWords(singleEvent(...lines), "Asia/Tokyo");
 
@@ -67,39 +74,34 @@ describe("whenInWords", () => {
 
 	for (const [rule, repeats, last] of [
 		["FREQ=DAILY", "Every day", "none"],
-		["FREQ=DAILY;INTERVAL=2;COUNT=5", "Every 2 days", "Thursday, 10 September"],
+		[
+			"FREQ=DAILY;INTERVAL=2;COUNT=5",
+			"Every 2 days",
+			"Thursday, 10 September 2026",
+		],
 		["FREQ=WEEKLY", "Every week on Wednesday", "none"],
 		["FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "Every weekday", "none"],
 		[
 			"FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;COUNT=4",
 			"Every 2 weeks on Monday, Wednesday and Friday",
-			"Wednesday, 16 September",
+			"Wednesday, 16 September 2026",
 		],
 		// A series that is cut ends a second before the date that was next.
 		[
 			"FREQ=WEEKLY;UNTIL=20260916T075959Z",
 			"Every week on Wednesday",
-			"Wednesday, 9 September",
+			"Wednesday, 9 September 2026",
 		],
 		[
 			"FREQ=WEEKLY;UNTIL=20260916T080000Z",
 			"Every week on Wednesday",
-			"Wednesday, 16 September",
+			"Wednesday, 16 September 2026",
 		],
 		["FREQ=MONTHLY", "Every month on day 2", "none"],
 		["FREQ=MONTHLY;BYMONTHDAY=2,15", "Every month on day 2 and 15", "none"],
 		["FREQ=MONTHLY;BYDAY=1WE", "Every month on the first Wednesday", "none"],
-		[
-			"FREQ=MONTHLY;BYDAY=WE;BYSETPOS=1",
-			"Every month on the first Wednesday",
-			"none",
-		],
 		["FREQ=YEARLY", "Every year on 2 September", "none"],
-		[
-			"FREQ=YEARLY;BYMONTH=9;BYDAY=1WE",
-			"Every year on the first Wednesday of September",
-			"none",
-		],
+		["FREQ=YEARLY;BYMONTH=9;BYMONTHDAY=2", "Every year on 2 September", "none"],
 		[
 			"FREQ=MONTHLY;BYDAY=WE;BYMONTHDAY=2",
 			"On the dates in the calendar part of this mail",
@@ -110,27 +112,58 @@ describe("whenInWords", () => {
 			const [, ...lines] = (await textOf(...LUNCH, `RRULE:${rule}`)).split(
 				"\n",
 			);
-			const year = last.includes(",") ? " 2026" : "";
 			assert.deepEqual(lines, [
 				`Repeats: ${repeats}`,
-				`Last date: ${last}${year}`,
+				`Last date: ${last}`,
 				"",
 			]);
 		});
 	}
 
 	it("has a text for a series that takes too much work to count", async () => {
-		const endless = singleEvent(...LUNCH, "RRULE:FREQ=SECONDLY;COUNT=9999999");
-		const [head, event] = endless.split("BEGIN:VEVENT");
-		const zone = AMSTERDAM_VTIMEZONE.join("\r\n");
-
 		const text = await whenInWords(
-			`${head}${zone}\r\nBEGIN:VEVENT${event}`,
+			withZone(...LUNCH, "RRULE:FREQ=SECONDLY;COUNT=9999999"),
 			"UTC",
 		);
 
 		assert.match(text, /^When: Wednesday, 2 September 2026, 10:00/);
-		assert.match(text, /\nLast date: too far ahead to say\n$/);
+		assert.match(text, /\nLast date: in the calendar part of this mail\n$/);
+	});
+
+	it("keeps the end on the clock when that changes in between", async () => {
+		const weekend = at(
+			"Europe/Amsterdam",
+			"20261023T180000",
+			"20261025T180000",
+		);
+		const text = await whenInWords(withZone(...weekend), "UTC");
+		assert.match(text, /Sunday, 25 October 2026 at 18:00, Central European/);
+	});
+
+	it("gives a series the zone without summer or winter time", async () => {
+		const text = await textOf(...LUNCH, "RRULE:FREQ=WEEKLY");
+		assert.match(text, /:00, Central European Time\nRepeats: /);
+	});
+
+	it("says that a series has no dates left", async () => {
+		const text = await textOf(
+			...LUNCH,
+			"RRULE:FREQ=WEEKLY;COUNT=2",
+			"EXDATE;TZID=Europe/Amsterdam:20260902T100000,20260909T100000",
+		);
+		assert.equal(text, "No dates are left.\n");
+	});
+
+	it("says only when one date is, also when that has a rule", async () => {
+		const date = [...LUNCH, "RECURRENCE-ID:20260902T080000Z"];
+		assert.equal(
+			await textOf(...date, "RRULE:FREQ=DAILY"),
+			await textOf(...date),
+		);
+	});
+
+	it("is empty for an event that can't be read, and throws nothing", async () => {
+		assert.equal(await textOf(...LUNCH, "RRULE:FREQ=DAILY;UNTIL=never"), "");
 	});
 
 	it("starts and ends a series with a date that was not taken out", async () => {
