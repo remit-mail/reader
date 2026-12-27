@@ -8,20 +8,26 @@ type OpenRouterExchange =
 	| { ok: true; key: string }
 	| { ok: false; error: { code: string; message: string } };
 
-const unreachable = (status?: number): OpenRouterExchange => {
-	logger.warn({ status }, "OpenRouter gave no key for a sign-in");
-	return {
-		ok: false,
-		error: {
-			code: "OpenRouterUnreachable",
-			message: "OpenRouter gave no key",
-		},
-	};
+const REFUSED = {
+	code: "OpenRouterRefused",
+	message: "OpenRouter didn't accept this sign-in",
+};
+const UNREACHABLE = {
+	code: "OpenRouterUnreachable",
+	message: "OpenRouter gave no key",
+};
+
+const failed = (
+	error: typeof REFUSED,
+	why: { status: number } | { errorName: string },
+): OpenRouterExchange => {
+	logger.warn(why, "OpenRouter gave no key for a sign-in");
+	return { ok: false, error };
 };
 
 /**
- * Swaps the code of a sign-in for a key. A caught error is dropped, not logged:
- * the one for an answer that isn't JSON quotes that answer, and so the key.
+ * Swaps the code of a sign-in for a key. No error message is logged: the one
+ * for an answer that isn't JSON quotes that answer, and so the key.
  */
 export const exchangeOpenRouterCode = async ({
 	code,
@@ -36,22 +42,19 @@ export const exchangeOpenRouterCode = async ({
 			code_challenge_method: "S256",
 		}),
 		signal: AbortSignal.timeout(TIMEOUT_MS),
-	}).catch(() => undefined);
-	if (!response) return unreachable();
-	if (response.status >= 400 && response.status < 500) {
+	}).catch((error: Error) => error);
+	if (response instanceof Error) {
+		return failed(UNREACHABLE, { errorName: response.name });
+	}
+	const { status } = response;
+	if (status >= 400 && status < 500) {
 		void response.body?.cancel();
-		return {
-			ok: false,
-			error: {
-				code: "OpenRouterRefused",
-				message: "OpenRouter didn't accept this sign-in",
-			},
-		};
+		return failed(REFUSED, { status });
 	}
 	const answer: { key?: unknown } | null = await response
 		.json()
 		.catch(() => null);
 	const key = typeof answer?.key === "string" ? answer.key.trim() : "";
-	if (!response.ok || key === "") return unreachable(response.status);
+	if (!response.ok || key === "") return failed(UNREACHABLE, { status });
 	return { ok: true, key };
 };

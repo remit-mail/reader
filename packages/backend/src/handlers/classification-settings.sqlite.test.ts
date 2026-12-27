@@ -675,7 +675,7 @@ describe("connecting OpenRouter", () => {
 		).then(({ result, logged }) => {
 			assert.doesNotMatch(result.body, SECRETS);
 			assert.doesNotMatch(logged, SECRETS);
-			return { result, sent: sent.mock.calls };
+			return { result, logged, sent: sent.mock.calls };
 		});
 	};
 
@@ -741,26 +741,30 @@ describe("connecting OpenRouter", () => {
 		assert.equal(now.sources.apiKey, "Saved");
 	});
 
-	for (const [title, openRouter, code] of [
+	for (const [title, openRouter, code, logs] of [
 		[
 			"a refusal",
 			async () => Response.json({ error: { code: 403 } }, { status: 403 }),
 			"open_router_refused",
+			'"status":403',
 		],
 		[
 			"a failure at OpenRouter",
 			async () => Response.json({ error: { code: 500 } }, { status: 500 }),
 			"open_router_unreachable",
+			'"status":500',
 		],
 		[
 			"an answer without a key",
 			async () => Response.json({ user_id: null }),
 			"open_router_unreachable",
+			'"status":200',
 		],
 		[
 			"an answer that is not JSON",
 			async () => new Response(OPEN_ROUTER_KEY),
 			"open_router_unreachable",
+			'"status":200',
 		],
 		[
 			"no answer in time",
@@ -768,16 +772,18 @@ describe("connecting OpenRouter", () => {
 				throw new DOMException(`${CODE} took too long`, "TimeoutError");
 			},
 			"open_router_unreachable",
+			'"errorName":"TimeoutError"',
 		],
 	] as const) {
 		it(`changes nothing after ${title}`, async (t) => {
 			await saveJev();
 			const before = await classificationRows();
 
-			const { result } = await connect(t, openRouter);
+			const { result, logged } = await connect(t, openRouter);
 
 			assert.equal(result.statusCode, 400, result.body);
 			assert.equal(JSON.parse(result.body).code, code);
+			assert.ok(logged.includes(logs), logged);
 			assert.deepEqual(await classificationRows(), before);
 		});
 	}
