@@ -25,7 +25,6 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import type { MovedMessage } from "./message-move.js";
 import {
 	asOneFault,
 	PlacementChange,
@@ -42,11 +41,22 @@ import { awaitsOwnErase, uidMailboxIdOf } from "./placement-settled.js";
  * optimistically, and a row that reappears unexplained is a failure the user
  * cannot act on.
  */
+/** A message that changed folder. */
+export interface MovedMessage {
+	messageId: string;
+	/** The folder it was in before. */
+	mailboxId: string;
+	/** Absent for a message in no conversation. */
+	threadId?: string;
+	/** The Trash folder, when that is where the message is now. */
+	trashMailboxId?: string;
+}
+
 export interface DeleteMessagesOutcome {
 	refusedMessageIds: string[];
 	/** The messages moved to Trash. Empty for a permanent delete. */
 	trashed: MovedMessage[];
-	/** As {@link MoveMessagesOutcome.delayedMessageIds}, for an erase as well. */
+	/** Of a move or an erase that failed on the way out, and could not be undone. */
 	delayedMessageIds: string[];
 }
 

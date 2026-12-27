@@ -269,12 +269,6 @@ export {
 	type MessageCategoryDenormalizeInput,
 	type MessageCategoryValue,
 } from "./message-category.js";
-export {
-	MessageMoveService,
-	type MovedMessage,
-	type MoveMessagesOutcome,
-	type MoveOptions,
-} from "./message-move.js";
 export { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 export {
 	type BodyPartMaterializer,

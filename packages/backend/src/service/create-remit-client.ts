@@ -51,7 +51,6 @@ import {
 	fifoMailboxManagement,
 	type ImapTransport,
 	MailboxQueueService,
-	MessageMoveService,
 	type MoveMails,
 	moveMails,
 	OutboxAttachmentService,
@@ -196,11 +195,10 @@ export interface SyncQueueServices {
 	flagQueue: FlagQueueService;
 	flagPushQueue: FlagPushService;
 	mailboxQueue: MailboxQueueService;
-	messageMove: MessageMoveService;
 	moveMails: MoveMails;
 	trash: TrashService;
 	// Report-spam / not-spam (block-and-move, unified from the old separate
-	// Block + Mark spam actions). Composed over `messageMove` and the same
+	// Block + Mark spam actions). Composed over `moveMails` and the same
 	// `FlagPushService` instance `flagQueue` writes through.
 	spamReport: SpamReportService;
 }
@@ -450,7 +448,11 @@ export const composeSyncServices = (
 		queue: queues.sync,
 		logger,
 	};
-	const messageMove = new MessageMoveService(placement);
+	const move: MoveMails = (...mails) =>
+		moveMails(
+			{ message: core.message, mailbox: core.mailbox, queue: queues.sync },
+			...mails,
+		);
 	return {
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
@@ -465,12 +467,7 @@ export const composeSyncServices = (
 			enqueue: fifoMailboxManagement(queues.sync),
 			logger,
 		}),
-		messageMove,
-		moveMails: (...move) =>
-			moveMails(
-				{ message: core.message, mailbox: core.mailbox, queue: queues.sync },
-				...move,
-			),
+		moveMails: move,
 		trash: new TrashService(placement),
 		spamReport: new SpamReportService({
 			messageService: core.message,
@@ -479,7 +476,7 @@ export const composeSyncServices = (
 			mailboxSpecialUseService: core.mailboxSpecialUse,
 			labelService: core.label,
 			messageLabelService: core.messageLabel,
-			messageMoveService: messageMove,
+			moveMails: move,
 			flagPushService,
 			logger,
 		}),

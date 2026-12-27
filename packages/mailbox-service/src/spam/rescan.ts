@@ -296,7 +296,7 @@ export class RescanService {
 			deps.spam.spamPipeline,
 			authentication.dmarc,
 		);
-		const { update, labels, junk } = await recordArrival(deps.spam, {
+		const { update, labels, junk, moved } = await recordArrival(deps.spam, {
 			account,
 			messageId,
 			gate: async () => gate,
@@ -368,7 +368,7 @@ export class RescanService {
 				messageId,
 				verdict,
 				labels,
-				moved: update.movedByRemit === true,
+				moved,
 			},
 		};
 	}

@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { linkOfMoved } from "@remit/backend/message-link";
+import { messageLink } from "@remit/backend/message-link";
 import {
 	ORGANIZE_MATCH_LIMIT,
 	organizePredicateRejection,
@@ -24,7 +24,6 @@ import {
 	labelFoldersFor,
 	type MoveDestination,
 	type MovedGroup,
-	type MovedMessage,
 	type MoveTarget,
 	moveMessagesTo,
 	movePlanned,
@@ -50,7 +49,6 @@ import {
 	refused,
 	sentence,
 	toolError,
-	unsettledRefusal,
 } from "./tool-result.js";
 import { trashFolderOf } from "./trash.js";
 
@@ -167,11 +165,8 @@ const jobAction = (destination: MoveDestination): JobAction => ({
 });
 
 interface StepUndone {
-	moved: MovedMessage[];
-	delayedMessageIds: string[];
+	moved: MovedGroup[];
 	notMoved: string[];
-	/** The rest of the step, when a failure ended it halfway. */
-	unfinished?: StepUnfinished;
 }
 
 interface StepUnfinished {
@@ -185,9 +180,8 @@ const undoRefusal = (refusal: Refusal): string => {
 		return "The folder these messages came from no longer exists, so they stay where they are. move_messages can put them in another folder.";
 	}
 	const settles =
-		refusal.kind === "Conflict" ||
-		(refusal.kind === "NotSettled" &&
-			refusal.syncStatus === MailboxSyncStatus.pending);
+		refusal.kind === "NotSettled" &&
+		refusal.syncStatus === MailboxSyncStatus.pending;
 	return settles
 		? `${sentence(refusal.message)} Call undo_move again with the same undo in a few seconds.`
 		: sentence(refusal.message);
@@ -213,15 +207,15 @@ type UndoStep = z.infer<typeof undoStep>;
 const undoOf = (groups: readonly MovedGroup[]): { undo?: UndoStep[] } => {
 	const steps = new Map<string, UndoStep>();
 	for (const { destinationMailboxId, moved, newLabel } of groups) {
-		for (const { messageId, mailboxId } of moved) {
-			if (mailboxId === destinationMailboxId) continue;
+		for (const { messageId, from } of moved) {
+			if (from === destinationMailboxId) continue;
 			const addedLabelId = newLabel?.messageIds.includes(messageId)
 				? newLabel.labelId
 				: undefined;
-			const key = [mailboxId, destinationMailboxId, addedLabelId].join(" ");
+			const key = [from, destinationMailboxId, addedLabelId].join(" ");
 			const step = steps.get(key) ?? {
 				messageIds: [],
-				fromMailboxId: mailboxId,
+				fromMailboxId: from,
 				toMailboxId: destinationMailboxId,
 				addedLabelId,
 			};
@@ -238,21 +232,6 @@ const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 	return left.length > 0 ? { notMoved: left } : {};
 };
 
-const notAllDone = (fault: unknown): string =>
-	`Not everything was done: ${fault instanceof Error ? fault.message : String(fault)}`;
-
-const FINISH_UNDO = "Call undo_move again with the same undo to finish it.";
-
-/** Says what ended a batch of which some had already moved. */
-const stopped = (groups: readonly MovedGroup[]) => {
-	const { fault } = groups.find((group) => group.fault) ?? {};
-	return fault ? { stopped: notAllDone(fault) } : {};
-};
-
-/** Names the moved messages that the mail server only gets on a later try. */
-const delayed = (messageIds: readonly string[]) =>
-	messageIds.length > 0 ? { delayed: messageIds } : {};
-
 export const registerMoveTools = (
 	server: McpServer,
 	deps: McpDeps,
@@ -265,30 +244,27 @@ export const registerMoveTools = (
 		logger: deps.logger,
 	};
 
-	const refOf = (moved: MovedMessage) => ({
-		messageId: moved.messageId,
-		...linkOfMoved(deps.apiConfig.publicOrigin, moved),
-	});
+	const refsOf = (groups: readonly MovedGroup[]) =>
+		groups.flatMap(({ moved, trashMailboxId }) =>
+			moved.map((mail) => ({
+				messageId: mail.messageId,
+				link: messageLink(deps.apiConfig.publicOrigin, mail, trashMailboxId),
+			})),
+		);
 
 	/** Reads nothing: the messages are on their way, and a failure would hide that. */
-	const movedReport = (asked: readonly string[], groups: MovedGroup[]) => {
-		for (const { accountId, fault } of groups) {
-			if (!fault) continue;
-			deps.logger.error(
-				{ accountId, error: fault },
-				"A move ended after some of its messages had moved",
-			);
-		}
-		const moved = groups.flatMap((group) => group.moved);
+	const movedReport = (
+		asked: readonly string[],
+		groups: readonly MovedGroup[],
+	) => {
+		const messages = refsOf(groups);
 		return {
-			messages: moved.map(refOf),
+			messages,
 			...undoOf(groups),
 			...notMoved(
 				asked,
-				moved.map(({ messageId }) => messageId),
+				messages.map(({ messageId }) => messageId),
 			),
-			...delayed(groups.flatMap((group) => group.delayedMessageIds)),
-			...stopped(groups),
 		};
 	};
 
@@ -336,9 +312,7 @@ export const registerMoveTools = (
 				accountConfigId,
 				ids,
 				target.value,
-			)
-				.catch(notFound)
-				.catch(unsettledRefusal);
+			).catch(notFound);
 			if (!moved.ok) return refused(moved.refusal);
 			const report = movedReport(ids, moved.value);
 			return asJson({
@@ -363,36 +337,22 @@ export const registerMoveTools = (
 			accountConfigId,
 			messageIds,
 			{ mailboxId: step.fromMailboxId },
-			{ expectedMailboxId: step.toMailboxId },
-		)
-			.catch(notFound)
-			.catch(unsettledRefusal);
+			{ from: step.toMailboxId },
+		).catch(notFound);
 		if (!result.ok) {
 			return { messageIds, reason: undoRefusal(result.refusal) };
 		}
-		const moved = result.value.flatMap((group) => group.moved);
-		const movedIds = moved.map(({ messageId }) => messageId);
+		const movedIds = result.value
+			.flatMap((group) => group.moved)
+			.map(({ messageId }) => messageId);
 		if (step.addedLabelId) {
 			for (const messageId of movedIds) {
 				await deps.client.messageLabel.remove(messageId, step.addedLabelId);
 			}
 		}
-		const undone = {
-			moved,
-			delayedMessageIds: result.value.flatMap(
-				(group) => group.delayedMessageIds,
-			),
-		};
-		const rest = messageIds.filter((id) => !movedIds.includes(id));
-		const { fault } = result.value.find((group) => group.fault) ?? {};
-		if (!fault) return { ...undone, notMoved: rest };
 		return {
-			...undone,
-			notMoved: [],
-			unfinished: {
-				messageIds: rest,
-				reason: `${sentence(notAllDone(fault))} ${FINISH_UNDO}`,
-			},
+			moved: result.value,
+			notMoved: messageIds.filter((id) => !movedIds.includes(id)),
 		};
 	};
 
@@ -402,9 +362,10 @@ export const registerMoveTools = (
 			{ messageIds: step.messageIds, error: fault },
 			"A step of an undo failed",
 		);
+		const reason = fault instanceof Error ? fault.message : String(fault);
 		return {
 			messageIds: step.messageIds,
-			reason: `${sentence(notAllDone(fault))} Some of these messages can be back already. ${FINISH_UNDO}`,
+			reason: `${sentence(`Not everything was done: ${reason}`)} Some of these messages can be back already. Call undo_move again with the same undo to finish it.`,
 		};
 	};
 
@@ -412,7 +373,7 @@ export const registerMoveTools = (
 		"undo_move",
 		{
 			description:
-				"Put messages back where they were before move_messages or trash_messages moved them, also out of Trash. A label the move added comes off again. `notMoved` names messages that were left alone, because they have moved again since or no longer exist. `unfinished` names messages that can't go back now, with the reason, and says so when calling again with the same undo helps, for example because the mail server still works on the first move. Erased messages can't come back.",
+				"Put messages back where they were before move_messages or trash_messages moved them, also out of Trash. A label the move added comes off again. `notMoved` names messages that were left alone, because they have moved again since or no longer exist. `unfinished` names messages that can't go back now, with the reason, and says so when calling again with the same undo helps. Erased messages can't come back.",
 			inputSchema: {
 				undo: z
 					.array(undoStep)
@@ -431,7 +392,6 @@ export const registerMoveTools = (
 					"A message is in more than one step of this undo, so nothing was changed. Call undo_move once for each answer, the newest first.",
 				);
 			}
-			// All at once, so the waits for moves that have not settled don't add up.
 			const steps = await Promise.all(
 				undo.map((step) =>
 					undoOne(step).catch((fault: unknown) => undoFailed(step, fault)),
@@ -445,20 +405,18 @@ export const registerMoveTools = (
 					continue;
 				}
 				done.push(step);
-				if (step.unfinished) unfinished.push(step.unfinished);
 			}
 			if (done.length === 0) {
 				return toolError(
 					[...new Set(unfinished.map(({ reason }) => reason))].join(" "),
 				);
 			}
-			const back = done.flatMap((step) => step.moved);
+			const back = refsOf(done.flatMap((step) => step.moved));
 			const left = done.flatMap((step) => step.notMoved);
 			return asJson({
 				movedBack: back.length,
-				messages: back.map(refOf),
+				messages: back,
 				...(left.length > 0 ? { notMoved: left } : {}),
-				...delayed(done.flatMap((step) => step.delayedMessageIds)),
 				...(unfinished.length > 0 ? { unfinished } : {}),
 			});
 		},
@@ -583,13 +541,10 @@ export const registerMoveTools = (
 					destination: { kind: "Folder", mailboxId: trash.value },
 				});
 			}
-			const groups = await movePlanned(deps.client, accountConfigId, planned)
-				.then(accept)
-				.catch(unsettledRefusal);
-			if (!groups.ok) return refused(groups.refusal);
+			const groups = await movePlanned(deps.client, accountConfigId, planned);
 			const report = movedReport(
 				ids.filter((id) => !alreadyInTrash.includes(id)),
-				groups.value,
+				groups,
 			);
 			return asJson({
 				trashed: report.messages.length,

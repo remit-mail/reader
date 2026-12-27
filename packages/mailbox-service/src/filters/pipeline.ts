@@ -11,8 +11,8 @@ import {
 	FilterState,
 	MailboxSyncStatus,
 } from "@remit/domain-enums";
+import type { MoveMails } from "../change-mail.js";
 import type { FolderPlacement } from "../heuristics/classifyPlacement.js";
-import type { PlacementMoveService } from "../placement-move.js";
 import {
 	evaluateRule,
 	type FilterMessage,
@@ -39,7 +39,7 @@ export interface FilterConfig {
 	mailboxService: Pick<IMailboxRepository, "resolveAccountId" | "get">;
 	/** The folder each label maps to in each account (RFC 040). */
 	labelMailboxService: Pick<ILabelMailboxRepository, "listByLabel">;
-	placementMoveService: PlacementMoveService;
+	moveMails: MoveMails;
 }
 
 /**

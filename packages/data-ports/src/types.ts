@@ -738,6 +738,8 @@ export type UpdateMessageInput = Partial<
 	authenticity?: CreateMessageInput["authenticity"] | null;
 	/** `null` clears it: a later check can clear mail that was kept out of Junk. */
 	placementVerdict?: CreateMessageInput["placementVerdict"] | null;
+	/** Only `null`: the mail has no folder to go back to. A move writes the folder. */
+	originalMailboxId?: null;
 };
 
 /**

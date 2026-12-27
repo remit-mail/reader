@@ -3,7 +3,6 @@ import type {
 	IMailboxSpecialUseRepository,
 	ThreadMessageItem,
 } from "@remit/data-ports";
-import type { MovedMessage } from "@remit/mailbox-service";
 
 export interface MessageLinkClient {
 	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailboxIds">;
@@ -31,21 +30,6 @@ export const outboxLink = (
 	outboxMessageId: string,
 ): string =>
 	new URL(`/mail/outbox/draft/${outboxMessageId}`, publicOrigin).href;
-
-/** The link of a message that just moved, or none while it is in no conversation. */
-export const linkOfMoved = (
-	publicOrigin: string,
-	{ messageId, threadId, trashMailboxId }: MovedMessage,
-): { link?: string } =>
-	threadId
-		? {
-				link: messageLink(
-					publicOrigin,
-					{ messageId, threadId },
-					trashMailboxId,
-				),
-			}
-		: {};
 
 export type MessageLinker = (
 	row: Pick<ThreadMessageItem, "messageId" | "threadId" | "mailboxId">,

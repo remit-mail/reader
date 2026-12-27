@@ -18,7 +18,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import {
-	type MovedMessage,
+	type MovedMail,
 	moveMessagesTo,
 	ownedMessages,
 	ownedMessagesByAccount,
@@ -33,7 +33,7 @@ import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
-import { linkOfMessage, linkOfMoved } from "../derive/messageLink.js";
+import { linkOfMessage, messageLink } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
 	getRawMessageFor,
@@ -366,26 +366,23 @@ export const MessageOperations = {
 >;
 
 /**
- * The messages a call moved, each with the folder it came from, and those that
- * leave later. Reads nothing: the moves are on their way by now, and a failure
- * here would hide them.
+ * The messages a call moved, each with the folder it came from. Reads nothing: the
+ * moves are on their way by now, and a failure here would hide them.
  */
 const movedOutcomes = (
 	{ publicOrigin }: ApiConfig,
-	moved: readonly MovedMessage[],
-	delayedMessageIds: string[],
-): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
-	...(moved.length > 0
+	moved: readonly MovedMail[],
+	trashMailboxId: string | undefined,
+): Pick<MessageBulkOperationResult, "messages"> =>
+	moved.length > 0
 		? {
-				messages: moved.map((message) => ({
-					messageId: message.messageId,
-					mailboxId: message.mailboxId,
-					...linkOfMoved(publicOrigin, message),
+				messages: moved.map((mail) => ({
+					messageId: mail.messageId,
+					mailboxId: mail.from,
+					link: messageLink(publicOrigin, mail, trashMailboxId),
 				})),
 			}
-		: {}),
-	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
-});
+		: {};
 
 export const MessageBulkOperations = {
 	MessageBulkOperations_updateFlags: async (
@@ -455,7 +452,16 @@ export const MessageBulkOperations = {
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
+			...movedOutcomes(
+				ctx.config,
+				trashed.map(({ messageId, threadId = "", mailboxId }) => ({
+					messageId,
+					threadId,
+					from: mailboxId,
+				})),
+				trashed[0]?.trashMailboxId,
+			),
+			...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
 		};
 	},
 
@@ -481,7 +487,7 @@ export const MessageBulkOperations = {
 				accountConfigId,
 				messageIds,
 				{ mailboxId: destinationMailboxId },
-				{ expectedMailboxId },
+				{ from: expectedMailboxId },
 			),
 		);
 		const moved = groups.flatMap((group) => group.moved);
@@ -491,11 +497,7 @@ export const MessageBulkOperations = {
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(
-				ctx.config,
-				moved,
-				groups.flatMap((group) => group.delayedMessageIds),
-			),
+			...movedOutcomes(ctx.config, moved, groups[0]?.trashMailboxId),
 		};
 	},
 

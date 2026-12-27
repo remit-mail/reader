@@ -96,7 +96,6 @@ import { type OpenMail, openBuffer } from "./mail-source.js";
 import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import type { PlacementMoveService } from "./placement-move.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
@@ -266,7 +265,7 @@ export interface BodySyncFolder
 
 export interface PlacementConfig {
 	mailboxSpecialUseService: IMailboxSpecialUseRepository;
-	placementMoveService: PlacementMoveService;
+	moveMails: MoveMails;
 	junkRescueService: IJunkRescueRepository;
 }
 
@@ -938,13 +937,9 @@ export class BodySyncService {
 	 * `fetchAndGetBody` skipped classification/placement entirely — a message
 	 * materialized by a read got different treatment than one synced in bulk.
 	 *
-	 * Order matters: a placement move — local mailboxId change, pending marker,
-	 * IMAP-push enqueue (`PlacementMoveService.moveMessage`, issue #1271) — must
-	 * complete, or fully fail, BEFORE `bodyStorageKey` (the skip-guard signal) is
-	 * written. That failure is never swallowed: if it throws, `bodyStorageKey` is
-	 * not yet durable, so a retry reprocesses the message from scratch (marker
-	 * included) instead of the skip-guard stranding a `movedByRemit` flag with no
-	 * marker behind it — the defect this issue fixes.
+	 * Order matters: a move has to be on the queue, or fail, before
+	 * `bodyStorageKey` is written, which is what a later run skips a mail by. So a
+	 * run that failed does the whole mail again.
 	 *
 	 * Returns the parsed mail so callers that already need it (both do) don't
 	 * pay for mailparser twice.
@@ -1106,40 +1101,23 @@ export class BodySyncService {
 			decidedRow.bodyStorageKey,
 		);
 
-		let filterMove: MessageFilterMove | undefined;
-		let filterMoved = false;
+		// Before `bodyStorageKey`, so a move that throws is tried again with the body.
 		if (filterDecision.move && !arrival.textIsLate) {
-			const destinationMailboxId = filterDecision.move.destinationMailboxId;
-			// Capture the source mailbox BEFORE the move rewrites mailboxId, so the
-			// auto-moved badge can name where the filter took the message from and
-			// offer an undo back to it (issue #223). Snapshotted into the marker
-			// rather than read from `originalMailboxId` at derive time, which a
-			// later user move would overwrite — the filter's source must survive an
-			// undo to stay derivable. A redelivery after a failed enqueue finds
-			// the move already applied locally, so the source is the folder the
-			// uid still names, not the one the row now points at.
-			const sourceMailboxId = uidMailboxIdOf(decidedRow);
-			const filed = await this.filterConfig?.placementMoveService.moveMessage(
-				accountConfigId,
-				messageId,
-				destinationMailboxId,
-				accountId,
-				decidedRow.mailboxId,
-			);
-			// A filter matches by content, not location: a message delivered
-			// straight into the destination (a server-side rule) or already filed
-			// there matches but was not moved by Remit. `moveMessage` no-ops in that
-			// case; record neither the marker nor `movedByRemit`, so the badge never
-			// claims a move that did not happen and its Undo is never a no-op.
-			if (filed === "filed") {
-				filterMoved = true;
-				filterMove = {
-					filterId: filterDecision.move.filterId,
-					sourceMailboxId,
-					destinationMailboxId,
-					decidedAt: Date.now(),
-				};
-			}
+			const { filterId, destinationMailboxId } = filterDecision.move;
+			const { mailboxId } = decidedRow;
+			await this.filterConfig?.moveMails(accountId, [messageId], {
+				to: destinationMailboxId,
+				from: mailboxId,
+				reason: {
+					movedByRemit: true,
+					filterMove: {
+						filterId,
+						sourceMailboxId: mailboxId,
+						destinationMailboxId,
+						decidedAt: Date.now(),
+					},
+				},
+			});
 		}
 
 		// Additive label actions (RFC 034 Decision 3.1): every matching filter's
@@ -1240,8 +1218,6 @@ export class BodySyncService {
 			bodyStorageKey: bodyRef.uri,
 			contentHash,
 			...decided,
-			...(filterMoved ? { movedByRemit: true } : {}),
-			...(filterMove ? { filterMove } : {}),
 		};
 		const storedMessage = await this.messageService.update(messageId, update);
 		this.log.info(
@@ -1872,14 +1848,6 @@ export class BodySyncService {
 			),
 		};
 	}
-
-	// The old `enqueuePlacementMove` (best-effort, catch-and-log) lived here.
-	// Issue #1271: it ran AFTER `bodyStorageKey` was already durable, so a
-	// failure was swallowed to avoid stranding the message behind the
-	// body-sync skip guard — but that meant `movedByRemit` could be true with
-	// no record the move ever reached IMAP. Replaced by the unswallowed call
-	// inside `applyPostStoreSteps`, sequenced BEFORE `bodyStorageKey` is
-	// written, backed by `PlacementMoveService`'s pending-move marker.
 
 	/**
 	 * Persist one S3 object per non-multipart leaf so the SPA can resolve

@@ -2,7 +2,7 @@ import type {
 	IFilterRepository,
 	IMessageLabelRepository,
 } from "@remit/data-ports";
-import type { PlacementMoveService } from "../placement-move.js";
+import type { MoveMails } from "../change-mail.js";
 import type { FilterConfig } from "./pipeline.js";
 
 export interface FilterConfigDeps {
@@ -10,7 +10,7 @@ export interface FilterConfigDeps {
 	messageLabelService: IMessageLabelRepository;
 	mailboxService: FilterConfig["mailboxService"];
 	labelMailboxService: FilterConfig["labelMailboxService"];
-	placementMoveService: PlacementMoveService;
+	moveMails: MoveMails;
 }
 
 /**
@@ -22,5 +22,5 @@ export const buildFilterConfig = (deps: FilterConfigDeps): FilterConfig => ({
 	messageLabelService: deps.messageLabelService,
 	mailboxService: deps.mailboxService,
 	labelMailboxService: deps.labelMailboxService,
-	placementMoveService: deps.placementMoveService,
+	moveMails: deps.moveMails,
 });
