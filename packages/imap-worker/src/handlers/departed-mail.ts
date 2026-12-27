@@ -52,7 +52,7 @@ export const removeDeparted = async (
 	mailboxId: string,
 	missedBefore: readonly string[] = [],
 ): Promise<void> => {
-	const { ctx, account, connection } = round;
+	const { ctx, account, connection, lease } = round;
 	const { mailbox: mailboxService, message: messageService } = ctx.client;
 	const { accountId } = account;
 	const batchSize = ctx.config.headerBatchSize;
@@ -79,17 +79,31 @@ export const removeDeparted = async (
 		return;
 	}
 
-	// A renumbering left UID 0 on a row without a mail. The mail can be one that is
-	// still to be read, and `uidNext` says that all was.
+	// A row has UID 0 after a renumbering that found no mail for it, or because it
+	// shared its UID. The mail can be one that is still to be read, and `uidNext` says
+	// that all was.
 	const isAllRead = folder.uidNext === uidnext;
-	const missed = new Set(missedBefore);
+	const unlisted = stored
+		.filter((uid) => !listed.has(uid) && (uid > 0 || isAllRead))
+		.reverse();
 	const rows = await messageService.listActivePlacements(
 		mailboxId,
-		stored
-			.filter((uid) => !listed.has(uid) && (uid > 0 || isAllRead))
-			.slice(0, 2 * batchSize),
+		unlisted.slice(0, 2 * batchSize),
 		2 * batchSize,
 	);
+	const isUidShared = rows.some(
+		({ uid }, at) => uid > 0 && uid === rows[at - 1]?.uid,
+	);
+	if (isUidShared) {
+		await lease.renew();
+		// The cursor goes first. A job that is cut off in between then reads the folder
+		// once more, and no row goes unread.
+		await readFromTheTop(ctx, folder);
+		await takeSharedUids(ctx, mailboxId, unlisted);
+		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
+		return;
+	}
+	const missed = new Set(missedBefore);
 	const gone = rows.filter(({ messageId }) => missed.has(messageId));
 	const firstMissed = rows
 		.filter(({ messageId }) => !missed.has(messageId))
@@ -104,14 +118,7 @@ export const removeDeparted = async (
 	);
 	// A folder without a change counter reads that in every round.
 	const isOlderToRead = lowest < lastSyncUid && folder.highestModseq !== "0";
-	// Of two rows with one UID, one is of a mail with another UID.
-	const isUidShared = rows.some(
-		({ messageId, uid }, at) =>
-			uid > 0 && uid === rows[at - 1]?.uid && !missed.has(messageId),
-	);
-	if (isUidShared) {
-		await readFromTheTop(ctx, folder);
-	} else if (isOlderToRead) {
+	if (isOlderToRead) {
 		await mailboxService.update(accountId, mailboxId, { highestModseq: "0" });
 	} else if (highWaterMarkUid > 0 && lowest > lastSyncUid) {
 		await mailboxService.update(accountId, mailboxId, { lastSyncUid: lowest });
@@ -190,6 +197,34 @@ const storedUidsOf = async (
 		more = page.length === UIDS_PER_READ;
 	}
 	return stored;
+};
+
+/**
+ * Takes the UID off all rows that share one of these. Of two rows with one UID, one is
+ * of a mail with another UID, and nothing says which. Without a UID they stay until
+ * the folder is read to its end. That one read gives every mail that is there its row
+ * back, and the rows that are left have none.
+ */
+const takeSharedUids = async (
+	{ client }: ProcessContext,
+	mailboxId: string,
+	uids: readonly number[],
+): Promise<void> => {
+	const given = uids.filter((uid) => uid > 0);
+	for (let start = 0; start < given.length; start += UIDS_PER_READ) {
+		const rows = await client.message.listByUids(
+			mailboxId,
+			given.slice(start, start + UIDS_PER_READ),
+		);
+		const active = rows.filter(({ status }) => status === "active");
+		const shared = [...Map.groupBy(active, ({ uid }) => uid).values()]
+			.filter(({ length }) => length > 1)
+			.flat();
+		await client.message.renumberUids(
+			mailboxId,
+			shared.map(({ messageId, uid }) => ({ messageId, uid, newUid: 0 })),
+		);
+	}
 };
 
 /** Has a folder read again from its newest mail down. Rows that are there stay as they are. */
