@@ -338,7 +338,7 @@ const syncMailboxesForAccount = async (
 		const isLeftDue = allMailboxes.some(
 			({ mailboxId }) => unsynced.has(mailboxId) && !queued.has(mailboxId),
 		);
-		if (isLeftDue || result.isNewFolderRefused) return;
+		if (isLeftDue || result.isNewFolderUnread) return;
 		for (const { mailboxId } of gone) {
 			await emitMailboxResync(emit, { accountId, mailboxId });
 		}

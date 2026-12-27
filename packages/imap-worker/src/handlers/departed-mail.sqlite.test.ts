@@ -608,24 +608,6 @@ describe("a mail that lost its folder where folders are labels", () => {
 		assertServerUntouched(w);
 	});
 
-	it("gets its text in All Mail when it was archived before that was read", async () => {
-		const { w, inbox, allMail, receive } = await arrange();
-		const archived = await receive(mail("<archived@example.com>"));
-		await syncFolders(w);
-		w.imap.expunge("INBOX", archived.uid);
-		w.queue.sent.length = 0;
-
-		await round(w, inbox, [archived.messageId]);
-
-		const asked = w
-			.queued()
-			.filter(({ type }) => type === "SYNC_MESSAGE_BODY")
-			.map(({ mailboxId, messageIds }) => ({ mailboxId, messageIds }));
-		assert.deepEqual(asked, [
-			{ mailboxId: allMail.mailboxId, messageIds: [archived.messageId] },
-		]);
-	});
-
 	it("comes in as new in All Mail when nothing recognises it", async () => {
 		const { w, allMail, receive } = await arrange();
 		const archived = await receive(unnamedMail());

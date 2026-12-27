@@ -181,7 +181,7 @@ export class MailboxSyncService {
 			updated: 0,
 			deleted: 0,
 			unsyncedMailboxIds: [],
-			isNewFolderRefused: false,
+			isNewFolderUnread: false,
 		};
 
 		// Get existing mailboxes from database
@@ -331,11 +331,11 @@ export class MailboxSyncService {
 						if (leftSinceList(error, mailboxInfo.fullPath)) return null;
 						throw error;
 					});
-					if (created === "Refused") {
-						result.isNewFolderRefused = true;
-					} else if (created) {
+					if (created) {
 						result.created++;
 						result.unsyncedMailboxIds.push(created.mailboxId);
+					} else {
+						result.isNewFolderUnread = true;
 					}
 				}
 			},
@@ -624,7 +624,7 @@ export class MailboxSyncService {
 		_namespaces: ImapNamespaces,
 		connection: IImapConnection,
 		stopWhenRemoved: () => Promise<void>,
-	): Promise<MailboxItem | "Refused" | null> => {
+	): Promise<MailboxItem | null> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		// This gets us message counts including unseen without opening the mailbox
 		const read = await connection.readMailboxStatus(mailboxInfo.fullPath);
@@ -635,7 +635,7 @@ export class MailboxSyncService {
 				{ accountId, fullPath: mailboxInfo.fullPath },
 				"Skipped a new folder whose STATUS the server refused",
 			);
-			return "Refused";
+			return null;
 		}
 		const { status } = read;
 

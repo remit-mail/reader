@@ -343,7 +343,6 @@ const syncMailboxMessages = async (
 		await removeDeparted(
 			{ ctx, account, connection, lease },
 			mailboxId,
-			round.hasHeldBack,
 			event.missed,
 		).catch(async (error: unknown) => {
 			if (!(error instanceof MailboxCursorPausedError)) throw error;
