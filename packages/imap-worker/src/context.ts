@@ -34,7 +34,6 @@ export interface AccountObjectStore {
 
 export interface AttemptBudgets {
 	readonly body: number;
-	readonly placementMove: number;
 	readonly flagPush: number;
 	readonly appendSent: number;
 	readonly messageMove: number;
@@ -87,7 +86,6 @@ export const defaultImapWorkerConfig: Omit<
 > = {
 	attempts: {
 		body: SYNC_WARNING_SURFACE_ATTEMPTS,
-		placementMove: 3,
 		flagPush: 3,
 		appendSent: 3,
 		messageMove: 3,

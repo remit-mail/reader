@@ -27,7 +27,6 @@ import type {
 	MessageFlagPushSchema,
 	MessageFlagSchema,
 	MessageLabelSchema,
-	MessagePlacementMoveSchema,
 	MessageRecordSchema,
 	OrganizeJobRequestSchema,
 	OutboxAttachmentSchema,
@@ -204,9 +203,6 @@ export type FilterClauses = Pick<
 	"matchOperator" | "literalClauses"
 >;
 export type FilterClauseItem = FilterClauses["literalClauses"][number];
-export type MessagePlacementMoveItem = z.infer<
-	typeof MessagePlacementMoveSchema
->;
 export type MessageFlagPushItem = z.infer<typeof MessageFlagPushSchema>;
 export type QuarantineItem = z.infer<typeof QuarantineSchema>;
 export type QuarantineMimeNodeItem = QuarantineItem["structure"][number];
@@ -738,6 +734,8 @@ export type UpdateMessageInput = Partial<
 	authenticity?: CreateMessageInput["authenticity"] | null;
 	/** `null` clears it: a later check can clear mail that was kept out of Junk. */
 	placementVerdict?: CreateMessageInput["placementVerdict"] | null;
+	/** Only `null`: the mail has no folder to go back to. A move writes the folder. */
+	originalMailboxId?: null;
 };
 
 /**
@@ -799,11 +797,6 @@ export type PlacementTransitionInput = {
 export type CreateMessageFlagInput = Omit<
 	MessageFlagItem,
 	"messageFlagId" | "createdAt" | "updatedAt"
->;
-
-export type PutMessagePlacementMoveInput = Omit<
-	MessagePlacementMoveItem,
-	"state" | "createdAt" | "updatedAt"
 >;
 
 export type PutMessageFlagPushInput = Omit<

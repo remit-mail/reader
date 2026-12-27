@@ -3,14 +3,11 @@ import type {
 	ILabelMailboxRepository,
 	ILabelRepository,
 	IMailboxRepository,
+	IMailboxSpecialUseRepository,
 	IMessageLabelRepository,
 	IMessageRepository,
 } from "@remit/data-ports";
-import type {
-	MessageMoveService,
-	MovedMessage,
-	MoveOptions,
-} from "./message-move.js";
+import type { Move, MovedMail, MoveMails } from "./change-mail.js";
 import {
 	folderInAccount,
 	ownedMessagesByAccount,
@@ -34,7 +31,8 @@ export interface DestinationDeps {
 export interface MoveMessagesDeps extends DestinationDeps {
 	message: Pick<IMessageRepository, "placesOf">;
 	account: Pick<IAccountRepository, "listAllByAccountConfig">;
-	messageMove: Pick<MessageMoveService, "moveMessages">;
+	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailbox">;
+	moveMails: MoveMails;
 	messageLabel: Pick<IMessageLabelRepository, "apply" | "listByMessageIds">;
 }
 
@@ -47,17 +45,16 @@ export interface PlannedMove {
 export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
-	moved: MovedMessage[];
+	/** The Trash folder, when that is where they went. */
+	trashMailboxId?: string;
+	moved: MovedMail[];
 	/** The label the move put on `messageIds`, which did not carry it before. */
 	newLabel?: { labelId: string; messageIds: string[] };
-	/** What ended the batch early, after some of it had moved. */
-	fault?: unknown;
 }
 
 // A destination binds only to a folder of the account itself that the mail
-// server has confirmed: the row records the destination before the move
-// settles, so binding to a folder that may never exist leaves the message
-// pointing at nothing (imap-mutations R2: wait).
+// server has confirmed: a message can't go to a folder that may never exist
+// (imap-mutations R2: wait).
 const confirmedFolder = async (
 	deps: Pick<DestinationDeps, "mailbox">,
 	accountId: string,
@@ -121,61 +118,49 @@ const applyNewLabel = async (
 	deps: Pick<MoveMessagesDeps, "messageLabel">,
 	accountConfigId: string,
 	labelId: string,
-	group: MovedGroup,
-): Promise<void> => {
-	const messageIds = group.moved.map(({ messageId }) => messageId);
+	messageIds: string[],
+): Promise<MovedGroup["newLabel"]> => {
 	const labelled = new Set(
 		(await deps.messageLabel.listByMessageIds(messageIds))
 			.filter((row) => row.labelId === labelId)
 			.map((row) => row.messageId),
 	);
-	const newLabel = { labelId, messageIds: [] as string[] };
-	group.newLabel = newLabel;
 	for (const messageId of messageIds) {
 		await deps.messageLabel.apply({ accountConfigId, messageId, labelId });
-		if (!labelled.has(messageId)) newLabel.messageIds.push(messageId);
 	}
+	return { labelId, messageIds: messageIds.filter((id) => !labelled.has(id)) };
 };
 
-/**
- * Moves each account's messages in turn. A failure ends the batch. It throws
- * only when no message moved: otherwise the caller has to learn which ones did,
- * and where each one came from.
- */
+/** Moves each account's messages in turn. After a failure the same call finishes it. */
 export const movePlanned = async (
-	deps: Pick<MoveMessagesDeps, "messageMove" | "messageLabel">,
+	deps: Pick<
+		MoveMessagesDeps,
+		"mailboxSpecialUse" | "messageLabel" | "moveMails"
+	>,
 	accountConfigId: string,
 	planned: readonly PlannedMove[],
-	options: MoveOptions = {},
+	{ from }: Pick<Move, "from"> = {},
 ): Promise<MovedGroup[]> => {
 	const groups: MovedGroup[] = [];
 	for (const { accountId, messageIds, destination } of planned) {
-		const group: MovedGroup = {
+		const to = destination.mailboxId;
+		const trash = await deps.mailboxSpecialUse.findTrashMailbox(accountId);
+		const moved = await deps.moveMails(accountId, messageIds, { to, from });
+		groups.push({
 			accountId,
-			destinationMailboxId: destination.mailboxId,
-			moved: [],
-		};
-		groups.push(group);
-		const move = async (): Promise<void> => {
-			Object.assign(
-				group,
-				await deps.messageMove.moveMessages(
-					accountConfigId,
-					messageIds,
-					destination.mailboxId,
-					accountId,
-					options,
-				),
-			);
-			if (destination.kind === "Label") {
-				await applyNewLabel(deps, accountConfigId, destination.labelId, group);
-			}
-		};
-		await move().catch((fault: unknown) => {
-			if (groups.every(({ moved }) => moved.length === 0)) throw fault;
-			group.fault = fault;
+			destinationMailboxId: to,
+			trashMailboxId: trash?.mailboxId === to ? to : undefined,
+			moved,
+			newLabel:
+				destination.kind === "Label"
+					? await applyNewLabel(
+							deps,
+							accountConfigId,
+							destination.labelId,
+							moved.map(({ messageId }) => messageId),
+						)
+					: undefined,
 		});
-		if (group.fault) break;
 	}
 	return groups;
 };
@@ -190,7 +175,7 @@ export const moveMessagesTo = async (
 	accountConfigId: string,
 	messageIds: string[],
 	target: MoveTarget,
-	options: MoveOptions = {},
+	options: Pick<Move, "from"> = {},
 ): Promise<Refusable<MovedGroup[]>> => {
 	const groups = await groupsFor(deps, accountConfigId, messageIds, target);
 	if (!groups.ok) return groups;

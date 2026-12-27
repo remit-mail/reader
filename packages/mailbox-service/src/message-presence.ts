@@ -10,8 +10,7 @@ import type { IImapConnection } from "./types.js";
  * deletes local rows on that reading destroys live mail.
  *
  * Absence is therefore confirmed with a UID SEARCH, which the server answers
- * with a plain UID set rather than a stream of message rows, and which
- * `placement-move-push.ts` already uses as its verification probe. Only a
+ * with a plain UID set rather than a stream of message rows. Only a
  * SEARCH that does not list the UID counts as gone; an empty FETCH the SEARCH
  * contradicts leaves the message present, and the caller treats it as such.
  *

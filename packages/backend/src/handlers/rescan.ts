@@ -11,7 +11,7 @@ import type {
 export const AccountMessageOperations = {
 	AccountMessageOperations_rescanMessages: async (
 		context,
-		ctx: HandlerContext<"sync" | "messageManagement">,
+		ctx: HandlerContext<"sync">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { accountId } = context.request.params as { accountId: string };

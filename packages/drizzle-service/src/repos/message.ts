@@ -743,6 +743,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			...(input.placementVerdict !== undefined
 				? { placementVerdict: input.placementVerdict }
 				: {}),
+			...(input.originalMailboxId === null ? { originalMailboxId: null } : {}),
 			...(input.filterMove !== undefined
 				? { filterMove: input.filterMove }
 				: {}),

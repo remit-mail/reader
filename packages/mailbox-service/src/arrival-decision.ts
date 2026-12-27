@@ -145,6 +145,7 @@ export const recordArrival = async (
 	labels: string[];
 	junk: boolean;
 	keptFromJunk: boolean;
+	moved: boolean;
 }> => {
 	const { account, messageId, gate, classifierVerdict } = input;
 	const junk =
@@ -200,5 +201,6 @@ export const recordArrival = async (
 		labels: labels.map((label) => label.name),
 		junk,
 		keptFromJunk,
+		moved: placed.state === "Moved",
 	};
 };

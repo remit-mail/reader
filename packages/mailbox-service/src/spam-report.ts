@@ -9,16 +9,11 @@ import type {
 	SenderNeverSpamBackApplyEvent,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
-import {
-	AddressRole,
-	MessageKeywordFlag,
-	MessageStatus,
-	SpamKind,
-} from "@remit/domain-enums";
+import { AddressRole, MessageKeywordFlag, SpamKind } from "@remit/domain-enums";
+import type { MovedMail, MoveMails } from "./change-mail.js";
 import { findSender, isSameAddress, mergeSenderFlags } from "./find-sender.js";
 import type { FlagPushService } from "./flag-push.js";
 import { listedFolderOf } from "./listed-folder.js";
-import type { MessageMoveService } from "./message-move.js";
 import { removeSpamLabels } from "./spam/spam-labels.js";
 
 export interface SpamReportLogger {
@@ -57,7 +52,7 @@ export interface SpamReportConfig {
 		IMessageLabelRepository,
 		"listByMessageId" | "remove"
 	>;
-	messageMoveService: MessageMoveService;
+	moveMails: MoveMails;
 	flagPushService: FlagPushService;
 	logger?: SpamReportLogger;
 }
@@ -78,7 +73,7 @@ export class SpamReportService {
 	private mailboxSpecialUseService: IMailboxSpecialUseRepository;
 	private labelService: SpamReportConfig["labelService"];
 	private messageLabelService: SpamReportConfig["messageLabelService"];
-	private messageMoveService: MessageMoveService;
+	private moveMails: MoveMails;
 	private flagPushService: FlagPushService;
 	private log: SpamReportLogger;
 
@@ -89,7 +84,7 @@ export class SpamReportService {
 		this.mailboxSpecialUseService = config.mailboxSpecialUseService;
 		this.labelService = config.labelService;
 		this.messageLabelService = config.messageLabelService;
-		this.messageMoveService = config.messageMoveService;
+		this.moveMails = config.moveMails;
 		this.flagPushService = config.flagPushService;
 		this.log = config.logger ?? noopLogger;
 	}
@@ -194,50 +189,22 @@ export class SpamReportService {
 			});
 		}
 
-		// Captured before this call writes anything: `before.spamReport` tells
-		// apart the two reasons the message can already be in Junk. If it is
-		// already set, a PREVIOUS report-spam press put it there and owns
-		// `originalMailboxId` — that value is exactly what Undo needs and must
-		// survive a repeated press. Only when it is absent is the message in
-		// Junk for some unrelated reason (a provider filter, a manual move),
-		// making any `originalMailboxId` on the row stale.
 		const before = await this.messageService.get(messageId);
-		const listedIn = await listedFolderOf(this.messageService, messageId);
-		const hadSpamReportAlready = Boolean(before.spamReport);
 
 		await this.messageService.update(messageId, {
 			spamReport: { reportedAt: now },
 			spamCleared: false,
 		});
 
-		const alreadyInJunk = listedIn === junkMailbox.mailboxId;
-
-		await this.messageMoveService.moveMessage(
-			accountConfigId,
+		const { from: source } = await this.moveOne(
+			accountId,
 			messageId,
 			junkMailbox.mailboxId,
-			accountId,
-			listedIn,
 		);
-
-		if (alreadyInJunk && before.originalMailboxId && !hadSpamReportAlready) {
-			// moveMessage's same-mailbox guard no-opped — it never touches
-			// originalMailboxId, so a stale value left by some earlier, unrelated
-			// move would otherwise survive and send a later notSpam to the wrong
-			// folder. This report-spam action established no move of its own.
-			//
-			// A transition off the settled row this call read (imap-mutations R3): a
-			// row that a move has claimed since needs the pair, because it says which
-			// folder the uid belongs to.
-			await this.messageService.transitionPlacement(
-				messageId,
-				{
-					status: MessageStatus.active,
-					mailboxId: before.mailboxId,
-					uid: before.uid,
-				},
-				{ originalMailboxId: null, originalUid: null },
-			);
+		if (source === junkMailbox.mailboxId && !before.spamReport) {
+			// This report moved nothing, so not spam has no folder to go back to. A
+			// report before this one can have, and then its folder stays.
+			await this.messageService.update(messageId, { originalMailboxId: null });
 		}
 
 		await this.pushKeyword({
@@ -259,6 +226,16 @@ export class SpamReportService {
 			},
 			"Reported message as spam",
 		);
+	};
+
+	private moveOne = async (
+		accountId: string,
+		messageId: string,
+		to: string,
+	): Promise<MovedMail> => {
+		const [moved] = await this.moveMails(accountId, [messageId], { to });
+		if (!moved) throw new Error(`Message ${messageId} was not moved to ${to}`);
+		return moved;
 	};
 
 	/** A keyword has no local state, so its wake-up can go right after the marker. */
@@ -299,21 +276,14 @@ export class SpamReportService {
 		);
 
 		if (destinationMailboxId) {
-			await this.messageMoveService.moveMessage(
-				accountConfigId,
-				messageId,
-				destinationMailboxId,
-				accountId,
-				listedIn,
-			);
+			await this.moveOne(accountId, messageId, destinationMailboxId);
 		}
 
 		const grant = overrulesJunkVerdict
 			? await this.grantNeverSpam(accountConfigId, accountId, from, setBy)
 			: undefined;
 
-		const mailboxId = await listedFolderOf(this.messageService, messageId);
-
+		const mailboxId = destinationMailboxId ?? listedIn;
 		await this.pushKeyword({
 			accountId,
 			accountConfigId,

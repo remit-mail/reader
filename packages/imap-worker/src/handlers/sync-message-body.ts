@@ -5,7 +5,6 @@ import {
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
 	MailboxCursorPausedError,
-	PlacementMoveService,
 	QuarantineService,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
@@ -19,7 +18,7 @@ import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { emitMailboxResync } from "./message-move.js";
+import { emitMailboxResync } from "./emit-resync.js";
 
 /**
  * The ordered message ids to sync, plus a uid lookup when the event carried the
@@ -69,7 +68,7 @@ export const syncMessageBody = async (
 	ctx: ProcessContext,
 	receiveCount: number,
 ): Promise<void> => {
-	const { log, queues, pool, metrics, config } = ctx;
+	const { log, pool, metrics, config } = ctx;
 	const { accountId, mailboxId } = event;
 
 	// Prefer the messageId+uid pairs when present (one ranged FETCH, no
@@ -97,7 +96,6 @@ export const syncMessageBody = async (
 		threadMessage: threadMessageService,
 		address: addressService,
 		envelope: envelopeService,
-		placementMove: markerService,
 		junkRescue: junkRescueService,
 		filter: filterService,
 		messageLabel: messageLabelService,
@@ -107,6 +105,7 @@ export const syncMessageBody = async (
 		quarantine: quarantineRepository,
 		syncWarning: syncWarningRepository,
 		flagQueue: flagQueueService,
+		moveMails,
 		calendarSuggestion: calendarSuggestionService,
 		calendarStore,
 		accountSetting: accountSettingService,
@@ -127,18 +126,6 @@ export const syncMessageBody = async (
 
 	const stop = stopWhenRemoved(accountService, account);
 	const storage = storageUntilRemoved(files, accountService, stop);
-
-	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
-	// the general MessageMoveService move/delete machinery uses, not a
-	// dedicated one.
-	const placementMoveService = new PlacementMoveService({
-		messageService,
-		markerService,
-		addressService,
-		mailboxSpecialUseService,
-		mailboxService,
-		queue: queues.messageManagement,
-	});
 
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -187,19 +174,18 @@ export const syncMessageBody = async (
 			// INBOX/Junk-only) and the movedByRemit loop guard.
 			const placementConfig = {
 				mailboxSpecialUseService,
-				placementMoveService,
+				moveMails,
 				junkRescueService,
 			};
 
 			// A matched filter's actions (label upsert, exclusive move) apply on
-			// the same body-sync pass, reusing the placement mover for the move
-			// (RFC 034 Decision 3.1).
+			// the same body-sync pass (RFC 034 Decision 3.1).
 			const filterConfig = buildFilterConfig({
 				filterService,
 				messageLabelService,
 				mailboxService,
 				labelMailboxService: ctx.client.labelMailbox,
-				placementMoveService,
+				moveMails,
 			});
 
 			const bodySyncService = new BodySyncService(

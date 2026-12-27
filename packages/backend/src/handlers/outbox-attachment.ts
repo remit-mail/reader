@@ -35,7 +35,7 @@ export const mintOutboxAttachment = async (
 
 export const copyOutboxAttachment = async (
 	context: Context,
-	ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+	ctx: HandlerContext<"sync" | "body">,
 ) =>
 	copyOutboxAttachmentFor(
 		ctx.client,

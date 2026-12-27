@@ -22,7 +22,7 @@ import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessagesEvent } from "../events.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
-import { emitMailboxResync } from "./message-move.js";
+import { emitMailboxResync } from "./emit-resync.js";
 
 const UIDS_PER_READ = 5000;
 

@@ -24,7 +24,6 @@ import type {
 	IMessageFlagPushRepository,
 	IMessageFlagRepository,
 	IMessageLabelRepository,
-	IMessagePlacementMoveRepository,
 	IMessageRepository,
 	IOrganizeJobRequestRepository,
 	IOutboxAttachmentRepository,
@@ -51,12 +50,10 @@ import {
 	fifoMailboxManagement,
 	type ImapTransport,
 	MailboxQueueService,
-	MessageMoveService,
 	type MoveMails,
 	moveMails,
 	OutboxAttachmentService,
 	OutboxQueueService,
-	PlacementMoveService,
 	RdapClient,
 	RescanService,
 	type SpamConfig,
@@ -157,23 +154,14 @@ export interface RemitClientCore {
 	// Secrets service (KMS encryption)
 	secrets: SecretsService;
 
-	// Pending placement-move markers (issue #1271). Present on both backends
-	// (`MessagePlacementMoveService` on DynamoDB, `MessagePlacementMoveRepo` on
-	// relationally) so a caller never needs to guess which backend is active. Used
-	// for read-time count prediction (epic #1281 invariant 4) and by the
-	// account-worker cascade delete. Written by the imap-worker's bulk
-	// body-sync path through this `placementMove`, so the placement producer
-	// runs on whatever backend is active — DynamoDB or SQLite.
-	placementMove: IMessagePlacementMoveRepository;
 	junkRescue: IJunkRescueRepository;
 
 	// Pending flag-push markers (issue #1273). Present on both backends
 	// (`MessageFlagPushService` on DynamoDB, `MessageFlagPushRepo` on
 	// relationally). Used for read-time unseenCount prediction (epic #1281
 	// invariant 4), by the account-worker cascade delete, and by the periodic
-	// per-mailbox sync tick to re-arm a marker stuck `pending`. Unlike
-	// `placementMove`, this one IS written on both backends — `flagQueue`
-	// below writes through it regardless of `DATA_BACKEND`.
+	// per-mailbox sync tick to re-arm a marker stuck `pending`. `flagQueue`
+	// below writes through it.
 	flagPush: IMessageFlagPushRepository;
 
 	outboxAttachment: OutboxAttachmentService;
@@ -196,11 +184,10 @@ export interface SyncQueueServices {
 	flagQueue: FlagQueueService;
 	flagPushQueue: FlagPushService;
 	mailboxQueue: MailboxQueueService;
-	messageMove: MessageMoveService;
 	moveMails: MoveMails;
 	trash: TrashService;
 	// Report-spam / not-spam (block-and-move, unified from the old separate
-	// Block + Mark spam actions). Composed over `messageMove` and the same
+	// Block + Mark spam actions). Composed over `moveMails` and the same
 	// `FlagPushService` instance `flagQueue` writes through.
 	spamReport: SpamReportService;
 }
@@ -222,10 +209,9 @@ export interface ReadPathServices {
 
 export type RemitClient<K extends QueueName = QueueName> = RemitClientCore & {
 	queues: Pick<RemitClientQueues, K>;
-} & ("sync" extends K ? SyncQueueServices : unknown) &
+} & ("sync" extends K ? SyncQueueServices & ReadPathServices : unknown) &
 	("smtp" extends K ? SmtpQueueServices : unknown) &
-	("body" extends K ? BodyQueueServices : unknown) &
-	("sync" | "messageManagement" extends K ? ReadPathServices : unknown);
+	("body" extends K ? BodyQueueServices : unknown);
 
 export interface RemitClientRepositories {
 	accountConfig: IAccountConfigRepository;
@@ -247,7 +233,6 @@ export interface RemitClientRepositories {
 	quarantine: IQuarantineRepository;
 	syncWarning: ISyncWarningRepository;
 	organizeJobRequest: IOrganizeJobRequestRepository;
-	placementMove: IMessagePlacementMoveRepository;
 	junkRescue: IJunkRescueRepository;
 	flagPush: IMessageFlagPushRepository;
 	filter: IFilterRepository;
@@ -326,39 +311,21 @@ export const passwordConnectionScope =
 // sync path skips it, so an explicit standing filter silently never fires (issue
 // #223). Only the explicit user-rule half is wired here; heuristic classifier
 // placement stays on the sync path. It shares `buildFilterConfig` with
-// `sync-message-body.ts`, so a filter fires on either (issue #298). Over the
-// message-management queue's local-first PlacementMoveService.
+// `sync-message-body.ts`, so a filter fires on either (issue #298).
 export const buildReadPathFilterConfig = (
 	repositories: Pick<
 		RemitClientRepositories,
-		| "filter"
-		| "messageLabel"
-		| "mailbox"
-		| "message"
-		| "threadMessage"
-		| "placementMove"
-		| "address"
-		| "mailboxSpecialUse"
-		| "labelMailbox"
+		"filter" | "messageLabel" | "mailbox" | "labelMailbox"
 	>,
-	queues: Pick<RemitClientQueues, "messageManagement">,
-): FilterConfig => {
-	const { messageManagement } = queues;
-	return buildFilterConfig({
+	moveMails: MoveMails,
+): FilterConfig =>
+	buildFilterConfig({
 		filterService: repositories.filter,
 		messageLabelService: repositories.messageLabel,
 		mailboxService: repositories.mailbox,
 		labelMailboxService: repositories.labelMailbox,
-		placementMoveService: new PlacementMoveService({
-			messageService: repositories.message,
-			markerService: repositories.placementMove,
-			addressService: repositories.address,
-			mailboxSpecialUseService: repositories.mailboxSpecialUse,
-			mailboxService: repositories.mailbox,
-			queue: messageManagement,
-		}),
+		moveMails,
 	});
-};
 
 export const createRemitCore = (
 	deps: Omit<RemitClientDeps, "queues">,
@@ -406,7 +373,6 @@ export const createRemitCore = (
 		calendarTask: repositories.calendarTask,
 		storage,
 		secrets,
-		placementMove: repositories.placementMove,
 		junkRescue: repositories.junkRescue,
 		flagPush: repositories.flagPush,
 		outboxAttachment: new OutboxAttachmentService({
@@ -441,22 +407,13 @@ export const composeSyncServices = (
 		queue: queues.sync,
 		logger,
 	});
-	const placement = {
-		messageService: core.message,
-		mailboxService: core.mailbox,
-		mailboxSpecialUseService: core.mailboxSpecialUse,
-		threadMessageService: core.threadMessage,
-		addressService: core.address,
-		queue: queues.sync,
-		logger,
-	};
-	const messageMove = new MessageMoveService(placement);
 	const changeMail = {
 		message: core.message,
 		mailbox: core.mailbox,
 		mailboxSpecialUse: core.mailboxSpecialUse,
 		queue: queues.sync,
 	};
+	const move: MoveMails = (...mails) => moveMails(changeMail, ...mails);
 	return {
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
@@ -470,8 +427,7 @@ export const composeSyncServices = (
 			enqueue: fifoMailboxManagement(queues.sync),
 			logger,
 		}),
-		messageMove,
-		moveMails: (...move) => moveMails(changeMail, ...move),
+		moveMails: move,
 		trash: new TrashService(changeMail),
 		spamReport: new SpamReportService({
 			messageService: core.message,
@@ -480,7 +436,7 @@ export const composeSyncServices = (
 			mailboxSpecialUseService: core.mailboxSpecialUse,
 			labelService: core.label,
 			messageLabelService: core.messageLabel,
-			messageMoveService: messageMove,
+			moveMails: move,
 			flagPushService,
 			logger,
 		}),
@@ -509,8 +465,7 @@ export const composeBodyServices = (
 
 export const composeReadPathServices = (
 	core: RemitClientCore,
-	queues: Pick<RemitClientQueues, "messageManagement">,
-	sync: Pick<SyncQueueServices, "flagQueue">,
+	sync: Pick<SyncQueueServices, "flagQueue" | "moveMails">,
 ): ReadPathServices => {
 	const classifierConfig = {
 		account: core.account,
@@ -537,7 +492,7 @@ export const composeReadPathServices = (
 			core.maxMailTextBytes,
 			logger,
 			undefined,
-			buildReadPathFilterConfig(core, queues),
+			buildReadPathFilterConfig(core, sync.moveMails),
 			undefined,
 			{ flagQueueService: sync.flagQueue },
 			// The read-path backfill materializes a body the sync path never got to,
@@ -564,14 +519,7 @@ export const composeReadPathServices = (
 			classifier: classifierConfig,
 			placement: {
 				mailboxSpecialUseService: core.mailboxSpecialUse,
-				placementMoveService: new PlacementMoveService({
-					messageService: core.message,
-					markerService: core.placementMove,
-					addressService: core.address,
-					mailboxSpecialUseService: core.mailboxSpecialUse,
-					mailboxService: core.mailbox,
-					queue: queues.messageManagement,
-				}),
+				moveMails: sync.moveMails,
 				junkRescueService: core.junkRescue,
 				log: logger,
 			},
@@ -589,6 +537,6 @@ export const createRemitClient = (deps: RemitClientDeps): RemitClient => {
 		...sync,
 		...composeSmtpServices(core, queues),
 		...composeBodyServices(queues),
-		...composeReadPathServices(core, queues, sync),
+		...composeReadPathServices(core, sync),
 	};
 };

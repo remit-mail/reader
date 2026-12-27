@@ -55,12 +55,7 @@ const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
 			return standard(queues.mailboxManagement);
-		case "MESSAGE_MOVE":
 		case "APPEND_SENT_MESSAGE":
-		// Rides messageMgmtQueue (issue #1271) rather than a dedicated queue — its
-		// payload carries only our message id (never a UID, unlike the legacy
-		// MESSAGE_MOVE event); per-event-type payload shape, same queue.
-		case "PLACEMENT_MOVE_PUSH":
 			return standard(queues.messageManagement);
 	}
 };

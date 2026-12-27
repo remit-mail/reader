@@ -84,12 +84,12 @@ describe("deleting mail", () => {
 			const trash = await SETUPS[setup]();
 			const listed = await mailIn(inbox, 5);
 			const trashed = await mailIn(trash, 6);
-			const moved = await service.moveToTrash(account.accountId, [
+			const { moved } = await service.moveToTrash(account.accountId, [
 				listed,
 				trashed,
 			]);
 			assert.deepEqual(
-				moved.map(({ messageId, mailboxId }) => [messageId, mailboxId]),
+				moved.map(({ messageId, from }) => [messageId, from]),
 				[[listed, inbox.mailboxId]],
 			);
 			assert.equal((await placeOf(listed))?.listedIn, trash.mailboxId);

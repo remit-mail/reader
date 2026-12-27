@@ -6,13 +6,11 @@ import type {
 } from "@remit/data-ports/calendar-events";
 import type {
 	EraseMailEvent,
-	MessageMoveEventV3 as MessageMoveEvent,
 	MoveMailEvent,
 } from "@remit/data-ports/mutation-events";
 
 export type {
 	EraseMailEvent,
-	MessageMoveEvent,
 	MoveMailEvent,
 	PushCalendarChangeEvent,
 	SyncCalendarEvent,
@@ -136,21 +134,6 @@ export interface AppendSentMessageEvent extends BaseEvent {
 }
 
 /**
- * Drains one pending placement-move marker (issue #1271, epic #1281) to
- * IMAP. Deliberately carries no UID and no destination — both are resolved
- * fresh from the Message row and the `MessagePlacementMove` marker at push
- * time (epic invariant 1), so this event stays valid across any amount of
- * queue delay or an unrelated UIDVALIDITY rebuild (#1272).
- *
- * Without a marker there is nothing to do.
- */
-export interface PlacementMovePushEvent extends BaseEvent {
-	type: "PLACEMENT_MOVE_PUSH";
-	accountConfigId: string;
-	messageId: string;
-}
-
-/**
  * Wake-up hint for one pending flag-push marker (issue #1273, epic #1281).
  * Carries only our message id + the flag field — never a UID and never the
  * desired add/remove transition (both live on the `MessageFlagPush` marker,
@@ -181,10 +164,7 @@ export type WorkerEvent =
 	| CalendarJobEvent
 	| DeleteAccountObjectsEvent;
 
-export type MessageManagementEvent =
-	| MessageMoveEvent
-	| MoveMailEvent
-	| EraseMailEvent;
+export type MessageManagementEvent = MoveMailEvent | EraseMailEvent;
 
 export type ImapEvent =
 	| SyncMailboxesEvent
@@ -193,5 +173,4 @@ export type ImapEvent =
 	| MailboxManagementEvent
 	| MessageManagementEvent
 	| AppendSentMessageEvent
-	| PlacementMovePushEvent
 	| FlagPushEvent;

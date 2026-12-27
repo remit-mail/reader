@@ -6,9 +6,7 @@ import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js
 import { handleEraseMail } from "./handlers/erase-mail.js";
 import { handleFlagPush } from "./handlers/flag-push.js";
 import { processMailboxManagement } from "./handlers/mailbox-management.js";
-import { handleMessageMove } from "./handlers/message-move.js";
 import { handleMoveMail } from "./handlers/move-mail.js";
-import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
 import { sendCalendarChange } from "./handlers/send-calendar-change.js";
 import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
@@ -72,10 +70,6 @@ const handleEvent = async (
 			return handleMoveMail(event, ctx, receiveCount);
 		case "ERASE_MAIL":
 			return handleEraseMail(event, ctx, receiveCount);
-		case "MESSAGE_MOVE":
-			return handleMessageMove(event, ctx, receiveCount);
-		case "PLACEMENT_MOVE_PUSH":
-			return handlePlacementMovePush(event, ctx, receiveCount);
 		case "FLAG_PUSH":
 			return handleFlagPush(event, ctx, receiveCount);
 		case "APPEND_SENT_MESSAGE":

@@ -15,8 +15,8 @@ import type { MoveMailEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { emitMoveResync } from "./emit-resync.js";
 import { keepFolder } from "./keep-folder.js";
-import { emitMoveResync } from "./message-move.js";
 
 /**
  * - `Moved`: the server has the mail in the folder that lists it.

@@ -270,12 +270,6 @@ export {
 	type MessageCategoryDenormalizeInput,
 	type MessageCategoryValue,
 } from "./message-category.js";
-export {
-	MessageMoveService,
-	type MovedMessage,
-	type MoveMessagesOutcome,
-	type MoveOptions,
-} from "./message-move.js";
 export { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 export {
 	type BodyPartMaterializer,
@@ -361,24 +355,6 @@ export {
 	settledFolder,
 	withinOneAccount,
 } from "./ownership.js";
-export type {
-	MessageMoveConfig,
-	MessageMoveLogger,
-	MessageMoveQueueEvent,
-} from "./placement-change.js";
-export {
-	type PlacementMoveConfig,
-	type PlacementMoveLogger,
-	type PlacementMovePushEvent,
-	PlacementMoveService,
-} from "./placement-move.js";
-export {
-	type PlacementMoveTerminalOutcome,
-	type ResolveExhaustedPlacementMoveDeps,
-	type ResolveExhaustedPlacementMoveInput,
-	type ResolveExhaustedPlacementMoveResult,
-	resolveExhaustedPlacementMoveFailure,
-} from "./placement-move-terminal.js";
 export {
 	awaitsMoveBetween,
 	awaitsOwnErase,

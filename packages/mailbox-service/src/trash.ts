@@ -17,8 +17,12 @@ import {
 	UNCONFIRMED_TRASH_FOLDER_REASON,
 } from "@remit/data-ports/folder-role";
 import { CanonicalMailboxRole } from "@remit/domain-enums";
-import { type ChangeMailDeps, eraseMails, moveMails } from "./change-mail.js";
-import type { MovedMessage } from "./message-move.js";
+import {
+	type ChangeMailDeps,
+	eraseMails,
+	type MovedMail,
+	moveMails,
+} from "./change-mail.js";
 
 /**
  * The account resolves no Trash folder, so a move-to-Trash delete has nowhere
@@ -175,7 +179,7 @@ export class TrashService {
 		accountId: string,
 		messageIds: readonly string[],
 		from?: string,
-	): Promise<MovedMessage[]> => {
+	): Promise<{ trashMailboxId: string; moved: MovedMail[] }> => {
 		const trashMailboxId = await this.trashOf(accountId, "resolved");
 		const elsewhere = (await this.deps.message.placesOf(messageIds)).filter(
 			({ listedIn }) => listedIn !== trashMailboxId,
@@ -186,12 +190,7 @@ export class TrashService {
 			elsewhere.map(({ messageId }) => messageId),
 			{ to: trashMailboxId, from },
 		);
-		return moved.map(({ messageId, threadId, from: mailboxId }) => ({
-			messageId,
-			threadId,
-			mailboxId,
-			trashMailboxId,
-		}));
+		return { trashMailboxId, moved };
 	};
 
 	/** Resolves with the ids of the messages that are on their way out for good. */

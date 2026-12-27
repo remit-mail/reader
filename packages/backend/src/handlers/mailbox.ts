@@ -20,9 +20,9 @@ import {
 	ownedFolder,
 } from "@remit/mailbox-service";
 import {
-	applyPendingMoveCountPrediction,
 	type PendingUnseenFlagPush,
-} from "../derive/pendingMoveCounts.js";
+	withPendingUnseenCounts,
+} from "../derive/pendingUnseenCounts.js";
 import type { RemitClient } from "../service/data-client.js";
 import { deleteFolder } from "../service/folder-delete.js";
 import {
@@ -127,18 +127,6 @@ export const applyMailboxPatch = async (
 	return mailbox;
 };
 
-/**
- * Every pending placement move (issue #1271) for an account, on whichever
- * backend is active (`RemitClient.placementMove` is present on both — see
- * `create-remit-client.ts`). Read-only; feeds
- * `applyPendingMoveCountPrediction`'s read-time adjustment only, never mutates
- * stored counts (epic #1281 invariant 4). Markers are written by the
- * imap-worker bulk sync path through `RemitClient.placementMove` on every
- * backend, so this is a real signal on the self-host stack too.
- */
-const loadPendingMoves = (client: RemitClient<never>, accountId: string) =>
-	client.placementMove.listByAccountId(accountId);
-
 /** The `\Seen` markers: a star (`\Flagged`) says nothing about `unseenCount`. */
 export const unseenFlagPushes = (
 	pushes: readonly MessageFlagPushItem[],
@@ -213,10 +201,6 @@ export const MailboxOperations = {
 			accountConfigId,
 		);
 
-		// Read-time prediction for any pending placement move (issue #1271) and
-		// pending \Seen flag push (issue #1273) — adjusts messageCount /
-		// unseenCount only, never the stored row (epic #1281 invariant 4).
-		const pendingMoves = await loadPendingMoves(client, accountId);
 		const pendingUnseenFlagPushes = await loadPendingUnseenFlagPushes(
 			client,
 			accountId,
@@ -224,9 +208,8 @@ export const MailboxOperations = {
 		// A folder mid-mutation is listed, labelled (D11). Hiding a `deleting` one
 		// made a delete that does not settle look like a folder that silently
 		// vanished, while the server still held it.
-		const items = applyPendingMoveCountPrediction(
+		const items = withPendingUnseenCounts(
 			result.items,
-			pendingMoves,
 			pendingUnseenFlagPushes,
 		);
 
@@ -288,20 +271,12 @@ export const MailboxDetailOperations = {
 			mailboxId,
 		);
 
-		// Read-time prediction for any pending placement move (issue #1271) and
-		// pending \Seen flag push (issue #1273) — adjusts messageCount /
-		// unseenCount only, never the stored row (epic #1281 invariant 4).
-		const pendingMoves = await loadPendingMoves(client, accountId);
 		const pendingUnseenFlagPushes = await loadPendingUnseenFlagPushes(
 			client,
 			accountId,
 		);
 		const adjusted =
-			applyPendingMoveCountPrediction(
-				[mailbox],
-				pendingMoves,
-				pendingUnseenFlagPushes,
-			)[0] ?? mailbox;
+			withPendingUnseenCounts([mailbox], pendingUnseenFlagPushes)[0] ?? mailbox;
 
 		return toMailboxResponse(adjusted, overrides);
 	},

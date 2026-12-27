@@ -61,6 +61,7 @@ import {
 } from "./body-part-mapper.js";
 import { clearMessageBodySyncBroken } from "./body-sync-terminal.js";
 import { calendarParts } from "./calendar-parts.js";
+import type { MoveMails } from "./change-mail.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
 import {
 	CLASSIFIER_OFF,
@@ -97,7 +98,6 @@ import { type OpenMail, openBuffer } from "./mail-source.js";
 import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import type { PlacementMoveService } from "./placement-move.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
@@ -132,8 +132,6 @@ const BUDGET_UNIT_BYTES = 64 * 1024;
  * mail by then, so it stays in the folder where it is and keeps its read state.
  */
 export const TEXT_IS_LATE_AFTER_MS = 24 * 60 * 60 * 1000;
-
-type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 
 /**
  * Whether the body-sync hot path defers per-part S3 objects. Each MIME leaf is
@@ -267,7 +265,7 @@ export interface BodySyncFolder
 
 export interface PlacementConfig {
 	mailboxSpecialUseService: IMailboxSpecialUseRepository;
-	placementMoveService: PlacementMoveService;
+	moveMails: MoveMails;
 	junkRescueService: IJunkRescueRepository;
 }
 
@@ -939,13 +937,9 @@ export class BodySyncService {
 	 * `fetchAndGetBody` skipped classification/placement entirely — a message
 	 * materialized by a read got different treatment than one synced in bulk.
 	 *
-	 * Order matters: a placement move — local mailboxId change, pending marker,
-	 * IMAP-push enqueue (`PlacementMoveService.moveMessage`, issue #1271) — must
-	 * complete, or fully fail, BEFORE `bodyStorageKey` (the skip-guard signal) is
-	 * written. That failure is never swallowed: if it throws, `bodyStorageKey` is
-	 * not yet durable, so a retry reprocesses the message from scratch (marker
-	 * included) instead of the skip-guard stranding a `movedByRemit` flag with no
-	 * marker behind it — the defect this issue fixes.
+	 * Order matters: a move has to be on the queue, or fail, before
+	 * `bodyStorageKey` is written, which is what a later run skips a mail by. So a
+	 * run that failed does the whole mail again.
 	 *
 	 * Returns the parsed mail so callers that already need it (both do) don't
 	 * pay for mailparser twice.
@@ -1108,40 +1102,23 @@ export class BodySyncService {
 			decidedRow.bodyStorageKey,
 		);
 
-		let filterMove: MessageFilterMove | undefined;
-		let filterMoved = false;
+		// Before `bodyStorageKey`, so a move that throws is tried again with the body.
 		if (filterDecision.move && !arrival.textIsLate) {
-			const destinationMailboxId = filterDecision.move.destinationMailboxId;
-			// Capture the source mailbox BEFORE the move rewrites mailboxId, so the
-			// auto-moved badge can name where the filter took the message from and
-			// offer an undo back to it (issue #223). Snapshotted into the marker
-			// rather than read from `originalMailboxId` at derive time, which a
-			// later user move would overwrite — the filter's source must survive an
-			// undo to stay derivable. A redelivery after a failed enqueue finds
-			// the move already applied locally, so the source is the folder the
-			// uid still names, not the one the row now points at.
-			const sourceMailboxId = uidMailboxIdOf(decidedRow);
-			const filed = await this.filterConfig?.placementMoveService.moveMessage(
-				accountConfigId,
-				messageId,
-				destinationMailboxId,
-				accountId,
-				decidedIn,
-			);
-			// A filter matches by content, not location: a message delivered
-			// straight into the destination (a server-side rule) or already filed
-			// there matches but was not moved by Remit. `moveMessage` no-ops in that
-			// case; record neither the marker nor `movedByRemit`, so the badge never
-			// claims a move that did not happen and its Undo is never a no-op.
-			if (filed === "filed") {
-				filterMoved = true;
-				filterMove = {
-					filterId: filterDecision.move.filterId,
-					sourceMailboxId,
-					destinationMailboxId,
-					decidedAt: Date.now(),
-				};
-			}
+			const { filterId, destinationMailboxId } = filterDecision.move;
+			const { mailboxId } = decidedRow;
+			await this.filterConfig?.moveMails(accountId, [messageId], {
+				to: destinationMailboxId,
+				from: mailboxId,
+				reason: {
+					movedByRemit: true,
+					filterMove: {
+						filterId,
+						sourceMailboxId: mailboxId,
+						destinationMailboxId,
+						decidedAt: Date.now(),
+					},
+				},
+			});
 		}
 
 		// Additive label actions (RFC 034 Decision 3.1): every matching filter's
@@ -1221,12 +1198,9 @@ export class BodySyncService {
 		}
 
 		// ONE Message UpdateItem per synced message: bodyStorageKey + every
-		// classification/derived field + the move flag + the audit verdict,
-		// collapsed into a single write.
-		// The flag is folded in only when a move WAS applied (by the classifier or
-		// a filter); the verdict is folded in whenever Remit decided to act.
-		// Written LAST so bodyStorageKey — the skip-guard signal — is only durable
-		// once the move (when any) is.
+		// classification/derived field + the audit verdict, collapsed into a single
+		// write. Written LAST so bodyStorageKey — the skip-guard signal — is only
+		// durable once the move (when any) is.
 
 		// Thread-list denormalization, using the same write-once category as the
 		// Message update below — the two rows must never disagree on category.
@@ -1243,8 +1217,6 @@ export class BodySyncService {
 			bodyStorageKey: bodyRef.uri,
 			contentHash,
 			...decided,
-			...(filterMoved ? { movedByRemit: true } : {}),
-			...(filterMove ? { filterMove } : {}),
 		};
 		await this.messageService.update(messageId, update);
 		this.log.info(
@@ -1776,8 +1748,7 @@ export class BodySyncService {
 
 	/**
 	 * Evaluate the account's active filters against a synced message (RFC 034),
-	 * BEFORE the single Message update — so a filter's `movedByRemit` flag joins
-	 * that same UpdateItem. Returns the actions to apply (labels + at most one
+	 * before the single Message update. Returns the actions to apply (labels + at most one
 	 * move); the caller applies them. A no-op returning no actions when no
 	 * {@link FilterConfig} is wired.
 	 *
@@ -1873,14 +1844,6 @@ export class BodySyncService {
 			),
 		};
 	}
-
-	// The old `enqueuePlacementMove` (best-effort, catch-and-log) lived here.
-	// Issue #1271: it ran AFTER `bodyStorageKey` was already durable, so a
-	// failure was swallowed to avoid stranding the message behind the
-	// body-sync skip guard — but that meant `movedByRemit` could be true with
-	// no record the move ever reached IMAP. Replaced by the unswallowed call
-	// inside `applyPostStoreSteps`, sequenced BEFORE `bodyStorageKey` is
-	// written, backed by `PlacementMoveService`'s pending-move marker.
 
 	/**
 	 * Persist one S3 object per non-multipart leaf so the SPA can resolve

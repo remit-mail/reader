@@ -12,7 +12,7 @@ import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import { BadRequestError } from "@remit/data-ports/errors";
 import { SidebarRowKind } from "@remit/domain-enums";
 import { joinLabelFolders } from "@remit/mailbox-service";
-import { applyPendingMoveCountPrediction } from "../derive/pendingMoveCounts.js";
+import { withPendingUnseenCounts } from "../derive/pendingUnseenCounts.js";
 import type { RemitClient } from "../service/data-client.js";
 import type {
 	HandlerContext,
@@ -34,7 +34,6 @@ export type SidebarClient = Pick<
 	| "labelMailbox"
 	| "mailbox"
 	| "mailboxSpecialUse"
-	| "placementMove"
 	| "threadMessage"
 >;
 
@@ -130,19 +129,14 @@ const folderRows = async (
 ): Promise<SidebarFolderRow[]> => {
 	if (mailboxes.length === 0) return [];
 	const accountIds = [...new Set(mailboxes.map(({ accountId }) => accountId))];
-	const [moves, flagPushes] = await Promise.all([
-		client.placementMove.listByAccountIds(accountIds),
-		client.flagPush.listByAccountIds(accountIds),
-	]);
+	const flagPushes = await client.flagPush.listByAccountIds(accountIds);
 	const overrides = groupMailboxOverrides(settings);
-	return applyPendingMoveCountPrediction(
-		mailboxes,
-		moves,
-		unseenFlagPushes(flagPushes),
-	).map((mailbox) => ({
-		kind: SidebarRowKind.Folder,
-		...toMailboxResponse(mailbox, overrides.get(mailbox.mailboxId)),
-	}));
+	return withPendingUnseenCounts(mailboxes, unseenFlagPushes(flagPushes)).map(
+		(mailbox) => ({
+			kind: SidebarRowKind.Folder,
+			...toMailboxResponse(mailbox, overrides.get(mailbox.mailboxId)),
+		}),
+	);
 };
 
 /**

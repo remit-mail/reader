@@ -174,7 +174,7 @@ export const leaveFolderOpen = async (
 };
 
 /**
- * The MESSAGE_DELETE envelope, as `MessageMoveService.deleteMessages` writes it
+ * The MESSAGE_DELETE envelope, as `TrashService.deleteMessages` writes it
  * and `handleMessageDelete` reads it (`packages/imap-worker/src/events.ts`).
  * Restated here for the same reason the append envelope above is, and kept
  * honest the same way: an envelope the worker cannot recognise abandons the

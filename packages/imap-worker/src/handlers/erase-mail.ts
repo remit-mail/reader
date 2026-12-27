@@ -17,7 +17,7 @@ import type { EraseMailEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { emitMailboxResync } from "./message-move.js";
+import { emitMailboxResync } from "./emit-resync.js";
 
 const MAILS_PER_ERASE = 500;
 
