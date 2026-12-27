@@ -1,19 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { RecurrenceScope } from "@remit/domain-enums";
-import { buildEventCalendar, type CalendarEventFields } from "./build.js";
 import { expandCalendar } from "./expand.js";
 import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
 import { parseCalendar } from "./parse.js";
-import { saysTheSame } from "./says-the-same.js";
 import {
 	applyScopedDelete,
 	applyScopedUpdate,
-	laterPartNameOf,
 	type RecurrenceScopeValue,
-	withoutLaterParts,
 } from "./scope.js";
-import { waitingInvitationName } from "./waiting-invitation.js";
 
 const WEEKLY = ical(
 	"BEGIN:VCALENDAR",
@@ -2241,144 +2236,5 @@ describe("a whole-series move the review found", () => {
 			"2026-09-14T10:00:00Z",
 			"2026-09-28T10:00:00Z",
 		]);
-	});
-});
-
-describe("withoutLaterParts", () => {
-	const TIMED: CalendarEventFields = {
-		summary: "Stand-up",
-		description: "",
-		location: "",
-		start: "2026-10-05T09:00:00+02:00",
-		end: "2026-10-05T09:30:00+02:00",
-		allDay: false,
-		timeZone: "Europe/Amsterdam",
-		status: "Confirmed",
-		transparency: "Opaque",
-		recurrenceRule: "FREQ=DAILY;COUNT=10",
-	};
-	const ALL_DAY: CalendarEventFields = {
-		...TIMED,
-		start: "2026-10-05",
-		end: "2026-10-06",
-		allDay: true,
-		timeZone: "",
-	};
-	/** Splits a series at its date with this number, counted from 0. */
-	const splitAt = async (fields: CalendarEventFields, index: number) => {
-		const built = await buildEventCalendar(fields, "root@example.com");
-		assert.ok(built.ok);
-		const { occurrences } = expandCalendar(await read(built.value), "");
-		const at = occurrences[index]?.recurrenceId;
-		assert.ok(at);
-		const write = await applyScopedUpdate(
-			await read(built.value),
-			"",
-			{
-				scope: RecurrenceScope.Following,
-				recurrenceId: at,
-				followingUid: "later@example.com",
-			},
-			{ summary: "Later" },
-		);
-		assert.ok(write.ok);
-		assert.ok(write.value.kind === "Split");
-		return {
-			first: write.value.icalData,
-			name: laterPartNameOf("later1", write.value.splitAt),
-		};
-	};
-	const daysOf = async (fields: CalendarEventFields, name: string) => {
-		const kept = await withoutLaterParts(fields, "", [name]);
-		assert.ok(kept.ok, JSON.stringify(kept));
-		const built = await buildEventCalendar(kept.value, "root@example.com");
-		assert.ok(built.ok);
-		return expandCalendar(await read(built.value), "").occurrences.map(
-			({ startAt }) => startAt.slice(5, 10),
-		);
-	};
-
-	for (const [what, fields] of Object.entries({
-		"a number of dates": TIMED,
-		"an end": { ...TIMED, recurrenceRule: "FREQ=DAILY;UNTIL=20261014T070000Z" },
-		"no end": { ...TIMED, recurrenceRule: "FREQ=WEEKLY;BYDAY=MO,WE,FR" },
-		"a clock change": { ...TIMED, recurrenceRule: "FREQ=WEEKLY;COUNT=10" },
-		"no time zone": { ...TIMED, timeZone: "" },
-		"whole days": ALL_DAY,
-		"whole days and no end": { ...ALL_DAY, recurrenceRule: "FREQ=MONTHLY" },
-		"several dates a day": {
-			...TIMED,
-			recurrenceRule: "FREQ=DAILY;BYHOUR=9,12,15;COUNT=30",
-		},
-		"a date each hour": { ...TIMED, recurrenceRule: "FREQ=HOURLY;COUNT=60" },
-	})) {
-		it(`gives the first part as the split left it, with ${what}`, async () => {
-			for (const index of [1, 4, 7]) {
-				const { first, name } = await splitAt(fields, index);
-
-				const kept = await withoutLaterParts(fields, "", [name]);
-
-				assert.ok(kept.ok, JSON.stringify(kept));
-				const again = await buildEventCalendar(kept.value, "root@example.com");
-				assert.ok(again.ok);
-				assert.ok(await saysTheSame(again.value, first, ""), `at ${index}`);
-			}
-		});
-	}
-
-	it("ends before the day of the split when the new text has another start", async () => {
-		const { name } = await splitAt(TIMED, 5);
-		const days = ["10-05", "10-06", "10-07", "10-08", "10-09"];
-
-		for (const [hour, expected] of [
-			["2026-10-05T07:00:00+02:00", days],
-			["2026-10-05T20:00:00+02:00", days],
-			["2026-10-04T09:00:00+02:00", ["10-04", ...days]],
-			["2026-10-07T09:00:00+02:00", days.slice(2)],
-		] as const) {
-			const end = hour.replace(":00:00", ":30:00");
-			assert.deepEqual(
-				await daysOf({ ...TIMED, start: hour, end }, name),
-				expected,
-				hour,
-			);
-		}
-		assert.deepEqual(await daysOf(ALL_DAY, name), days);
-		assert.deepEqual(
-			await daysOf({ ...TIMED, recurrenceRule: "FREQ=DAILY;COUNT=3" }, name),
-			days.slice(0, 3),
-		);
-	});
-
-	it("ends at the first of several splits", async () => {
-		const { name: later } = await splitAt(TIMED, 7);
-		const { name: earlier } = await splitAt(TIMED, 2);
-
-		const kept = await withoutLaterParts(TIMED, "", [later, earlier]);
-
-		assert.ok(kept.ok);
-		assert.equal(kept.value.recurrenceRule, "FREQ=DAILY;COUNT=2");
-	});
-
-	it("refuses a series that starts where the later part does", async () => {
-		const { name } = await splitAt(TIMED, 2);
-
-		const kept = await withoutLaterParts(
-			{ ...TIMED, start: "2026-10-07T08:00:00+02:00" },
-			"",
-			[name],
-		);
-
-		assert.ok(!kept.ok);
-		assert.equal(kept.error.code, "UnsplittableSeries");
-	});
-
-	it("takes the date of a split only from a name that this server gives", async () => {
-		const { name } = await splitAt(TIMED, 2);
-
-		assert.deepEqual(
-			await withoutLaterParts(TIMED, "", [waitingInvitationName(name)]),
-			{ ok: true, value: TIMED },
-		);
 	});
 });

@@ -992,7 +992,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off.")
+    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off. Refused (400 `series_has_changed_dates`) when you save again with the same `eventId` after a change with the `scope` `Following`. Change the event with `updateCalendarEvent` then.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")

@@ -26,7 +26,6 @@ import {
 	type EventSchedulingUpdate,
 	followingUidOf,
 	isConnected,
-	laterPartNameOf,
 	listBusyEvents,
 	listCalendarInstances,
 	listObjectInstances,
@@ -58,7 +57,6 @@ import {
 	toOffsetIso,
 	toUtcIso,
 	versionOfPerson,
-	withoutLaterParts,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
@@ -478,6 +476,12 @@ export const readScope = (
 export type EventWrite = PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 
 /**
+ * Starts the name of what a change of this and following makes. Only this server
+ * gives a name, and a UID can come from somebody else.
+ */
+const LATER_PART = "later-";
+
+/**
  * Turns what a scoped edit resolved to into the store writes it is, in order.
  * The last one is what the patch applied to: for a split, the remainder, under
  * an id the caller has never seen.
@@ -515,7 +519,7 @@ const prepareScopedWrite = async (
 	const following = await prepareCalendarObject(collection, {
 		accountConfigId,
 		calendarId,
-		resourceName: laterPartNameOf(deps.newId(), write.splitAt),
+		resourceName: `${LATER_PART}${deps.newId()}.ics`,
 		icalData: write.following,
 	});
 	if (!following.ok) return following;
@@ -803,6 +807,24 @@ const findMadeBefore = async (
 	return { ok: true, value: null };
 };
 
+/** Whether a change of this and following made the later dates an event of their own. */
+const hasLaterPart = async (
+	deps: CalendarDeps,
+	places: Awaited<ReturnType<typeof placesOf>>,
+	uidPrefix: string,
+): Promise<boolean> => {
+	for (const { collection } of places) {
+		const found = await deps.calendarObject.listByUidPrefix(
+			collection.calendarId,
+			uidPrefix,
+		);
+		if (found.some(({ resourceName }) => resourceName.startsWith(LATER_PART))) {
+			return true;
+		}
+	}
+	return false;
+};
+
 /** Edits an event as it was read before. When it changed since, the caller reads it again. */
 const updateAsRead = async (
 	...edit: Parameters<typeof updateCalendarEventFor>
@@ -812,40 +834,6 @@ const updateAsRead = async (
 		throw new CalendarOvertakenError();
 	}
 	return updated;
-};
-
-/** The UID of a new event starts with its `eventId`, and so do those of its later parts. */
-const uidPrefixOf = (eventId: string): string => `${eventId}-`;
-
-/**
- * What the input says, without the dates that a change of this and following
- * made an event of their own since an earlier try. Those stay as they are.
- *
- * Read after the event itself. A split writes both parts in one commit, so an
- * event that is still as it was read has no later part but these.
- */
-const fieldsOfFirstPart = async (
-	deps: CalendarDeps,
-	{ accountConfigId, timezone }: CalendarCollectionItem,
-	input: CreateCalendarEventInput,
-): Promise<CalendarOutcome<CalendarEventFields>> => {
-	const fields = eventFieldsOf(input);
-	if (input.eventId === undefined || fields.recurrenceRule === "") {
-		return { ok: true, value: fields };
-	}
-	const names: string[] = [];
-	for (const { collection } of await placesOf(
-		deps,
-		accountConfigId,
-		input.eventId,
-	)) {
-		const found = await deps.calendarObject.listByUidPrefix(
-			collection.calendarId,
-			uidPrefixOf(input.eventId),
-		);
-		names.push(...found.map(({ resourceName }) => resourceName));
-	}
-	return withoutLaterParts(fields, timezone, names);
 };
 
 /**
@@ -868,7 +856,15 @@ export const createCalendarEventFor = async (
 		input.eventId === undefined
 			? []
 			: await placesOf(deps, accountConfigId, input.eventId);
+	const uidPrefix = input.eventId === undefined ? "" : `${input.eventId}-`;
 	const before = await findMadeBefore(deps, places);
+	// Read after the event. A later split changes the event, so the commit fails.
+	if (await hasLaterPart(deps, places, uidPrefix)) {
+		return refuseCalendar(
+			"SeriesHasChangedDates",
+			"This series is already in your calendar, and its later dates were changed. Change it in the calendar instead.",
+		);
+	}
 	if (!before.ok) return before;
 	if (before.value) return makeAgain(deps, before.value, input);
 
@@ -890,12 +886,9 @@ export const createCalendarEventFor = async (
 	// Every provider gets the same form: 32 hex digits, because a provider can
 	// refuse some of the letters in remit's own ids.
 	const id = connected ? randomUUID().replaceAll("-", "") : deps.newId();
-	const fields = await fieldsOfFirstPart(deps, collection.value, input);
-	if (!fields.ok) return fields;
-	const prefix = input.eventId === undefined ? "" : uidPrefixOf(input.eventId);
 	const built = await buildEventCalendar(
-		fields.value,
-		`${prefix}${id}@reader.remit`,
+		eventFieldsOf(input),
+		`${uidPrefix}${id}@reader.remit`,
 		deps.now(),
 	);
 	if (!built.ok) return built;
@@ -956,8 +949,6 @@ const makeAgain = async (
 ): Promise<CalendarOutcome<ScheduledWrite<CalendarObjectItem>>> => {
 	const { attendees, organizerAccountId } = input;
 	const { master } = await parsedOrThrow(object);
-	const fields = await fieldsOfFirstPart(deps, collection, input);
-	if (!fields.ok) return fields;
 	const again = await updateAsRead(
 		deps,
 		collection.accountConfigId,
@@ -968,7 +959,7 @@ const makeAgain = async (
 			recurrenceId: "",
 			ifMatch: object.etag,
 		},
-		fields.value,
+		eventFieldsOf(input),
 		{
 			...(attendees &&
 				(attendees.length > 0 || attendeesOf(master).length > 0) && {
