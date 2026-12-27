@@ -469,18 +469,14 @@ export {
 	SyncWarningService,
 } from "./sync-warning.js";
 export {
-	buildThreadMessageTrashUpdate,
-	type ThreadMessageRowState,
-} from "./thread-message-rows.js";
-export {
 	confirmationOf,
-	type DeleteMessagesOutcome,
-	type DeleteOptions,
+	type EraseOptions,
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
 	TrashChangedError,
 	type TrashContents,
+	type TrashDeps,
 	TrashService,
 	UnconfirmedTrashMailboxError,
 } from "./trash.js";

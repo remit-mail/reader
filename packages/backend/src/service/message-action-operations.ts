@@ -34,7 +34,7 @@ export const getTrashFor = async (
 		ownedAccount(await client.account.get(accountId), accountConfigId, "read"),
 	);
 	const { messageCount, arrivingCount, confirmation } =
-		await client.trash.trashContents(accountId);
+		await client.trash.trashContents(accountConfigId, accountId);
 	return { messageCount, arrivingCount, confirmation };
 };
 

@@ -204,6 +204,8 @@ export interface IMessageRepository {
 	describe(messageId: string): Promise<MessageDescription>;
 	/** Where the server has these mails, and where they are listed. */
 	placesOf(messageIds: readonly string[]): Promise<MailPlace[]>;
+	/** The same, of every mail that this folder lists, the hidden ones too. */
+	placesIn(accountConfigId: string, mailboxId: string): Promise<MailPlace[]>;
 	/**
 	 * List a mail in another folder. That is all a move writes: the server still has the
 	 * mail where the row says. Only while `from` lists it, no erase of it was confirmed

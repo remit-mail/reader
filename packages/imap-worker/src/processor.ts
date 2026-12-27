@@ -3,11 +3,9 @@ import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
 import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js";
-import { handleEmptyTrash } from "./handlers/empty-trash.js";
 import { handleEraseMail } from "./handlers/erase-mail.js";
 import { handleFlagPush } from "./handlers/flag-push.js";
 import { processMailboxManagement } from "./handlers/mailbox-management.js";
-import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
 import { handleMoveMail } from "./handlers/move-mail.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
@@ -74,16 +72,12 @@ const handleEvent = async (
 			return handleMoveMail(event, ctx, receiveCount);
 		case "ERASE_MAIL":
 			return handleEraseMail(event, ctx, receiveCount);
-		case "MESSAGE_DELETE":
-			return handleMessageDelete(event, ctx, receiveCount);
 		case "MESSAGE_MOVE":
 			return handleMessageMove(event, ctx, receiveCount);
 		case "PLACEMENT_MOVE_PUSH":
 			return handlePlacementMovePush(event, ctx, receiveCount);
 		case "FLAG_PUSH":
 			return handleFlagPush(event, ctx, receiveCount);
-		case "EMPTY_TRASH":
-			return handleEmptyTrash(event, ctx);
 		case "APPEND_SENT_MESSAGE":
 			return handleAppendSentMessage(event, ctx, receiveCount);
 		default:

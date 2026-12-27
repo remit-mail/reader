@@ -48,7 +48,6 @@ export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
 	moved: MovedMessage[];
-	delayedMessageIds: string[];
 	/** The label the move put on `messageIds`, which did not carry it before. */
 	newLabel?: { labelId: string; messageIds: string[] };
 	/** What ended the batch early, after some of it had moved. */
@@ -155,7 +154,6 @@ export const movePlanned = async (
 			accountId,
 			destinationMailboxId: destination.mailboxId,
 			moved: [],
-			delayedMessageIds: [],
 		};
 		groups.push(group);
 		const move = async (): Promise<void> => {

@@ -8,7 +8,6 @@ import type {
 } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { composeFolderRoleAppointmentName } from "@remit/data-ports/folder-role";
-import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	CanonicalMailboxRole,
 	SenderOverride,
@@ -17,9 +16,8 @@ import {
 import { decidePlacement } from "./heuristics/classifyPlacement.js";
 import { MessageMoveService } from "./message-move.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
-import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
+import { FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
-	arriveAt,
 	beforeNext,
 	openStore,
 	type RecordedMessage,
@@ -30,12 +28,6 @@ import {
 	seedMailbox,
 	seedMessage,
 } from "./test-helpers/test-store.js";
-import {
-	NoTrashMailboxError,
-	StaleTrashAppointmentError,
-	TrashService,
-	UnconfirmedTrashMailboxError,
-} from "./trash.js";
 
 type TrashSetup = "flagged" | "proposed" | "none" | "appointed" | "stale";
 
@@ -111,7 +103,6 @@ const config = () => ({
 	moveSettlePollMs: 10,
 });
 const service = () => new MessageMoveService(config());
-const deletes = () => new TrashService(config());
 
 const rowIn = async (
 	mailbox: MailboxItem,
@@ -129,17 +120,6 @@ const midMove = async (uid = 42) => {
 		archive.mailboxId,
 		account.accountId,
 		inbox.mailboxId,
-	);
-	queue.length = 0;
-	return messageId;
-};
-
-const midDelete = async (uid = 42) => {
-	const messageId = await rowIn(inbox, uid);
-	await deletes().deleteMessages(
-		account.accountConfigId,
-		[messageId],
-		account.accountId,
 	);
 	queue.length = 0;
 	return messageId;
@@ -167,23 +147,16 @@ const fail = async (): Promise<never> => {
 	throw new Error("SQLITE_BUSY");
 };
 
-describe("a move or delete that fails halfway", () => {
-	const change = (action: "move" | "trash" | "erase", messageId: string) =>
-		action === "move"
-			? service().moveMessages(
-					account.accountConfigId,
-					[messageId],
-					archive.mailboxId,
-					account.accountId,
-				)
-			: deletes().deleteMessages(
-					account.accountConfigId,
-					[messageId],
-					account.accountId,
-					{ permanent: action === "erase" },
-				);
+describe("a move that fails halfway", () => {
+	const change = (_: "move", messageId: string) =>
+		service().moveMessages(
+			account.accountConfigId,
+			[messageId],
+			archive.mailboxId,
+			account.accountId,
+		);
 
-	for (const action of ["move", "trash", "erase"] as const) {
+	for (const action of ["move"] as const) {
 		it(`puts the mail back when a local write of the ${action} fails`, async () => {
 			await world();
 			const messageId = await rowIn(inbox, 5, { movedByRemit: true });
@@ -217,31 +190,14 @@ describe("a move or delete that fails halfway", () => {
 
 			assert.deepEqual(outcome.delayedMessageIds, [messageId]);
 			assert.notEqual((await row(messageId)).status, "active");
-			const named = "moved" in outcome ? outcome.moved : outcome.trashed;
-			assert.equal(named.length, action === "erase" ? 0 : 1);
-			assert.ok(
-				!("refusedMessageIds" in outcome) ||
-					outcome.refusedMessageIds.length === 0,
-			);
+			assert.equal(outcome.moved.length, 1);
 		});
 	}
 
 	for (const [name, action, failAfterTheOther] of [
 		[
-			"the lookup before its move to Trash",
-			"trash",
-			(other: () => Promise<never>) =>
-				beforeNext(store.threadMessage, "findByMessageId", other),
-		],
-		[
 			"the mark of its move",
 			"move",
-			(other: () => Promise<never>) =>
-				beforeNext(store.message, "transitionPlacement", other),
-		],
-		[
-			"the mark of its erase",
-			"erase",
 			(other: () => Promise<never>) =>
 				beforeNext(store.message, "transitionPlacement", other),
 		],
@@ -258,7 +214,7 @@ describe("a move or delete that fails halfway", () => {
 
 			await assert.rejects(change(action, messageId), /SQLITE_BUSY/);
 
-			assert.equal(marked?.status, action === "erase" ? "deleting" : "moving");
+			assert.equal(marked?.status, "moving");
 			assert.deepEqual(await row(messageId), marked);
 			assert.deepEqual(
 				queue.map((event) => event.body.messageId),
@@ -267,7 +223,7 @@ describe("a move or delete that fails halfway", () => {
 		});
 	}
 
-	for (const action of ["move", "trash"] as const) {
+	for (const action of ["move"] as const) {
 		it(`answers a ${action} with an error, not as delayed, when only the search index is broken`, async () => {
 			await world();
 			const messageId = await rowIn(inbox, 5);
@@ -302,13 +258,6 @@ describe("a move or delete that fails halfway", () => {
 	for (const [name, next] of [
 		["the row can't be read after the undo", rowCannotBeRead],
 		[
-			"Empty Trash marks the mail after the undo",
-			async () => {
-				capture.answer(async () => ({}));
-				await deletes().emptyTrash(account.accountConfigId, account.accountId);
-			},
-		],
-		[
 			"the undo reports an error and the row can't be read",
 			async () => {
 				await rowCannotBeRead();
@@ -330,31 +279,7 @@ describe("a move or delete that fails halfway", () => {
 		});
 	}
 
-	it("sends the deletes that were marked before one failed", async () => {
-		await world();
-		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
-		beforeNext(store.threadMessage, "update", fail);
-
-		const { refusedMessageIds, trashed } = await deletes().deleteMessages(
-			account.accountConfigId,
-			messageIds,
-			account.accountId,
-		);
-
-		const [left] = refusedMessageIds;
-		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
-		const gone = messageIds.filter((id) => id !== left);
-		assert.deepEqual(
-			trashed.map(({ messageId }) => messageId),
-			gone,
-		);
-		assert.deepEqual(
-			queue.map((event) => event.body.messageId),
-			gone,
-		);
-	});
-
-	for (const action of ["move", "trash"] as const) {
+	for (const action of ["move"] as const) {
 		it(`does not need a conversation to ${action} a mail`, async () => {
 			await world();
 			const messageId = await rowIn(inbox, 5);
@@ -435,12 +360,7 @@ describe("moving a message", () => {
 		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
 		const [read] = await store.message.get(messageIds);
 		const other = messageIds.find((id) => id !== read.messageId) as string;
-		await deletes().deleteMessages(
-			account.accountConfigId,
-			[read.messageId],
-			account.accountId,
-			{ permanent: true },
-		);
+		await store.message.hide(inbox.mailboxId, [read.messageId]);
 		const erasing = await row(read.messageId);
 		const move = (ids: string[]) =>
 			service().moveMessages(
@@ -459,39 +379,6 @@ describe("moving a message", () => {
 		assert.deepEqual(await row(read.messageId), erasing);
 		assert.deepEqual((await move([read.messageId])).moved, []);
 	});
-
-	for (const action of ["move", "delete"] as const) {
-		it(`${action}s the others when one goes while this waits for it`, async () => {
-			await world();
-			const other = await rowIn(inbox, 1);
-			const going = await midMove();
-			setTimeout(() => void store.message.delete(going, "MayReturn"), 30);
-			const ids = [going, other];
-
-			const outcome =
-				action === "move"
-					? await service().moveMessages(
-							account.accountConfigId,
-							ids,
-							archive.mailboxId,
-							account.accountId,
-						)
-					: await deletes().deleteMessages(
-							account.accountConfigId,
-							ids,
-							account.accountId,
-						);
-
-			if ("refusedMessageIds" in outcome) {
-				assert.deepEqual(outcome.refusedMessageIds, [going]);
-			}
-			const named = "moved" in outcome ? outcome.moved : outcome.trashed;
-			assert.deepEqual(
-				named.map(({ messageId }) => messageId),
-				[other],
-			);
-		});
-	}
 
 	it("names a failure only when a message stayed behind", async () => {
 		await world();
@@ -624,24 +511,6 @@ describe("moving a message", () => {
 		assert.equal((await row(settled)).mailboxId, inbox.mailboxId);
 	});
 
-	it("waits out a delete into Trash in flight rather than binding its borrowed uid", async () => {
-		await world();
-		const messageId = await midDelete();
-		assert.equal((await row(messageId)).mailboxId, trash?.mailboxId);
-
-		await assert.rejects(
-			service().moveMessage(
-				account.accountConfigId,
-				messageId,
-				inbox.mailboxId,
-				account.accountId,
-				trash?.mailboxId as string,
-			),
-			MessagePlacementUnsettledError,
-		);
-		assert.equal(queue.length, 0);
-	});
-
 	it("moves a row a move gave up on without waiting", async () => {
 		await world();
 		const stranded = await midMove();
@@ -668,255 +537,6 @@ describe("moving a message", () => {
 
 		assert.ok(Date.now() - startedAt < 150);
 		assert.equal((await row(stranded)).mailboxId, archive.mailboxId);
-	});
-});
-
-describe("deleting a message", () => {
-	const remove = (messageIds: string[], permanent = false) =>
-		deletes().deleteMessages(
-			account.accountConfigId,
-			messageIds,
-			account.accountId,
-			permanent ? { permanent } : undefined,
-		);
-
-	it("moves it into a Trash the server flagged under a nested path", async () => {
-		await world("flagged");
-		const messageId = await rowIn(inbox, 5);
-
-		await remove([messageId]);
-
-		assert.equal((await row(messageId)).mailboxId, trash?.mailboxId);
-		assert.deepEqual(
-			queue.map((event) => [
-				event.body.operation,
-				event.body.destinationMailboxId,
-			]),
-			[["move_to_trash", trash?.mailboxId]],
-		);
-	});
-
-	it("files into a Trash that resolves by name alone", async () => {
-		await world("proposed");
-		const messageId = await rowIn(inbox, 5);
-
-		await remove([messageId]);
-
-		assert.equal((await row(messageId)).mailboxId, trash?.mailboxId);
-	});
-
-	for (const [setup, error, reason] of [
-		["none", NoTrashMailboxError, "none"],
-		["stale", StaleTrashAppointmentError, "stale"],
-	] as const) {
-		it(`refuses and touches nothing when the Trash is ${reason}`, async () => {
-			await world(setup);
-			const messageId = await rowIn(inbox, 5);
-			const before = await row(messageId);
-
-			await assert.rejects(
-				remove([messageId]),
-				(thrown: unknown) =>
-					thrown instanceof error &&
-					thrown.statusCode === 409 &&
-					thrown.publicApiError?.details?.reason === reason,
-			);
-
-			assert.equal(queue.length, 0);
-			assert.deepEqual(await row(messageId), before);
-		});
-	}
-
-	it("expunges only when asked for a permanent delete", async () => {
-		await world("none");
-		const messageId = await rowIn(inbox, 5);
-
-		await remove([messageId], true);
-
-		assert.deepEqual(
-			queue.map((event) => event.body.operation),
-			["permanent_delete"],
-		);
-	});
-
-	it("moves the rest of a batch and leaves the message already in Trash", async () => {
-		await world("flagged");
-		const listed = await rowIn(inbox, 5);
-		const trashed = await rowIn(trash as MailboxItem, 5);
-		const before = await row(trashed);
-
-		const { refusedMessageIds } = await remove([listed, trashed]);
-
-		assert.deepEqual(refusedMessageIds, [trashed]);
-		assert.deepEqual(await row(trashed), before);
-		assert.deepEqual(
-			queue.map((event) => [event.body.operation, event.body.messageId]),
-			[["move_to_trash", listed]],
-		);
-	});
-
-	it("still names the deletes the queue took when it refuses a later batch", async () => {
-		await world("flagged");
-		const messageIds: string[] = [];
-		for (let uid = 1; uid <= 11; uid += 1) {
-			messageIds.push(await rowIn(inbox, uid));
-		}
-		capture.answer(async () => {
-			if (queue.length > 10) throw new Error("queue down");
-		});
-
-		const { refusedMessageIds, trashed } = await remove(messageIds);
-
-		const [left] = refusedMessageIds;
-		assert.equal(refusedMessageIds.length, 1);
-		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
-		assert.deepEqual(
-			trashed.map((message) => [message.messageId, message.mailboxId]).sort(),
-			messageIds
-				.filter((id) => id !== left)
-				.map((id) => [id, inbox.mailboxId])
-				.sort(),
-		);
-	});
-
-	it("withholds a sender whose only other mail is in Junk once this one is in Trash", async () => {
-		await world("flagged");
-		const raw = eml({ From: "Spam <spam@example.com>" });
-		await arriveAt(store, imap, account, junk, raw);
-		const kept = await arriveAt(
-			store,
-			imap,
-			account,
-			inbox,
-			eml({ From: "Spam <spam@example.com>", "Message-ID": "<b@x>" }),
-		);
-		const sender = () =>
-			store.address.getAddress(
-				account.accountConfigId,
-				deriveAddressId(account.accountConfigId, "spam@example.com"),
-			);
-		assert.equal((await sender()).flags.junkOnly, undefined);
-
-		await remove([kept]);
-
-		assert.equal((await sender()).flags.junkOnly?.value, true);
-	});
-
-	it("binds the confirmed pair once an in-flight move settles", async () => {
-		await world("flagged");
-		const messageId = await midMove();
-
-		settleLater(messageId);
-		await remove([messageId]);
-
-		assert.deepEqual(
-			queue.map((event) => [event.body.mailboxId, event.body.uid]),
-			[[archive.mailboxId, 907]],
-		);
-	});
-
-	it("expunges no part of a batch while one row is in flight, and all of it once it settles", async () => {
-		await world("flagged");
-		const settled = await rowIn(inbox, 11);
-		const moving = await midMove();
-
-		await assert.rejects(
-			remove([settled, moving], true),
-			MessagePlacementUnsettledError,
-		);
-		assert.equal(queue.length, 0);
-
-		settleLater(moving);
-		await remove([settled, moving], true);
-
-		assert.deepEqual(
-			queue.map((event) => [event.body.messageId, event.body.uid]).sort(),
-			[
-				[moving, 907],
-				[settled, 11],
-			].sort(),
-		);
-	});
-});
-
-describe("emptying the Trash", () => {
-	const empty = () =>
-		deletes().emptyTrash(account.accountConfigId, account.accountId);
-
-	it("empties the appointed Trash, never the folder called Deleted", async () => {
-		await world("appointed");
-		const binned = await rowIn(trash as MailboxItem, 1);
-
-		const { deletedCount } = await empty();
-
-		assert.equal(deletedCount, 1);
-		assert.equal((await row(binned)).status, "deleting");
-		assert.deepEqual(
-			queue.map((event) => [
-				event.body.type,
-				event.body.trashMailboxId,
-				event.body.trashUidValidity,
-			]),
-			[["EMPTY_TRASH", trash?.mailboxId, trash?.uidValidity]],
-		);
-	});
-
-	for (const [setup, error, reason] of [
-		["none", NoTrashMailboxError, "none"],
-		["proposed", UnconfirmedTrashMailboxError, "unconfirmed"],
-		["stale", StaleTrashAppointmentError, "stale"],
-	] as const) {
-		it(`refuses when the Trash is ${reason}`, async () => {
-			await world(setup);
-			const kept = trash ? await rowIn(trash, 1) : undefined;
-
-			await assert.rejects(
-				empty(),
-				(thrown: unknown) =>
-					thrown instanceof error &&
-					thrown.publicApiError?.details?.reason === reason,
-			);
-
-			assert.equal(queue.length, 0);
-			if (kept) assert.equal((await row(kept)).status, "active");
-		});
-	}
-
-	it("marks settled and sync-pending rows but leaves a move into Trash alone", async () => {
-		await world("flagged");
-		const bin = trash as MailboxItem;
-		const settled = await rowIn(bin, 5);
-		const pending = await arriveAt(store, imap, account, bin, eml({}));
-		const arriving = await rowIn(inbox, 10);
-		await service().moveMessage(
-			account.accountConfigId,
-			arriving,
-			bin.mailboxId,
-			account.accountId,
-			inbox.mailboxId,
-		);
-		queue.length = 0;
-
-		const { deletedCount } = await empty();
-
-		assert.equal(deletedCount, 2);
-		assert.equal((await row(settled)).status, "deleting");
-		assert.equal((await row(pending)).status, "deleting");
-		assert.equal((await row(arriving)).status, "moving");
-	});
-
-	it("reports the same count when pressed twice before the worker runs", async () => {
-		await world("flagged");
-		const bin = trash as MailboxItem;
-		await rowIn(bin, 1);
-		await rowIn(bin, 2);
-
-		const first = await empty();
-		const second = await empty();
-
-		assert.equal(first.deletedCount, 2);
-		assert.equal(second.deletedCount, 2);
-		assert.equal(queue.length, 2);
 	});
 });
 

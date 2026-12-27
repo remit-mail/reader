@@ -7,7 +7,6 @@ import { MailboxCursorState, MessageStatus } from "@remit/domain-enums";
 import {
 	couldBeSameMail,
 	type IImapConnection,
-	isBeingErased,
 	type StrayRow,
 	strayRowsOf,
 	uidMailboxIdOf,
@@ -15,7 +14,6 @@ import {
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessagesEvent } from "../events.js";
-import { isMoveGivenUp } from "./erase-claim.js";
 
 interface OpenFolder {
 	ctx: ProcessContext;
@@ -78,21 +76,6 @@ const rowsLike = async (
 	);
 };
 
-/** Cloudflare's store takes 2 MB in one value; this many ids stay far below it. */
-const IDS_PER_READ = 5000;
-
-const rowsById = async (
-	folder: OpenFolder,
-	messageIds: readonly string[],
-): Promise<IdentityCandidate[]> => {
-	const rows: IdentityCandidate[] = [];
-	for (let start = 0; start < messageIds.length; start += IDS_PER_READ) {
-		const ids = messageIds.slice(start, start + IDS_PER_READ);
-		rows.push(...(await candidates(folder, [], ids)));
-	}
-	return rows;
-};
-
 /**
  * Gives these rows the UID of their mail. A row that had the UID of another mail
  * stood in its place in the list, so the folder is rebuilt to list that one.
@@ -140,41 +123,4 @@ export const ownUidOf = async (
 	if (own.mayHaveLeft) return uid;
 	await giveOwnUids(folder, [own]);
 	return own.ownUid;
-};
-
-/**
- * Brings the rows of the mails that an erase is about to claim to one UID, so that
- * the claim takes all rows of a mail or none. It reconciles (imap-mutations R2): a
- * row that waits for a move, or whose move gave up, keeps its UID for the
- * job that settles it, and `neededUids` has the UID of its mail. So does a row whose
- * mail may have left: the round of the folder settles it.
- */
-export const gatherRows = async (
-	folder: OpenFolder,
-	about: string | string[],
-): Promise<{ gathered: string[]; neededUids: ReadonlySet<number> }> => {
-	const { message } = folder.ctx.client;
-	const { mailboxId } = folder.mailbox;
-	const found = await strayRowsAmong(
-		folder,
-		typeof about === "string"
-			? await rowsLike(folder, about)
-			: await rowsById(folder, about),
-	);
-	if (found.length === 0) return { gathered: [], neededUids: new Set() };
-	const ids = found.map(({ messageId }) => messageId);
-	const now = new Map(
-		(await message.get(ids)).map((row) => [row.messageId, row]),
-	);
-	const neededUids = new Set<number>();
-	const stray = found.filter(({ messageId, ownUid, mayHaveLeft }) => {
-		const row = now.get(messageId);
-		if (!row || isBeingErased(row)) return false;
-		const isWanted =
-			row.mailboxId !== mailboxId || isMoveGivenUp(row, mailboxId);
-		if (isWanted) neededUids.add(ownUid);
-		return !isWanted && !mayHaveLeft;
-	});
-	await giveOwnUids(folder, stray);
-	return { gathered: stray.map(({ messageId }) => messageId), neededUids };
 };

@@ -1924,6 +1924,18 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return this.places().where(inList(messageTable.messageId, messageIds));
 	}
 
+	async placesIn(
+		accountConfigId: string,
+		mailboxId: string,
+	): Promise<MailPlace[]> {
+		return this.places().where(
+			and(
+				eq(threadMessageTable.accountConfigId, accountConfigId),
+				eq(threadMessageTable.mailboxId, mailboxId),
+			),
+		);
+	}
+
 	async takeWaiting(
 		mailboxIds: readonly string[],
 		since: number,

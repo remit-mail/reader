@@ -51,7 +51,6 @@ import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
-import { giveBackMailWaitingIn } from "./give-back-waiting.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
@@ -239,7 +238,6 @@ const syncMailboxesForAccount = async (
 			{ accountId },
 			connection,
 			stop,
-			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
 			(renamed) =>
 				moveAppointmentLabels(client.accountSetting, account, renamed, log),
 			event.timestamp - folderChangeOutlivesMs,

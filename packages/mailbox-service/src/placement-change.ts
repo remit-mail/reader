@@ -13,11 +13,7 @@ import {
 	isNotFoundError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
-import type {
-	EmptyTrashEvent,
-	MessageDeleteEventV3 as MessageDeleteEvent,
-	MessageMoveEventV3 as MessageMoveEvent,
-} from "@remit/data-ports/mutation-events";
+import type { MessageMoveEventV3 as MessageMoveEvent } from "@remit/data-ports/mutation-events";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -55,10 +51,7 @@ export const asOneFault = (faults: unknown[]): unknown =>
 		? faults[0]
 		: new AggregateError(faults, "More than one step of this change failed");
 
-export type MessageMoveQueueEvent =
-	| MessageDeleteEvent
-	| MessageMoveEvent
-	| EmptyTrashEvent;
+export type MessageMoveQueueEvent = MessageMoveEvent;
 
 export const queueMessage = (
 	event: MessageMoveQueueEvent,

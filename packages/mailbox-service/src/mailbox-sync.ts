@@ -153,9 +153,6 @@ export class MailboxSyncService {
 	 * @param connection - Active IMAP connection
 	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
 	 *   before each new folder is stored, because its clean-up may be over by then.
-	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
-	 *   longer has, or only keeps for its subfolders. While the row is there, it
-	 *   leads to the mail that waits in it.
 	 * @param afterRename - Runs as soon as the rows of a rename that had already
 	 *   happened on the server have their new path, so it runs also when a later
 	 *   step fails the round
@@ -166,7 +163,6 @@ export class MailboxSyncService {
 		account: SyncAccountInfo,
 		connection: IImapConnection,
 		stopWhenRemoved: () => Promise<void>,
-		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 		afterRename: (renamed: RenamedFolder) => Promise<void>,
 		changesEndedBefore: number,
 	): Promise<MailboxSyncResult> => {
@@ -257,7 +253,6 @@ export class MailboxSyncService {
 					// documented. The state check goes before the delete, through the
 					// same predicate the rest of the sweep asks.
 					if (existing && !isFolderMutationInFlight(existing)) {
-						await beforeRemoval(existing);
 						await this.mailboxService.deleteOnceEmpty(existing);
 						this.log.info(
 							{
@@ -364,7 +359,6 @@ export class MailboxSyncService {
 			) {
 				continue;
 			}
-			await beforeRemoval(existing);
 			await this.mailboxService.deleteOnceEmpty(existing);
 			this.log.info(
 				{

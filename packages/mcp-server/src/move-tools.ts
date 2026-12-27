@@ -168,7 +168,6 @@ const jobAction = (destination: MoveDestination): JobAction => ({
 
 interface StepUndone {
 	moved: MovedMessage[];
-	delayedMessageIds: string[];
 	notMoved: string[];
 	/** The rest of the step, when a failure ended it halfway. */
 	unfinished?: StepUnfinished;
@@ -249,10 +248,6 @@ const stopped = (groups: readonly MovedGroup[]) => {
 	return fault ? { stopped: notAllDone(fault) } : {};
 };
 
-/** Names the moved messages that the mail server only gets on a later try. */
-const delayed = (messageIds: readonly string[]) =>
-	messageIds.length > 0 ? { delayed: messageIds } : {};
-
 export const registerMoveTools = (
 	server: McpServer,
 	deps: McpDeps,
@@ -287,7 +282,6 @@ export const registerMoveTools = (
 				asked,
 				moved.map(({ messageId }) => messageId),
 			),
-			...delayed(groups.flatMap((group) => group.delayedMessageIds)),
 			...stopped(groups),
 		};
 	};
@@ -377,17 +371,11 @@ export const registerMoveTools = (
 				await deps.client.messageLabel.remove(messageId, step.addedLabelId);
 			}
 		}
-		const undone = {
-			moved,
-			delayedMessageIds: result.value.flatMap(
-				(group) => group.delayedMessageIds,
-			),
-		};
 		const rest = messageIds.filter((id) => !movedIds.includes(id));
 		const { fault } = result.value.find((group) => group.fault) ?? {};
-		if (!fault) return { ...undone, notMoved: rest };
+		if (!fault) return { moved, notMoved: rest };
 		return {
-			...undone,
+			moved,
 			notMoved: [],
 			unfinished: {
 				messageIds: rest,
@@ -458,7 +446,6 @@ export const registerMoveTools = (
 				movedBack: back.length,
 				messages: back.map(refOf),
 				...(left.length > 0 ? { notMoved: left } : {}),
-				...delayed(done.flatMap((step) => step.delayedMessageIds)),
 				...(unfinished.length > 0 ? { unfinished } : {}),
 			});
 		},

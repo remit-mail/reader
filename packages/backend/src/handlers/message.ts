@@ -366,15 +366,13 @@ export const MessageOperations = {
 >;
 
 /**
- * The messages a call moved, each with the folder it came from, and those that
- * leave later. Reads nothing: the moves are on their way by now, and a failure
+ * The messages a call moved, each with the folder it came from. Reads nothing: the moves are on their way by now, and a failure
  * here would hide them.
  */
 const movedOutcomes = (
 	{ publicOrigin }: ApiConfig,
 	moved: readonly MovedMessage[],
-	delayedMessageIds: string[],
-): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
+): Pick<MessageBulkOperationResult, "messages"> => ({
 	...(moved.length > 0
 		? {
 				messages: moved.map((message) => ({
@@ -384,7 +382,6 @@ const movedOutcomes = (
 				})),
 			}
 		: {}),
-	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
 });
 
 export const MessageBulkOperations = {
@@ -430,32 +427,27 @@ export const MessageBulkOperations = {
 		if (!found) return { successCount: 0, failureCount: messageIds.length };
 		const [accountId, presentIds] = found;
 
-		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
-		const { refusedMessageIds, trashed, delayedMessageIds } =
-			await client.trash.deleteMessages(
-				accountConfigId,
-				presentIds,
-				accountId,
-				{
-					permanent,
+		const moved = permanent
+			? []
+			: await client.trash.moveToTrash(
+					accountId,
+					presentIds,
 					expectedMailboxId,
-					onlyInTrash: confirmation !== undefined,
-				},
-			);
-
-		// A row whose placement changed under the batch is reported, not dropped, and
-		// so is a message that is gone. The response already carries per-row counts, which is the honest shape
-		// for a batch that partly applied — a 409 over it would deny the deletes
-		// that did happen, and silence leaves the client's optimistic removal to
-		// reappear with nothing said (imap-mutations R3).
+				);
+		// The caller hears of a message that stayed, because the app had hidden it.
 		const deleted = new Set(
-			presentIds.filter((id) => !refusedMessageIds.includes(id)),
+			permanent
+				? await client.trash.erase(accountId, presentIds, {
+						expectedMailboxId,
+						onlyInTrash: confirmation !== undefined,
+					})
+				: moved.map(({ messageId }) => messageId),
 		);
 		const successCount = messageIds.filter((id) => deleted.has(id)).length;
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
+			...movedOutcomes(ctx.config, moved),
 		};
 	},
 
@@ -491,11 +483,7 @@ export const MessageBulkOperations = {
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(
-				ctx.config,
-				moved,
-				groups.flatMap((group) => group.delayedMessageIds),
-			),
+			...movedOutcomes(ctx.config, moved),
 		};
 	},
 

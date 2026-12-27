@@ -451,6 +451,12 @@ export const composeSyncServices = (
 		logger,
 	};
 	const messageMove = new MessageMoveService(placement);
+	const changeMail = {
+		message: core.message,
+		mailbox: core.mailbox,
+		mailboxSpecialUse: core.mailboxSpecialUse,
+		queue: queues.sync,
+	};
 	return {
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
@@ -465,12 +471,8 @@ export const composeSyncServices = (
 			logger,
 		}),
 		messageMove,
-		moveMails: (...move) =>
-			moveMails(
-				{ message: core.message, mailbox: core.mailbox, queue: queues.sync },
-				...move,
-			),
-		trash: new TrashService(placement),
+		moveMails: (...move) => moveMails(changeMail, ...move),
+		trash: new TrashService(changeMail),
 		spamReport: new SpamReportService({
 			messageService: core.message,
 			addressService: core.address,
