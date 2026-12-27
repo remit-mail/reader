@@ -10,7 +10,7 @@ import {
 	MessageMutation,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
+import { eml, imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
 import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { askFor, KINDS } from "../test-helpers/changes-of-place.js";
@@ -377,6 +377,156 @@ describe("a round that misses a mail", () => {
 		assert.equal(await w.row(left.messageId), undefined);
 		assert.equal((await w.row(wrong.messageId))?.uid, wrong.uid);
 		assert.equal(await labels(w, wrong), 1, "it never left its folder");
+	});
+});
+
+describe("rows that share a UID the server no longer lists", () => {
+	/** Every two mails that left share a UID, and so does each of the `wrong` ones that are still there. */
+	const arrange = async (mails: { listed: number; left: number }) => {
+		const w = await store.world();
+		await w.folder("INBOX");
+		const work = await w.folder("Work");
+		const total = mails.listed + mails.left;
+		for (let at = 1; at <= total; at += 1) {
+			w.imap.deliver(
+				"Work",
+				eml({
+					"Message-ID": `<${at}@example.com>`,
+					Date: new Date(at * 1000).toUTCString(),
+				}),
+			);
+		}
+		await w.sync(work.mailboxId);
+		await w.syncQueued();
+		w.queue.sent.length = 0;
+
+		const everyNth = total / mails.listed;
+		const isListed = (uid: number) => uid % everyNth === 0;
+		const rows = await w.client.message.listAllByMailbox(work.mailboxId);
+		const { messages } = w.imap.folder("Work");
+		const newest = Math.max(...messages.keys());
+		const left = rows
+			.map(({ uid }) => uid)
+			.filter((uid) => !isListed(uid))
+			.sort((a, b) => a - b);
+		for (const uid of left) messages.delete(uid);
+		const sharedWith = new Map(
+			left.map((uid, at) => [uid, left[at - (at % 2)] ?? uid]),
+		);
+		const kept = rows.filter(({ uid }) => isListed(uid));
+		const wrong = kept.slice(0, 3);
+		for (const [at, { uid }] of wrong.entries()) {
+			sharedWith.set(uid, left[at * 2] ?? uid);
+		}
+		await w.client.message.renumberUids(
+			work.mailboxId,
+			rows.map(({ messageId, uid }) => ({
+				messageId,
+				uid,
+				newUid: sharedWith.get(uid) ?? uid,
+			})),
+		);
+		for (const { messageId } of wrong) {
+			await label(w, { messageId } as SeededMessage);
+			await w.client.message.update(messageId, {
+				category: MessageCategory.newsletter,
+			});
+		}
+		w.imap.log.length = 0;
+
+		const assertKept = async (): Promise<void> => {
+			for (const { messageId, uid } of kept) {
+				assert.equal((await w.row(messageId))?.uid, uid);
+			}
+			for (const { messageId } of wrong) {
+				const row = await w.row(messageId);
+				assert.equal(row?.category, MessageCategory.newsletter);
+				assert.equal(await labels(w, { messageId } as SeededMessage), 1);
+			}
+		};
+		/** Each time the folder is read from the top, the newest mail is fetched again. */
+		const fullReads = () =>
+			w.imap
+				.commands("FETCH")
+				.filter((line) => /^FETCH Work [\d,]+$/.test(line))
+				.filter((line) => line.split(/[ ,]/).includes(String(newest))).length;
+		return { w, work, kept, wrong, assertKept, fullReads };
+	};
+
+	/** The next round that waits in the queue. */
+	const takeJob = (w: World): SyncMessagesEvent | undefined => {
+		const at = w.queued().findIndex(({ type }) => type === "SYNC_MESSAGES");
+		return at < 0
+			? undefined
+			: (w.queue.sent.splice(at, 1)[0]?.body as never as SyncMessagesEvent);
+	};
+
+	it("all go after one read of the folder, and the mail beside them keeps its rows", async (t) => {
+		const { w, work, kept, assertKept, fullReads } = await arrange({
+			listed: 400,
+			left: 2400,
+		});
+
+		await round(w, work);
+		let rounds = 1;
+		for (let job = takeJob(w); job; job = takeJob(w)) {
+			await syncMessages(job, w.ctx());
+			if (job.mailboxId === work.mailboxId) rounds += 1;
+		}
+
+		t.diagnostic(`${rounds} rounds, ${fullReads()} full reads of the folder`);
+		assert.equal((await listed(w, work)).length, kept.length);
+		await assertKept();
+		assert.equal(fullReads(), 1);
+		assert.ok(rounds <= 20, `${rounds} rounds`);
+		assertServerUntouched(w);
+	});
+
+	it("need no second read when every job comes twice, other syncs ask for the folder too, and new mail comes in", async () => {
+		const { w, work, kept, assertKept, fullReads } = await arrange({
+			listed: 10,
+			left: 40,
+		});
+		const ctx = w.ctx();
+		const small = { ...ctx, config: { ...ctx.config, headerBatchSize: 4 } };
+		const arrived: number[] = [];
+
+		await round(w, work, undefined, small);
+		for (let job = takeJob(w), ran = 0; job; job = takeJob(w), ran += 1) {
+			assert.ok(ran < 100, "the rounds keep asking for each other");
+			await syncMessages(job, small);
+			await syncMessages(job, small);
+			if (ran % 4 > 0) continue;
+			// This one doesn't know what the rounds before it missed.
+			await round(w, work, undefined, small);
+			if (arrived.length < 3) {
+				arrived.push(w.imap.deliver("Work", mail(`<new ${ran}@example.com>`)));
+			}
+		}
+
+		assert.equal((await listed(w, work)).length, kept.length + arrived.length);
+		await assertKept();
+		assert.equal(fullReads(), 1);
+	});
+
+	it("stay while a mail that can be their own is not read yet", async () => {
+		const { w, work, wrong, assertKept } = await arrange({
+			listed: 5,
+			left: 10,
+		});
+		const [{ uid }] = wrong;
+
+		await round(w, work);
+		for (let job = takeJob(w); job; job = takeJob(w)) {
+			w.imap.dropsFromNextFetch.add(uid);
+			await syncMessages(job, w.ctx());
+		}
+		assert.ok((await listed(w, work)).length > 5, "nothing left yet");
+
+		w.imap.dropsFromNextFetch.clear();
+		await syncFolders(w);
+		assert.equal((await listed(w, work)).length, 5);
+		await assertKept();
 	});
 });
 
