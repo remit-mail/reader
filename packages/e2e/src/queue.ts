@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
-import { type ApiClient, waitFor } from "./api.js";
+import { type AccountSyncStatus, type ApiClient, waitFor } from "./api.js";
 import { queueApi } from "./env.js";
 
 /**
@@ -132,21 +132,28 @@ export const enqueueBodySync = async (
  * there only a job on the same queue does.
  *
  * It waits for the folder's own sync time and not for the queue, which holds the
- * jobs of every account. A sync round comes first, so that no other sync of the
- * folder is still under way and can be taken for this one.
+ * jobs of every account. One sync round comes first, so that no earlier round can
+ * still move that time. It is asked for once and not with `completeSyncRound`,
+ * which asks again when a round is slow: the second round would run before the job
+ * below, and it moves the time of an unchanged folder without opening it.
  */
 export const leaveFolderOpen = async (
 	api: ApiClient,
 	accountId: string,
 	mailboxId: string,
 ): Promise<void> => {
-	const lastSyncedAt = async (): Promise<number> =>
-		(await api.getSyncStatus(accountId)).mailboxes.find(
-			(mailbox) => mailbox.mailboxId === mailboxId,
-		)?.lastSyncedAt ?? 0;
+	const lastSyncedAt = ({ mailboxes }: AccountSyncStatus): number =>
+		mailboxes.find((mailbox) => mailbox.mailboxId === mailboxId)
+			?.lastSyncedAt ?? 0;
+	const status = () => api.getSyncStatus(accountId);
 
-	await api.completeSyncRound(accountId);
-	const before = await lastSyncedAt();
+	const { requestedAt } = await api.triggerSync(accountId);
+	const settled = await waitFor(
+		status,
+		({ syncRequestedAt = 0, syncPhase }) =>
+			syncRequestedAt >= requestedAt && syncPhase === "complete",
+		{ timeoutMs: 90_000, what: "the sync round before the folder is opened" },
+	);
 	const eventId = randomUUID();
 	await sqs("SendMessage", {
 		QueueName: MAILBOXES_QUEUE,
@@ -160,7 +167,7 @@ export const leaveFolderOpen = async (
 			timestamp: Date.now(),
 		}),
 	});
-	await waitFor(lastSyncedAt, (at) => at > before, {
+	await waitFor(status, (now) => lastSyncedAt(now) > lastSyncedAt(settled), {
 		timeoutMs: 90_000,
 		what: "the sync that leaves the folder open",
 	});
