@@ -554,6 +554,15 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			for (const at of ["save", "saved"] as const) {
 				const eventId = anEventId();
 				const first = await create({ eventId, ...WEEKLY })();
+				await ask(updateEvent as never, {
+					...addressed(first),
+					query: {
+						calendarId,
+						scope: "This",
+						recurrenceId: "2026-09-09T10:00:00Z",
+					},
+					requestBody: { summary: "Dinner" },
+				});
 				await deliver();
 				mails = [];
 				await recordCalendarReply(client.calendarStore, {
@@ -562,6 +571,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 					icalData: answerOf(ANNA, first.icalUid, "20260909T100000Z"),
 				});
 				const before = await read(first);
+				assert.match(before.icalData, /SUMMARY:Dinner/);
 				assert.match(before.icalData, /PARTSTAT=ACCEPTED/);
 				const move = create({ eventId, ...WEEKLY, calendarId: other });
 
