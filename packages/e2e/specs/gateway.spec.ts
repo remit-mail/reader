@@ -10,7 +10,7 @@ import { imageStackOnly } from "../src/stack.js";
 const browserFetch = (
 	page: Page,
 	path: string,
-	init?: RequestInit,
+	init?: { method: string; headers: Record<string, string>; body: string },
 ): Promise<number> =>
 	page.evaluate(async ([url, options]) => (await fetch(url, options)).status, [
 		path,

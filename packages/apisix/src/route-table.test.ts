@@ -1,8 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRoutes } from "./route-table.js";
+import { parse } from "yaml";
+import { buildRoutes, renderConfig } from "./route-table.js";
 
 const uriOf = (path: string): string | undefined => buildRoutes([path])[0]?.uri;
+
+test("the gateway sends on the paths of the spec, the sign-in and the health check, and nothing else", () => {
+	const config = parse(
+		renderConfig({
+			routes: buildRoutes(["/config", "/accounts/{accountId}"]),
+			backendHost: "backend",
+			backendPort: 8080,
+		}),
+	) as { routes: { uri: string }[] };
+
+	assert.deepEqual(
+		config.routes.map(({ uri }) => uri),
+		["/api/auth/*", "/health", "/config", "/accounts/:accountId"],
+	);
+});
 
 test("a path parameter keeps its place in the route", () => {
 	assert.equal(
