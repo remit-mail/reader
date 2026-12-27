@@ -642,6 +642,11 @@ const resourcesOf = (writes: readonly EventWrite[]) =>
 				],
 	);
 
+/** Whether a write leaves an event with a date. A series can lose its last one. */
+const leavesDates = (write: EventWrite): boolean =>
+	write.kind === "PutObject" &&
+	(write.occurrences.length > 0 || write.object.expandedThrough !== "");
+
 const readWritten = async (
 	deps: CalendarEventDeps,
 	writes: readonly EventWrite[],
@@ -1295,7 +1300,7 @@ export const deleteCalendarEventFor = async (
 			parsed,
 			accounts,
 			object,
-			resourcesOf(prepared.value).at(-1) ?? null,
+			resourcesOf(prepared.value.filter(leavesDates)).at(-1) ?? null,
 			collection.timezone,
 			part.recurrenceId,
 		),

@@ -856,11 +856,15 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		});
 
 		const removeDates =
-			(event: CalendarObjectItem, scope: string): Try =>
+			(
+				event: CalendarObjectItem,
+				scope: string,
+				recurrenceId = "2026-09-09T10:00:00Z",
+			): Try =>
 			() =>
 				ask(deleteEvent as never, {
 					...addressed(event),
-					query: { calendarId, scope, recurrenceId: "2026-09-09T10:00:00Z" },
+					query: { calendarId, scope, recurrenceId },
 				});
 
 		for (const [what, scope, method] of [
@@ -896,6 +900,21 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				});
 			});
 		}
+
+		it("cancels the whole event when its last date is deleted", async () => {
+			const event = await create({ recurrenceRule: "FREQ=WEEKLY;COUNT=2" })();
+			await removeDates(event, "This")();
+			await deliver();
+			mails = [];
+
+			await removeDates(await read(event), "This", LUNCH.start)();
+			await deliver();
+
+			assert.deepEqual(mails.sort(), CANCELLED);
+			const told = lastPart.get(BEN);
+			assert.equal(told?.sequence, event.sequence + 1);
+			assert.doesNotMatch(told?.icalData ?? "", /RECURRENCE-ID/);
+		});
 
 		it("still takes the answers to a series that one date was deleted of", async () => {
 			const event = await create(WEEKLY)();
