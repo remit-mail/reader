@@ -403,6 +403,7 @@ export {
 	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
+	mayBeErased,
 	type PlacementBinding,
 	placementBindingOf,
 	sourcesOfWaitingCopies,

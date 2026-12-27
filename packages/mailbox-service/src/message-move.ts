@@ -347,6 +347,10 @@ const isErasedByEmptyTrash = (
 ): boolean =>
 	uidMailboxIdOf(message) === trashMailboxId && !awaitsOwnErase(message);
 
+/** Whether an earlier Empty Trash marked this message, one of those it erases. */
+const isMarked = ({ status }: MessageItem): boolean =>
+	status === MessageStatus.deleting;
+
 /**
  * Stands for exactly these messages, so that a yes about three messages never
  * erases three others. Its length does not grow with their number.
@@ -354,6 +358,27 @@ const isErasedByEmptyTrash = (
 export const confirmationOf = (messageIds: readonly string[]): string => {
 	const hash = createHash("sha256").update([...messageIds].sort().join(" "));
 	return `${messageIds.length}-${hash.digest("hex").slice(0, 16)}`;
+};
+
+/**
+ * The messages a person agreed to erase, or nothing when Trash holds others now.
+ *
+ * The question leaves out mail that an earlier press marked. The same yes comes
+ * again when its answer was lost, and by then that press has marked all of its
+ * messages, or some when it was cut off. Mail that came later is in neither case
+ * one of them, so it stays.
+ */
+const confirmedMessages = (
+	erasable: readonly MessageItem[],
+	confirmation: string,
+): readonly MessageItem[] | undefined => {
+	const unmarked = erasable.filter((message) => !isMarked(message));
+	const marked = erasable.filter(isMarked);
+	return [unmarked, erasable, ...(marked.length > 0 ? [marked] : [])].find(
+		(messages) =>
+			confirmation ===
+			confirmationOf(messages.map(({ messageId }) => messageId)),
+	);
 };
 
 /**
@@ -1335,7 +1360,8 @@ export class MessageMoveService {
 
 	/**
 	 * What an Empty Trash would erase now, so a caller can ask the person about
-	 * it first. Changes nothing, and refuses as {@link emptyTrash} does.
+	 * it first. Mail that an earlier one marked is on its way out and not counted.
+	 * Changes nothing, and refuses as {@link emptyTrash} does.
 	 */
 	trashContents = async (accountId: string): Promise<TrashContents> => {
 		const { mailboxId } = requireTrashMailbox(
@@ -1344,7 +1370,9 @@ export class MessageMoveService {
 			accountId,
 		);
 		const { rows, erasable } = await this.readTrash(accountId, mailboxId);
-		const messageIds = erasable.map(({ messageId }) => messageId);
+		const messageIds = erasable
+			.filter((message) => !isMarked(message))
+			.map(({ messageId }) => messageId);
 		return {
 			trashMailboxId: mailboxId,
 			messageCount: messageIds.length,
@@ -1414,7 +1442,7 @@ export class MessageMoveService {
 		//
 		// A message with a permanent delete of its own keeps that delete's mark, and
 		// one that a copy still has to be made from stays in Trash.
-		const { rows, erasable: candidates } = await this.readTrash(
+		const { rows, erasable } = await this.readTrash(
 			accountId,
 			trashMailbox.mailboxId,
 		);
@@ -1422,13 +1450,10 @@ export class MessageMoveService {
 		// Compared with the read the marks below are taken from, so no message
 		// can slip in between.
 		const isConfirmed = confirmation !== undefined;
-		if (
-			isConfirmed &&
-			confirmation !==
-				confirmationOf(candidates.map(({ messageId }) => messageId))
-		) {
-			throw new TrashChangedError();
-		}
+		const candidates = isConfirmed
+			? confirmedMessages(erasable, confirmation)
+			: erasable;
+		if (!candidates) throw new TrashChangedError();
 
 		// Each mark is a transition off the row as it was just read
 		// (imap-mutations R3), not a blind write onto a snapshot. The rows are
