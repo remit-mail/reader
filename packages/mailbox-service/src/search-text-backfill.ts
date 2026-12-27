@@ -35,6 +35,7 @@ const recordSearchText = async (
 ): Promise<void> => {
 	const parsed = await parseMessageBody(
 		await deps.storageService.retrieve(bodyStorageKey),
+		Number.POSITIVE_INFINITY,
 	);
 	await deps.messageService.setSearchText(messageId, extractSearchText(parsed));
 };

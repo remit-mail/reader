@@ -217,6 +217,7 @@ const bodySync = (
 		store.envelope,
 		new SyncWarningService(store.syncWarning),
 		{ ...spamConfigFor(store), spamPipeline, providers: spamProviders },
+		Number.POSITIVE_INFINITY,
 		silentLog,
 		placement
 			? {

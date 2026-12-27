@@ -51,7 +51,6 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
 	advanceChangeCursor,
@@ -351,13 +350,6 @@ export class MessageSyncService {
 		 * follow what the server says.
 		 */
 		private messageFlagService?: IMessageFlagRepository,
-		/**
-		 * The set of messages already set aside (issue #72). Message sync never
-		 * writes a record — only the body path can attribute a failure to the
-		 * message — but it reads the set so a uid the body path quarantined is
-		 * not re-fetched on every round.
-		 */
-		private quarantineService?: QuarantineService,
 	) {
 		this.log = logger ?? noopLogger;
 	}
@@ -446,10 +438,6 @@ export class MessageSyncService {
 			});
 		}
 
-		// One read per round, not per message (issue #72). The list is small by
-		// design — a growing one is a bug being reported, not a page to paginate.
-		const quarantined = await this.quarantineService?.load(accountConfigId);
-
 		const allUids = await connection.search(["ALL"]);
 		const uids = selectUidsToSync(allUids, lastSyncUid, highWaterMarkUid);
 		const unseenCount = status.unseen;
@@ -501,15 +489,10 @@ export class MessageSyncService {
 			"Starting message sync batch (newest first)",
 		);
 
-		// Process only the first batch. A quarantined UID is not fetched again,
-		// but it stays in `batchUids` so the watermark still advances over it.
-		// Filtering it out of the selection instead would hold the watermark below
-		// a message that is already durably resolved, which is the stall by another
-		// route.
+		// Process only the first batch.
 		const { batch, messages } = await this.fetchRound(
 			mailboxId,
 			uids.slice(0, batchSize).map((uid) => ({ uid })),
-			(uid) => quarantined?.has(mailboxId, box.uidvalidity, uid) ?? false,
 		);
 		const batchUids = batch.map(({ uid }) => uid);
 
@@ -532,9 +515,7 @@ export class MessageSyncService {
 		// 23 and loses 22 for good. A failure is the one thing a watermark is
 		// built to stop below.
 		const unusableUids = batchUids.filter(
-			(uid) =>
-				!applicable.some((msg) => msg.uid === uid) &&
-				!quarantined?.has(mailboxId, box.uidvalidity, uid),
+			(uid) => !applicable.some((msg) => msg.uid === uid),
 		);
 		if (unusableUids.length > 0) {
 			this.log.warn(
@@ -852,13 +833,9 @@ export class MessageSyncService {
 
 		const ordered = dropAppliedPrefix(orderByModseq(changed.changes), cursor);
 
-		// A quarantined UID stays in `batch`, so the cursor still advances over
-		// it; only the work of re-applying it is skipped.
-		const quarantined = await this.quarantineService?.load(accountConfigId);
 		const { batch, messages } = await this.fetchRound(
 			mailboxId,
 			ordered.slice(0, batchSize),
-			(uid) => quarantined?.has(mailboxId, box.uidvalidity, uid) ?? false,
 		);
 		const applicable = messages.filter(hasEnvelope);
 
@@ -868,11 +845,7 @@ export class MessageSyncService {
 		const servedUids = new Set(messages.map((msg) => msg.uid));
 		const unservedUids = batch
 			.map(({ uid }) => uid)
-			.filter(
-				(uid) =>
-					!servedUids.has(uid) &&
-					!quarantined?.has(mailboxId, box.uidvalidity, uid),
-			);
+			.filter((uid) => !servedUids.has(uid));
 		const droppedUids =
 			unservedUids.length > 0
 				? await connection.search([["UID", unservedUids.join(",")]])
@@ -882,11 +855,10 @@ export class MessageSyncService {
 		// retried; it is never set aside. On this path the message is usually one
 		// already stored — it demonstrably had a sender, a date and a Message-ID
 		// when it was first saved — so an envelope-less row is the FETCH glitching
-		// (#408), not the message being defective. Quarantining it would filter
-		// that UID out of every later round, stopping its flag sync until a
-		// purge, and tell the user a message they can open and read "arrived
-		// without a sender". A transient glitch heals on the retry; a persistent
-		// one trips the stalled-cursor alert, which is what that alert is for.
+		// (#408), not the message being defective. Quarantining it would tell the
+		// user a message they can open and read "arrived without a sender". A
+		// transient glitch heals on the retry; a persistent one trips the
+		// stalled-cursor alert, which is what that alert is for.
 		const unusableUids = [...droppedUids, ...envelopeLessUidsOf(messages)];
 		if (unusableUids.length > 0) {
 			this.log.warn(
@@ -1402,7 +1374,6 @@ export class MessageSyncService {
 	private async fetchRound<T extends { uid: number }>(
 		mailboxId: string,
 		selected: T[],
-		isSkipped: (uid: number) => boolean = () => false,
 	): Promise<{ batch: T[]; messages: ImapMessage[] }> {
 		const messages: ImapMessage[] = [];
 		let addressBytes = 0;
@@ -1410,9 +1381,7 @@ export class MessageSyncService {
 			const uids = selected
 				.slice(start, start + MESSAGES_PER_FETCH)
 				.map(({ uid }) => uid);
-			const wanted = uids.filter((uid) => !isSkipped(uid));
-			if (wanted.length === 0) continue;
-			const rows = await this.connection.fetchMessages(wanted);
+			const rows = await this.connection.fetchMessages(uids);
 			const served = new Map(rows.map((row) => [row.uid, row]));
 			for (const [index, uid] of uids.entries()) {
 				const message = served.get(uid);

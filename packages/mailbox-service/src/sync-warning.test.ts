@@ -77,6 +77,7 @@ const syncBody = (messageId: string, source: FakeImapConnection) =>
 		store.envelope,
 		new SyncWarningService(store.syncWarning),
 		spamConfigFor(store),
+		Number.POSITIVE_INFINITY,
 		silentLog,
 	).syncBodies(
 		[messageId],

@@ -98,7 +98,7 @@ const deriveAndApplyListId = async (
 	bodyStorageKey: string,
 ): Promise<string> => {
 	const body = await deps.storageService.retrieve(bodyStorageKey);
-	const parsed = await parseMessageBody(body);
+	const parsed = await parseMessageBody(body, Number.POSITIVE_INFINITY);
 	const listId = extractListId(parsed);
 
 	if (listId) {
