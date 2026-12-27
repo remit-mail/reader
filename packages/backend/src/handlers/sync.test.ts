@@ -120,14 +120,12 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			new MailboxSyncService(
 				store.mailbox,
 				store.mailboxSpecialUse,
-				store.message,
 				silentLog,
 			).syncMailboxes(
 				{ accountId },
 				imap.connection(),
 				async () => {},
 				async () => {},
-				0,
 			);
 		const inboxUnseen = async () => {
 			const { mailboxes } = (await (await getStatus()).json()) as {

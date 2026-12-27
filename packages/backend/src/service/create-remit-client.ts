@@ -156,12 +156,7 @@ export interface RemitClientCore {
 
 	junkRescue: IJunkRescueRepository;
 
-	// Pending flag-push markers (issue #1273). Present on both backends
-	// (`MessageFlagPushService` on DynamoDB, `MessageFlagPushRepo` on
-	// relationally). Used for read-time unseenCount prediction (epic #1281
-	// invariant 4), by the account-worker cascade delete, and by the periodic
-	// per-mailbox sync tick to re-arm a marker stuck `pending`. `flagQueue`
-	// below writes through it.
+	// The read and star changes that wait for the mail server.
 	flagPush: IMessageFlagPushRepository;
 
 	outboxAttachment: OutboxAttachmentService;
@@ -405,7 +400,6 @@ export const composeSyncServices = (
 	const flagPushService = new FlagPushService({
 		markerService: core.flagPush,
 		queue: queues.sync,
-		logger,
 	});
 	const changeMail = {
 		message: core.message,
@@ -418,14 +412,15 @@ export const composeSyncServices = (
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
 			threadMessageService: core.threadMessage,
+			markerService: core.flagPush,
 			flagPushService,
 			logger,
 		}),
 		flagPushQueue: flagPushService,
 		mailboxQueue: new MailboxQueueService({
 			mailboxService: core.mailbox,
+			messageService: core.message,
 			enqueue: fifoMailboxManagement(queues.sync),
-			logger,
 		}),
 		moveMails: move,
 		trash: new TrashService(changeMail),

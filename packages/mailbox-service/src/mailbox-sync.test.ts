@@ -62,14 +62,12 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 	new MailboxSyncService(
 		store.mailbox,
 		store.mailboxSpecialUse,
-		store.message,
 		silentLog,
 	).syncMailboxes(
 		{ accountId: account.accountId },
 		connection,
 		async () => {},
 		async () => {},
-		0,
 	);
 
 const rows = async () =>
@@ -262,18 +260,6 @@ describe("reconciling the folder list", () => {
 		await sweep();
 
 		assert.equal((await byPath("INBOX")).syncStatus, MailboxSyncStatus.synced);
-	});
-
-	it("inserts no second row for the path a pending rename is on its way to", async () => {
-		imap.addFolder("INBOX");
-		imap.addFolder("Archive/2025");
-		imap.addFolder("Records/2025");
-		await inState("Archive/2025", MailboxSyncStatus.pending, "Records/2025");
-
-		const result = await sweep();
-
-		assert.equal(result.created, 1);
-		assert.deepEqual(await paths(), ["Archive/2025", "INBOX"]);
 	});
 
 	it("discovers a failed rename's target as a folder of its own", async () => {

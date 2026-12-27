@@ -6,10 +6,6 @@ import { syncBatch } from "../batch.js";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import {
-	envelopeId as deriveEnvelopeId,
-	rootBodyPartId as deriveRootBodyPartId,
-} from "../id.js";
-import {
 	filterTable,
 	mailboxSpecialUseTable,
 	messageTable,
@@ -261,7 +257,7 @@ describe("MailboxRepo", () => {
 		await repo.delete(accountB, b.mailboxId);
 	});
 
-	describe("transition — the conditional write (D3)", () => {
+	describe("transition — the conditional write", () => {
 		test("an accepted from-state applies the new state and the set fields", async () => {
 			const accountId = randomId();
 			const mailbox = mailboxCreated(
@@ -289,7 +285,7 @@ describe("MailboxRepo", () => {
 			const lost = await repo.transition(accountId, mailbox.mailboxId, {
 				from: [MailboxSyncStatus.deleting],
 				to: MailboxSyncStatus.synced,
-				set: { fullPath: "Nope" },
+				set: { pendingPath: "Nope" },
 			});
 
 			assert.equal(lost, null);
@@ -306,76 +302,7 @@ describe("MailboxRepo", () => {
 			);
 		});
 
-		test("wherePendingPath as a string matches only that target", async () => {
-			const accountId = randomId();
-			const mailbox = mailboxCreated(
-				await repo.create(makeMailboxInput(accountId, "Bills")),
-			);
-			await repo.transition(accountId, mailbox.mailboxId, {
-				from: [MailboxSyncStatus.synced],
-				to: MailboxSyncStatus.pending,
-				set: { pendingPath: "Invoices" },
-			});
-
-			assert.equal(
-				await repo.transition(accountId, mailbox.mailboxId, {
-					from: [MailboxSyncStatus.pending],
-					wherePendingPath: "Somewhere else",
-					to: MailboxSyncStatus.synced,
-				}),
-				null,
-			);
-
-			const settled = await repo.transition(accountId, mailbox.mailboxId, {
-				from: [MailboxSyncStatus.pending],
-				wherePendingPath: "Invoices",
-				to: MailboxSyncStatus.synced,
-				set: { fullPath: "Invoices", pendingPath: null },
-			});
-			assert.equal(settled?.fullPath, "Invoices");
-		});
-
-		test("wherePendingPath: null refuses a row a rename has claimed", async () => {
-			// The seventh-state hole (D3): a create settle that predicates on
-			// `pending` alone matches a row a rename has since claimed, writes
-			// `synced` with the rename target still on it, and the rename then
-			// never runs and is never marked failed.
-			const accountId = randomId();
-			const claimed = mailboxCreated(
-				await repo.create(makeMailboxInput(accountId, "Notes")),
-			);
-			await repo.transition(accountId, claimed.mailboxId, {
-				from: [MailboxSyncStatus.synced],
-				to: MailboxSyncStatus.pending,
-				set: { pendingPath: "Journal" },
-			});
-
-			const createSettle = await repo.transition(accountId, claimed.mailboxId, {
-				from: [MailboxSyncStatus.pending],
-				wherePendingPath: null,
-				to: MailboxSyncStatus.synced,
-			});
-			assert.equal(createSettle, null);
-
-			const still = await repo.get(accountId, claimed.mailboxId);
-			assert.equal(still.syncStatus, MailboxSyncStatus.pending);
-			assert.equal(still.pendingPath, "Journal");
-
-			const creating = mailboxCreated(
-				await repo.create({
-					...makeMailboxInput(accountId, "Fresh"),
-					syncStatus: MailboxSyncStatus.pending,
-				}),
-			);
-			const settled = await repo.transition(accountId, creating.mailboxId, {
-				from: [MailboxSyncStatus.pending],
-				wherePendingPath: null,
-				to: MailboxSyncStatus.synced,
-			});
-			assert.equal(settled?.syncStatus, MailboxSyncStatus.synced);
-		});
-
-		test("omitting wherePendingPath predicates on syncStatus alone", async () => {
+		test("a later state is left alone", async () => {
 			const accountId = randomId();
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Old")),
@@ -465,91 +392,7 @@ describe("MailboxRepo", () => {
 		});
 	});
 
-	describe("transitionSubtree — the intent, all-or-nothing (D6)", () => {
-		const seedSubtree = async (accountId: string) => ({
-			parent: mailboxCreated(
-				await repo.create(makeMailboxInput(accountId, "Work")),
-			),
-			child: mailboxCreated(
-				await repo.create(makeMailboxInput(accountId, "Work/Projects")),
-			),
-			grandchild: mailboxCreated(
-				await repo.create(makeMailboxInput(accountId, "Work/Projects/Alpha")),
-			),
-		});
-
-		test("transitions the folder and every descendant, each from its own path", async () => {
-			const accountId = randomId();
-			const { parent, child, grandchild } = await seedSubtree(accountId);
-
-			const written = await repo.transitionSubtree(
-				accountId,
-				parent.mailboxId,
-				{
-					from: [MailboxSyncStatus.synced, MailboxSyncStatus.failed],
-					to: MailboxSyncStatus.pending,
-					newPath: "Archive",
-				},
-			);
-
-			assert.equal(written?.length, 3);
-			assert.equal(
-				(await repo.get(accountId, parent.mailboxId)).pendingPath,
-				"Archive",
-			);
-			assert.equal(
-				(await repo.get(accountId, child.mailboxId)).pendingPath,
-				"Archive/Projects",
-			);
-			assert.equal(
-				(await repo.get(accountId, grandchild.mailboxId)).pendingPath,
-				"Archive/Projects/Alpha",
-			);
-		});
-
-		test("one descendant outside `from` refuses the intent and writes nothing", async () => {
-			const accountId = randomId();
-			const { parent, child, grandchild } = await seedSubtree(accountId);
-			await repo.transition(accountId, grandchild.mailboxId, {
-				from: [MailboxSyncStatus.synced],
-				to: MailboxSyncStatus.deleting,
-			});
-
-			const refused = await repo.transitionSubtree(
-				accountId,
-				parent.mailboxId,
-				{
-					from: [MailboxSyncStatus.synced],
-					to: MailboxSyncStatus.pending,
-					newPath: "Moved/Work",
-				},
-			);
-
-			assert.equal(refused, null);
-			for (const row of [parent, child]) {
-				const after = await repo.get(accountId, row.mailboxId);
-				assert.equal(after.syncStatus, MailboxSyncStatus.synced);
-				assert.equal(after.pendingPath, undefined);
-			}
-			assert.equal(
-				(await repo.get(accountId, grandchild.mailboxId)).syncStatus,
-				MailboxSyncStatus.deleting,
-			);
-		});
-
-		test("an absent folder is a null", async () => {
-			assert.equal(
-				await repo.transitionSubtree(randomId(), "no-such-mailbox", {
-					from: EVERY_STATE,
-					to: MailboxSyncStatus.pending,
-					newPath: "Anywhere",
-				}),
-				null,
-			);
-		});
-	});
-
-	describe("deleteMailboxWithMail — the folder's mail goes with it (D8)", () => {
+	describe("deleteMailboxWithMail — the folder's mail goes with it", () => {
 		const seedMessage = async (mailboxId: string, uid: number) => {
 			const messageId = randomId();
 			await createSqliteRepositories(
@@ -668,7 +511,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("leaves a filter bound to the folder alone", async () => {
-			// D16 refuses the delete while a binding stands, so there is nothing to
+			// The request refuses the delete while a binding stands, so there is nothing to
 			// unbind — and deleting a user's filters as a side effect of a folder
 			// delete is the outcome the design rules out. This is the test that
 			// stops a future refactor doing it.

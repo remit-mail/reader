@@ -3,10 +3,8 @@ import type {
 	CreateMailboxResult,
 	IMailboxRepository,
 	MailboxItem,
-	MailboxStatePredicate,
-	MailboxSubtreeTransitionIntent,
 	MailboxSummary,
-	MailboxTransitionIntent,
+	MailboxTransition,
 	MailboxTransitionWrite,
 	ResultList,
 	UpdateMailboxInput,
@@ -18,13 +16,10 @@ import {
 	and,
 	asc,
 	eq,
-	exists,
 	gt,
 	gte,
 	inArray,
-	isNull,
 	lt,
-	lte,
 	ne,
 	not,
 	notExists,
@@ -57,13 +52,6 @@ const generateMailboxId = () => base36uuid();
 type DB = RepositoryDb;
 
 /**
- * Message subtrees removed per batch by {@link MailboxRepo.deleteMailboxWithMail},
- * matching `SUBTREE_BATCH_SIZE` in the account purge. On SQLite each batch holds
- * the file's write lock, so the bound is what keeps a large folder's delete from
- * parking every other writer behind it (D8).
- */
-
-/**
  * The folders under `path`. A flat namespace nests nothing: with no delimiter
  * the prefix is the folder's own path, which would match every sibling
  * starting with it. Lengths are SQL's, so a path is measured the way `substr`
@@ -73,23 +61,6 @@ const descendantOf = (path: string, delimiter: string): SQL => {
 	if (delimiter.length === 0) return sql`0`;
 	const prefix = `${path}${delimiter}`;
 	return sql`substr(${mailboxTable.fullPath}, 1, length(${prefix})) = ${prefix}`;
-};
-
-/** The WHERE terms of a folder-state transition (folder-rename-and-delete.md D3). */
-const stateTerms = (expected: MailboxStatePredicate): SQL[] => {
-	const terms: SQL[] = [
-		inArray(mailboxTable.syncStatus, [...expected.from]),
-	] as SQL[];
-	if (expected.recordedBy !== undefined) {
-		terms.push(lte(mailboxTable.updatedAt, expected.recordedBy));
-	}
-	if (expected.wherePendingPath === undefined) return terms;
-	terms.push(
-		expected.wherePendingPath === null
-			? isNull(mailboxTable.pendingPath)
-			: eq(mailboxTable.pendingPath, expected.wherePendingPath),
-	);
-	return terms;
 };
 
 /**
@@ -110,7 +81,6 @@ const transitionSet = (
 	write: MailboxTransitionWrite | undefined,
 ) => ({
 	syncStatus: to,
-	...(write?.fullPath !== undefined ? { fullPath: write.fullPath } : {}),
 	...(KEEPS_A_RENAME_TARGET.includes(to)
 		? write?.pendingPath !== undefined
 			? { pendingPath: write.pendingPath }
@@ -119,14 +89,9 @@ const transitionSet = (
 	syncFailureReason: to === "failed" ? (write?.syncFailureReason ?? "") : "",
 });
 
-/**
- * While a change is recorded, `updatedAt` stays the moment it was recorded: the
- * worker knows by it which change the folder waits for (D10). A sync that began
- * before the change can still write its counters here. The time never goes back,
- * so every change that is recorded later has a later one.
- */
+/** While a change waits, this stays the moment it was asked for. */
 const touchedAt = (now: number): SQL =>
-	sql`CASE WHEN ${mailboxTable.syncStatus} IN ('pending', 'deleting') THEN ${mailboxTable.updatedAt} ELSE max(${now}, ${mailboxTable.updatedAt}) END`;
+	sql`CASE WHEN ${mailboxTable.syncStatus} IN ('pending', 'deleting') THEN ${mailboxTable.updatedAt} ELSE ${now} END`;
 
 export function rowToMailbox(
 	row: typeof mailboxTable.$inferSelect,
@@ -384,85 +349,63 @@ export class MailboxRepo implements IMailboxRepository {
 	async transition(
 		accountId: string,
 		mailboxId: string,
-		intent: MailboxTransitionIntent,
+		{ from, to, set }: MailboxTransition,
 	): Promise<MailboxItem | null> {
 		const [row] = await this.db
 			.update(mailboxTable)
-			.set({
-				...transitionSet(intent.to, intent.set),
-				updatedAt: sql`max(${Date.now()}, ${mailboxTable.updatedAt} + 1)`,
-			})
+			.set({ ...transitionSet(to, set), updatedAt: Date.now() })
 			.where(
 				and(
 					eq(mailboxTable.accountId, accountId),
 					eq(mailboxTable.mailboxId, mailboxId),
-					...stateTerms(intent),
+					inArray(mailboxTable.syncStatus, [...from]),
 				),
 			)
 			.returning();
 		return row ? rowToMailbox(row) : null;
 	}
 
-	async transitionSubtree(
-		accountId: string,
-		mailboxId: string,
-		intent: MailboxSubtreeTransitionIntent,
-	): Promise<MailboxItem[] | null> {
-		const root = await this.get(accountId, mailboxId).catch(
-			(error: unknown) => {
-				if (error instanceof NotFoundError) return null;
-				throw error;
-			},
-		);
-		if (!root) return null;
-
-		const inSubtree = and(
-			eq(mailboxTable.accountId, accountId),
-			or(
-				eq(mailboxTable.mailboxId, root.mailboxId),
-				descendantOf(root.fullPath, root.hierarchyDelimiter),
-			),
-		);
-
-		// One statement, so a subtree is never half-renamed: every row takes its
-		// rebased target together, and only while none of them is outside a
-		// from-state. They all take one time, because the event of the change
-		// carries one. Lengths are SQL's, counted the way `substr` counts.
-		const latest = this.db
-			.select({ at: sql`max(${mailboxTable.updatedAt})` })
+	async settleAt(folder: MailboxItem, path: string): Promise<boolean> {
+		const { accountId, mailboxId, fullPath, hierarchyDelimiter } = folder;
+		const ofAccount = eq(mailboxTable.accountId, accountId);
+		// By path, because its job and a folder sync can both settle one rename. The
+		// second one then finds the folder at the new path and changes nothing.
+		const branch = or(
+			eq(mailboxTable.fullPath, fullPath),
+			descendantOf(fullPath, hierarchyDelimiter),
+		) as SQL;
+		const [taken] = await this.db
+			.select({ mailboxId: mailboxTable.mailboxId })
 			.from(mailboxTable)
-			.where(inSubtree);
-		const written = await this.db
-			.update(mailboxTable)
-			.set({
-				...transitionSet(intent.to, undefined),
-				updatedAt: sql`max(${Date.now()}, (${latest}) + 1)`,
-				pendingPath: sql`${intent.newPath} || substr(${mailboxTable.fullPath}, length(${root.fullPath}) + 1)`,
-			})
 			.where(
 				and(
-					inSubtree,
-					not(
-						exists(
-							this.db
-								.select({ mailboxId: mailboxTable.mailboxId })
-								.from(mailboxTable)
-								.where(
-									and(
-										inSubtree,
-										notInArray(mailboxTable.syncStatus, [...intent.from]),
-									),
-								),
-						),
+					ofAccount,
+					not(branch),
+					or(
+						eq(mailboxTable.fullPath, path),
+						descendantOf(path, hierarchyDelimiter),
 					),
 				),
 			)
-			.returning();
-		if (written.length === 0) return null;
-		return [
-			...written.filter((row) => row.mailboxId === root.mailboxId),
-			...written.filter((row) => row.mailboxId !== root.mailboxId),
-		].map(rowToMailbox);
+			.limit(1);
+		if (taken) return false;
+		await this.batch([
+			this.db
+				.update(mailboxTable)
+				.set({
+					// Lengths are SQL's, counted the way `substr` counts.
+					fullPath: sql`${path} || substr(${mailboxTable.fullPath}, length(${fullPath}) + 1)`,
+				})
+				.where(and(ofAccount, branch)),
+			this.db
+				.update(mailboxTable)
+				.set({
+					...transitionSet(MailboxSyncStatus.synced, undefined),
+					updatedAt: Date.now(),
+				})
+				.where(and(ofAccount, eq(mailboxTable.mailboxId, mailboxId))),
+		]);
+		return true;
 	}
 
 	async resolveAccountId(mailboxId: string): Promise<string | null> {
@@ -519,7 +462,8 @@ export class MailboxRepo implements IMailboxRepository {
 			this.db
 				.update(mailboxTable)
 				.set({
-					...transitionSet(MailboxSyncStatus.gone, { fullPath: mailboxId }),
+					...transitionSet(MailboxSyncStatus.gone, undefined),
+					fullPath: mailboxId,
 					specialUse: null,
 					updatedAt: Date.now(),
 				})
@@ -784,7 +728,7 @@ export class MailboxRepo implements IMailboxRepository {
 			);
 		if (!owned) return;
 
-		// Ordered, batched and resumable rather than one transaction (D8). The
+		// Ordered, batched and resumable rather than one transaction. The
 		// caller keeps the row `deleting` until the last commit, so an interrupted
 		// run re-enters here and continues against whatever is left.
 		const rows = await this.db
@@ -797,7 +741,7 @@ export class MailboxRepo implements IMailboxRepository {
 		);
 
 		// `filter` also carries a mailboxId and is deliberately not in that list:
-		// D16 refuses the delete while any filter or role appointment is bound, so
+		// the request refuses the delete while any filter or role appointment is bound, so
 		// there is nothing to unbind, and deleting a user's filters as a side
 		// effect of a folder delete is the outcome the design rules out.
 

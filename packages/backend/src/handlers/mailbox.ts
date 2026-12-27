@@ -165,7 +165,7 @@ export const toMailboxResponse = (
 	lastMessageSyncAt: mailbox.lastMessageSyncAt,
 	syncStatus: mailbox.syncStatus,
 	// The row is the only thing that knows what a rename is aiming at, and
-	// `fullPath` stays the confirmed one throughout (D2), so without this a
+	// `fullPath` stays the confirmed one throughout, so without this a
 	// client cannot tell a create in flight from a rename in flight, name the
 	// target of a failed rename, or offer the right retry.
 	pendingPath: mailbox.pendingPath,
@@ -205,7 +205,7 @@ export const MailboxOperations = {
 			client,
 			accountId,
 		);
-		// A folder mid-mutation is listed, labelled (D11). Hiding a `deleting` one
+		// A folder mid-mutation is listed, labelled. Hiding a `deleting` one
 		// made a delete that does not settle look like a folder that silently
 		// vanished, while the server still held it.
 		const items = withPendingUnseenCounts(

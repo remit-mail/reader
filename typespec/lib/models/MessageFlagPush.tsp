@@ -6,22 +6,9 @@ import "../enums/FlagPushOperation.tsp";
 namespace RemitImap;
 
 @doc("""
-  Pending flag-push marker (issue #1273, epic #1281). Written in the SAME
-  local step that flips a message's `MessageFlag`/`ThreadMessage` read or star
-  state — the marker's existence IS the record that the flip still owes IMAP a
-  push. A marker clears ONLY on a confirmed IMAP STORE; it is never cleared on
-  attempt. References `messageId`, never a UID — the UID (and the message's
-  current mailbox) are resolved fresh at push time (epic invariant 1), so the
-  marker survives unrelated cursor churn or a placement move of the same
-  message.
-  
-  Keyed per FIELD (`messageId` + `flagName`), not per message alone: a message
-  can carry an independent pending read-state marker and a pending star marker
-  at the same time, and flipping one must never clobber the other (epic FAQ —
-  "a flag flip replaces a pending flag flip", scoped per field). At most one
-  pending push exists per (messageId, flagName): a later flip of the SAME
-  field replaces the marker (`put`, not `create`), matching "later intent wins
-  locally".
+  A read, star or keyword change that the mail server doesn't show yet. At most one
+  waits per flag of a mail: a later change of the same flag takes its place. It names
+  the mail and no UID, because the job reads where the mail is when it runs.
   """)
 @entity("messageFlagPush", "remit")
 @index(
@@ -31,7 +18,7 @@ namespace RemitImap;
     sk: [MessageFlagPush.flagName],
   }
 )
-@doc("List every pending flag push for an account — used ONLY to adjust unseenCount at read time (epic #1281 invariant 4: a prediction, never persisted) and by the account-worker cascade delete. Pending markers are expected to be few and short-lived.")
+@doc("The waiting changes of an account, for its unread counts and for its removal.")
 @index(
   "byAccountId",
   {
@@ -41,11 +28,11 @@ namespace RemitImap;
   }
 )
 model MessageFlagPush {
-  @doc("The message this pending flag push applies to (our internal id, never a UID).")
+  @doc("The mail.")
   @visibility(Lifecycle.Read)
   messageId: UUID;
 
-  @doc("The flag field this marker owns (an RFC 9051 system flag, e.g. \\Seen or \\Flagged). A plain string, not the MessageFlagValue union used on MessageFlag — ElectroDB requires composite-key attributes to be string/number/boolean/enum, and this field participates in both the primary sort key and the byAccountId GSI sort key. Scopes 'later intent wins locally' to this field alone — a pending Seen marker and a pending Flagged marker for the same message are independent.")
+  @doc("The flag, such as \\Seen or \\Flagged. A plain string, because it is part of two keys.")
   @visibility(Lifecycle.Read)
   flagName: string;
 
@@ -57,15 +44,15 @@ model MessageFlagPush {
   @visibility(Lifecycle.Read)
   accountConfigId: UUID;
 
-  @doc("Mailbox the message was in when the flip was decided. A denormalized hint for the unseenCount prediction only — the push always re-resolves the message's current mailbox fresh at push time (epic invariant 1), never trusts this field as authoritative.")
+  @doc("The folder of the mail when the change was made. Only the unread counts use it.")
   @visibility(Lifecycle.Read)
   mailboxId: UUID;
 
-  @doc("The IMAP flag transition to apply once pushed.")
+  @doc("Whether the server gets the flag or loses it.")
   @visibility(Lifecycle.Read)
   operation: FlagPushOperation;
 
-  @doc("Explicit state engine (pending -> queued -> processing -> processed). Recovery keys off this field, not control-flow inference — see the enum's own doc.")
+  @doc("Not read any more. It goes with the column.")
   @visibility(Lifecycle.Read)
   state: MessageFlagPushState = MessageFlagPushState.pending;
 

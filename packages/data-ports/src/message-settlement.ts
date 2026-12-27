@@ -38,8 +38,7 @@ export type MessageSettlementFields = Pick<
  * unconditionally would resurrect a give-up a later mutation has settled.
  *
  * One give-up this deliberately does not name. `flag-push` never writes a
- * placement at all — its give-up lives on its own marker row and in an
- * operator alert.
+ * placement at all — it puts the read or star state back.
  */
 export const abandonedMutationOf = (
 	message: MessageSettlementFields,

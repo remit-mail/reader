@@ -166,7 +166,7 @@ const refusal = (match: RegExp) => (error: unknown) =>
 	(error as { statusCode?: number }).statusCode === 400 &&
 	match.test((error as Error).message);
 
-describe("MailboxDetailOperations_deleteMailbox — what it refuses (D4, D16)", () => {
+describe("MailboxDetailOperations_deleteMailbox — what it refuses", () => {
 	it("refuses the inbox", async () => {
 		const { run, deleted } = callDelete({
 			mailbox: folder({ fullPath: "INBOX" }),
@@ -195,7 +195,7 @@ describe("MailboxDetailOperations_deleteMailbox — what it refuses (D4, D16)", 
 	});
 
 	/**
-	 * D16. Refusing is what makes the settled-target rule total: a binding is
+	 * Refusing is what makes the settled-target rule total: a binding is
 	 * only created against a settled folder and only removed by the user, so a
 	 * mailboxId that names nothing never exists and no reader needs a
 	 * missing-target branch.

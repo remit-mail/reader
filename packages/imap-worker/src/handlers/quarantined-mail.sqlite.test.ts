@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
-import type {
-	EraseMailEvent,
-	MailboxManagementEvent,
-	SyncMessageBodyEvent,
-} from "../events.js";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
+import type { EraseMailEvent, SyncMessageBodyEvent } from "../events.js";
 import {
 	openStore,
 	type SeededMessage,

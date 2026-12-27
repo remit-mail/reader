@@ -30,6 +30,7 @@ beforeEach(async () => {
 	account = await seedAccount(store);
 	mailboxQueue = new MailboxQueueService({
 		mailboxService: store.mailbox,
+		messageService: store.message,
 		enqueue: fifoMailboxManagement(capture.fifo),
 	});
 });

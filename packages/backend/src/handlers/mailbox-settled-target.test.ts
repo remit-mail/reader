@@ -1,6 +1,6 @@
 /**
  * Every API write that binds a durable reference to a folder requires that
- * folder to be settled (imap-mutations R2: wait). Driven
+ * folder to be settled. Driven
  * through the real handlers rather than the helper, because the claim is that
  * each call site is wired to it — a helper that nothing calls refuses nothing.
  *

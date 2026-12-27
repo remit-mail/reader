@@ -7,8 +7,8 @@ import {
 import type { FilterItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { ConfigImportRefKind } from "@remit/domain-enums";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
-import type { MailboxManagementEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
@@ -94,15 +94,23 @@ const discover = (w: World, askedAt = Date.now()): Promise<void> =>
 		w.ctx(),
 	);
 
-const creates = (w: World): MailboxManagementEvent[] =>
+const creates = (w: World, folderId: string): MailboxManagementEvent[] =>
 	w
 		.queued()
 		.filter(
-			(body) => body.type === "MAILBOX_CREATE" && body.path === "Invoices",
+			(body) => body.type === "MAILBOX_CREATE" && body.mailboxId === folderId,
 		) as unknown as MailboxManagementEvent[];
 
 const runCreate = async (w: World, receiveCount = 1): Promise<void> => {
-	const [event] = creates(w);
+	const { mailboxId } = (await w.client.mailbox.findByPath(
+		w.account.accountId,
+		"Invoices",
+	)) as { mailboxId: string };
+	const event = w
+		.queued()
+		.find(
+			(body) => body.type === "MAILBOX_CREATE" && body.mailboxId === mailboxId,
+		) as unknown as MailboxManagementEvent;
 	assert.ok(event);
 	await processMailboxManagement(event, w.ctx(), receiveCount, async () => 3);
 };
@@ -180,62 +188,6 @@ describe("a filter imported before its folder exists", () => {
 		assert.equal(filter.actionMailboxId, await folderIdOf(w, "Invoices"));
 	});
 
-	it("waits one more sync when a delete of its folder fails before that folder was identified", async (t) => {
-		const w = await importedFilter(ACTIVE);
-		await discover(w);
-		w.imap.hiddenFromList.add("Invoices");
-		await runCreate(w);
-		w.imap.hiddenFromList.delete("Invoices");
-		const folderId = await folderIdOf(w, "Invoices");
-		const askedAt = Date.now();
-		await w.client.mailboxQueue.deleteMailbox(folderId, w.account.accountId, {
-			permanent: true,
-		});
-		const failDelete = async (): Promise<void> => {
-			const event = w.queued().find((body) => body.type === "MAILBOX_DELETE");
-			assert.ok(event);
-			await processMailboxManagement(
-				event as unknown as MailboxManagementEvent,
-				w.ctx(),
-				1,
-				async () => 3,
-			);
-			const { syncStatus, uidValidity } = await w.client.mailbox.get(
-				w.account.accountId,
-				folderId,
-			);
-			assert.deepEqual(
-				{ syncStatus, uidValidity },
-				{ syncStatus: "failed", uidValidity: 0 },
-			);
-		};
-
-		// The binder's first read, so the sync has already read the server.
-		const { configImport } = w.client;
-		const listImports = configImport.listByAccountConfig.bind(configImport);
-		t.mock.method(
-			configImport,
-			"listByAccountConfig",
-			async (accountConfigId: string) => {
-				await failDelete();
-				return listImports(accountConfigId);
-			},
-			{ times: 1 },
-		);
-		await discover(w, askedAt);
-
-		const waiting = await filterOf(w);
-		assert.equal(waiting.state, "Disabled");
-		assert.equal(waiting.disabledReason, "AwaitingFolder");
-
-		await discover(w);
-
-		const bound = await filterOf(w);
-		assert.equal(bound.state, "Active");
-		assert.equal(bound.disabledReason, "None");
-		assert.equal(bound.actionMailboxId, folderId);
-	});
-
 	it("turns on once, when its own export is merged back while the folder is being created", async () => {
 		const w = await importedFilter(ACTIVE);
 		await discover(w);
@@ -251,7 +203,7 @@ describe("a filter imported before its folder exists", () => {
 		const filter = await filterOf(w);
 		assert.equal(filter.state, "Active");
 		assert.equal(filter.actionMailboxId, await folderIdOf(w, "Invoices"));
-		assert.equal(creates(w).length, 1);
+		assert.equal(creates(w, await folderIdOf(w, "Invoices")).length, 1);
 	});
 
 	it("moves into the folder the newest import names when two still wait", async (t) => {

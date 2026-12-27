@@ -776,102 +776,6 @@ describe("a folder that is rebuilt while a round runs", () => {
 	});
 });
 
-describe("flag pushes the server does not have yet", () => {
-	const markers = async (world: World, messageIds: string[]) => {
-		const { mailboxId } = await folderAt(world, "INBOX");
-		for (const messageId of messageIds) {
-			await world.client.message.create({
-				messageId,
-				mailboxId,
-				uid: 1,
-				sequenceNumber: 1,
-				rfc822Size: 1,
-				internalDate: 0,
-			});
-			await world.client.flagPush.put({
-				messageId,
-				flagName: "\\Seen",
-				accountId: world.account.accountId,
-				accountConfigId: world.account.accountConfigId,
-				mailboxId,
-				operation: "add",
-			});
-		}
-	};
-
-	const rearmed = (world: World) =>
-		world
-			.queued()
-			.filter((body) => body.type === "FLAG_PUSH")
-			.map((body) => body.messageId);
-
-	it("are re-armed by a quiet round, and a tried one by every round", async (t) => {
-		const world = await settledWorld(t);
-		const { accountId } = world.account;
-		await markers(world, ["msg-pending", "msg-queued", "msg-processing"]);
-		for (const marker of await world.client.flagPush.listUnqueuedByAccountId(
-			accountId,
-			0,
-		)) {
-			if (marker.messageId === "msg-queued") {
-				await world.client.flagPush.markWoken(marker);
-			}
-			if (marker.messageId === "msg-processing") {
-				await world.client.flagPush.markTried(marker);
-			}
-		}
-
-		await syncMailboxes(discoveryEvent(accountId), world.ctx());
-		await syncMailboxes(discoveryEvent(accountId), world.ctx());
-
-		assert.deepEqual(rearmed(world).sort(), [
-			"msg-pending",
-			"msg-processing",
-			"msg-processing",
-		]);
-	});
-
-	it("wait in the store while the server is away", async (t) => {
-		const world = await settledWorld(t);
-		await markers(world, ["msg-pending"]);
-		const pool = world.connectVia(() => ({
-			getConnection: async () => {
-				throw new Error("ECONNREFUSED");
-			},
-			disconnect: async () => {},
-		}));
-
-		await assert.rejects(
-			syncMailboxes(
-				discoveryEvent(world.account.accountId),
-				world.ctx({ pool }),
-			),
-			/ECONNREFUSED/,
-		);
-
-		assert.deepEqual(rearmed(world), []);
-	});
-
-	it("are each tried when one send fails, without failing the round", async (t) => {
-		const world = await settledWorld(t);
-		const { accountId } = world.account;
-		await markers(world, ["msg-a", "msg-b"]);
-		let sends = 0;
-		world.queue.answer(async () => {
-			sends += 1;
-			if (sends === 1) throw new Error("queue down");
-		});
-
-		await syncMailboxes(discoveryEvent(accountId), world.ctx());
-
-		assert.deepEqual(rearmed(world).sort(), ["msg-a", "msg-b"]);
-		assert.equal(
-			(await world.client.account.get(accountId)).syncPhase,
-			SyncPhase.complete,
-		);
-	});
-});
-
 describe("mail that stayed without its text", () => {
 	const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -886,6 +790,17 @@ describe("mail that stayed without its text", () => {
 	const round = async (world: World) => {
 		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
 		return askedFor(world);
+	};
+
+	/** The folder that Remit asked for itself, as its job would make it. */
+	const makeWaitingFolders = async (world: World) => {
+		const { accountId } = world.account;
+		for (const row of await world.client.mailbox.listAllByAccount(accountId)) {
+			if (row.syncStatus !== "pending") continue;
+			world.imap.addFolder(row.fullPath);
+		}
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
+		await runQueuedFolderJobs(world);
 	};
 
 	const mailIn = async (world: World, path: string) => {
@@ -918,6 +833,7 @@ describe("mail that stayed without its text", () => {
 
 	it("is asked for again a day later when that request got lost", async (t) => {
 		const world = await settledWorld(t);
+		await makeWaitingFolders(world);
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		t.mock.timers.tick(DAY_MS + 1000);
 		world.queue.answer(async () => {

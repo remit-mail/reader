@@ -943,9 +943,8 @@ export class ApiClient {
 	}
 
 	/**
-	 * Rename a folder — the same PATCH the rename control makes. Records the
-	 * target over the folder and everything under it; the rows keep the paths
-	 * the mail server holds until the RENAME lands.
+	 * Rename a folder — the same PATCH the rename control makes. The folder keeps
+	 * the path the mail server holds until the RENAME lands.
 	 */
 	renameMailbox(
 		accountId: string,

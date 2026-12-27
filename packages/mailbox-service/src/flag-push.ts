@@ -3,16 +3,10 @@ import type {
 	FifoQueueProducer,
 	IMessageFlagPushRepository,
 	MessageFlagPushItem,
+	PutMessageFlagPushInput,
 } from "@remit/data-ports";
 
-/**
- * Event the reconciler (imap-worker `handleFlagPush`) drains. Carries ONLY
- * our own message id + the flag field — never a UID and never the desired
- * operation (that lives on the marker, resolved fresh at push time, epic
- * #1281 invariant 1). The event stays valid across any amount of queue delay
- * or a later local flip of the SAME field (which replaces the marker before
- * this event is ever processed).
- */
+/** Which flag of which mail. The change itself and the place of the mail are read when it is sent. */
 export interface FlagPushEvent {
 	type: "FLAG_PUSH";
 	eventId: string;
@@ -21,142 +15,51 @@ export interface FlagPushEvent {
 	accountConfigId: string;
 	messageId: string;
 	flagName: string;
-	/** Sync has followed all that was on the server before this time. Only a sync round knows it. */
-	followedUntil?: number;
 }
 
-export interface FlagPushLogger {
-	info(obj: Record<string, unknown>, msg: string): void;
-	error(obj: Record<string, unknown>, msg: string): void;
-}
-
-const noopLogger: FlagPushLogger = {
-	info: () => {},
-	error: () => {},
-};
+export type FlagPushOperationValue = PutMessageFlagPushInput["operation"];
 
 export interface FlagPushConfig {
 	markerService: IMessageFlagPushRepository;
 	queue: FifoQueueProducer<FlagPushEvent>;
-	logger?: FlagPushLogger;
 }
 
-export type FlagPushOperationValue = "add" | "remove";
-
 /**
- * `flip` writes a pending flag-push marker, and `wake` sends a best-effort
- * wake-up hint for it (issue #1273, epic #1281). The caller writes the local
- * state in between. The user's intent is durable the moment `flip` returns.
- *
- * A marker is scoped per (`messageId`, `flagName`) — a message can carry
- * an independent pending read-state marker and pending star marker at once
- * (epic FAQ: "a flag flip replaces a pending flag flip", scoped per field).
- * `put` (not `create`) always resets the marker to `pending`, so a later flip
- * of the SAME field simply replaces the earlier marker — "later intent wins
- * locally".
- *
- * The flag flip is durable the instant the marker write
- * lands — the enqueue is purely a latency optimization so the push does not
- * have to wait for the next periodic sync tick. An enqueue failure is
- * therefore swallowed on purpose: it must never fail the caller's request.
- * It must also never be silent — logged with an `alert`-shaped entry so a
- * string of failures (SQS itself unhealthy) is operationally visible, same
- * convention as the enqueue this replaces (`flag-queue.ts`'s prior
- * `flag_sync_enqueue_failed`).
+ * Records a change of one flag and has the worker send it. A later change of the
+ * same flag takes its place. Call `send` after the app shows the change: a quick
+ * worker can already put a refused one back.
  */
 export class FlagPushService {
-	private markerService: IMessageFlagPushRepository;
+	private markers: IMessageFlagPushRepository;
 	private queue: FifoQueueProducer<FlagPushEvent>;
-	private log: FlagPushLogger;
 
-	constructor(config: FlagPushConfig) {
-		this.markerService = config.markerService;
-		this.queue = config.queue;
-		this.log = config.logger ?? noopLogger;
+	constructor({ markerService, queue }: FlagPushConfig) {
+		this.markers = markerService;
+		this.queue = queue;
 	}
 
-	flip = async (params: {
-		accountId: string;
-		accountConfigId: string;
-		messageId: string;
-		mailboxId: string;
-		flagName: string;
-		operation: FlagPushOperationValue;
-	}): Promise<MessageFlagPushItem> => {
-		const {
-			accountId,
-			accountConfigId,
-			messageId,
-			mailboxId,
-			flagName,
-			operation,
-		} = params;
+	record = (change: PutMessageFlagPushInput): Promise<MessageFlagPushItem> =>
+		this.markers.put(change);
 
-		return this.markerService.put({
-			messageId,
-			flagName,
-			accountId,
-			accountConfigId,
-			mailboxId,
-			operation,
+	send = async ({
+		accountId,
+		accountConfigId,
+		messageId,
+		flagName,
+	}: MessageFlagPushItem): Promise<void> => {
+		const eventId = randomUUID();
+		await this.queue.send({
+			body: {
+				type: "FLAG_PUSH",
+				eventId,
+				timestamp: Date.now(),
+				accountId,
+				accountConfigId,
+				messageId,
+				flagName,
+			},
+			groupId: accountId,
+			deduplicationId: eventId,
 		});
-	};
-
-	/**
-	 * Tell the worker about a marker. Call it after the local write: a worker that
-	 * is quick can already undo a refused change, and a local write after that
-	 * would show the change for good.
-	 */
-	wake = async (
-		marker: MessageFlagPushItem,
-		followedUntil?: number,
-	): Promise<void> => {
-		const { accountId, accountConfigId, messageId, flagName } = marker;
-		const params = { accountId, accountConfigId, messageId, flagName };
-		const event: FlagPushEvent = {
-			type: "FLAG_PUSH",
-			eventId: randomUUID(),
-			timestamp: Date.now(),
-			...params,
-			followedUntil,
-		};
-
-		// The marker persisted in `flip` is the durable record — the queue,
-		// per the issue's own words. This send is only a wake-up hint: a
-		// queue-down failure must NOT fail the caller's flip (intent is
-		// already durable) and must NOT be silent either (standing rule: our
-		// infra failing is never a quiet blip). The periodic
-		// drain (issue #1273) still finds and pushes the marker regardless.
-		await this.queue
-			.send({
-				body: event,
-				groupId: accountId,
-				deduplicationId: event.eventId,
-			})
-			.then(async () => {
-				// Only once the hint is CONFIRMED sent: the periodic drain
-				// (`sync-mailboxes.ts`) sends every marker again that has no hint on
-				// its way. The worker can have the marker, or be done with it, before
-				// this runs, and then it stays as the worker left it.
-				await this.markerService.markWoken(marker);
-				this.log.info(
-					{ eventId: event.eventId, ...params },
-					"Enqueued FLAG_PUSH wake-up hint",
-				);
-			})
-			.catch((error: unknown) => {
-				this.log.error(
-					{
-						alert: "flag_push_hint_enqueue_failed",
-						eventId: event.eventId,
-						...params,
-						errorName: (error as { name?: string })?.name,
-						errorCode:
-							(error as { Code?: string })?.Code ??
-							(error as { code?: string })?.code,
-					},
-					"Failed to enqueue FLAG_PUSH wake-up hint (marker persisted; the periodic sync tick will still drain it)",
-				);
-			});
 	};
 }
