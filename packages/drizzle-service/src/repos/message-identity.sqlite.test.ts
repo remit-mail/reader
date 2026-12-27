@@ -110,19 +110,19 @@ describe("finding the row of a sighted mail", () => {
 		);
 	});
 
-	test("listActivePlacements leaves out what a search gave up on, until a person asks for it", async () => {
+	test("listActivePlacements leaves out what has its answer, and not what still waits for one", async () => {
 		await store("untouched", "inbox", 20, SENT + 20);
-		await store("searched", "inbox", 21, SENT + 21);
-		await store("asked", "inbox", 22, SENT + 22);
-		const giveUp = (messageId: string, abandonedMutation: "none" | "move") =>
+		await store("answered", "inbox", 21, SENT + 21);
+		await store("unanswered", "inbox", 22, SENT + 22);
+		const giveBack = (messageId: string, syncStatus: "abandoned" | "failed") =>
 			repos.message.transitionPlacement(
 				messageId,
 				{ status: "active" },
-				{ syncStatus: "abandoned", abandonedMutation },
+				{ syncStatus, abandonedMutation: "move" },
 			);
-		await giveUp("searched", "none");
-		await giveUp("asked", "move");
-		const placed = async (which: "All" | "Settled" | "Asked") =>
+		await giveBack("answered", "abandoned");
+		await giveBack("unanswered", "failed");
+		const placed = async (which: "All" | "Settled") =>
 			(
 				await repos.message.listActivePlacements(
 					folders.inbox,
@@ -133,9 +133,12 @@ describe("finding the row of a sighted mail", () => {
 				.map(({ messageId }) => messageId)
 				.sort();
 
-		assert.deepEqual(await placed("All"), ["asked", "searched", "untouched"]);
-		assert.deepEqual(await placed("Settled"), ["untouched"]);
-		assert.deepEqual(await placed("Asked"), ["asked", "untouched"]);
+		assert.deepEqual(await placed("All"), [
+			"answered",
+			"unanswered",
+			"untouched",
+		]);
+		assert.deepEqual(await placed("Settled"), ["unanswered", "untouched"]);
 	});
 
 	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {

@@ -434,7 +434,9 @@ const search = async (
 		"Search for departed mail ended; the rows of mail that no folder holds were removed",
 	);
 	if (isAnotherLookDue) {
-		throw new Error(`Some mail that left ${mailboxId} has no answer yet`);
+		throw new Error(
+			`Some mail that left ${mailboxId} has no answer yet; asking once more`,
+		);
 	}
 	// While all of these wait for their second look, that one asks for the round.
 	const isAnswered = unproven.length < rows.size;

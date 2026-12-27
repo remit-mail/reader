@@ -1,0 +1,439 @@
+/**
+ * A move, a delete or a filing whose mail left its folder, while the search for it
+ * got no answer. A later sync that misses the mail asks again, until there is an
+ * answer (#2104).
+ */
+import assert from "node:assert/strict";
+import { after, before, describe, it, type TestContext } from "node:test";
+import type { MailboxItem } from "@remit/data-ports";
+import { abandonedMutationOf } from "@remit/data-ports/message-settlement";
+import {
+	MailboxSpecialUse,
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
+import { ExpungeRefusedError } from "@remit/mailbox-service";
+import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
+import type { ProcessContext } from "../context.js";
+import type {
+	EmptyTrashEvent,
+	MessageDeleteEvent,
+	MessageMoveEvent,
+	PlacementMovePushEvent,
+	SyncMessagesEvent,
+} from "../events.js";
+import { askFor, KINDS, type Kind } from "../test-helpers/changes-of-place.js";
+import {
+	mail,
+	openStore,
+	type SeededMessage,
+	type World,
+} from "../test-helpers/test-world.js";
+import { handleEmptyTrash } from "./empty-trash.js";
+import { handleMessageDelete } from "./message-delete.js";
+import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
+import { syncMessages } from "./sync-messages.js";
+
+let store: Awaited<ReturnType<typeof openStore>>;
+
+before(async () => {
+	store = await openStore();
+});
+
+after(() => store.close());
+
+type Job =
+	| EmptyTrashEvent
+	| MessageDeleteEvent
+	| MessageMoveEvent
+	| PlacementMovePushEvent
+	| SyncMessagesEvent;
+
+const LABEL = "label";
+
+const ATTEMPTS = [1, 2, 3];
+
+const run = async (
+	job: Job,
+	ctx: ProcessContext,
+	receiveCount: number,
+): Promise<void> => {
+	switch (job.type) {
+		case "EMPTY_TRASH":
+			return handleEmptyTrash(job, ctx);
+		case "MESSAGE_DELETE":
+			return handleMessageDelete(job, ctx, receiveCount);
+		case "MESSAGE_MOVE":
+			return handleMessageMove(job, ctx, receiveCount);
+		case "PLACEMENT_MOVE_PUSH":
+			return handlePlacementMovePush(job, ctx, receiveCount);
+		case "SYNC_MESSAGES":
+			return syncMessages(job, ctx);
+	}
+};
+
+const arrange = async () => {
+	const w = await store.world();
+	const folders = {
+		INBOX: await w.folder("INBOX"),
+		Projects: await w.folder("Projects"),
+		Archive: await w.folder("Archive"),
+		Trash: await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash }),
+		Travel: await w.folder("Travel"),
+	};
+	let at = 0;
+	/** The jobs that were sent since the last call. */
+	const sent = (): Job[] => {
+		const jobs = w.queued().slice(at) as never as Job[];
+		at = w.queued().length;
+		return jobs;
+	};
+	/** Runs these jobs and all that they send, and says how many were a search. */
+	const finish = async (jobs = sent(), ctx = w.ctx()): Promise<number> => {
+		let searches = 0;
+		for (let next = jobs; next.length > 0; next = sent()) {
+			for (const job of next) {
+				if (job.type === "PLACEMENT_MOVE_PUSH") searches += 1;
+				for (const attempt of ATTEMPTS) {
+					const isDone = await run(job, ctx, attempt).then(
+						() => true,
+						() => false,
+					);
+					if (isDone) break;
+				}
+			}
+		}
+		return searches;
+	};
+	return { w, folders, sent, finish };
+};
+
+type Arranged = Awaited<ReturnType<typeof arrange>>;
+
+/** The mail server gives no answer. */
+const away = (w: World): ProcessContext =>
+	w.ctx({
+		pool: w.connectVia(() => ({
+			getConnection: async () => {
+				throw new Error("Connection reset");
+			},
+			disconnect: async () => {},
+		})),
+	});
+
+/** One folder gives no access, so the next search ends in doubt. */
+const denyArchive = ({ imap }: World): void => {
+	imap.justBefore.set("EXAMINE Archive", () => {
+		imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+	});
+};
+
+const target = (kind: Kind, { Trash, Travel }: Arranged["folders"]) =>
+	kind === "move to Trash" ? Trash : Travel;
+
+/** A mail in Projects, and the job of what was asked for it. */
+const askedFor = async (kind: Kind) => {
+	const a = await arrange();
+	const message = await a.w.message(a.folders.Projects);
+	a.sent();
+	await askFor(
+		kind,
+		a.w,
+		message.messageId,
+		a.folders.Projects,
+		target(kind, a.folders),
+	);
+	const [job] = a.sent();
+	assert.ok(job);
+	return { ...a, message, job };
+};
+
+const labelled = async (
+	w: World,
+	folder: MailboxItem,
+): Promise<SeededMessage> => {
+	const message = await w.message(folder);
+	await w.client.messageLabel.apply({
+		accountConfigId: w.account.accountConfigId,
+		messageId: message.messageId,
+		labelId: LABEL,
+	});
+	return message;
+};
+
+const labels = async (w: World, messageId: string): Promise<number> =>
+	(await w.client.messageLabel.listByMessageId(messageId)).length;
+
+const NAMED = {
+	"move to Trash": MessageMutation.delete,
+	"permanent delete": MessageMutation.delete,
+	move: MessageMutation.move,
+	filing: MessageMutation.none,
+};
+
+/** In its old folder, and shown as "Not moved" or "Not deleted" unless a filter filed it. */
+const assertShown = async (
+	w: World,
+	{ messageId }: SeededMessage,
+	kind: Kind,
+	syncStatus: string,
+): Promise<void> => {
+	const row = await w.row(messageId);
+	assert.ok(row);
+	assert.equal(row.status, MessageStatus.active);
+	assert.equal(row.syncStatus, syncStatus);
+	assert.equal(abandonedMutationOf(row), NAMED[kind]);
+};
+
+for (const kind of KINDS) {
+	describe(`a ${kind} of a mail that another program took`, () => {
+		it("is cleared by a later sync when its search got no answer", async () => {
+			const { w, folders, finish, message, job } = await askedFor(kind);
+			w.imap.expunge("Projects", message.uid);
+			await run(job, w.ctx(), 1);
+
+			await finish(undefined, away(w));
+			await assertShown(w, message, kind, MessageSyncStatus.failed);
+
+			await w.sync(folders.Projects.mailboxId);
+			assert.equal(await finish(), 1);
+			assert.equal(await w.row(message.messageId), undefined);
+		});
+
+		it("isn't searched for again by a sync when its search ended in doubt", async () => {
+			const { w, folders, finish, message, job } = await askedFor(kind);
+			w.imap.expunge("Projects", message.uid);
+			denyArchive(w);
+			await finish([job]);
+			await assertShown(w, message, kind, MessageSyncStatus.abandoned);
+
+			await w.sync(folders.Projects.mailboxId);
+			assert.equal(await finish(), 0);
+			await assertShown(w, message, kind, MessageSyncStatus.abandoned);
+		});
+	});
+}
+
+for (const kind of KINDS.filter((other) => other !== "permanent delete")) {
+	describe(`a ${kind} that is tried again when its folder is gone`, () => {
+		const removeTarget = async ({ w, folders }: Arranged): Promise<void> => {
+			const { fullPath, mailboxId } = target(kind, folders);
+			w.imap.removeFolder(fullPath);
+			await w.client.mailbox.delete(w.account.accountId, mailboxId);
+		};
+
+		for (const hasUid of [true, false]) {
+			it(`clears a mail that had moved, ${hasUid ? "by its UID" : "also when its row has no UID"}`, async () => {
+				const { message, job, ...a } = await askedFor(kind);
+				a.w.imap.expunge("Projects", message.uid);
+				if (!hasUid) {
+					await a.w.client.message.transitionPlacement(
+						message.messageId,
+						{},
+						{ uid: 0 },
+					);
+				}
+				await removeTarget(a);
+
+				await run(job, a.w.ctx(), 2);
+				assert.ok(await a.w.row(message.messageId));
+
+				assert.equal(await a.finish(), 1);
+				assert.equal(await a.w.row(message.messageId), undefined);
+			});
+		}
+
+		it("keeps a mail that never left, and asks no other folder", async () => {
+			const { message, job, ...a } = await askedFor(kind);
+			await removeTarget(a);
+
+			await run(job, a.w.ctx(), 2);
+			await a.finish();
+
+			const row = await a.w.row(message.messageId);
+			assert.equal(row?.mailboxId, a.folders.Projects.mailboxId);
+			assert.equal(row?.uid, message.uid);
+			assert.equal(row?.status, MessageStatus.active);
+			assert.equal(
+				abandonedMutationOf(row),
+				kind === "move to Trash"
+					? MessageMutation.delete
+					: MessageMutation.none,
+			);
+			assert.deepEqual(a.w.imap.commands("LIST"), []);
+		});
+	});
+}
+
+describe("a permanent delete that had its last try", () => {
+	it("sends no search, and a later sync clears the mail once it is gone", async () => {
+		const { w, folders, finish, message, job } =
+			await askedFor("permanent delete");
+		for (const attempt of ATTEMPTS) {
+			await run(job, away(w), attempt).catch(() => {});
+		}
+		await assertShown(w, message, "permanent delete", MessageSyncStatus.failed);
+		assert.equal(await finish(), 0);
+
+		w.imap.expunge("Projects", message.uid);
+		await w.sync(folders.Projects.mailboxId);
+		await finish();
+		assert.equal(await w.row(message.messageId), undefined);
+	});
+
+	it("has its answer when the server refused to erase the mail", async () => {
+		const { w, message, job } = await askedFor("permanent delete");
+		for (const attempt of ATTEMPTS) {
+			w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Projects");
+			await run(job, w.ctx(), attempt).catch(() => {});
+		}
+		await assertShown(
+			w,
+			message,
+			"permanent delete",
+			MessageSyncStatus.abandoned,
+		);
+	});
+});
+
+/** A copy in Archive, which is another mail under the same Message-ID when it was `changed`. */
+const copyInArchive = async (
+	{ w, folders }: Arranged,
+	{ messageIdHeader }: SeededMessage,
+	copy: "same" | "changed",
+): Promise<string> => {
+	const uid = w.imap.deliver(
+		"Archive",
+		mail(messageIdHeader, copy === "same" ? undefined : "[LIST] test"),
+	);
+	const { mailboxId } = folders.Archive;
+	await w.sync(mailboxId);
+	const row = (await w.client.message.listAllByMailbox(mailboxId)).find(
+		(other) => other.uid === uid,
+	);
+	assert.ok(row);
+	return row.messageId;
+};
+
+describe("labelled mails with copies that were deleted together", () => {
+	for (const kind of ["move to Trash", "permanent delete"] as const) {
+		it(`are all cleared by later syncs when no search got an answer (${kind})`, async () => {
+			const a = await arrange();
+			const { w, folders, finish, sent } = a;
+			const mails = [];
+			for (const copy of ["same", "changed", "same", "same"] as const) {
+				const message = await labelled(w, folders.Projects);
+				const copyId = await copyInArchive(a, message, copy);
+				mails.push({ message, copy, copyId });
+			}
+			sent();
+			for (const { message } of mails) {
+				const { Projects, Trash } = folders;
+				await askFor(kind, w, message.messageId, Projects, Trash);
+			}
+			w.imap.empty("Projects");
+			for (const job of sent()) await run(job, w.ctx(), 1);
+			await finish(undefined, away(w));
+			for (const { message } of mails) {
+				await assertShown(w, message, kind, MessageSyncStatus.failed);
+			}
+
+			await w.sync(folders.Projects.mailboxId);
+			await finish();
+
+			for (const { message, copy, copyId } of mails) {
+				if (copy === "same") {
+					assert.equal(await w.row(message.messageId), undefined);
+					assert.equal(await labels(w, copyId), 1);
+				} else {
+					await assertShown(w, message, kind, MessageSyncStatus.abandoned);
+					assert.equal(await labels(w, message.messageId), 1);
+					assert.equal(await labels(w, copyId), 0);
+				}
+			}
+		});
+	}
+});
+
+describe("a mail that Trash no longer has when Empty Trash is pressed", () => {
+	const press = async ({ w, sent }: Arranged): Promise<Job[]> => {
+		const { accountConfigId, accountId } = w.account;
+		await w.client.messageMove.emptyTrash(accountConfigId, accountId);
+		return sent();
+	};
+
+	/** What came before the press that has to clear the mail. */
+	const before: Record<
+		string,
+		(a: Arranged, message: SeededMessage, t: TestContext) => Promise<void>
+	> = {
+		"another program erased it": async ({ w }, { uid }) =>
+			w.imap.expunge("Trash", uid),
+		"an earlier press was cut off": async (a, _, t) => {
+			const jobs = await press(a);
+			const stop = t.mock.method(a.w.client.message, "deleteErased", () => {
+				throw new Error("the process stopped");
+			});
+			for (const job of jobs) {
+				await assert.rejects(run(job, a.w.ctx(), 1), /the process stopped/);
+			}
+			stop.mock.restore();
+			for (const job of jobs) await run(job, a.w.ctx(), 2);
+			a.sent();
+		},
+		"the search after an earlier press ended in doubt": async (a, { uid }) => {
+			const jobs = await press(a);
+			a.w.imap.expunge("Trash", uid);
+			denyArchive(a.w);
+			await a.finish(jobs);
+		},
+	};
+
+	for (const [name, happen] of Object.entries(before)) {
+		it(`goes when ${name}`, async (t) => {
+			const a = await arrange();
+			const message = await a.w.message(a.folders.Trash);
+			a.sent();
+			await happen(a, message, t);
+			assert.ok(await a.w.row(message.messageId));
+
+			await a.finish(await press(a));
+
+			assert.equal(await a.w.row(message.messageId), undefined);
+		});
+
+		it(`gives its labels to a copy that is the same mail when ${name}`, async (t) => {
+			const a = await arrange();
+			const message = await labelled(a.w, a.folders.Trash);
+			const copyId = await copyInArchive(a, message, "same");
+			a.sent();
+			await happen(a, message, t);
+
+			await a.finish(await press(a));
+
+			assert.equal(await a.w.row(message.messageId), undefined);
+			assert.equal(await labels(a.w, copyId), 1);
+		});
+
+		it(`stays with its labels when ${name} and the copy is another mail`, async (t) => {
+			const a = await arrange();
+			const message = await labelled(a.w, a.folders.Trash);
+			const copyId = await copyInArchive(a, message, "changed");
+			a.sent();
+			await happen(a, message, t);
+
+			await a.finish(await press(a));
+
+			await assertShown(
+				a.w,
+				message,
+				"move to Trash",
+				MessageSyncStatus.abandoned,
+			);
+			assert.equal(await labels(a.w, message.messageId), 1);
+			assert.equal(await labels(a.w, copyId), 0);
+		});
+	}
+});

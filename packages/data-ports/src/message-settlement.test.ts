@@ -63,21 +63,33 @@ describe("abandonedMutationOf", () => {
 		);
 	});
 
+	test("names the mutation of a row that was given back without an answer", () => {
+		for (const mutation of [MessageMutation.delete, MessageMutation.move]) {
+			assert.equal(
+				abandonedMutationOf(
+					row({
+						syncStatus: MessageSyncStatus.failed,
+						abandonedMutation: mutation,
+					}),
+				),
+				mutation,
+			);
+		}
+	});
+
 	/**
-	 * `failed` is the transient attempt marker — every handler writes it and
-	 * re-throws for redelivery (imap-mutations R3) — so it can never mean a
-	 * give-up, whatever `status` sits beside it. This is issue #1153: before the
-	 * give-up had a value of its own, these three were the same row.
+	 * Every handler writes `failed` before it re-throws for redelivery (imap-mutations
+	 * R3), also on a permanent delete, whose mark is `delete` (issue #1153).
 	 */
-	for (const status of [
-		MessageStatus.active,
-		MessageStatus.moving,
-		MessageStatus.deleting,
-	]) {
+	for (const status of [MessageStatus.moving, MessageStatus.deleting]) {
 		test(`a ${status} row mid-retry is not a give-up`, () => {
 			assert.equal(
 				abandonedMutationOf(
-					row({ status, syncStatus: MessageSyncStatus.failed }),
+					row({
+						status,
+						syncStatus: MessageSyncStatus.failed,
+						abandonedMutation: MessageMutation.delete,
+					}),
 				),
 				MessageMutation.none,
 			);

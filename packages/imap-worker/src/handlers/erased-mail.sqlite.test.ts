@@ -296,7 +296,9 @@ const moveAndSearch = async ({
 		w.account.accountId,
 		folder.mailboxId,
 	);
-	w.imap.expunge(folder.fullPath, uid);
+	if (w.imap.uids(folder.fullPath).includes(uid)) {
+		w.imap.expunge(folder.fullPath, uid);
+	}
 	await handleMessageMove(
 		last<MessageMoveEvent>(w, "MESSAGE_MOVE"),
 		w.ctx(),
@@ -346,7 +348,7 @@ describe("a mail that a search finds nowhere", () => {
 		assert.deepEqual(await leftOf(a.w, a.messageId), EVERYTHING);
 
 		await a.w.client.messageLabel.remove(a.messageId, LABEL);
-		await search(a.w, a.w.ctx(), 2);
+		await moveAndSearch(a);
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(await leftOf(a.w, a.messageId), {
 			labels: [],
