@@ -161,6 +161,6 @@ Start with `remit status`. `remit logs` shows more, and Ctrl+C ends it.
 
 Run the installer again with the options on this page. Do it in the directory where you ran it the first time, because it looks for the folder `reader` there. Your accounts, mail and keys stay. Everybody signs in again at the new address.
 
-For another address on the same tunnel, first add a route for the new name at Cloudflare. You can then leave out `--tunnel-token-file`.
+For another address on the same tunnel, first add a route for the new name at Cloudflare. You can then leave out `--tunnel-token-file`. If people sign in with Google or Microsoft on your server, add the new address there too. [The page about Google](../../operations/google-sign-in/) says where.
 
 To use your mail in claude.ai or another MCP client through the tunnel, set Cloudflare up as [the page about the connector](../../operations/mcp/) says.
