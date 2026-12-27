@@ -412,6 +412,40 @@ describe("deleting a folder", () => {
 		await erase();
 	});
 
+	it("follows the moves that the app asks for right before it, and loses no mail when it comes first", async () => {
+		for (const isFirst of [false, true]) {
+			await arrange();
+			const target = await w.folder("Kept");
+			await w.client.messageMove.moveMessage(
+				w.account.accountConfigId,
+				message.messageId,
+				target.mailboxId,
+				w.account.accountId,
+				work.mailboxId,
+			);
+			const move = w.queued().at(-1) as never;
+			await erase({});
+			let job = lastJob();
+
+			if (isFirst) {
+				await run(job);
+				assert.match(`${(await shown("Work"))?.[2]}`, /still holds 1 message/);
+			}
+			await processEvent(move, w.ctx(), 1, async () => LAST_TRY);
+			if (isFirst) {
+				await erase({});
+				job = lastJob();
+			}
+			await run(job);
+
+			assert.equal(w.imap.hasFolder("Work"), false);
+			assert.equal(await shown("Work"), null);
+			const kept = await w.row(message.messageId);
+			assert.equal(kept?.mailboxId, target.mailboxId);
+			assert.equal(w.imap.messages("Kept").length, 1);
+		}
+	});
+
 	it("erases nothing for a job from before the person chose to move the mail", async () => {
 		await arrange();
 		await erase({ permanent: true });

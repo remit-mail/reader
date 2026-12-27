@@ -172,8 +172,12 @@ export class MailboxQueueService {
 			to: MailboxSyncStatus.deleting,
 		});
 		// Asked after the folder is marked, because no move starts from then on. A move
-		// that is refused later leaves its mail here, and the delete would take it.
-		if (await hasMailOnTheWay(messageService, accountId, mailboxId)) {
+		// that is refused later leaves its mail here, and this delete would take it. One
+		// that takes no mail leaves such a folder alone, so it can follow the moves.
+		if (
+			takesMail &&
+			(await hasMailOnTheWay(messageService, accountId, mailboxId))
+		) {
 			await mailboxService.transition(accountId, mailboxId, {
 				from: [MailboxSyncStatus.deleting],
 				to: MailboxSyncStatus.synced,
