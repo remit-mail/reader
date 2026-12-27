@@ -1388,7 +1388,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				and(
 					eq(messageTable.messageId, found.messageId),
 					or(
-						and(eq(mailboxTable.accountId, accountId)),
+						eq(mailboxTable.accountId, accountId),
 						// Without the row of its folder only the id says whose mail it is.
 						and(
 							isNull(mailboxTable.mailboxId),

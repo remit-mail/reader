@@ -25,15 +25,13 @@ export const APPENDED_UID_UNREPORTED = -1;
 export const APPENDED_UID_BY_SERVER = -2;
 
 /**
- * Whether the copy in Sent exists. One definition, because the handler deciding
- * whether to APPEND and the repair deciding what a stranded row means both have
- * to agree on it exactly.
+ * Whether the copy in Sent exists.
  *
  * Only the two values that mean "filed" say so, rather than everything that is
  * not `APPENDED_UID_NONE`. The two mistakes are not each other's equal: reading
  * a filed row as unfiled files a second copy the user then deletes, and reading
  * an unfiled row as filed drops the row of a delivered message that is in no
- * folder — the disappearance the whole repair exists to prevent (#824).
+ * folder.
  */
 export const isSentCopyFiled = (
 	message: Pick<OutboxMessageItem, "appendedUid">,

@@ -200,17 +200,6 @@ export {
 	type RemitRootDeps,
 	reconcileRemitFolders,
 } from "./label-folders.js";
-export {
-	backfillListIds,
-	type ListIdBackfillCheckpoint,
-	type ListIdBackfillCheckpointStore,
-	type ListIdBackfillDeps,
-	type ListIdBackfillLogger,
-	type ListIdBackfillOptions,
-	type ListIdBackfillProgress,
-	type ListIdBackfillResult,
-	type ListIdBackfillTotals,
-} from "./list-id-backfill.js";
 export { couldBeSameMail } from "./mail-identity.js";
 export {
 	guardConnectionCursor,

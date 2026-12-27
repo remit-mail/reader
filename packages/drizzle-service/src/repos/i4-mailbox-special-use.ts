@@ -236,24 +236,8 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 	async resolveJunkRolesForConfig(
 		accountConfigId: string,
 	): Promise<JunkRoleMailboxes> {
-		return this.resolveJunkRoles(
-			await this.accounts.listAllByAccountConfig(accountConfigId),
-		);
-	}
-
-	/**
-	 * The same answer for every account the instance holds. A mailbox id belongs
-	 * to exactly one account, so a union across accounts is no less selective
-	 * than asking each of them separately — which is what lets the boot sweep
-	 * run one pass over the address table instead of one per config.
-	 */
-	async resolveJunkRolesForInstance(): Promise<JunkRoleMailboxes> {
-		return this.resolveJunkRoles(await this.accounts.listAll());
-	}
-
-	private async resolveJunkRoles(
-		accounts: readonly AppointedAccount[],
-	): Promise<JunkRoleMailboxes> {
+		const accounts =
+			await this.accounts.listAllByAccountConfig(accountConfigId);
 		if (accounts.length === 0) {
 			return { junkMailboxIds: [], trashMailboxIds: [] };
 		}

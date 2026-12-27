@@ -32,7 +32,7 @@ const UNFILED_SIGNED_OUT =
 	"This message was sent, but remit couldn't store a copy in Sent, because this account has to sign in again. Do that in Settings → Accounts for your next messages.";
 
 const ROW_SURVIVED_ITS_DELETE =
-	"Sent message was filed but its outbox row survived its delete and stays hidden until the boot-time repair";
+	"Sent message was filed but its outbox row survived its delete and stays hidden";
 
 const unfiledNotStored = (fullPath: string, error: unknown): string => {
 	const sent = `This message was sent, but remit couldn't store a copy in ${fullPath}`;
@@ -67,8 +67,7 @@ interface Filing {
  * that send and has none. The person can have edited the mail since, or sent it
  * again. Then the job is about another mail than the row, and does nothing.
  *
- * The row can also be gone: an earlier delivery deleted it, or the boot repair
- * dropped it on the strength of a recorded uid. Then the work is done.
+ * The row can also be gone: an earlier delivery deleted it. Then the work is done.
  */
 export const readSentMessage = async (
 	outboxMessage: Pick<IOutboxMessageRepository, "get" | "updateIfClaimed">,
@@ -166,7 +165,7 @@ export const handleAppendSentMessage = async (
 	//
 	// Files first, row second, the same order outbox-queue.ts discards a draft
 	// in. Nothing but this row points at those objects: a row that outlives its
-	// files is hidden and the boot repair drops it, while files that outlive
+	// files is hidden, while files that outlive
 	// their row name a message nothing can reach and are vouched for forever.
 	const dropOutboxRow = async (): Promise<void> => {
 		await outboxAttachmentService.discardAll(
@@ -184,7 +183,7 @@ export const handleAppendSentMessage = async (
 	// Everything this recovers from happened after the copy reached Sent, so
 	// re-appending is off the table and the delete is the only step left to
 	// retry. Below the redrive budget that retry is worth having; at it the
-	// record would dead-letter, so the row is left at `sent` for the repair.
+	// record would dead-letter, so the row is left at `sent`, which every view hides.
 	const retryDropWithinBudget = (error: unknown): void => {
 		if (receiveCount < config.attempts.appendSent) throw error;
 		log.error({ accountId, outboxMessageId, error }, ROW_SURVIVED_ITS_DELETE);
@@ -328,8 +327,7 @@ export const handleAppendSentMessage = async (
 
 	// The APPEND landed: the copy is in Sent whatever failed after it, so there
 	// is nothing to settle as unfiled. A row that outlives its delete holds
-	// `sent`, which every view hides, until the migrator's boot-time stranded-row
-	// repair drops it — the next container start, not sooner (#824).
+	// `sent`, which every view hides.
 	if (isSentCopyFiled({ appendedUid })) {
 		if (failure) {
 			log.error(

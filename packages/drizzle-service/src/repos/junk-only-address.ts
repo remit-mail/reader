@@ -1,16 +1,5 @@
 import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
 import type { SqliteValue } from "../sqlite.js";
-import type { SqliteRepairClient } from "./client.js";
-
-export type JunkOnlyRepairMode = "check" | "repair";
-
-export interface JunkOnlyReport {
-	readonly mode: JunkOnlyRepairMode;
-	readonly withholdable: number;
-	readonly withheld: number;
-	readonly restorable: number;
-	readonly restored: number;
-}
 
 /** A statement or fragment with the values its `?` placeholders take, in order. */
 export interface BoundSql {
@@ -49,14 +38,12 @@ const sightingWhere = (extra: string): string => `exists (
 
 /**
  * Whether the message that just moved is itself on live mail. That answers for
- * every address it names, so none of their other mail is read. A sweep has no
- * such message.
+ * every address it names, so none of their other mail is read.
  */
 const movedToLiveMail = (
 	roles: JunkRoleMailboxes,
-	messageId: string | undefined,
+	messageId: string,
 ): BoundSql => {
-	if (messageId === undefined) return MATCHES_NOTHING;
 	const inJunk = inMailboxes(roles.junkMailboxIds);
 	const inTrash = inMailboxes(roles.trashMailboxIds);
 	return {
@@ -68,16 +55,13 @@ const movedToLiveMail = (
 	};
 };
 
-/** The addresses the moved message names, or every address for a sweep. */
-const namedBy = (messageId: string | undefined): BoundSql =>
-	messageId === undefined
-		? { sql: "", params: [] }
-		: {
-				sql: ` AND address.address_id IN (
+/** The addresses the moved message names. */
+const namedBy = (messageId: string): BoundSql => ({
+	sql: ` AND address.address_id IN (
 		SELECT address_id FROM envelope_address WHERE message_id = ?
 	)`,
-				params: [messageId],
-			};
+	params: [messageId],
+});
 
 const ACCOUNT_HAS_CORRESPONDED = `(
 	address.outbound_count > 0
@@ -90,14 +74,14 @@ const ACCOUNT_HAS_CORRESPONDED = `(
  * No account in scope has a Junk folder, so nothing is known about any
  * sighting: the mark cannot be earned. Silence is not the same as "every
  * message is live mail" — read that way, one move would restore every address
- * the sweep had withheld.
+ * that is withheld.
  *
  * Live mail is looked for before Junk. Most addresses are on live mail, so that
  * look ends at one of their first mails, and few of them were ever in Junk.
  */
 const withholdable = (
 	roles: JunkRoleMailboxes,
-	messageId?: string,
+	messageId: string,
 ): BoundSql => {
 	if (roles.junkMailboxIds.length === 0) return MATCHES_NOTHING;
 	const inJunk = inMailboxes(roles.junkMailboxIds);
@@ -123,7 +107,7 @@ const withholdable = (
  * unanswerable without knowing which folder is Junk. Standing the account
  * gave the address itself still lifts it: that evidence needs no folder.
  */
-const restorable = (roles: JunkRoleMailboxes, messageId?: string): BoundSql => {
+const restorable = (roles: JunkRoleMailboxes, messageId: string): BoundSql => {
 	if (roles.junkMailboxIds.length === 0) {
 		return {
 			sql: `${flagIsSet(JUNK_ONLY_FLAG)}
@@ -147,7 +131,7 @@ export const withholdSql = (
 	roles: JunkRoleMailboxes,
 	now: number,
 	setBy: string,
-	messageId?: string,
+	messageId: string,
 ): BoundSql => {
 	const predicate = withholdable(roles, messageId);
 	const scope = namedBy(messageId);
@@ -164,7 +148,7 @@ export const withholdSql = (
 export const restoreSql = (
 	roles: JunkRoleMailboxes,
 	now: number,
-	messageId?: string,
+	messageId: string,
 ): BoundSql => {
 	const predicate = restorable(roles, messageId);
 	const scope = namedBy(messageId);
@@ -174,77 +158,4 @@ export const restoreSql = (
 	 WHERE ${predicate.sql}${scope.sql}`,
 		params: [now, ...predicate.params, ...scope.params],
 	};
-};
-
-const REPAIR_SET_BY = "junk-only-repair";
-
-const countWhere = async (
-	client: SqliteRepairClient,
-	predicate: BoundSql,
-): Promise<number> => {
-	const [row] = (await client.all(
-		`SELECT count(*) AS row_count FROM address WHERE ${predicate.sql}`,
-		predicate.params,
-	)) as { row_count: number }[];
-	return row?.row_count ?? 0;
-};
-
-export const sweepJunkOnlyAddresses = async (
-	client: SqliteRepairClient,
-	mode: JunkOnlyRepairMode,
-	roles: JunkRoleMailboxes,
-	now: number = Date.now(),
-): Promise<JunkOnlyReport> => {
-	const withholdableCount = await countWhere(client, withholdable(roles));
-	const restorableCount = await countWhere(client, restorable(roles));
-
-	if (mode === "check") {
-		return {
-			mode,
-			withholdable: withholdableCount,
-			withheld: 0,
-			restorable: restorableCount,
-			restored: 0,
-		};
-	}
-
-	const withhold = withholdSql(roles, now, REPAIR_SET_BY);
-	const withheld =
-		withholdableCount === 0
-			? 0
-			: await client.run(withhold.sql, withhold.params);
-
-	const restore = restoreSql(roles, now);
-	const restored =
-		restorableCount === 0 ? 0 : await client.run(restore.sql, restore.params);
-
-	return {
-		mode,
-		withholdable: withholdableCount,
-		withheld,
-		restorable: restorableCount,
-		restored,
-	};
-};
-
-export const formatJunkOnlyReport = (report: JunkOnlyReport): string[] => {
-	if (report.withholdable === 0 && report.restorable === 0) {
-		return ["no address stands only on mail in Junk"];
-	}
-	const lines: string[] = [];
-	if (report.withholdable > 0) {
-		lines.push(
-			report.mode === "check"
-				? `${report.withholdable} address(es) stand only on mail in Junk, would be withheld from autocomplete`
-				: `${report.withheld} of ${report.withholdable} address(es) standing only on mail in Junk withheld from autocomplete`,
-		);
-	}
-	if (report.restorable > 0) {
-		lines.push(
-			report.mode === "check"
-				? `${report.restorable} withheld address(es) now stand on live mail, would be restored`
-				: `${report.restored} of ${report.restorable} withheld address(es) restored to autocomplete`,
-		);
-	}
-	return lines;
 };

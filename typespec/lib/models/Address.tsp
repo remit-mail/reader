@@ -66,7 +66,7 @@ model WellknownFlag extends AddressFlagBase {
   value: boolean;
 }
 
-@doc("Address was only ever seen on mail in a Junk folder: withheld from autocomplete suggestions until the account corresponds with it, flags it, or meets it on live mail. Written by sync and by the boot-time repair; clear it by naming this key in `UpdateAddressInput.clearFlags`.")
+@doc("Address was only ever seen on mail in a Junk folder: withheld from autocomplete suggestions until the account corresponds with it, flags it, or meets it on live mail. Written by sync; clear it by naming this key in `UpdateAddressInput.clearFlags`.")
 model JunkOnlyFlag extends AddressFlagBase {
   value: boolean;
 }

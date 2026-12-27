@@ -9,7 +9,6 @@ import {
 	inArray,
 	lt,
 	lte,
-	type SQL,
 	sql,
 } from "drizzle-orm";
 import {
@@ -601,29 +600,6 @@ export class QueueStore {
 				.values({ id: 1, release })
 				.onConflictDoUpdate({ target: releaseRedrive.id, set: { release } })
 				.run();
-		}, IMMEDIATE);
-	}
-
-	/**
-	 * Give every message in one queue the body that `rewritten`, an expression
-	 * over its row, answers; NULL leaves it alone. Order, receive count and
-	 * receipt handle stay as they were.
-	 */
-	rewriteBodies(queueName: string, rewritten: SQL<string | null>): void {
-		this.db.transaction((): void => {
-			const rows = this.db
-				.select({ id: messages.id, body: rewritten })
-				.from(messages)
-				.where(eq(messages.queueName, queueName))
-				.all();
-			for (const { id, body } of rows) {
-				if (body === null) continue;
-				this.db
-					.update(messages)
-					.set({ body, md5Body: md5Hex(body) })
-					.where(eq(messages.id, id))
-					.run();
-			}
 		}, IMMEDIATE);
 	}
 
