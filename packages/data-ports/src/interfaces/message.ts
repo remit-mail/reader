@@ -12,6 +12,7 @@ import type {
 	ResultList,
 	RowPlacement,
 	RowToRebuild,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	UpdateMessageInput,
 	WhichPlacements,
@@ -244,6 +245,12 @@ export interface IMessageRepository {
 	 * Resolves `undefined` when the row is elsewhere and nothing was written.
 	 */
 	saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined>;
+	/**
+	 * Store the flags that a sync read, in the flags of the mail and in the list,
+	 * in one commit and only while the row stands where they were read. Resolves
+	 * `false` when it doesn't and nothing was written.
+	 */
+	saveServerFlags(write: ServerFlagsWrite): Promise<boolean>;
 	/**
 	 * Every row whose UID this folder gave out: the rows that stand in it, and
 	 * the rows a move or delete of our own is taking out of it. A row without a UID

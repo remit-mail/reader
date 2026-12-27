@@ -306,6 +306,7 @@ export type {
 	SearchOptions,
 	SenderSignerStandingItem,
 	SentDateRange,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	SpamLabelPlacementValue,
 	SpamReason,
