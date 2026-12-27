@@ -62,14 +62,6 @@ export interface IMessageRepository {
 		expected: PlacementPredicate,
 		mail: RemovedMail,
 	): Promise<boolean>;
-	/**
-	 * {@link deleteIfPlacement} for many rows of one folder, each still at its
-	 * uid and with that uid its own.
-	 */
-	deleteManyIfPlacement(
-		mailboxId: string,
-		placements: ReadonlyArray<{ messageId: string; uid: number }>,
-	): Promise<void>;
 	listByMailbox(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string },

@@ -115,6 +115,57 @@ describe("Empty Trash", () => {
 		assert.deepEqual(await visible(a), [true, true]);
 	});
 
+	it("erases only mail that a row describes, and reads the folder again", async () => {
+		const a = await arrange();
+		const [own, other] = a.trashed;
+		assert.ok(own && other);
+		const newUid = a.w.imap.deliver("Trash", mail("<new@example.com>"));
+		await a.w.client.message.renumberUids(a.trash.mailboxId, [
+			{ messageId: other.messageId, uid: other.uid, newUid },
+		]);
+
+		await run(a, await emptyTrash(a));
+
+		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, newUid]);
+		assert.deepEqual(await visible(a), [false, true]);
+		await a.w.sync(a.trash.mailboxId);
+		assert.equal((await a.w.row(other.messageId))?.uid, other.uid);
+
+		await a.w.sync(a.trash.mailboxId);
+		await run(a, await emptyTrash(a));
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+	});
+
+	it("gives the rows back and tells the app when the job before it stopped halfway", async (t) => {
+		const a = await arrange(1);
+		const [other] = a.trashed;
+		assert.ok(other);
+		const newUid = a.w.imap.deliver("Trash", mail("<new@example.com>"));
+		await a.w.client.message.renumberUids(a.trash.mailboxId, [
+			{ messageId: other.messageId, uid: other.uid, newUid },
+		]);
+		const event = await emptyTrash(a);
+		const { message } = a.w.client;
+		const write = message.transitionPlacement;
+		const stopped = t.mock.method(
+			message,
+			"transitionPlacement",
+			async (...args: Parameters<typeof write>) => {
+				if (args[2].status === MessageStatus.active) throw new Error("stopped");
+				return write.apply(message, args);
+			},
+		);
+		await assert.rejects(run(a, event), /stopped/);
+		stopped.mock.restore();
+		assert.deepEqual(await visible(a), [false]);
+
+		await run(a, event);
+
+		assert.deepEqual(await visible(a), [true]);
+		assert.ok(await a.w.undoneAt());
+		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, newUid]);
+	});
+
 	it("keeps the row of a message the expunge never reached", async () => {
 		const a = await arrange();
 		const event = await emptyTrash(a);

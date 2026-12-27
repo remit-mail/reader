@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RowPlacement } from "@remit/data-ports";
 import { MessageStatus } from "@remit/domain-enums";
-import { departedOf, unlistedRowsOf } from "./departed-rows.js";
+import { departedOf, MIN_CUT_OFF, unlistedRowsOf } from "./departed-rows.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	openStore,
@@ -60,5 +60,53 @@ test("a mail that a move brings while the folder is read has not left it", async
 	assert.deepEqual(
 		departed.map(({ messageId }) => messageId),
 		[erased.message.messageId],
+	);
+});
+
+test("a row without a UID is found in a folder that is shown whole, and the server is never asked for UID 0", async (t) => {
+	const store = await openStore();
+	t.after(() => store.close());
+	const account = await seedAccount(store);
+	const { mailboxId } = await seedMailbox(store, account, "Archive");
+	const seed = async (uid: number) =>
+		(await seedMessage(store, account, { mailboxId }, uid)).message.messageId;
+	const bare = await seed(0);
+	const bareToo = await seed(0);
+	const numbered = await seed(3);
+	const imap = new FakeImapServer();
+	imap.addFolder("Archive");
+	const connection = imap.connection();
+	await connection.openBox("Archive", true);
+	const departed = async (
+		listed: number[],
+		among?: ReadonlyMap<string, number>,
+	) => {
+		const ids: string[] = [];
+		for await (const some of unlistedRowsOf(
+			new Set(listed),
+			store.message,
+			mailboxId,
+			"All",
+			among,
+		)) {
+			for (const { messageId } of await departedOf(connection, some)) {
+				ids.push(messageId);
+			}
+		}
+		return ids.sort();
+	};
+
+	assert.deepEqual(await departed([1, 2]), [bare, bareToo, numbered].sort());
+	const among = new Map([
+		[bareToo, 0],
+		[numbered, 4],
+	]);
+	assert.deepEqual(await departed([1, 2], among), [bareToo]);
+	// The older mails of a large folder can be out of view.
+	const newest = Array.from({ length: MIN_CUT_OFF }, (_, n) => n + 10);
+	assert.deepEqual(await departed(newest), []);
+	assert.deepEqual(
+		new Set(imap.commands("FETCH")),
+		new Set(["FETCH Archive 3 ENVELOPE"]),
 	);
 });

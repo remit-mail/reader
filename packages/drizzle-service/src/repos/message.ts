@@ -1032,31 +1032,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
 	}
 
-	async deleteManyIfPlacement(
-		mailboxId: string,
-		placements: ReadonlyArray<{ messageId: string; uid: number }>,
-	): Promise<void> {
-		const placed = this.db
-			.select({ messageId: messageTable.messageId })
-			.from(messageTable)
-			.where(
-				and(
-					eq(messageTable.mailboxId, mailboxId),
-					ownsItsUid,
-					pairInList(
-						messageTable.messageId,
-						messageTable.uid,
-						placements.map(({ messageId, uid }) => [messageId, uid] as const),
-					),
-				),
-			);
-		await this.removeMessages(
-			placements.map((placement) => placement.messageId),
-			"MayReturn",
-			(column) => inArray(column, placed),
-		);
-	}
-
 	async deleteMany(messageIds: string[], mail: RemovedMail): Promise<void> {
 		await this.removeMessages(messageIds, mail);
 	}

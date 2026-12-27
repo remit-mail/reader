@@ -408,29 +408,6 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			await repo.deleteIfPlacement(messageId, { uid: 9 }, "MayReturn");
 			assert.equal(await markers.find(messageId), null);
 		});
-
-		test("stays with a row on its way out when a sync removes its folder's gone mail", async () => {
-			const moving = "00000000-0000-0000-2222-000000000014";
-			const gone = "00000000-0000-0000-2222-000000000015";
-			await seedMarked(moving, {
-				uid: 14,
-				status: "moving",
-				mailboxId: DESTINATION_ID,
-				originalMailboxId: MAILBOX_ID,
-				originalUid: 14,
-			});
-			await seedMarked(gone, { uid: 15 });
-
-			await repo.deleteManyIfPlacement(MAILBOX_ID, [
-				{ messageId: moving, uid: 14 },
-				{ messageId: gone, uid: 15 },
-			]);
-
-			assert.equal((await repo.get(moving)).status, "moving");
-			assert.ok(await markers.find(moving));
-			await assert.rejects(() => repo.get(gone));
-			assert.equal(await markers.find(gone), null);
-		});
 	});
 
 	describe("the waiting flag changes of a mail", () => {

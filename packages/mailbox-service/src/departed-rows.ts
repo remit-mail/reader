@@ -21,17 +21,19 @@ const UIDS_PER_READ = 5000;
  *
  * A row that a move or delete of our own is taking out of the folder is left to
  * that. In a large folder a mail below all that is shown may only be out of view,
- * so it is left out.
+ * so it is left out. So is a row for which a rebuild found no mail there: it has the
+ * UID 0.
  */
 export async function* unlistedRowsOf(
 	listed: ReadonlySet<number>,
 	messageService: Pick<IMessageRepository, "listUids" | "listActivePlacements">,
 	mailboxId: string,
 	which: WhichPlacements,
-	/** Only the rows with one of these UIDs. */
-	among?: ReadonlySet<number>,
+	/** Only the rows with one of these ids, while they still have the UID beside it. */
+	among?: ReadonlyMap<string, number>,
 ): AsyncGenerator<RowPlacement[]> {
-	let after = 0;
+	const uidsAmong = among && new Set(among.values());
+	let after = -1;
 	if (listed.size >= MIN_CUT_OFF) {
 		after = Number.POSITIVE_INFINITY;
 		for (const uid of listed) after = Math.min(after, uid);
@@ -43,14 +45,12 @@ export async function* unlistedRowsOf(
 		after = uids.at(-1) ?? after;
 		more = uids.length === UIDS_PER_READ;
 		const unlisted = uids.filter(
-			(uid) => !listed.has(uid) && (among?.has(uid) ?? true),
+			(uid) => !listed.has(uid) && (uidsAmong?.has(uid) ?? true),
 		);
 		if (unlisted.length === 0) continue;
-		const rows = await messageService.listActivePlacements(
-			mailboxId,
-			unlisted,
-			which,
-		);
+		const rows = (
+			await messageService.listActivePlacements(mailboxId, unlisted, which)
+		).filter(({ messageId, uid }) => !among || among.get(messageId) === uid);
 		for (let start = 0; start < rows.length; start += ENVELOPES_PER_FETCH) {
 			yield rows.slice(start, start + ENVELOPES_PER_FETCH);
 		}

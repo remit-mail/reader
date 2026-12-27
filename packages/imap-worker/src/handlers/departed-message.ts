@@ -35,7 +35,7 @@ export const requestSearch = async (
 	messageId: string,
 	about: Pick<
 		PlacementMovePushEvent,
-		"departedFrom" | "isErase" | "soughtBefore"
+		"departedFrom" | "isErase" | "soughtBefore" | "isMoreLeft"
 	> = {},
 ): Promise<void> => {
 	const event: Omit<PlacementMovePushEvent, "eventId" | "timestamp"> = {

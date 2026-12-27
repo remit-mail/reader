@@ -10,6 +10,7 @@ import {
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import { ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
+import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
@@ -1136,6 +1137,39 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rebuilt.highestModseq, imap.highestModseq("INBOX").toString());
 	});
 
+	it("stores the new UIDVALIDITY when a rebuild ends, also one that was cut off before", async () => {
+		for (const id of ["a", "b", "c"]) {
+			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));
+		}
+		await settle(inbox);
+		const { uidValidity } = await stored(inbox);
+		imap.expunge("INBOX", 1);
+		imap.renumber("INBOX", 777);
+		await sync(inbox);
+		const { renumberUids } = store.message;
+		store.message.renumberUids = async (mailboxId, rows) => {
+			store.message.renumberUids = renumberUids;
+			await store.message.renumberUids(mailboxId, rows.slice(0, 1));
+			throw new Error("cut off");
+		};
+
+		await assert.rejects(sync(inbox), /cut off/);
+		const cutOff = await stored(inbox);
+		assert.equal(cutOff.cursorState, MailboxCursorState.rebuilding);
+		assert.equal(cutOff.uidValidity, uidValidity);
+
+		await sync(inbox);
+		const rebuilt = await stored(inbox);
+		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
+		assert.equal(rebuilt.uidValidity, 777);
+		assert.deepEqual(
+			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
+				({ uid }) => uid,
+			),
+			[0, ...imap.uids("INBOX")],
+		);
+	});
+
 	it("gives every row its new UID in a folder longer than a page", async () => {
 		for (let n = 0; n <= 101; n += 1) {
 			imap.deliver("INBOX", eml({ "Message-ID": `<${n}@example.com>` }));
@@ -1151,8 +1185,29 @@ describe("a UIDVALIDITY change", () => {
 			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
 				(row) => row.uid,
 			),
-			imap.uids("INBOX"),
+			[0, ...imap.uids("INBOX")],
 		);
+	});
+
+	it("keeps the row of a mail that the rebuild's list left out, and gives it its UID", async () => {
+		for (const id of ["a", "b", "c"]) {
+			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));
+		}
+		await settle(inbox);
+		const { messageId } = await messageAtUid(store, inbox, 2);
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+		const { search } = connection;
+		connection.search = async (criteria) => {
+			connection.search = search;
+			return (await search(criteria)).filter((uid) => uid !== 2);
+		};
+
+		assert.equal((await sync(inbox)).hasMore, true);
+		await settle(inbox);
+
+		assert.equal((await messageAtUid(store, inbox, 2)).messageId, messageId);
 	});
 
 	it("leaves a folder's missing rows to the rounds after the rebuild", async () => {
@@ -1209,13 +1264,58 @@ describe("a UIDVALIDITY change", () => {
 		});
 		connection.search = async () =>
 			Array.from({ length: 300_000 }, (_, index) => index + 1);
+		const fetch = connection.fetchEnvelopeSnapshots;
+		let largest = 0;
+		connection.fetchEnvelopeSnapshots = async (uids) => {
+			largest = Math.max(largest, uids.length);
+			return fetch(uids);
+		};
 
 		await sync(inbox);
 
+		assert.equal(largest, ENVELOPES_PER_FETCH);
 		const rebuilt = await stored(inbox);
 		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
 		assert.equal(rebuilt.highWaterMarkUid, 300_000);
 		assert.equal(rebuilt.lastSyncUid, 300_001);
+	});
+
+	it("gives mails that share a UID their own again after the update", async () => {
+		for (const folder of [inbox, receipts]) {
+			for (const Subject of ["a", "b"]) {
+				imap.deliver(
+					folder.fullPath,
+					eml({ Subject, Date: "Tue, 14 Nov 2023 22:13:20 +0000" }),
+				);
+			}
+			await settle(folder);
+		}
+		const [a, b] = await store.message.listAllByMailbox(inbox.mailboxId);
+		assert.ok(a && b);
+		await store.message.renumberUids(inbox.mailboxId, [
+			{ messageId: a.messageId, uid: 1, newUid: 2 },
+		]);
+		await userMoves().moveMessage(
+			account.accountConfigId,
+			a.messageId,
+			receipts.mailboxId,
+			account.accountId,
+			inbox.mailboxId,
+		);
+
+		store.runMailMigration(
+			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
+		);
+		assert.equal(
+			(await stored(receipts)).cursorState,
+			MailboxCursorState.cursor_invalid,
+		);
+		await sync(inbox);
+
+		assert.equal((await stored(inbox)).cursorState, MailboxCursorState.normal);
+		const uidOf = async ({ messageId }: { messageId: string }) =>
+			(await store.message.get([messageId]))[0]?.uid;
+		assert.deepEqual([await uidOf(a), await uidOf(b)], [1, 2]);
 	});
 
 	it("lists a mail the rebuild's snapshot missed", async () => {

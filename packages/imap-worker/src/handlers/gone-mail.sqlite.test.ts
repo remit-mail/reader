@@ -11,6 +11,7 @@ import {
 	CalendarInviteMethod,
 	CalendarSuggestionSource,
 	CalendarSuggestionState,
+	MailboxCursorState,
 	MailboxSpecialUse,
 	MessageCategory,
 	MessageMutation,
@@ -18,6 +19,9 @@ import {
 	MessageSyncStatus,
 	ZoneCertainty,
 } from "@remit/domain-enums";
+import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
+import { applyMigration } from "@remit/drizzle-service/test-sqlite";
 import { type IImapConnection, MIN_CUT_OFF } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
@@ -312,6 +316,57 @@ describe("a mail that left its folder without Remit", () => {
 		assert.deepEqual(await placeOf(w, oldest), [inbox.mailboxId, oldest.uid]);
 	});
 
+	it("keeps its row when the update rebuilds a large folder that shows only its newest", async () => {
+		const { w, inbox, drain } = await arrange();
+		const { mailboxId } = inbox;
+		const older = [await w.message(inbox), await w.message(inbox)];
+		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
+			w.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
+		}
+		for (let round = 0; round < 3; round += 1) await w.sync(mailboxId);
+		const [first, second] = older;
+		await w.client.message.renumberUids(mailboxId, [
+			{ messageId: first.messageId, uid: first.uid, newUid: second.uid },
+		]);
+		for (const { uid } of older) w.imap.expunge("INBOX", uid);
+		const database = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		applyMigration(
+			database,
+			"mail",
+			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
+		);
+		database.close();
+
+		await w.sync(mailboxId);
+		await drain();
+
+		assert.equal(
+			(await w.client.message.listAllByMailbox(mailboxId)).length,
+			MIN_CUT_OFF + older.length,
+		);
+		for (const row of older) {
+			assert.deepEqual(await placeOf(w, row), [mailboxId, 0]);
+		}
+	});
+
+	it("keeps its row in a rebuild, until every folder was asked", async () => {
+		const { w, inbox, drain } = await arrange();
+		const erased = await w.message(inbox);
+		w.imap.expunge("INBOX", erased.uid);
+		await w.client.mailbox.update(w.account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+
+		await w.sync(inbox.mailboxId);
+		assert.deepEqual(await placeOf(w, erased), [inbox.mailboxId, 0]);
+		await drain();
+
+		assert.equal(await w.row(erased.messageId), undefined);
+	});
+
 	it("keeps its row when the account files by label and doesn't list All Mail", async () => {
 		const { w, inbox, drain } = await arrange();
 		await w.folder("[Gmail]/Sent Mail");
@@ -557,6 +612,60 @@ describe("a mail that left its folder without Remit", () => {
 
 		assert.equal(await w.row(erased.messageId), undefined);
 		assert.ok(await w.row(labelled.messageId));
+	});
+
+	it("keeps its row when it lost its UID between the two looks at another mail", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const erased = await w.message(inbox);
+		const labelled = await w.message(inbox);
+		w.imap.deliver("Projects", mail(labelled.messageIdHeader));
+		await crowd(w, projects);
+		const rebuildWithout = async ({ uid }: SeededMessage) => {
+			w.imap.expunge("INBOX", uid);
+			await w.client.mailbox.update(w.account.accountId, inbox.mailboxId, {
+				cursorState: MailboxCursorState.cursor_invalid,
+			});
+			await w.sync(inbox.mailboxId);
+		};
+		const ctx = w.ctx({ pool: behind(w) });
+		await rebuildWithout(erased);
+		await secondRound(w, inbox, ctx);
+
+		await push(w, 1, ctx);
+		assert.ok(await w.row(erased.messageId));
+		await rebuildWithout(labelled);
+		await push(w, 2, ctx);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.deepEqual(await placeOf(w, labelled), [inbox.mailboxId, 0]);
+	});
+
+	it("goes at the second look, which asks for the mail that its search left for later", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const erased = await w.message(inbox);
+		await crowd(w, projects);
+		w.imap.expunge("INBOX", erased.uid);
+		const ctx = w.ctx({ pool: behind(w) });
+		await secondRound(w, inbox, ctx);
+		await push(w, 1, ctx);
+		const secondLook = w.queued().at(-1) as never as PlacementMovePushEvent;
+		assert.equal(secondLook.isMoreLeft, false);
+		const sent = w.queued().length;
+
+		await handlePlacementMovePush({ ...secondLook, isMoreLeft: true }, ctx, 2);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.deepEqual(
+			w
+				.queued()
+				.slice(sent)
+				.map(({ type, mailboxId }) => [type, mailboxId]),
+			[["SYNC_MESSAGES", inbox.mailboxId]],
+		);
 	});
 
 	it("keeps its row when it came back and left again between the two looks", async () => {

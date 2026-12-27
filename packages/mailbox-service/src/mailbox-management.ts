@@ -937,7 +937,7 @@ export class MailboxManagementService {
 		path: string,
 	): Promise<FolderMail> => {
 		await connection.openBox(path, true, true);
-		const recognised = await recognisedUids(
+		const { recognised } = await recognisedUids(
 			this.messageService,
 			account,
 			connection,
