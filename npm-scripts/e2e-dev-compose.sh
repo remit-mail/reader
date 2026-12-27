@@ -127,8 +127,8 @@ e2e_dev_install_env() {
 		printf 'VITE_PROXY_BACKEND_PORT=%s\n' "$SERVER_PORT"
 
 		# In quotes, because the shell reads this file as well.
-		printf "MSOAUTH_OVERRIDES='{\"tokenEndpoint\":\"http://127.0.0.1:%s/token\",\"imapServer\":{\"host\":\"127.0.0.1\",\"port\":%s,\"tls\":false,\"startTls\":false}}'\n" \
-			"$E2E_MSOAUTH_TOKEN_PORT" "$E2E_IMAP_PORT"
+		printf "MSOAUTH_OVERRIDES='{\"tokenEndpoint\":\"http://127.0.0.1:%s/token\"}'\n" \
+			"$E2E_MSOAUTH_TOKEN_PORT"
 		local google="http://127.0.0.1:$E2E_GOOGLE_PORT"
 		printf "GOOGLE_OAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/o/oauth2/v2/auth\",\"tokenEndpoint\":\"%s/token\",\"calendarApi\":\"%s/calendar/v3\"}'\n" \
 			"$google" "$google" "$google"
