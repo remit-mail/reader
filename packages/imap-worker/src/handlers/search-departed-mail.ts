@@ -394,9 +394,12 @@ const search = async (
 				await keep(row);
 			} else if (isOwn(row)) {
 				labelled.unshift(row);
-			} else if (row.abandonedMutation === MessageMutation.delete) {
+			} else if (
+				!isSourceGone &&
+				row.abandonedMutation === MessageMutation.delete
+			) {
 				// Only the job of that delete knows whether it was for good, and it still
-				// searches when nothing is written here.
+				// searches when nothing is written here. It doesn't for a folder that is gone.
 				count.hasCopy += 1;
 			} else {
 				labelled.push(row);
@@ -519,10 +522,10 @@ const search = async (
 		);
 	}
 	if (isSourceGone) {
-		// No round of the folder can find the rest. A search that wrote nothing would
-		// only be repeated, so a later folder sync asks for that one.
-		const written = Object.values(count).some((some) => some > 0);
-		if (isMoreLeft && written && unproven.length === 0) {
+		// No round of the folder can find the rest. When no row left the folder, the same
+		// search would only be repeated, so a later folder sync asks for that one.
+		const hasLeft = count.found + count.gone + count.handedOver > 0;
+		if (isMoreLeft && hasLeft && unproven.length === 0) {
 			await requestSearch(emitFrom(ctx), account, messageId, {
 				departedFrom: mailboxId,
 			});

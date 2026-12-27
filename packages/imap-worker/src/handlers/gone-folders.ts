@@ -1,10 +1,11 @@
 import type { RemitClient } from "@remit/backend/client";
-import type { AccountItem, MailboxItem, RowPlacement } from "@remit/data-ports";
+import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	isFolderMutationInFlight,
 	isReadToTheEnd,
 } from "@remit/mailbox-service";
+import type { ImapWorkerConfig } from "../context.js";
 import type { EmitEvent } from "../emit.js";
 import { requestSearch } from "./departed-message.js";
 
@@ -25,15 +26,6 @@ export const listGoneFolders = (
 	{ accountId }: AccountItem,
 ): Promise<MailboxItem[]> =>
 	mailbox.findBySyncStatus(accountId, MailboxSyncStatus.gone);
-
-/** A mail of this folder that no search has settled yet. */
-const mailToSearchIn = async (
-	{ message }: Pick<RemitClient, "message">,
-	mailboxId: string,
-): Promise<RowPlacement | undefined> =>
-	(
-		await message.listActivePlacements(mailboxId, "Any", "Asked", { limit: 1 })
-	)[0];
 
 /**
  * Whether a sync has nothing to read in this folder first. It can't read one that the
@@ -62,13 +54,12 @@ export const searchGoneFolders = async (
 	account: AccountItem,
 	gone: readonly MailboxItem[],
 	folders: readonly MailboxItem[],
+	{ isDepartedMailSearched }: Pick<ImapWorkerConfig, "isDepartedMailSearched">,
 ): Promise<void> => {
 	const { accountId } = account;
 	for (const folder of gone) await client.mailbox.deleteOnceEmpty(folder);
-	if (!folders.every(needsNoSyncFirst)) return;
+	if (!isDepartedMailSearched || !folders.every(needsNoSyncFirst)) return;
 	for (const { mailboxId } of gone) {
-		const mail = await mailToSearchIn(client, mailboxId);
-		if (!mail) continue;
 		// A host can keep a lock until its release, also when its time is over.
 		const last = await client.mailboxLock.get(
 			accountId,
@@ -91,6 +82,14 @@ export const searchGoneFolders = async (
 			SEARCH_PENDING_TTL_SECONDS,
 		);
 		if (!isFirst) continue;
+		// Asked last, because it reads every row that stays in doubt.
+		const [mail] = await client.message.listActivePlacements(
+			mailboxId,
+			"Any",
+			"Asked",
+			{ limit: 1 },
+		);
+		if (!mail) continue;
 		await requestSearch(emit, account, mail.messageId, {
 			departedFrom: mailboxId,
 		});

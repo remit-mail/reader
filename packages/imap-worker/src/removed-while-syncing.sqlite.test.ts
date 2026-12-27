@@ -479,13 +479,13 @@ const folderChanges: [string, FolderChange][] = [
 /**
  * A folder that another mail program changed, with a mail of each kind: with and
  * without a Message-ID, with and without its text, and one that is on its way into
- * the folder and one out of it. Gives the ids of the mail that has neither.
+ * the folder and one out of it. Gives the id of the mail that has neither.
  */
 const changedFolder = async (
 	w: World,
 	change: FolderChange,
 	path = "Projects",
-): Promise<{ messageId: string; threadMessageId: string }> => {
+): Promise<{ messageId: string }> => {
 	const { accountId, accountConfigId } = w.account;
 	const inbox = await w.folder("INBOX");
 	const folder = await w.folder(path);
@@ -507,11 +507,6 @@ const changedFolder = async (
 	const plain = mails.find((one) => one.uid === uid);
 	assert.ok(plain && plain.bodyStorageKey === undefined);
 	const { messageId } = plain;
-	const [listing] = await w.client.threadMessage.findAllByMessageId(
-		accountConfigId,
-		messageId,
-	);
-	assert.ok(listing);
 	for (const [mail, from, to] of [
 		[coming, inbox, folder],
 		[leaving, folder, inbox],
@@ -531,7 +526,7 @@ const changedFolder = async (
 		1,
 		async () => 3,
 	);
-	return { messageId, threadMessageId: listing.threadMessageId };
+	return { messageId };
 };
 
 const own = (rows: Iterable<string>): string[] =>
@@ -581,7 +576,7 @@ for (const [happened, change] of folderChanges) {
 			await changedFolder(kept, change);
 			const before = await held();
 			const w = await store.world(accountConfigId);
-			const plain = await changedFolder(w, change);
+			await changedFolder(w, change);
 
 			await removeAndCleanUp(w);
 
@@ -590,15 +585,8 @@ for (const [happened, change] of folderChanges) {
 				own(before).filter((row) => !after.has(row)),
 				[],
 			);
-			assert.ok(await w.row(plain.messageId));
-			// It doesn't say which of the two accounts it is of.
 			assert.deepEqual(
-				own(after).filter(
-					(row) =>
-						!before.has(row) &&
-						!row.includes(plain.messageId) &&
-						!row.includes(plain.threadMessageId),
-				),
+				own(after).filter((row) => !before.has(row)),
 				[],
 			);
 

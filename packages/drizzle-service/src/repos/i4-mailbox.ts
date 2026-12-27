@@ -25,6 +25,7 @@ import {
 	isNull,
 	lt,
 	lte,
+	ne,
 	not,
 	notExists,
 	notInArray,
@@ -509,6 +510,7 @@ export class MailboxRepo implements IMailboxRepository {
 			notInArray(mailboxTable.syncStatus, [
 				MailboxSyncStatus.pending,
 				MailboxSyncStatus.deleting,
+				MailboxSyncStatus.gone,
 			]),
 		);
 		const hidden = and(
@@ -528,15 +530,18 @@ export class MailboxRepo implements IMailboxRepository {
 				})
 				.where(asRead),
 		]);
+		const inHidden = inArray(messageTable.mailboxId, this.idsOf(hidden));
+		// Every folder sync asks this, so it stops at the first mail.
+		const [mail] = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(ne(messageTable.status, "deleted"), inHidden))
+			.limit(1);
+		if (mail) return;
 		const givenUp = await this.db
 			.select({ messageId: messageTable.messageId })
 			.from(messageTable)
-			.where(
-				and(
-					eq(messageTable.status, "deleted"),
-					inArray(messageTable.mailboxId, this.idsOf(hidden)),
-				),
-			);
+			.where(and(eq(messageTable.status, "deleted"), inHidden));
 		await this.messages.deleteMany(
 			givenUp.map(({ messageId }) => messageId),
 			"MayReturn",

@@ -205,6 +205,7 @@ const syncMailboxesForAccount = async (
 	{
 		mailboxFreshnessMs: freshnessMs,
 		folderChangeOutlivesMs,
+		isDepartedMailSearched,
 	}: ProcessContext["config"],
 	stop: () => Promise<void>,
 ): Promise<void> => {
@@ -315,7 +316,9 @@ const syncMailboxesForAccount = async (
 	);
 	// A folder that waits for its job hasn't been read.
 	if (queuedAlready.size === 0) {
-		await searchGoneFolders(client, emit, account, gone, stored);
+		await searchGoneFolders(client, emit, account, gone, stored, {
+			isDepartedMailSearched,
+		});
 	}
 	const mailboxes = allMailboxes.filter(
 		(mailbox) =>

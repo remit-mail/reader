@@ -181,19 +181,36 @@ describe("a folder that another mail program deleted", () => {
 		assert.equal(a.searches().length, 1);
 	});
 
-	it("keeps the hidden row of a labelled mail that another folder listed before", async () => {
-		const a = await arrange();
-		const { w, projects, archive, message } = a;
-		w.imap.deliver("Archive", mail(message.messageIdHeader));
-		await w.sync(archive.mailboxId);
-		w.imap.removeFolder("Projects");
+	for (const isDeleted of [false, true]) {
+		it(`gives the labels of a mail ${isDeleted ? "that the person deleted " : ""}to the copy that another folder listed before`, async () => {
+			const a = await arrange();
+			const { w, archive, message } = a;
+			w.imap.deliver("Archive", mail(message.messageIdHeader));
+			await w.sync(archive.mailboxId);
+			const [copy] = await w.client.message.listAllByMailbox(archive.mailboxId);
+			if (isDeleted) {
+				await w.client.message.transitionPlacement(
+					message.messageId,
+					{ status: "active" },
+					{
+						syncStatus: MessageSyncStatus.abandoned,
+						abandonedMutation: MessageMutation.delete,
+					},
+				);
+			}
+			w.imap.removeFolder("Projects");
 
-		for (let rounds = 0; rounds < 4; rounds += 1) await a.round();
+			for (let rounds = 0; rounds < 4; rounds += 1) await a.round();
 
-		assert.equal((await kept(a, message))?.labels, 1);
-		assert.deepEqual(await a.hidden(), [projects.mailboxId]);
-		assert.equal(a.searches().length, 1);
-	});
+			assert.equal(
+				(await w.client.messageLabel.listByMessageId(copy.messageId)).length,
+				1,
+			);
+			assert.equal(await w.row(message.messageId), undefined);
+			assert.deepEqual(await a.hidden(), []);
+			assert.equal(a.searches().length, 1);
+		});
+	}
 
 	it("is not searched for when it was renamed, since the sync of the new folder takes its mail", async () => {
 		const a = await arrange();
@@ -372,6 +389,26 @@ describe("a folder that another mail program deleted", () => {
 		assert.deepEqual(a.searches(), []);
 
 		await lookAgain(other);
+		await a.round();
+		assert.deepEqual(await a.hidden(), []);
+	});
+
+	it("asks for no search while a host has it off, and asks as soon as it is on", async () => {
+		const a = await arrange();
+		const { w, projects } = a;
+		const ctx = w.ctx();
+		w.imap.removeFolder("Projects");
+		for (let rounds = 0; rounds < 3; rounds += 1) {
+			await a.listFolders({
+				...ctx,
+				config: { ...ctx.config, isDepartedMailSearched: false },
+			});
+		}
+		assert.deepEqual(a.searches(), []);
+		assert.deepEqual(await a.hidden(), [projects.mailboxId]);
+
+		await a.round();
+		assert.equal(a.searches().length, 1);
 		await a.round();
 		assert.deepEqual(await a.hidden(), []);
 	});
