@@ -82,5 +82,8 @@ import "./MessageLabel.tsp";
 import "./LabelMailbox.tsp";
 import "./Filter.tsp";
 
+// Apps connected through the MCP connector
+import "./ConnectedApp.tsp";
+
 // Sidebar read (labels and folders with their unread counts)
 import "./Sidebar.tsp";

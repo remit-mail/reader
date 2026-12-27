@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { MCP_READ_SCOPE, MCP_SEND_SCOPE } from "@remit/auth-service/scopes";
 import type { AccountItem, OutboxMessageItem } from "@remit/data-ports";
 import { composeSettingName } from "@remit/data-ports/account-settings";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
@@ -29,7 +30,6 @@ import {
 	storeBody,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
-import { MCP_READ_SCOPE, MCP_SEND_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { MCP_ATTACHMENT_MAX_BYTES } from "./mail-tools.js";
 import { createMcpHandler } from "./server.js";

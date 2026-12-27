@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import {
+	MCP_ACCOUNT_SCOPE,
+	MCP_CALENDAR_SCOPE,
+} from "@remit/auth-service/scopes";
 import { createCalendarSqliteClient } from "@remit/backend/calendar-sqlite-fixture";
 import {
 	type Client,
 	createClient,
 } from "../../../build/remit-client/client/index.js";
-import { MCP_ACCOUNT_SCOPE, MCP_CALENDAR_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";

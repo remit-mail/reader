@@ -22,6 +22,7 @@ export const lambdaHandler = (
 		localIdentity,
 		client,
 		peopleDirectory: async () => null,
+		connectedApps: async () => null,
 	});
 
 export const telemetryHandler = (

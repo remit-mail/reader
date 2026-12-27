@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { catalogues } from "@remit/api-openapi-spec/mcp-tools";
+import {
+	MCP_ACCOUNT_SCOPE,
+	MCP_OPERATOR_SCOPE,
+	MCP_READ_SCOPE,
+	MCP_SCOPES,
+	MCP_SEND_SCOPE,
+} from "@remit/auth-service/scopes";
 import { OpenAPISpec } from "@remit/backend/api";
 import { handlers } from "@remit/backend/handlers";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
@@ -27,13 +34,6 @@ import {
 	storeBody,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
-import {
-	MCP_ACCOUNT_SCOPE,
-	MCP_OPERATOR_SCOPE,
-	MCP_READ_SCOPE,
-	MCP_SCOPES,
-	MCP_SEND_SCOPE,
-} from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
 import { ruleDeps, testClient } from "./test-rule-deps.js";
@@ -302,6 +302,14 @@ describe("the tool of an operation", () => {
 		const all = await toolNames([...MCP_SCOPES, MCP_OPERATOR_SCOPE], true);
 		assert.deepEqual(
 			operations.filter(({ tools }) => !tools.every((t) => all.includes(t))),
+			[],
+		);
+	});
+
+	it("is missing for the connected apps, whatever a token holds", async () => {
+		const all = await toolNames([...MCP_SCOPES, MCP_OPERATOR_SCOPE], true);
+		assert.deepEqual(
+			all.filter((tool) => /connected_app|disconnect_app/.test(tool)),
 			[],
 		);
 	});

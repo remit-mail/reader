@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { MCP_READ_SCOPE } from "@remit/auth-service/scopes";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -28,7 +29,6 @@ import {
 	spamConfigFor,
 	storeBody,
 } from "@remit/mailbox-service/test-helpers/test-store";
-import { MCP_READ_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { ruleDeps, testClient } from "./test-rule-deps.js";
