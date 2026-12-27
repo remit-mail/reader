@@ -173,11 +173,11 @@ export interface SyncedMessage {
  * the save threw (and was caught) — its UID must NOT advance the watermark, so
  * the message is re-fetched and retried on the next cycle. A `saved` outcome
  * names the rows the mail was written to, and in `bodyless` the rows that need a
- * body job. `isUnqueued` says that no finished round has queued that job, because
- * the rows were written after the last one. One without rows is a UID this round
- * finished with but has no body to sync for: a mail whose row stands in another
- * folder, a change applied to an existing row, or a mail that left the folder
- * since it was fetched.
+ * body job. `isUnqueued` says that no finished round has queued that job: a row was
+ * written after the last one, or its save broke off before it was listed. One
+ * without rows is a UID this round finished with but has no body to sync for: a
+ * mail whose row stands in another folder, a change applied to an existing row, or
+ * a mail that left the folder since it was fetched.
  *
  * A `waiting` outcome left this folder without a row for a mail it holds: the
  * identity of the mail was not decided, or the row changed between that
@@ -1171,10 +1171,9 @@ export class MessageSyncService {
 				const written: SyncedMessage[] = [];
 				const bodyless: SyncedMessage[] = [];
 				let waiting = false;
-				const isUnqueued = identity.rows.some(
-					({ updatedAt }) => updatedAt > round.mailbox.lastMessageSyncAt,
-				);
-				for (const { messageId, status, bodyStorageKey } of identity.rows) {
+				let isUnqueued = false;
+				for (const row of identity.rows) {
+					const { messageId, status } = row;
 					const applied = await this.applyFlagsTo(
 						round,
 						messageId,
@@ -1197,7 +1196,11 @@ export class MessageSyncService {
 						}
 						written.push({ messageId, uid });
 					}
-					if (!bodyStorageKey) bodyless.push({ messageId, uid });
+					if (row.bodyStorageKey) continue;
+					bodyless.push({ messageId, uid });
+					if (!listed || row.updatedAt > round.mailbox.lastMessageSyncAt) {
+						isUnqueued = true;
+					}
 				}
 				return waiting
 					? { kind: "waiting", uid }

@@ -291,6 +291,24 @@ describe("a folder whose cursor is held by one mail", () => {
 		});
 	}
 
+	for (const condstore of [true, false]) {
+		it(`queues the body of a mail whose save broke off halfway in the next round, ${condstore ? "with" : "without"} CONDSTORE`, async () => {
+			const w = await store.world();
+			const mailboxId = await heldFolder(w, "Changes", condstore);
+			const { threadMessage } = w.client;
+			const { create } = threadMessage;
+			threadMessage.create = async () => {
+				threadMessage.create = create;
+				throw new Error("the listing could not be written");
+			};
+			assert.equal(await bodyJobs(w, mailboxId, 1), 0);
+			assert.equal(threadMessage.create, create);
+
+			assert.equal(await bodyJobs(w, mailboxId, 1), 1);
+			assert.equal(await bodyJobs(w, mailboxId, 3), 0);
+		});
+	}
+
 	it("queues the body that a cut left out of a mail another program moved here in the next round", async () => {
 		const w = await store.world();
 		const other = await w.folder("Other");
