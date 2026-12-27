@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { OutboxMessageItem } from "@remit/data-ports";
+import { mayHaveArrived, type OutboxMessageItem } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
@@ -244,6 +244,7 @@ const assertOnceAndSeen = async (send: Send): Promise<void> => {
 		assert.deepEqual([mails, send.copies()], [1, 1]);
 		return;
 	}
+	assert.ok(mails === 0 || mayHaveArrived(row));
 	// Only a queue whose answer got lost has the job and this row.
 	const isToldNotFiled = row.status === unfiled && row.sentAt !== undefined;
 	assert.ok(send.filing.sent.length === 0 || isToldNotFiled);

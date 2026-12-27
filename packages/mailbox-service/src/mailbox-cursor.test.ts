@@ -71,6 +71,21 @@ describe("guardMailboxCursor", () => {
 			assert.equal((await stored()).cursorState, state);
 		});
 	}
+
+	it("leaves a rebuild that began after the mailbox was read", async () => {
+		const readBefore = await stored();
+		await pause(MailboxCursorState.rebuilding);
+
+		const check = await guardMailboxCursor(
+			{ mailboxService: store.mailbox },
+			account.accountId,
+			readBefore,
+			200,
+		);
+
+		assert.deepEqual(check, { ok: false, state: "cursor_invalid" });
+		assert.equal((await stored()).cursorState, MailboxCursorState.rebuilding);
+	});
 });
 
 describe("guardConnectionCursor", () => {

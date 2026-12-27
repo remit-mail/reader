@@ -10,6 +10,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { CalendarSource } from "@remit/domain-enums";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -369,6 +371,36 @@ describe("the feed a person manages", () => {
 		assert.equal(state.statusCode, 200);
 		assert.equal(json(state).feedToken, undefined);
 		assert.ok((json(state).rotatedAt as number) > 0);
+	});
+
+	it("refuses an address for a connected calendar", async () => {
+		const owner = new Subscriber();
+		const accountConfigId = deriveAccountConfigId(owner.sub);
+		const connected = await client.calendarCollection.createExclusive({
+			accountConfigId,
+			urlSegment: "family",
+			displayName: "Family",
+			source: CalendarSource.Connected,
+			subscriptionEnabled: true,
+		});
+		assert.ok(connected);
+		const { calendarId } = connected;
+
+		const refused = await request({
+			method: "PUT",
+			path: `/calendars/${calendarId}/feed`,
+			sub: owner.sub,
+		});
+
+		assert.equal(refused.statusCode, 400, refused.body);
+		assert.equal(json(refused).code, "connected_calendar");
+		assert.equal(
+			await client.calendarFeedToken.findByCalendar(
+				accountConfigId,
+				calendarId,
+			),
+			null,
+		);
 	});
 
 	it("stops the address resolving when it is revoked", async () => {

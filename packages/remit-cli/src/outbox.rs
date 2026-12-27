@@ -72,7 +72,7 @@ async fn send_again(
     let found = reader.client.send(&operation).await;
     let mail = found.map_err(|error| explain(reader, &operation.outbox_message_id, error))?;
     let mut may_have_arrived = None;
-    if mail.status == OutboxMessageStatus::Unfiled {
+    if may_have_arrived_before(&mail) {
         may_have_arrived = Some(can_ask());
     }
     if may_have_arrived == Some(true) && !agrees(&mail)? {
@@ -143,7 +143,7 @@ pub async fn offer(
         let operation = SendOutboxMessage {
             outbox_message_id: mail.outbox_message_id.clone(),
             without_original: None,
-            may_have_arrived: (mail.status == OutboxMessageStatus::Unfiled).then_some(true),
+            may_have_arrived: may_have_arrived_before(mail).then_some(true),
         };
         send(reader, &operation, is_json).await?;
     }
@@ -156,8 +156,15 @@ pub async fn offer(
     Ok(())
 }
 
+/// Whether sending it again can deliver it twice. A server from before this was in its answer
+/// says it only with the status.
+pub fn may_have_arrived_before(mail: &OutboxMessageResponse) -> bool {
+    mail.may_have_arrived
+        .unwrap_or(mail.status == OutboxMessageStatus::Unfiled)
+}
+
 fn agrees(mail: &OutboxMessageResponse) -> Result<bool, String> {
-    if mail.status == OutboxMessageStatus::Unfiled {
+    if may_have_arrived_before(mail) {
         eprintln!("\n{}", whole(mail));
         return yes("This mail may already have arrived. Send it again?");
     }
@@ -169,7 +176,7 @@ fn agrees(mail: &OutboxMessageResponse) -> Result<bool, String> {
 pub fn kept((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
     match mail.status {
         _ if is_json => tell(&json_text(text)),
-        OutboxMessageStatus::Unfiled => tell("Nothing was sent.\n"),
+        _ if may_have_arrived_before(mail) => tell("Nothing was sent.\n"),
         _ => {
             let id = &mail.outbox_message_id;
             // A server from before the link was in its answer doesn't send one.
@@ -308,7 +315,7 @@ fn row(number: usize, mail: &OutboxMessageResponse) -> String {
     format!(
         "{number:>4}  {}  {:<18}  {}  {}\n      {}\n{}",
         moment(mail.updated_at),
-        status(&mail.status),
+        status(mail),
         recipients(mail),
         subject(mail.subject.as_deref()),
         mail.outbox_message_id,
@@ -324,13 +331,14 @@ fn reason(mail: &OutboxMessageResponse, indent: &str) -> String {
     reasons.map(|reason| lines(reason, indent)).collect()
 }
 
-fn status(status: &OutboxMessageStatus) -> String {
-    let text = match status {
+fn status(mail: &OutboxMessageResponse) -> String {
+    let text = match &mail.status {
         OutboxMessageStatus::Draft => "Draft",
         OutboxMessageStatus::Queued => "Waiting",
         OutboxMessageStatus::Sending => "Sending",
         OutboxMessageStatus::Sent => "Sent",
         OutboxMessageStatus::Unfiled => "May have been sent",
+        OutboxMessageStatus::Failed if may_have_arrived_before(mail) => "May have been sent",
         OutboxMessageStatus::Failed => "Failed",
         OutboxMessageStatus::Blocked => "Can't be sent",
         OutboxMessageStatus::Unknown(other) => return visible(other),
@@ -381,7 +389,7 @@ pub fn whole(mail: &OutboxMessageResponse) -> String {
     format!(
         "{:<13}{}\n{:<13}{}\n{}{}\n{text}",
         "Status:",
-        status(&mail.status),
+        status(mail),
         "Id:",
         mail.outbox_message_id,
         reason(mail, ""),

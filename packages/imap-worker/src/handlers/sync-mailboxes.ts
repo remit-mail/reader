@@ -50,6 +50,7 @@ import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
+import { giveBackMailWaitingIn } from "./give-back-waiting.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
@@ -125,11 +126,11 @@ export const syncMailboxes = async (
 	};
 	const binder: ConfigBinderDeps = {
 		repositories: client,
-		appointFolderRole: (configId, accountId, role, mailboxId, lastKnownPath) =>
+		appointFolderRole: (configId, owner, role, mailboxId, lastKnownPath) =>
 			writeFolderRoleAppointment(
 				client.accountSetting,
 				configId,
-				accountId,
+				owner,
 				role as CanonicalMailboxRoleValue,
 				mailboxId,
 				lastKnownPath,
@@ -195,15 +196,7 @@ const syncMailboxesForAccount = async (
 	accountService: IAccountRepository,
 	binder: ConfigBinderDeps,
 	remitFolders: RemitFolderDeps,
-	{
-		flagPush,
-		flagPushQueue,
-		envelope,
-		mailboxLock,
-	}: Pick<
-		ProcessContext["client"],
-		"flagPush" | "flagPushQueue" | "envelope" | "mailboxLock"
-	>,
+	client: ProcessContext["client"],
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
@@ -211,6 +204,7 @@ const syncMailboxesForAccount = async (
 	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
+	const { flagPush, flagPushQueue, envelope, mailboxLock } = client;
 
 	const repairMailboxIds = new Set(
 		await envelope.listStructureRefetchMailboxIds(),
@@ -239,6 +233,7 @@ const syncMailboxesForAccount = async (
 			connection,
 			repairMailboxIds,
 			stop,
+			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
 		);
 	})().finally(() => borrowed.release());
 
@@ -256,7 +251,7 @@ const syncMailboxesForAccount = async (
 	const bound = await bindImportedFolders(
 		binder,
 		account.accountConfigId,
-		accountId,
+		account,
 	);
 	if (Object.values(bound).some((count) => count > 0)) {
 		log.info({ accountId, ...bound }, "Bound imported folder references");
@@ -328,12 +323,11 @@ const syncMailboxesForAccount = async (
 			UpdateAccountInput,
 			"syncPhase" | "mailboxCountTotal" | "mailboxCountSynced"
 		>,
-	): Promise<void> => {
+	): Promise<number> => {
 		await stop();
-		await accountService.update(accountId, {
-			...progress,
-			lastSyncAt: Date.now(),
-		});
+		const lastSyncAt = Date.now();
+		await accountService.update(accountId, { ...progress, lastSyncAt });
+		return lastSyncAt;
 	};
 
 	if (allMailboxes.length === 0) {
@@ -374,13 +368,26 @@ const syncMailboxesForAccount = async (
 	const inboxEnqueued = mailboxes.some(
 		(m) => m.fullPath.toUpperCase() === "INBOX",
 	);
-	await beginRound({
+	const roundStartedAt = await beginRound({
 		syncPhase: inboxEnqueued
 			? SyncPhase.syncing_inbox
 			: SyncPhase.syncing_others,
 		mailboxCountTotal: allMailboxes.length,
 		mailboxCountSynced: skipped,
 	});
+
+	// The folders counted above carry the stamp a job leaves when it counts one, so
+	// a job that still comes for them in this round doesn't count them again. The
+	// stamp comes after the round's own write: a folder job that ends in between
+	// then at most counts twice, and never leaves the round waiting.
+	const enqueued = new Set(mailboxes.map(({ mailboxId }) => mailboxId));
+	await mailboxService.stampCounted(
+		accountId,
+		allMailboxes
+			.map(({ mailboxId }) => mailboxId)
+			.filter((mailboxId) => !enqueued.has(mailboxId)),
+		roundStartedAt,
+	);
 
 	await emitSyncMessagesEvents(accountId, mailboxes, emit);
 };
@@ -400,9 +407,10 @@ const wakeOwedFlagPushes = async (
 		flagPush,
 		flagPushQueue,
 	}: Pick<ProcessContext["client"], "flagPush" | "flagPushQueue">,
-	{ accountId }: AccountItem,
+	account: AccountItem,
 	log: Logger,
 ): Promise<void> => {
+	const { accountId } = account;
 	const owed = await flagPush.listUnqueuedByAccountId(
 		accountId,
 		Date.now() - FLAG_PUSH_TIME_LIMIT_MS.afterMade,
@@ -414,10 +422,26 @@ const wakeOwedFlagPushes = async (
 		"Found flag-push marker(s) the server does not have yet; sending them again",
 	);
 
-	await pMap(owed, (marker) => flagPushQueue.wake(marker), {
+	const followedUntil = followedUntilOf(account);
+	await pMap(owed, (marker) => flagPushQueue.wake(marker, followedUntil), {
 		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
 	});
 };
+
+/**
+ * When the round before this one was asked for, if it got to its end. It asked every
+ * folder for news after that time, and synced the ones that had some. The account is
+ * from before this round changes it. A round that asks no folder, because the account
+ * doesn't sync, says that it is complete too, and leaves `lastSyncAt`.
+ */
+const followedUntilOf = ({
+	syncPhase,
+	syncRequestedAt = 0,
+	lastSyncAt = 0,
+}: AccountItem): number | undefined =>
+	syncPhase === SyncPhase.complete && lastSyncAt >= syncRequestedAt
+		? syncRequestedAt
+		: undefined;
 
 /**
  * Ask once more for the texts that are still missing long after their mail came in.

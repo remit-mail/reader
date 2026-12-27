@@ -41,6 +41,20 @@ export class MailConnectionError extends Error {
 	}
 }
 
+/**
+ * A move that is a copy and then an erase stopped halfway. Running it again can
+ * copy a mail twice, so only the person decides about that.
+ */
+export class MoveBrokenOffError extends Error {
+	constructor(source: string, destination: string, cause?: unknown) {
+		super(
+			`The move of the mail in “${source}” to “${destination}” stopped halfway, so some of it can be in both folders. Deleting the folder again copies that mail once more`,
+			{ cause },
+		);
+		this.name = "MoveBrokenOffError";
+	}
+}
+
 /** How much of a mail is fetched at once. A larger mail is stored as its pieces come. */
 export const FETCHED_PIECE_BYTES = 2 * 1024 * 1024;
 
@@ -77,6 +91,14 @@ export class FlagRefusedError extends Error {
 	constructor(mailboxPath: string, uid: number, flagName: string) {
 		super(`IMAP STORE of ${flagName} on UID ${uid} refused in ${mailboxPath}`);
 		this.name = "FlagRefusedError";
+	}
+}
+
+/** The server answered, and the folder no longer has the message. Another folder can have it. */
+export class MailLeftFolderError extends Error {
+	constructor(mailboxPath: string, uid: number) {
+		super(`Message UID ${uid} is no longer in ${mailboxPath}`);
+		this.name = "MailLeftFolderError";
 	}
 }
 
@@ -162,12 +184,15 @@ export interface ImapMailboxStatus {
 	deletedCount: number;
 }
 
+/** What one STATUS reply answers. Counting marked mail takes the folder open. */
+export type ImapStatusReply = Omit<ImapMailboxStatus, "deletedCount">;
+
 /**
  * What a STATUS read came back with. `Refused` is a server NO on a connection
  * that is still usable; a lost connection throws instead.
  */
 export type MailboxStatusRead =
-	| { outcome: "Read"; status: ImapMailboxStatus }
+	| { outcome: "Read"; status: ImapStatusReply }
 	| { outcome: "Refused" };
 
 /**
@@ -366,13 +391,16 @@ export interface IImapConnection {
 	/**
 	 * Add or remove one flag of one message. Requires the mailbox to be open for
 	 * writing. Throws {@link FlagRefusedError} when the server still shows the
-	 * read or star state from before.
+	 * read or star state from before, and {@link MailLeftFolderError} when a read
+	 * or star change finds no message. `isMarkedDeleted` says that a read or star
+	 * change is on a message marked `\Deleted`. A client that moves by COPY plus
+	 * `\Deleted` leaves such an original behind.
 	 */
 	changeFlag(
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<void>;
+	): Promise<{ isMarkedDeleted: boolean }>;
 	/**
 	 * Create a new mailbox.
 	 */
@@ -418,8 +446,11 @@ export interface IImapConnection {
 	 * Move every message in the open mailbox with one `UID MOVE 1:*`, so the
 	 * command stays short however large the folder is.
 	 * Requires mailbox to be open.
+	 * Answers false when the server refused, and throws when the connection is lost.
+	 * On a server without MOVE that is a `MoveBrokenOffError`, and so is an erase
+	 * that the server refused after the copy.
 	 */
-	moveAllMessages(destination: string): Promise<void>;
+	moveAllMessages(destination: string): Promise<boolean>;
 	/**
 	 * Copy messages to another mailbox.
 	 * Returns mapping of source UIDs to destination UIDs.
@@ -459,7 +490,8 @@ export interface IImapConnection {
 	getMailboxStatus(mailboxPath: string): Promise<ImapMailboxStatus>;
 	/**
 	 * Read mailbox status, reporting a refused STATUS as an outcome rather
-	 * than an error, for the mailbox sync that skips such a folder.
+	 * than an error, for the mailbox sync that skips such a folder. It asks for
+	 * several folders at once, so this opens none and leaves `deletedCount` out.
 	 */
 	readMailboxStatus(mailboxPath: string): Promise<MailboxStatusRead>;
 	/** Read which folder the path names, for a caller about to delete it. */

@@ -35,7 +35,7 @@ export const requestSearch = async (
 	messageId: string,
 	about: Pick<
 		PlacementMovePushEvent,
-		"departedFrom" | "isErase" | "soughtBefore"
+		"departedFrom" | "isErase" | "soughtBefore" | "isMoreLeft"
 	> = {},
 ): Promise<void> => {
 	const event: Omit<PlacementMovePushEvent, "eventId" | "timestamp"> = {
@@ -73,6 +73,9 @@ export type Whereabouts =
 
 /** Each look takes in the mail that arrived during the one before. */
 const MAX_LOOKS = 5;
+
+/** So that a long search lets other work have the connection. */
+const MAILS_PER_QUESTION = 20;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -136,15 +139,8 @@ export const whereaboutsOf = async (
 		}
 	};
 	const first = await ask((connection) => foldersToAsk(connection, known));
-	let isAllShown = first.isAllShown;
-	const dayBefore = new Date(
-		mails.reduce(
-			(oldest, { internalDate }) => Math.min(oldest, internalDate),
-			Date.now(),
-		) - DAY_MS,
-	);
+	const outOfView = new Set<SoughtMail>();
 
-	const byReading = mails.filter(({ sentDate }) => sentDate !== undefined);
 	const askFolder = async (fullPath: string, before?: Asked): Promise<void> => {
 		const mailbox = known.find((row) => row.fullPath === fullPath);
 		const wanted = notFound();
@@ -160,13 +156,10 @@ export const whereaboutsOf = async (
 					: (await connection.search([["UID", `${uid}:*`]])).filter(
 							(arrived) => arrived >= uid,
 						);
-			// An All Mail that shows nothing older than these mails may be cut off above them.
 			if (fullPath === first.allMail && messages.total >= MIN_CUT_OFF) {
-				const older = await connection.search([
-					["SINCE", new Date(0)],
-					["BEFORE", dayBefore],
-				]);
-				if (older.length === 0) isAllShown = false;
+				for (const mail of await olderThanShown(connection, wanted)) {
+					outOfView.add(mail);
+				}
 			}
 			const opened = { uidvalidity, uidnext };
 			if (before) {
@@ -178,7 +171,7 @@ export const whereaboutsOf = async (
 					uids,
 				};
 			}
-			const readable = byReading.filter((mail) => wanted.includes(mail));
+			const readable = wanted.filter(({ sentDate }) => sentDate !== undefined);
 			if (
 				readable.some(({ isSearchable }) => !isSearchable) ||
 				readable.length > Math.ceil(messages.total / ENVELOPES_PER_FETCH)
@@ -206,7 +199,7 @@ export const whereaboutsOf = async (
 			return;
 		}
 
-		const alike: ReadMails["mails"][number][] = [];
+		const alike = new Map<number, ReadMails["mails"][number][]>();
 		for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
 			const some = uids.slice(start, start + ENVELOPES_PER_FETCH);
 			const mailsRead = await ask(async (connection) => {
@@ -216,29 +209,45 @@ export const whereaboutsOf = async (
 				}
 				return readMails(connection, some);
 			});
-			alike.push(...mailsRead.filter(({ sentDate }) => dates.has(sentDate)));
+			for (const mail of mailsRead) {
+				const same = alike.get(mail.sentDate);
+				if (same) same.push(mail);
+				else if (dates.has(mail.sentDate)) alike.set(mail.sentDate, [mail]);
+			}
 		}
 
-		await ask(async (connection) => {
-			for (const mail of wanted) {
-				const read = {
-					mails: alike.filter(({ sentDate }) => sentDate === mail.sentDate),
-					isWholeFolder: folder.isWholeFolder,
-				};
-				const { kind } = await mail.find(
-					connection,
-					mailbox ?? { fullPath },
-					read,
-				);
-				if (kind === "Found") {
-					answers.set(mail.messageId, { kind, fullPath, mailbox, read });
-				} else if (kind !== "Absent") {
-					doubt([mail]);
-				} else if (!isProven) {
-					uncertain.add(mail);
+		const alikeOf = ({ sentDate }: SoughtMail) =>
+			sentDate === undefined ? undefined : alike.get(sentDate);
+		const toFind: SoughtMail[] = [];
+		for (const mail of wanted) {
+			const isAbsent =
+				folder.isWholeFolder && mail.sentDate !== undefined && !alikeOf(mail);
+			if (!isAbsent) toFind.push(mail);
+			else if (!isProven) uncertain.add(mail);
+		}
+		for (let start = 0; start < toFind.length; start += MAILS_PER_QUESTION) {
+			const some = toFind.slice(start, start + MAILS_PER_QUESTION);
+			await ask(async (connection) => {
+				for (const mail of some) {
+					const read = {
+						mails: alikeOf(mail) ?? [],
+						isWholeFolder: folder.isWholeFolder,
+					};
+					const { kind } = await mail.find(
+						connection,
+						mailbox ?? { fullPath },
+						read,
+					);
+					if (kind === "Found") {
+						answers.set(mail.messageId, { kind, fullPath, mailbox, read });
+					} else if (kind !== "Absent") {
+						doubt([mail]);
+					} else if (!isProven) {
+						uncertain.add(mail);
+					}
 				}
-			}
-		});
+			});
+		}
 		asked.set(fullPath, folder);
 	};
 
@@ -273,7 +282,7 @@ export const whereaboutsOf = async (
 				answers.set(mail.messageId, {
 					kind: "Nowhere",
 					isCertain: !uncertain.has(mail),
-					isAllShown,
+					isAllShown: first.isAllShown && !outOfView.has(mail),
 				});
 			}
 			return answers;
@@ -282,6 +291,37 @@ export const whereaboutsOf = async (
 			await askFolder(fullPath, asked.get(fullPath));
 		}
 	}
+};
+
+/** How many of its mails say how far All Mail reaches back. */
+const FIRST_MAILS = 50;
+
+/**
+ * The mails that the open folder may be cut off above. It reaches back past a mail
+ * when the first mails that it shows, in the order in which it got them, are all
+ * older. That then holds for each newer mail as well, so a few
+ * questions are enough for many mails.
+ *
+ * IMAP compares whole days in a time zone of its own, so a day on either side
+ * counts as the same. imapflow rounds a time of day up to the next day.
+ */
+const olderThanShown = async (
+	connection: IImapConnection,
+	mails: readonly SoughtMail[],
+): Promise<SoughtMail[]> => {
+	const oldestFirst = mails.toSorted((a, b) => a.internalDate - b.internalDate);
+	let from = 0;
+	let to = oldestFirst.length;
+	for (let at = 0; from < to; at = Math.floor((from + to) / 2)) {
+		const day = Math.floor(oldestFirst[at].internalDate / DAY_MS);
+		const older = await connection.search([
+			["SEQ", `1:${FIRST_MAILS}`],
+			["BEFORE", new Date((day - 1) * DAY_MS)],
+		]);
+		if (older.length >= FIRST_MAILS) to = at;
+		else from = at + 1;
+	}
+	return oldestFirst.slice(0, from);
 };
 
 interface FoldersToAsk {

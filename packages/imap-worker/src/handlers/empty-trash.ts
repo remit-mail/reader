@@ -6,6 +6,7 @@ import {
 } from "@remit/data-ports/mutation-events";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import {
+	MailboxCursorState,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -17,6 +18,7 @@ import {
 	isBeingErased,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	mayBeErased,
 	recognisedUids,
 	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
@@ -24,11 +26,14 @@ import {
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearch } from "./departed-message.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
+import { emitMailboxResync } from "./message-move.js";
 import { gatherRows } from "./second-row.js";
 
 type HandedBackAs = Pick<
@@ -43,6 +48,12 @@ const UNTOUCHED: HandedBackAs = {
 
 const NOT_DELETED: HandedBackAs = {
 	syncStatus: MessageSyncStatus.abandoned,
+	abandonedMutation: MessageMutation.delete,
+};
+
+/** Listed as an ordinary mail, so that the sync rounds look for it as well. */
+const MAYBE_ERASED: HandedBackAs = {
+	syncStatus: MessageSyncStatus.synced,
 	abandonedMutation: MessageMutation.delete,
 };
 
@@ -172,6 +183,7 @@ export const handleEmptyTrash = async (
 			rows.filter((row) => !isBeingErased(row)),
 			handedBackAs,
 		);
+		await tellChangeUndone(ctx.client, account);
 	};
 
 	if (!isAcceptedEmptyTrashVersion(event.schemaVersion)) {
@@ -307,6 +319,7 @@ export const handleEmptyTrash = async (
 					);
 					const held: MessageItem[] = [];
 					const notOnServer: MessageItem[] = [];
+					const erasedBefore: MessageItem[] = [];
 					for (const message of rows) {
 						// A row whose move INTO Trash has not settled carries a uid of the
 						// folder it left, and here that number names another mail.
@@ -315,7 +328,9 @@ export const handleEmptyTrash = async (
 							!onServer.has(message.uid)
 						) {
 							if (message.mailboxId === trashMailboxId) {
-								notOnServer.push(message);
+								// A row without a UID is for the rebuild that took it.
+								const isErasedBefore = message.uid > 0 && mayBeErased(message);
+								(isErasedBefore ? erasedBefore : notOnServer).push(message);
 							}
 							continue;
 						}
@@ -325,17 +340,19 @@ export const handleEmptyTrash = async (
 						if (holding) held.push(holding);
 					}
 					// Read before the claim, so a read that fails leaves no claimed row.
-					const recognised = await recognisedUids(
+					const { recognised, unproven } = await recognisedUids(
 						messageService,
 						account,
 						connection,
 						held,
 					);
+					// Nothing is written to a held row of a spared uid. The row that
+					// spared it stands for the mail.
 					const swept = await claimForErase(
 						messageService,
 						accountId,
 						trashMailboxId,
-						held,
+						held.filter(({ uid }) => !unproven.has(uid)),
 					);
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
 
@@ -361,18 +378,50 @@ export const handleEmptyTrash = async (
 						leavesForGood ? unmarked.filter((uid) => recognised.has(uid)) : [],
 					);
 					const isGone = ({ uid }: MessageItem): boolean => gone.has(uid);
-					const idsOf = (rows: MessageItem[]): string[] =>
-						rows.map(({ messageId }) => messageId);
 					const deletedCount = swept.length;
-					await messageService.deleteMany(idsOf(swept.filter(isGone)), "Gone");
-					await messageService.deleteMany(
-						idsOf(swept.filter((message) => !isGone(message))),
+					// Each only while it still stands here, as after a permanent delete.
+					await messageService.deleteErased(
+						trashMailboxId,
+						swept.filter(isGone),
+						"Gone",
+					);
+					await messageService.deleteErased(
+						trashMailboxId,
+						swept.filter((message) => !isGone(message)),
 						"MayReturn",
 					);
 
-					// Nothing is written to a held row of a spared uid. The row that
-					// spared it stands for the mail.
-					const revertedCount = await handBackMarkedRows(notOnServer);
+					// The claim doesn't say whether the erase left, and another program can
+					// have taken the mail. So the search of every folder decides (R3). It is
+					// the search of a sync round, so a later round finishes what it leaves.
+					await handBackMarkedRows(erasedBefore, MAYBE_ERASED);
+					const [first] = erasedBefore;
+					if (first) {
+						await requestSearch(emitFrom(ctx), account, first.messageId, {
+							departedFrom: trashMailboxId,
+						});
+					}
+
+					const unprovenRows = held.filter(({ uid }) => unproven.has(uid));
+					// These rows and the server don't agree. The rebuild gives each row its
+					// own uid, and the user can empty Trash again. The folder is marked
+					// before the rows go back, so no job starts from them.
+					if (unprovenRows.length > 0) {
+						await mailboxService.update(accountId, trashMailboxId, {
+							cursorState: MailboxCursorState.cursor_invalid,
+						});
+					}
+					const revertedCount = await handBackMarkedRows([
+						...notOnServer,
+						...unprovenRows,
+					]);
+					if (unprovenRows.length > 0) {
+						await emitMailboxResync(emitFrom(ctx), {
+							accountId,
+							mailboxId: trashMailboxId,
+						});
+						await tellChangeUndone(ctx.client, account);
+					}
 
 					log.info(
 						{ accountId, deletedCount, revertedCount },
@@ -395,7 +444,6 @@ export const handleEmptyTrash = async (
 							{ error: error.message },
 							NOT_DELETED,
 						);
-						await tellChangeUndone(ctx.client, account);
 						return;
 					}
 					throw error;

@@ -10,13 +10,16 @@ import {
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
 	SyncWarningService,
+	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearch } from "./departed-message.js";
 
 /**
  * The ordered message ids to sync, plus a uid lookup when the event carried the
@@ -43,21 +46,6 @@ export const resolveBatch = (event: SyncMessageBodyEvent): ResolvedBatch => {
 	}
 	return { messageIds: event.messageIds, force };
 };
-
-type Storage = ProcessContext["client"]["storage"];
-
-/** The files of a mail, each stored only while the account is still there. */
-const storageUntilRemoved = (
-	storage: Storage,
-	stop: () => Promise<void>,
-): Storage => ({
-	...storage,
-	storeMessageBody: (params) =>
-		stop().then(() => storage.storeMessageBody(params)),
-	storeParsedBody: (params) =>
-		stop().then(() => storage.storeParsedBody(params)),
-	storeBodyPart: (params) => stop().then(() => storage.storeBodyPart(params)),
-});
 
 /**
  * Build the loud, structured error thrown when a batch still has failed
@@ -138,10 +126,8 @@ export const syncMessageBody = async (
 		return;
 	}
 
-	const storage = storageUntilRemoved(
-		files,
-		stopWhenRemoved(accountService, account),
-	);
+	const stop = stopWhenRemoved(accountService, account);
+	const storage = storageUntilRemoved(files, accountService, stop);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
 	// the general MessageMoveService move/delete/copy machinery uses, not a
@@ -260,6 +246,7 @@ export const syncMessageBody = async (
 					messageLabelService,
 					logger: log,
 				},
+				stop,
 			);
 
 			// Guard at the openBox choke point (epic #1281 invariants 3 & 5). The
@@ -335,21 +322,22 @@ export const syncMessageBody = async (
 				// never a steady state (epic #1281 invariant 3). Settle every row
 				// that still has its UID in this folder instead of letting the record
 				// dead-letter with no diagnosis.
-				const { brokenMessageIds } = await resolveExhaustedBodySyncFailures(
-					{
-						messageService,
-						storageService: storage,
-						log,
-					},
-					{
-						accountId,
-						accountConfigId: account.accountConfigId,
-						mailboxId,
-						mailboxPath: mailbox.fullPath,
-						failedMessageIds: result.failedMessageIds,
-						getConnection: getConnectionChecked,
-					},
-				);
+				const { brokenMessageIds, departedMessageIds } =
+					await resolveExhaustedBodySyncFailures(
+						{
+							messageService,
+							storageService: storage,
+							log,
+						},
+						{
+							accountId,
+							accountConfigId: account.accountConfigId,
+							mailboxId,
+							mailboxPath: mailbox.fullPath,
+							failedMessageIds: result.failedMessageIds,
+							getConnection: getConnectionChecked,
+						},
+					);
 
 				// The handler acks a record without a fault, so the handler-outcome
 				// series does not see a broken body there.
@@ -359,6 +347,15 @@ export const syncMessageBody = async (
 						"other",
 						brokenMessageIds.length,
 					);
+				}
+
+				// One search is for all mail that left the folder. It sends a new body job
+				// for a mail that it finds.
+				const [departed] = departedMessageIds;
+				if (departed) {
+					await requestSearch(emitFrom(ctx), account, departed, {
+						departedFrom: mailboxId,
+					});
 				}
 
 				// Acked only when no mail in the batch had a fault, refused mails

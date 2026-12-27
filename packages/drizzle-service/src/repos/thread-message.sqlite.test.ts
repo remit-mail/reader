@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
-import { messageSearchTextTable } from "../schema/message-data.js";
+import {
+	messageSearchTextTable,
+	messageTable,
+} from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { queryPlan, selectsIssuedDuring } from "../test-query-plan.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingMail, sharedDatabases } from "../test-sqlite.js";
 import {
 	BASE_DATE,
 	type Category,
@@ -16,6 +19,7 @@ import {
 	totalRows,
 } from "./category-fixture.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+
 import {
 	type DrizzleThreadMessageRepository,
 	THREAD_SEARCH_MAX_LIMIT,
@@ -61,6 +65,7 @@ describe("DrizzleThreadMessageRepository (sqlite)", () => {
 		({ db, immediate, sqlite, close } = await createSqliteTestDb(
 			{
 				threadMessage: threadMessageTable,
+				message: messageTable,
 				messageSearchText: messageSearchTextTable,
 			},
 			{ searchIndex: true },
@@ -70,6 +75,7 @@ describe("DrizzleThreadMessageRepository (sqlite)", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(db, repo);
 	});
 
 	after(async () => {

@@ -34,7 +34,10 @@ export {
 	isSettledFolderStatus,
 } from "./folder-settlement.js";
 export type { IAccountRepository } from "./interfaces/account.js";
-export type { IAccountConfigRepository } from "./interfaces/account-config.js";
+export type {
+	AccountConfigRemoval,
+	IAccountConfigRepository,
+} from "./interfaces/account-config.js";
 export type { IAccountExportRequestRepository } from "./interfaces/account-export-request.js";
 export type {
 	AccountDataPurgeEvent,
@@ -46,7 +49,10 @@ export type {
 	SenderCategoryBackApplyEvent,
 	SenderNeverSpamBackApplyEvent,
 } from "./interfaces/account-fanout-events.js";
-export type { IAccountSettingRepository } from "./interfaces/account-setting.js";
+export type {
+	AccountAsRead,
+	IAccountSettingRepository,
+} from "./interfaces/account-setting.js";
 export type { IAddressRepository } from "./interfaces/address.js";
 export type { ICalendarChangeRepository } from "./interfaces/calendar-change.js";
 export type { ICalendarCollectionRepository } from "./interfaces/calendar-collection.js";
@@ -127,6 +133,7 @@ export {
 	APPENDED_UID_UNREPORTED,
 	holdsClaim,
 	isSentCopyFiled,
+	mayHaveArrived,
 	sentResult,
 } from "./interfaces/outbox-message.js";
 export type { IOutboxSchedulingPartRepository } from "./interfaces/outbox-scheduling-part.js";
@@ -293,6 +300,7 @@ export type {
 	RescanResultItem,
 	RescanSuccessItem,
 	ResultList,
+	RowPlacement,
 	RowToRebuild,
 	SearchOptions,
 	SenderSignerStandingItem,
@@ -322,5 +330,6 @@ export type {
 	UpdateOutboxMessageInput,
 	UpdateThreadMessageInput,
 	UpsertAccountSettingInput,
+	WhichPlacements,
 	WithMailboxLockResult,
 } from "./types.js";

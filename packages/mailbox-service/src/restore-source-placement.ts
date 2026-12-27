@@ -61,7 +61,7 @@ export interface RestoreSourcePlacementInput {
  *
  * The caller must have evidence, not an inference: this writes a placement, and
  * a placement written on a guess binds live mail to a uid that names somebody
- * else's message. Two kinds of caller qualify, and nothing else does.
+ * else's message. Three kinds of caller qualify, and nothing else does.
  *
  * A terminal resolver reaches here from {@link isMessageGoneFromOpenMailbox}
  * answering that the message is STILL at `sourceMailboxId`/`uid`, which makes
@@ -75,11 +75,16 @@ export interface RestoreSourcePlacementInput {
  * put back exactly as it was found. A redelivery cannot claim that — the
  * earlier attempt's tagged OK can be lost with the connection — so it asks
  * `probePausedPlacement` which folder holds the message and only reaches here
- * once the answer rules the destination out. Either way the source mailbox is
- * by definition awaiting a cursor rebuild, which matches its rows by Message-ID
- * and adjudicates the uid: handing the row back is what puts it in the set the
- * rebuild walks, since a row still naming the destination is in neither
- * folder's.
+ * once the answer rules the destination out. Either way the source mailbox needed
+ * a cursor rebuild, which matches its rows by Message-ID and adjudicates the
+ * uid. While the rebuild is still to come, handing the row back is what puts it
+ * in the set the rebuild walks, since a row still naming the destination is in
+ * neither folder's. The rebuild can also be over by now. The `uid` in the
+ * predicate makes that safe: a row the rebuild gave another uid no longer
+ * matches, so nothing is written.
+ *
+ * A caller whose source folder is gone puts the row back there because no uid in
+ * that folder names a mail any more. A sync then finds the row by its mail.
  *
  * A row another path deleted while the probe was in flight has nothing left to
  * restore, and it fails the predicate like any other row that is no longer

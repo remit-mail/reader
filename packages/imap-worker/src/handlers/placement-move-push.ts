@@ -13,6 +13,7 @@ import {
 	restoreSourcePlacement,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
+import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { PlacementMovePushEvent } from "../events.js";
@@ -251,53 +252,55 @@ export const handlePlacementMovePush = async (
 	// died mid-flight already left it here).
 	await markerService.updateState(messageId, "processing");
 
-	// No MOVE has left for this marker, so the row is settled, not just unmarked.
-	if (source.kind === "gone" || destination.kind === "gone") {
-		const context = {
-			alert: "placement_move_mailbox_unreachable",
-			messageId,
-			accountId,
-			sourceMailboxId: marker.sourceMailboxId,
-			destinationMailboxId: marker.destinationMailboxId,
-		};
-		if (source.kind === "gone") {
-			const reconciled = await messageService.deleteIfPlacement(
-				messageId,
-				placementRead,
-				"MayReturn",
-			);
-			await markerService.delete(messageId);
-			log.error(
-				{ ...context, reconciled },
-				"Placement move not pushed: its source folder is gone; the stale row was reconciled",
-			);
-			if (destination.kind === "present") {
-				await emitMailboxResync(emit, {
-					accountId,
-					mailboxId: marker.destinationMailboxId,
-				});
-			}
-			return;
-		}
+	/**
+	 * A folder of this move is gone, so the row goes back to where it stood. When
+	 * that is the folder that is gone, a sync finds the row by its mail, as in
+	 * MESSAGE_MOVE.
+	 */
+	const settleFolderGone = async (
+		gone: "source" | "destination",
+	): Promise<void> => {
 		await restoreSourcePlacement(
 			{ messageService },
 			{
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid,
-				syncStatus: MessageSyncStatus.synced,
+				syncStatus:
+					gone === "source"
+						? MessageSyncStatus.abandoned
+						: MessageSyncStatus.synced,
 				abandonedMutation: MessageMutation.none,
+				expected: placementRead,
 			},
 		);
 		await markerService.delete(messageId);
 		log.error(
-			context,
-			"Placement move not pushed: its destination folder is gone; the row was handed back to its source",
+			{
+				alert: "placement_move_mailbox_unreachable",
+				messageId,
+				accountId,
+				sourceMailboxId: marker.sourceMailboxId,
+				destinationMailboxId: marker.destinationMailboxId,
+			},
+			`Placement move not pushed: its ${gone} folder is gone; the row was handed back to its source`,
 		);
+		await tellChangeUndone(ctx.client, account);
 		await emitMailboxResync(emit, {
 			accountId,
-			mailboxId: marker.sourceMailboxId,
+			mailboxId:
+				gone === "source"
+					? marker.destinationMailboxId
+					: marker.sourceMailboxId,
 		});
+	};
+
+	if (source.kind === "gone") {
+		await settleFolderGone("source");
+		return;
+	}
+	if (destination.kind === "gone") {
+		await settleFolderGone("destination");
 		return;
 	}
 	const sourceMailbox = source.mailbox;
@@ -457,8 +460,8 @@ export const handlePlacementMovePush = async (
 						"Move",
 					);
 
-					// A row that a cursor rebuild left without a UID has no command to send,
-					// and nothing may look for a UID to fill in.
+					// No other row of the mail has a UID that the server confirms, so there is
+					// no command to send.
 					if (uid === 0) {
 						await settleDeparted({ kind: "unproven" });
 						return;

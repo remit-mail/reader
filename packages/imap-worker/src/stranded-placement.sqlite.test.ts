@@ -513,7 +513,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
 	});
 
-	it("reconciles a filing away when its source folder is gone", async () => {
+	it("hands a filing back when its source folder is gone", async () => {
 		const a = await arrange();
 		await strandForeignFiling(a, "with-marker");
 		await a.w.client.mailbox.delete(a.w.account.accountId, a.inbox.mailboxId);
@@ -529,7 +529,10 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 			1,
 		);
 
-		assert.deepEqual(await placementOf(a), gone);
+		assert.deepEqual(await placementOf(a), {
+			...backIn(a, a.inbox),
+			syncStatus: MessageSyncStatus.abandoned,
+		});
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
@@ -860,12 +863,21 @@ describe("a uid-0 copy whose event is gone", () => {
 			a.message.messageId,
 		);
 		for (let n = 0; n < 101; n += 1) {
-			await a.w.client.threadMessage.create({
-				accountConfigId: a.w.account.accountConfigId,
-				threadId: source.threadId,
+			const reply = {
 				messageId: `reply-${n}`,
 				mailboxId: a.inbox.mailboxId,
 				uid: 1000 + n,
+			};
+			await a.w.client.message.create({
+				...reply,
+				sequenceNumber: 1000 + n,
+				rfc822Size: 1,
+				internalDate: source.internalDate + n + 1,
+			});
+			await a.w.client.threadMessage.create({
+				...reply,
+				accountConfigId: a.w.account.accountConfigId,
+				threadId: source.threadId,
 				referenceOrder: n + 1,
 				internalDate: source.internalDate + n + 1,
 				sentDate: source.sentDate + n + 1,

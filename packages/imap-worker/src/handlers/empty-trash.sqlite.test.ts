@@ -115,6 +115,57 @@ describe("Empty Trash", () => {
 		assert.deepEqual(await visible(a), [true, true]);
 	});
 
+	it("erases only mail that a row describes, and reads the folder again", async () => {
+		const a = await arrange();
+		const [own, other] = a.trashed;
+		assert.ok(own && other);
+		const newUid = a.w.imap.deliver("Trash", mail("<new@example.com>"));
+		await a.w.client.message.renumberUids(a.trash.mailboxId, [
+			{ messageId: other.messageId, uid: other.uid, newUid },
+		]);
+
+		await run(a, await emptyTrash(a));
+
+		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, newUid]);
+		assert.deepEqual(await visible(a), [false, true]);
+		await a.w.sync(a.trash.mailboxId);
+		assert.equal((await a.w.row(other.messageId))?.uid, other.uid);
+
+		await a.w.sync(a.trash.mailboxId);
+		await run(a, await emptyTrash(a));
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+	});
+
+	it("gives the rows back and tells the app when the job before it stopped halfway", async (t) => {
+		const a = await arrange(1);
+		const [other] = a.trashed;
+		assert.ok(other);
+		const newUid = a.w.imap.deliver("Trash", mail("<new@example.com>"));
+		await a.w.client.message.renumberUids(a.trash.mailboxId, [
+			{ messageId: other.messageId, uid: other.uid, newUid },
+		]);
+		const event = await emptyTrash(a);
+		const { message } = a.w.client;
+		const write = message.transitionPlacement;
+		const stopped = t.mock.method(
+			message,
+			"transitionPlacement",
+			async (...args: Parameters<typeof write>) => {
+				if (args[2].status === MessageStatus.active) throw new Error("stopped");
+				return write.apply(message, args);
+			},
+		);
+		await assert.rejects(run(a, event), /stopped/);
+		stopped.mock.restore();
+		assert.deepEqual(await visible(a), [false]);
+
+		await run(a, event);
+
+		assert.deepEqual(await visible(a), [true]);
+		assert.ok(await a.w.undoneAt());
+		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, newUid]);
+	});
+
 	it("keeps the row of a message the expunge never reached", async () => {
 		const a = await arrange();
 		const event = await emptyTrash(a);
@@ -808,5 +859,64 @@ describe("Empty Trash with the question first, as the app asks it", () => {
 
 		const erasing = { status: 200, body: { deletedCount: 2 } };
 		assert.deepEqual([first, second], [erasing, erasing]);
+	});
+
+	it("counts only the mail that came after an erase, and keeps it when the lost answer comes again", async () => {
+		const a = await arrange();
+		const { confirmation } = await ask(a);
+		await agree(a, confirmation);
+		const late = await a.w.message(a.trash);
+
+		const { messageCount, confirmation: forLate } = await ask(a);
+		const again = await agree(a, confirmation);
+		const event = emptyTrashEvent(a);
+
+		assert.equal(messageCount, 1);
+		assert.deepEqual(again, { status: 200, body: { deletedCount: 2 } });
+		assert.equal((await ask(a)).confirmation, forLate);
+		await run(a, event);
+		await run(a, event);
+		assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
+		assert.deepEqual((await agree(a, confirmation)).status, 409);
+		assert.equal((await a.w.row(late.messageId))?.status, "active");
+
+		await agree(a, forLate);
+		await run(a, emptyTrashEvent(a));
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+	});
+
+	it("finishes a press that was cut off halfway when the same answer comes again", async (t) => {
+		const a = await arrange();
+		const { confirmation } = await ask(a);
+		const { message } = a.w.client;
+		const mark = message.transitionPlacement.bind(message);
+		let marks = 0;
+		const stopped = t.mock.method(
+			message,
+			"transitionPlacement",
+			async (...args: Parameters<typeof mark>) => {
+				marks += 1;
+				if (marks > 1) throw new Error("the process stopped");
+				return mark(...args);
+			},
+		);
+		assert.equal((await agree(a, confirmation)).status, 500);
+		stopped.mock.restore();
+		assert.equal((await ask(a)).messageCount, 1);
+
+		const again = await agree(a, confirmation);
+		await run(a, emptyTrashEvent(a));
+
+		assert.deepEqual(again, { status: 200, body: { deletedCount: 2 } });
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+	});
+
+	it("asks again when the question was about no mail and some came since", async () => {
+		const a = await arrange(0);
+		const { messageCount, confirmation } = await ask(a);
+		await a.w.message(a.trash);
+
+		assert.equal(messageCount, 0);
+		assert.equal((await agree(a, confirmation)).status, 409);
 	});
 });

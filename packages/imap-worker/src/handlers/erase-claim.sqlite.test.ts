@@ -29,6 +29,7 @@ import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
+	PlacementMovePushEvent,
 } from "../events.js";
 import {
 	redriveStrandedPlacements,
@@ -36,6 +37,7 @@ import {
 	type StrandedPlacementEvent,
 } from "../scheduler/stranded-placement-redrive.js";
 import {
+	mail,
 	openStore,
 	type SeededMessage,
 	type World,
@@ -45,6 +47,7 @@ import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
+import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -524,6 +527,234 @@ describe("an erase that was cut off", () => {
 		assert.equal(await a.w.row(a.message.messageId), undefined);
 	});
 
+	const label = async (a: Arranged, { messageId }: SeededMessage) =>
+		a.w.client.messageLabel.apply({
+			messageId,
+			labelId: "label",
+			accountConfigId: a.w.account.accountConfigId,
+		});
+
+	/** What another mail program does, unseen by Remit. */
+	const takeToInbox = (
+		a: Arranged,
+		{ uid, messageIdHeader }: SeededMessage,
+	) => {
+		a.w.imap.expunge("Trash", uid);
+		return a.w.imap.deliver("INBOX", mail(messageIdHeader));
+	};
+
+	/** Runs every search that was asked for since the last time. */
+	const searches = (a: Arranged) => {
+		let at = 0;
+		return async (): Promise<number> => {
+			let ran = 0;
+			for (; at < a.w.queued().length; at += 1) {
+				const event = a.w.queued()[at];
+				if (event.type !== "PLACEMENT_MOVE_PUSH") continue;
+				await handlePlacementMovePush(
+					event as never as PlacementMovePushEvent,
+					a.w.ctx(),
+					1,
+				);
+				ran += 1;
+			}
+			return ran;
+		};
+	};
+
+	it("leaves nothing in Trash when the job stopped between the erase and its rows, also of a labelled mail with a copy", async (t) => {
+		const a = await arrange();
+		const search = searches(a);
+		await label(a, a.message);
+		await label(a, a.other);
+		a.w.imap.deliver("INBOX", mail(a.other.messageIdHeader));
+		await a.w.sync(a.inbox.mailboxId);
+		const event = await press(a);
+		const { message } = a.w.client;
+		t.mock.method(
+			message,
+			"deleteErased",
+			async () => {
+				throw dropped;
+			},
+			{ times: 1 },
+		);
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+		assert.ok(await a.w.row(a.message.messageId));
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.equal(await search(), 1);
+		assert.deepEqual(await message.listAllByMailbox(a.trash.mailboxId), []);
+		const copies = await message.listAllByMailbox(a.inbox.mailboxId);
+		assert.equal(copies.length, 1);
+		await handleEmptyTrash(event, a.w.ctx());
+		assert.equal(await search(), 0);
+	});
+
+	it("follows a mail that it did not erase, and that another program took meanwhile", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		await label(a, a.message);
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		const uid = takeToInbox(a, a.message);
+
+		await handleEmptyTrash(event, a.w.ctx());
+		assert.equal(await search(), 1);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.deepEqual([row?.mailboxId, row?.uid], [a.inbox.mailboxId, uid]);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("asks for the search again when the job stopped before it did", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.imap.empty("Trash");
+		a.w.refuseSends(dropped);
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.refuseSends(undefined);
+		// The queue of the test also keeps what it refused.
+		a.w.queue.sent.length = 0;
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.equal(await search(), 1);
+		assert.equal(await a.w.row(a.message.messageId), undefined);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("clears the rest when the search is cut off too, by its next delivery or by a later round", async (t) => {
+		const a = await arrange();
+		const late = await a.w.message(a.trash);
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.imap.empty("Trash");
+		await handleEmptyTrash(event, a.w.ctx());
+		const { message } = a.w.client;
+		const remove = message.deleteIfPlacement.bind(message);
+		const cutOffAfterOne = () => {
+			let removed = 0;
+			return t.mock.method(
+				message,
+				"deleteIfPlacement",
+				async (...args: Parameters<typeof remove>) => {
+					removed += 1;
+					if (removed > 1) throw dropped;
+					return remove(...args);
+				},
+			);
+		};
+		const left = async () =>
+			(await message.listAllByMailbox(a.trash.mailboxId)).length;
+		const search = lastQueued<PlacementMovePushEvent>(a);
+
+		const first = cutOffAfterOne();
+		await assert.rejects(
+			handlePlacementMovePush(search, a.w.ctx(), 1),
+			dropped,
+		);
+		first.mock.restore();
+		assert.equal(await left(), 2);
+		const second = cutOffAfterOne();
+		await assert.rejects(
+			handlePlacementMovePush(search, a.w.ctx(), 2),
+			dropped,
+		);
+		second.mock.restore();
+		assert.equal(await left(), 1);
+
+		// Nobody delivers that search again. A round of the folder looks twice.
+		for (const isSecondLook of [false, true]) {
+			await syncMessages(
+				{
+					type: "SYNC_MESSAGES",
+					eventId: "round",
+					timestamp: Date.now(),
+					accountId: a.w.account.accountId,
+					mailboxId: a.trash.mailboxId,
+					isSecondLook,
+				},
+				a.w.ctx(),
+			);
+		}
+		await handlePlacementMovePush(lastQueued(a), a.w.ctx(), 1);
+		assert.equal(await left(), 0);
+		assert.equal(await a.w.row(late.messageId), undefined);
+	});
+
+	it("clears it also where the server doesn't show every mail", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		await a.w.folder("[Gmail]/Drafts");
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.imap.empty("Trash");
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		await search();
+		assert.equal(await a.w.row(a.message.messageId), undefined);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("removes only the rows that still stand in Trash when two deliveries overlap", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		await label(a, a.message);
+		const event = await press(a);
+		const copy = a.w.imap.deliver("INBOX", mail(a.message.messageIdHeader));
+		const scope = a.w.scope();
+		const connection = await scope.getConnection();
+		const erase = connection.deleteMessages;
+		connection.deleteMessages = async (uids) => {
+			connection.deleteMessages = erase;
+			const answer = await erase(uids);
+			await handleEmptyTrash(event, a.w.ctx());
+			await search();
+			await a.w.sync(a.inbox.mailboxId);
+			return answer;
+		};
+
+		await handleEmptyTrash(
+			event,
+			a.w.ctx({ pool: a.w.connectVia(() => scope) }),
+		);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.deepEqual([row?.mailboxId, row?.uid], [a.inbox.mailboxId, copy]);
+		assert.deepEqual(
+			await a.w.client.message.listAllByMailbox(a.trash.mailboxId),
+			[],
+		);
+	});
+
+	it("keeps a mail that a second delivery followed to its new folder while the first one still ran", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		const event = await press(a);
+		const slow = await interrupted(a, async () => {
+			takeToInbox(a, a.message);
+			await handleEmptyTrash(event, a.w.ctx());
+			await search();
+		});
+
+		await handleEmptyTrash(event, slow);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, a.inbox.mailboxId);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
 	it("stays out of reach until the server answers, and the scheduler has it finished", async () => {
 		const a = await arrange();
 		const event = await press(a);
@@ -728,6 +959,32 @@ describe("a mail whose second row has another number", () => {
 			});
 		}
 	}
+
+	it("is copied once when the first try loses its connection", async () => {
+		for (const isLanded of [true, false]) {
+			const a = await arrange();
+			const copy = await copyOut(
+				a,
+				await addStray(a, (arranged) => arranged.other.uid),
+			);
+			const connection = a.w.imap.connection();
+			const { copyMessages } = connection;
+			connection.copyMessages = async (...asked) => {
+				if (isLanded) await copyMessages(...asked);
+				throw new Error("connection lost");
+			};
+			const pool = a.w.connectVia(() => ({
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			}));
+
+			await assert.rejects(handleMessageCopy(copy, a.w.ctx({ pool }), 1));
+			await handleMessageCopy(copy, a.w.ctx(), 2);
+
+			assert.equal(arrivals(a), 1);
+			assert.equal(arrivals(a, a.other), 0);
+		}
+	});
 
 	it("lists the other mail again", async () => {
 		const a = await arrange();

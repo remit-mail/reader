@@ -173,6 +173,14 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			} = {},
 		): Promise<string> => {
 			const messageId = base36uuid();
+			await repos.message.create({
+				messageId,
+				mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: 1,
+			});
 			await repos.threadMessage.create({
 				accountConfigId,
 				threadId: base36uuid(),
@@ -237,15 +245,16 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				specialUse: [MailboxSpecialUse.Trash],
 			});
 			const quiet = await seedFolder(open.accountId, "Quiet");
-			await applyMailboxOverrideChanges(repos.accountSetting, config, quiet, {
-				muted: MUTED,
-			});
-			await writeAccountMuted(
+			await applyMailboxOverrideChanges(
 				repos.accountSetting,
 				config,
-				muted.accountId,
-				MUTED,
+				open,
+				quiet,
+				{
+					muted: MUTED,
+				},
 			);
+			await writeAccountMuted(repos.accountSetting, config, muted, MUTED);
 			for (const { accountId } of [open, muted, deleted]) {
 				const folder = await seedFolder(accountId, "Labels/Work");
 				await repos.labelMailbox.put({
@@ -306,10 +315,16 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			});
 			await seedFolder(accounts[1].accountId, "INBOX");
 			await repos.labelMailbox.put({ labelId, accountId, mailboxId: work });
-			await applyMailboxOverrideChanges(repos.accountSetting, config, work, {
-				displayNameOverride: "Projects",
-				muted: MUTED,
-			});
+			await applyMailboxOverrideChanges(
+				repos.accountSetting,
+				config,
+				accounts[0],
+				work,
+				{
+					displayNameOverride: "Projects",
+					muted: MUTED,
+				},
+			);
 			const { messageId: moving } = await repos.message.create({
 				messageId: base36uuid(),
 				mailboxId: work,
@@ -318,6 +333,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				rfc822Size: 1,
 				internalDate: NOW,
 			});
+			const erased = await seedMail(config, work);
 			// The second marker is of a mail that was erased, and counts for nothing.
 			for (const messageId of [moving, base36uuid()]) {
 				await repos.placementMove.put({
@@ -331,8 +347,8 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			for (const { messageId, flagName } of [
 				{ messageId: moving, flagName: MessageSystemFlag.Seen },
 				{ messageId: moving, flagName: MessageSystemFlag.Flagged },
-				// Of a mail that was erased too.
-				{ messageId: base36uuid(), flagName: MessageSystemFlag.Seen },
+				// Of a mail that is erased below.
+				{ messageId: erased, flagName: MessageSystemFlag.Seen },
 			]) {
 				await repos.flagPush.put({
 					messageId,
@@ -343,6 +359,8 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 					operation: "add",
 				});
 			}
+
+			await repos.message.delete(erased, "Gone");
 
 			const { items } = await sidebar(sub);
 

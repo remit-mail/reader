@@ -9,6 +9,8 @@ import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { messageFlagTable } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { messageExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -30,19 +32,22 @@ export class DrizzleMessageFlagRepository implements IMessageFlagRepository {
 
 	async create(input: CreateMessageFlagInput): Promise<MessageFlagItem> {
 		const now = Date.now();
-		const messageFlagId = randomUUID();
-		const [row] = await this.db
-			.insert(messageFlagTable)
-			.values({
-				messageFlagId,
-				messageId: input.messageId,
-				flagName: input.flagName,
-				setAt: input.setAt,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.returning();
-		if (!row) throw new NotFoundError(`MessageFlag create failed`);
+		const [row] = await insertWhere(
+			this.db,
+			messageFlagTable,
+			[
+				{
+					messageFlagId: randomUUID(),
+					messageId: input.messageId,
+					flagName: input.flagName,
+					setAt: input.setAt,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			messageExists(this.db, input.messageId),
+		).returning();
+		if (!row) throw new NotFoundError(`Message not found: ${input.messageId}`);
 		return rowToMessageFlag(row);
 	}
 
@@ -112,21 +117,7 @@ export class DrizzleMessageFlagRepository implements IMessageFlagRepository {
 				),
 			);
 		if (existing[0]) return rowToMessageFlag(existing[0]);
-		const now = Date.now();
-		const messageFlagId = randomUUID();
-		const [row] = await this.db
-			.insert(messageFlagTable)
-			.values({
-				messageFlagId,
-				messageId,
-				flagName,
-				setAt: now,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.returning();
-		if (!row) throw new NotFoundError(`MessageFlag addFlag failed`);
-		return rowToMessageFlag(row);
+		return this.create({ messageId, flagName, setAt: Date.now() });
 	}
 
 	async removeFlag(messageId: string, flagName: string): Promise<void> {

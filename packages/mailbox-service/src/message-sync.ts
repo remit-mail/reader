@@ -34,6 +34,7 @@ import {
 import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
 import { addressBytesOf, ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
+import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import {
 	identifySightings,
 	type MovedRow,
@@ -51,7 +52,6 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import { isGivenBack } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -694,11 +694,10 @@ export class MessageSyncService {
 	 *   and take the mail for one it already knew.
 	 * - Row that a server message could be, without proof → left without a UID.
 	 *   The sync of that message settles it by content.
-	 * - Row with no counterpart → expunged; removed through `deleteIfPlacement`
-	 *   on the uid the rebuild read (#1283 — the exact same "gone upstream"
-	 *   outcome as a body-sync retry exhaustion finding a stale row), so a row
-	 *   a move re-pointed in the meantime is left alone. A row on its way to
-	 *   another folder stays, without a UID: its handler asks that folder.
+	 * - Row with no counterpart → left without a UID too. One folder never says
+	 *   that a mail is gone, so the round that has read all else has it searched
+	 *   for in every folder. A row on its way to another folder is left to its
+	 *   handler, which asks that folder.
 	 *
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
 	 * starts in between is neither undone nor left with a UID of the old axis.
@@ -728,36 +727,30 @@ export class MessageSyncService {
 		// seeding it would close the mailbox over a message it never stored.
 		const status = await connection.getMailboxStatus(mailboxPath);
 		const allUids = await connection.search(["ALL"]);
-		const snapshots = await connection.fetchEnvelopeSnapshots(allUids);
-		const serverSnapshots: CursorRebuildSnapshot[] = snapshots.map(
-			(snapshot) => ({
-				...sightedMailOf(snapshot),
-				internalDate: snapshot.internalDate.getTime(),
-			}),
-		);
+		const serverSnapshots: CursorRebuildSnapshot[] = [];
+		for (let start = 0; start < allUids.length; start += ENVELOPES_PER_FETCH) {
+			const snapshots = await connection.fetchEnvelopeSnapshots(
+				allUids.slice(start, start + ENVELOPES_PER_FETCH),
+			);
+			serverSnapshots.push(
+				...snapshots.map((snapshot) => ({
+					...sightedMailOf(snapshot),
+					internalDate: snapshot.internalDate.getTime(),
+				})),
+			);
+		}
 
 		const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
 			serverSnapshots,
 			await this.messageService.listRowsToRebuild(mailboxId),
 		);
-		// A mail the snapshot left out could be any of the rows that found none.
-		const everyMailSeen =
-			snapshots.filter(hasEnvelope).length === allUids.length;
-
+		// The listing can leave a mail out, and a folder can show only its newest
+		// mail. So a row without a mail stays, without a UID that could name another
+		// mail, and is searched for in every folder (`unlistedRowsOf`).
 		await this.messageService.renumberUids(mailboxId, [
 			...matched.filter((row) => row.uid !== row.newUid),
-			...inDoubt.map((row) => ({ ...row, newUid: 0 })),
+			...[...inDoubt, ...gone].map((row) => ({ ...row, newUid: 0 })),
 		]);
-		await this.messageService.deleteManyIfPlacement(
-			mailboxId,
-			everyMailSeen ? gone : [],
-		);
-		// What is left of these is on its way out of the folder, and the mail server
-		// must not be asked for it by a UID that names another mail now.
-		await this.messageService.renumberUids(
-			mailboxId,
-			gone.map((row) => ({ ...row, newUid: 0 })),
-		);
 
 		// The snapshot FETCH can drop a row, and a UID nobody accounts for would be
 		// lost once the mod-sequence is seeded. So that one is left as well.
@@ -766,7 +759,9 @@ export class MessageSyncService {
 			...newUids,
 			...allUids.filter((uid) => !snapshotUids.has(uid)),
 		];
-		const complete = leftUids.length === 0;
+		const isListedWhole =
+			allUids.length >= Math.max(box.messages.total, status.messages);
+		const complete = leftUids.length === 0 && isListedWhole;
 		const highestUid = highestOf(allUids);
 		const lowestUid = allUids.reduce(
 			(lowest, uid) => Math.min(lowest, uid),
@@ -777,7 +772,9 @@ export class MessageSyncService {
 			cursorState: MailboxCursorState.normal,
 			uidValidity: box.uidvalidity,
 			highWaterMarkUid: highestUid,
-			lastSyncUid: complete ? lowestUid : highestOf(leftUids) + 1,
+			lastSyncUid: complete
+				? lowestUid
+				: highestOf(isListedWhole ? leftUids : allUids) + 1,
 			highestModseq: complete ? status.highestModseq : "0",
 			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
@@ -819,7 +816,7 @@ export class MessageSyncService {
 	 * takes the normal save pipeline (#1386).
 	 *
 	 * Expunges are invisible here (CONDSTORE without QRESYNC never reports
-	 * them, RFC 7162 Section 3.1.2.1): `departedRowsOf` compares the folder with
+	 * them, RFC 7162 Section 3.1.2.1): `unlistedRowsOf` compares the folder with
 	 * its rows once all changes are read.
 	 */
 	private async syncChangedSince(params: {
@@ -1039,10 +1036,10 @@ export class MessageSyncService {
 			SyncWarningStage.Header,
 			{
 				...round,
-				givenBackUids: async (uids) =>
-					(await this.messageService.listByUids(mailbox.mailboxId, uids))
-						.filter(isGivenBack)
-						.map(({ uid }) => uid),
+				uidsWithRow: async (uids) =>
+					(await this.messageService.listByUids(mailbox.mailboxId, uids)).map(
+						({ uid }) => uid,
+					),
 			},
 		);
 	}
