@@ -5,33 +5,17 @@ import {
 	ClassificationPresetId,
 } from "@remit/domain-enums";
 import {
-	CLASSIFICATION_PRESETS,
-	type ClassificationDeploymentDefault,
-} from "./classification-presets.js";
-import {
-	type ResolvedClassification,
 	type ResolvedClassificationProvider,
 	resolveClassification,
 } from "./classification-resolver.js";
 import type { AccountSettingItem, AccountSettingValue } from "./types.js";
 
-const CREATED_AT = 1_000;
 const SAVED_AT = 9_000;
 const CIPHERTEXT = {
 	encryptedDek: "dek",
 	encryptedData: "data",
 	iv: "iv",
 	authTag: "tag",
-};
-
-const DEPLOYMENT: ClassificationDeploymentDefault = {
-	state: "Configured",
-	presetId: ClassificationPresetId.Mistral,
-	model: "mistral-small-latest",
-	baseUrl: "https://mistral.example/v1",
-	apiKey: "sk-deployment",
-	enabled: true,
-	dailyLimit: 40,
 };
 
 const row = (name: string, value: AccountSettingValue): AccountSettingItem => ({
@@ -67,49 +51,31 @@ const enabled = (value: boolean) =>
 const dailyLimit = (value: number) =>
 	row(AccountSettingName.ClassificationDailyLimit, { kind: "Number", value });
 
-const resolve = (
-	rows: AccountSettingItem[],
-	deployment: ClassificationDeploymentDefault = DEPLOYMENT,
-): ResolvedClassification =>
-	resolveClassification({
-		rows,
-		deployment,
-		accountConfigCreatedAt: CREATED_AT,
-	});
-
 const configured = (
 	rows: AccountSettingItem[],
-	deployment: ClassificationDeploymentDefault = DEPLOYMENT,
 ): ResolvedClassificationProvider => {
-	const resolved = resolve(rows, deployment);
+	const resolved = resolveClassification(rows);
 	assert.equal(resolved.state, "Configured");
 	return resolved as ResolvedClassificationProvider;
 };
 
+const JEV_WITHOUT_KEY = {
+	state: "Unrunnable",
+	presetId: ClassificationPresetId.Jev,
+	reason: "NoApiKey",
+};
+
 describe("resolveClassification", () => {
-	it("is not configured with no rows and no deployment default", () => {
-		assert.deepEqual(resolve([], { state: "None" }), {
-			state: "NotConfigured",
-		});
+	it("is not configured without a saved preset", () => {
+		for (const rows of [[], [enabled(true), dailyLimit(3)]]) {
+			assert.deepEqual(resolveClassification(rows), { state: "NotConfigured" });
+		}
 	});
 
-	it("reports an unknown saved preset over the deployment default", () => {
-		assert.deepEqual(resolve([preset("RetiredPreset")]), {
+	it("reports an unknown saved preset", () => {
+		assert.deepEqual(resolveClassification([preset("RetiredPreset")]), {
 			state: "UnknownPreset",
 			presetId: "RetiredPreset",
-		});
-	});
-
-	it("takes every field from the deployment with no rows", () => {
-		assert.deepEqual(configured([]), {
-			state: "Configured",
-			presetId: { value: ClassificationPresetId.Mistral, source: "Deployment" },
-			model: { value: "mistral-small-latest", source: "Deployment" },
-			baseUrl: { value: "https://mistral.example/v1", source: "Deployment" },
-			apiKey: { source: "Deployment", apiKey: "sk-deployment" },
-			enabled: { value: true, source: "Deployment" },
-			dailyLimit: { value: 40, source: "Deployment" },
-			classifiesAfter: CREATED_AT,
 		});
 	});
 
@@ -120,167 +86,60 @@ describe("resolveClassification", () => {
 				model("jev-saved"),
 				baseUrl("https://jev.example"),
 				apiKey(),
-				enabled(false),
+				enabled(true),
 				dailyLimit(7),
 			]),
 			{
 				state: "Configured",
-				presetId: { value: ClassificationPresetId.Jev, source: "Saved" },
-				model: { value: "jev-saved", source: "Saved" },
-				baseUrl: { value: "https://jev.example", source: "Saved" },
-				apiKey: { source: "Saved", ciphertext: CIPHERTEXT },
-				enabled: { value: false, source: "Saved" },
-				dailyLimit: { value: 7, source: "Saved" },
+				presetId: ClassificationPresetId.Jev,
+				model: "jev-saved",
+				baseUrl: "https://jev.example",
+				apiKey: { ciphertext: CIPHERTEXT },
+				enabled: true,
+				dailyLimit: 7,
 				classifiesAfter: SAVED_AT,
 			},
 		);
 	});
 
-	it("falls back to the preset defaults, off and 500 with no deployment default", () => {
-		const resolved = configured(
-			[preset(ClassificationPresetId.Jev), apiKey()],
-			{ state: "None" },
-		);
-
-		assert.deepEqual(resolved.model, {
-			value: "jev-latest",
-			source: "Default",
-		});
-		assert.deepEqual(resolved.baseUrl, {
-			value: "https://api.typesafe.ai",
-			source: "Default",
-		});
-		assert.deepEqual(resolved.enabled, { value: false, source: "Default" });
-		assert.deepEqual(resolved.dailyLimit, { value: 500, source: "Default" });
-	});
-
-	it("takes preset defaults and withholds the key, but keeps the deployment switch and limit, for a saved preset that differs", () => {
+	it("runs a preset that needs no key without one", () => {
 		assert.deepEqual(configured([preset(ClassificationPresetId.Local)]), {
 			state: "Configured",
-			presetId: { value: ClassificationPresetId.Local, source: "Saved" },
-			model: { value: "clef-flash", source: "Default" },
-			baseUrl: { value: "http://localhost:8080", source: "Default" },
-			apiKey: { source: "Default" },
-			enabled: { value: true, source: "Deployment" },
-			dailyLimit: { value: 40, source: "Deployment" },
+			presetId: ClassificationPresetId.Local,
+			model: "clef-flash",
+			baseUrl: "http://localhost:8080",
+			enabled: false,
+			dailyLimit: 500,
 			classifiesAfter: SAVED_AT,
 		});
 	});
 
-	it("uses the deployment model and base URL when the saved preset matches", () => {
-		const resolved = configured([preset(ClassificationPresetId.Mistral)]);
-
-		assert.deepEqual(resolved.presetId, {
-			value: ClassificationPresetId.Mistral,
-			source: "Saved",
-		});
-		assert.deepEqual(resolved.model, {
-			value: "mistral-small-latest",
-			source: "Deployment",
-		});
-		assert.deepEqual(resolved.baseUrl, {
-			value: "https://mistral.example/v1",
-			source: "Deployment",
-		});
-		assert.equal(resolved.classifiesAfter, SAVED_AT);
-	});
-
-	it("overrides one field at a time over the deployment", () => {
-		const resolved = configured([model("mistral-saved"), dailyLimit(3)]);
-
-		assert.deepEqual(resolved.model, {
-			value: "mistral-saved",
-			source: "Saved",
-		});
-		assert.deepEqual(resolved.dailyLimit, { value: 3, source: "Saved" });
-		assert.deepEqual(resolved.enabled, { value: true, source: "Deployment" });
-		assert.equal(resolved.classifiesAfter, CREATED_AT);
-	});
-
-	it("prefers a saved key over the deployment key", () => {
-		assert.equal(
-			configured([apiKey(DEPLOYMENT.baseUrl)]).apiKey.source,
-			"Saved",
-		);
-	});
-
-	it("uses a key saved without a base URL for the saved one, or else the preset's own", () => {
-		const saved = { source: "Saved", ciphertext: CIPHERTEXT };
-		const presetBaseUrl =
-			CLASSIFICATION_PRESETS[ClassificationPresetId.Mistral].defaultBaseUrl;
-		assert.ok(presetBaseUrl);
-
+	it("cannot run a preset that misses its key", () => {
 		assert.deepEqual(
-			configured([baseUrl("https://own.example/v1"), apiKey()]).apiKey,
-			saved,
-		);
-		assert.deepEqual(
-			configured([apiKey()], { ...DEPLOYMENT, baseUrl: presetBaseUrl }).apiKey,
-			saved,
-		);
-		assert.equal(configured([apiKey()]).apiKey.source, "Deployment");
-	});
-
-	it("uses a saved key for the base URL it was saved with", () => {
-		const key = apiKey("https://own.example/v1");
-
-		assert.equal(
-			configured([baseUrl("https://own.example/v1"), key]).apiKey.source,
-			"Saved",
-		);
-		assert.deepEqual(configured([key]).apiKey, {
-			source: "Deployment",
-			apiKey: "sk-deployment",
-		});
-		assert.deepEqual(resolve([baseUrl("https://other.example/v1"), key]), {
-			state: "Unrunnable",
-			presetId: ClassificationPresetId.Mistral,
-			reason: "NoApiKey",
-		});
-	});
-
-	it("cannot run once the base URL is saved elsewhere, as the deployment key is withheld", () => {
-		assert.deepEqual(resolve([baseUrl("https://other.example/v1")]), {
-			state: "Unrunnable",
-			presetId: ClassificationPresetId.Mistral,
-			reason: "NoApiKey",
-		});
-	});
-
-	it("sends the deployment key to a saved base URL equal to the deployment's", () => {
-		assert.deepEqual(
-			configured([baseUrl("https://mistral.example/v1")]).apiKey,
-			{ source: "Deployment", apiKey: "sk-deployment" },
+			resolveClassification([preset(ClassificationPresetId.Jev)]),
+			JEV_WITHOUT_KEY,
 		);
 	});
 
-	it("cannot run another preset that needs a key, as the deployment key is withheld", () => {
-		assert.deepEqual(resolve([preset(ClassificationPresetId.Jev)]), {
-			state: "Unrunnable",
-			presetId: ClassificationPresetId.Jev,
-			reason: "NoApiKey",
-		});
-	});
+	it("uses a saved key only for the base URL it was saved with", () => {
+		const jev = preset(ClassificationPresetId.Jev);
+		const key = apiKey("https://own.example");
 
-	it("withholds the deployment key from another preset on the same base URL", () => {
-		assert.deepEqual(
-			resolve([
-				preset(ClassificationPresetId.OpenAiCompatible),
-				baseUrl("https://mistral.example/v1"),
-			]),
-			{
-				state: "Unrunnable",
-				presetId: ClassificationPresetId.OpenAiCompatible,
-				reason: "NoApiKey",
-			},
-		);
+		assert.ok(configured([jev, baseUrl("https://own.example"), key]).apiKey);
+		for (const rows of [
+			[jev, key],
+			[jev, baseUrl("https://other.example"), key],
+		]) {
+			assert.deepEqual(resolveClassification(rows), JEV_WITHOUT_KEY);
+		}
 	});
 
 	it("cannot run a preset with no base URL from anywhere", () => {
 		assert.deepEqual(
-			resolve([preset(ClassificationPresetId.OpenAiCompatible), apiKey()], {
-				state: "None",
-			}),
+			resolveClassification([
+				preset(ClassificationPresetId.OpenAiCompatible),
+				apiKey(),
+			]),
 			{
 				state: "Unrunnable",
 				presetId: ClassificationPresetId.OpenAiCompatible,

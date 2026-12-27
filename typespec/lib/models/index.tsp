@@ -56,7 +56,6 @@ import "./OrganizeJobRequest.tsp";
 // Standalone self-update (RFC 037)
 import "./SystemUpdate.tsp";
 
-
 // Self-host People operations (#1519)
 import "./Person.tsp";
 

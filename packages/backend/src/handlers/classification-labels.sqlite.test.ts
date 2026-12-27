@@ -34,8 +34,6 @@ const enable = async (): Promise<void> => {
 	const updated = await updateUserSettingsFor(
 		{
 			accountSetting: repos.accountSetting,
-			accountConfig: repos.accountConfig,
-			getClassificationDefault: async () => ({ state: "None" }),
 			spamPipeline: [{ name: "Inline", thresholds: { state: "Unset" } }],
 			accounts: repos.account,
 			secrets,

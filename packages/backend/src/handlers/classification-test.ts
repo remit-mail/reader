@@ -136,8 +136,7 @@ export const testClassificationProvider = async (
 	const result = await classifyWithProvider(
 		{
 			provider: {
-				adapterShape:
-					CLASSIFICATION_PRESETS[resolved.presetId].adapterShape,
+				adapterShape: CLASSIFICATION_PRESETS[resolved.presetId].adapterShape,
 				baseUrl: resolved.baseUrl,
 				model: resolved.model,
 				apiKey: await apiKeyOf(deps, input.apiKey.trim(), resolved.apiKey),

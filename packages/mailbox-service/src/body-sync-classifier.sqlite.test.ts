@@ -9,7 +9,6 @@ import {
 	type SpamPipeline,
 } from "@remit/data-ports";
 import {
-	type ClassificationDeploymentDefault,
 	classificationUsageName,
 	utcDateOf,
 } from "@remit/data-ports/classification-presets";
@@ -131,7 +130,6 @@ interface World {
 	provider: StubHttpServer;
 	reply: StubReply;
 	warnings: string[];
-	classificationDefault: ClassificationDeploymentDefault;
 }
 
 let world: World;
@@ -162,7 +160,6 @@ beforeEach(async () => {
 		provider: await startStubHttpServer(() => world.reply),
 		reply: { status: 500, body: "{}" },
 		warnings: [],
-		classificationDefault: { state: "None" },
 	};
 });
 
@@ -243,8 +240,6 @@ const bodySync = (
 					account: store.account,
 					providers,
 					accountSetting: store.accountSetting,
-					accountConfig: store.accountConfig,
-					getClassificationDefault: async () => world.classificationDefault,
 					secrets,
 					labelService: store.label,
 					messageLabelService: store.messageLabel,
@@ -1211,112 +1206,6 @@ describe("body sync under the daily classification limit", () => {
 	});
 });
 
-const DEPLOYMENT_KEY = "sk-deployment-key";
-
-const deployJev = (): void => {
-	world.classificationDefault = {
-		state: "Configured",
-		presetId: ClassificationPresetId.Jev,
-		model: "jev-deployment",
-		baseUrl: world.provider.baseUrl,
-		apiKey: DEPLOYMENT_KEY,
-		enabled: true,
-		dailyLimit: 500,
-	};
-};
-
-const sentModel = (index = 0): unknown =>
-	JSON.parse(world.provider.requests[index].body).model;
-
-describe("body sync on the deployment classification default", () => {
-	it("classifies new mail for an account config with no rows", async () => {
-		deployJev();
-		world.reply = decision([[ClassificationLabel.Newsletter, 0.9]]);
-
-		const messageId = await syncOne(COLLEAGUE);
-
-		assert.equal(world.provider.requests.length, 1);
-		assert.equal(
-			world.provider.requests[0].headers.authorization,
-			`Bearer ${DEPLOYMENT_KEY}`,
-		);
-		assert.equal(sentModel(), "jev-deployment");
-		assert.equal(
-			(await world.store.message.get(messageId)).category,
-			"newsletter",
-		);
-	});
-
-	it("skips mail that arrived before the account config was created", async () => {
-		deployJev();
-		world.reply = decision([[ClassificationLabel.Newsletter, 0.9]]);
-		const messageId = await arrive(COLLEAGUE, new Date(Date.now() - 60_000));
-
-		await sync(bodySync(), [messageId]);
-
-		assert.equal(world.provider.requests.length, 0);
-	});
-
-	it("sends a saved key over the deployment key", async () => {
-		deployJev();
-		world.reply = decision([[ClassificationLabel.Newsletter, 0.9]]);
-		await upsert(AccountSettingName.ClassificationApiKey, {
-			kind: "Map",
-			value: {
-				...serializeEncryptedPayload(await secrets.encrypt("sk-saved-key")),
-				baseUrl: world.provider.baseUrl,
-			},
-		});
-
-		await syncOne(COLLEAGUE);
-
-		assert.equal(
-			world.provider.requests[0].headers.authorization,
-			"Bearer sk-saved-key",
-		);
-	});
-
-	it("sends a saved model over the deployment model", async () => {
-		deployJev();
-		world.reply = decision([[ClassificationLabel.Newsletter, 0.9]]);
-		await upsert(AccountSettingName.ClassificationModel, {
-			kind: "String",
-			value: "jev-saved",
-		});
-
-		await syncOne(COLLEAGUE);
-
-		assert.equal(sentModel(), "jev-saved");
-	});
-
-	it("stops at a saved daily limit below the deployment limit", async () => {
-		deployJev();
-		world.reply = decision([[ClassificationLabel.Newsletter, 0.9]]);
-		await upsert(AccountSettingName.ClassificationDailyLimit, {
-			kind: "Number",
-			value: 1,
-		});
-		await storeCalls(world.account.accountId, today(), 1);
-
-		await syncOne(COLLEAGUE);
-
-		assert.equal(world.provider.requests.length, 0);
-	});
-
-	it("makes no call when the saved switch is off", async () => {
-		deployJev();
-		world.reply = decision([[ClassificationLabel.Newsletter, 0.9]]);
-		await upsert(AccountSettingName.ClassificationEnabled, {
-			kind: "Boolean",
-			value: false,
-		});
-
-		await syncOne(COLLEAGUE);
-
-		assert.equal(world.provider.requests.length, 0);
-	});
-});
-
 describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 	const gmail: ProviderList = async () => [googleProvider({})];
 
@@ -1527,38 +1416,6 @@ describe("mail of an account whose provider asks for a yes to the service", () =
 		await saveProvider();
 
 		assert.deepEqual(await calls(), NONE);
-	});
-
-	it("waits for a new yes when the operator sets another address", async () => {
-		await signInWith("asks");
-		for (const name of [
-			AccountSettingName.ClassificationPresetId,
-			AccountSettingName.ClassificationBaseUrl,
-			AccountSettingName.ClassificationApiKey,
-		]) {
-			await world.store.accountSetting.delete(
-				world.account.accountConfigId,
-				name,
-			);
-		}
-		world.classificationDefault = {
-			state: "Configured",
-			presetId: ClassificationPresetId.Jev,
-			model: "jev-deployment",
-			baseUrl: world.provider.baseUrl,
-			apiKey: "sk-deployment",
-			enabled: true,
-			dailyLimit: 10,
-		};
-		const arriveAndCount = async () => {
-			await sync(bodySync(), [await arrive(COLLEAGUE)]);
-			return world.provider.requests.length;
-		};
-
-		await answer(Allowed, "https://before.example");
-		assert.equal(await arriveAndCount(), 0);
-		await answer(Allowed);
-		assert.equal(await arriveAndCount(), 1);
 	});
 
 	for (const [name, provider, authType] of [

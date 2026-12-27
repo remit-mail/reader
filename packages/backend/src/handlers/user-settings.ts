@@ -16,10 +16,7 @@ import {
 	updateUserSettingsFor,
 	userSettingsDepsOf,
 } from "../service/user-settings-operations.js";
-import type {
-	OperationHandler,
-	UserSettingsOperationIds,
-} from "../types.js";
+import type { OperationHandler, UserSettingsOperationIds } from "../types.js";
 import { badRequest } from "./calendar.js";
 
 export type { UserSettingsOutcome } from "../service/user-settings-operations.js";

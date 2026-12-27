@@ -36,9 +36,5 @@ export const buildSqliteClient = (
 	providers: ProviderList,
 ): Promise<RemitClient> =>
 	composeSqliteClient(
-		buildSharedDeps(
-			sqsQueues(sqsQueueUrlsFromEnv()),
-			spamPipeline,
-			providers,
-		),
+		buildSharedDeps(sqsQueues(sqsQueueUrlsFromEnv()), spamPipeline, providers),
 	);

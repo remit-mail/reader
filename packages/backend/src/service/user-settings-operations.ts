@@ -168,7 +168,7 @@ export const testClassificationProviderFor = (
 	testClassificationProvider(
 		{
 			accountSetting: client.accountSetting,
-					secrets: client.secrets,
+			secrets: client.secrets,
 			logger,
 		},
 		accountConfigId,

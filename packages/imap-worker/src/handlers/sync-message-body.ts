@@ -110,7 +110,6 @@ export const syncMessageBody = async (
 		calendarSuggestion: calendarSuggestionService,
 		calendarStore,
 		accountSetting: accountSettingService,
-		accountConfig: accountConfigService,
 		label: labelService,
 		providers,
 		spam,

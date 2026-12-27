@@ -73,7 +73,6 @@ const caller = (): HandlerContext<QueueName> => ({
 	client: {
 		...repos,
 		providers: testApiConfig().providers,
-		getClassificationDefault: async () => ({ state: "None" }),
 		queues: { sync: recordingQueue().fifo, accountFanout: recordingQueue() },
 	} as unknown as RemitClient,
 	config: testApiConfig({ providers: async () => listed }),

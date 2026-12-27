@@ -15,7 +15,7 @@ import type { RemitClient } from "@remit/backend/create-remit-client";
 import { ClassificationPresetId } from "@remit/domain-enums";
 import { migrateSqlite, openSqlite } from "@remit/drizzle-service/sqlite";
 import { createClient } from "../../../build/remit-client/client/index.js";
-import { MCP_OPERATOR_SCOPE } from "./auth/scopes.js";
+import { MCP_ACCOUNT_SCOPE, MCP_OPERATOR_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createOperatorClient } from "./operator-client.js";
 import { createMcpHandler } from "./server.js";
@@ -35,6 +35,7 @@ let dir: string;
 let callerId: string;
 let target: Person;
 let handler: ReturnType<typeof createMcpHandler>;
+let operatorClient: ReturnType<typeof createOperatorClient>;
 
 const rpc = async (
 	name: string,
@@ -93,7 +94,7 @@ before(async () => {
 	target = await signUp("person@example.test");
 	directory.applySignInSwitch(false);
 	callerId = callerPerson.userId;
-	const operatorClient = createOperatorClient(
+	operatorClient = createOperatorClient(
 		ORIGIN,
 		{
 			config,
@@ -132,20 +133,24 @@ describe("the operator tools over sqlite dependencies", () => {
 		await rpc("sign_out_person", { userId });
 		await rpc("list_audit");
 	});
+});
 
+describe("a refused settings change", () => {
 	it("names the field the API refuses, and not the key sent beside it", async () => {
-		const result = await callTool(handler, "set_classification_default", {
-			presetId: ClassificationPresetId.Local,
-			model: "model",
-			baseUrl: "http://localhost:11434/v1",
-			apiKey: "key-that-stays-private",
-			enabled: true,
-			dailyLimit: 2 ** 31,
+		const settings = createMcpHandler(
+			{ userId: callerId, scopes: [MCP_ACCOUNT_SCOPE] },
+			{ apiClient: () => operatorClient } as unknown as McpDeps,
+			false,
+		);
+		const result = await callTool(settings, "update_user_settings", {
+			classificationPresetId: ClassificationPresetId.Jev,
+			classificationApiKey: "key-that-stays-private",
+			classificationDailyLimit: 2 ** 31,
 		});
 		assert.equal(result.isError, true);
 		assert.equal(
 			result.content[0]?.text,
-			'invalid_request: Invalid request: /requestBody/dailyLimit: must match format "int32"',
+			'invalid_request: Invalid request: /requestBody/classificationDailyLimit: must match format "int32"',
 		);
 	});
 });

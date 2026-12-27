@@ -133,7 +133,6 @@ describe("what a request asks the app database, on D1", () => {
 				({
 					...repos,
 					providers: testApiConfig().providers,
-					getClassificationDefault: async () => ({ state: "None" }),
 				}) as unknown as RemitClient,
 			testApiConfig(),
 		)(

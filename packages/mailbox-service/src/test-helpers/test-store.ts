@@ -292,8 +292,6 @@ export const rescanServiceFor = (
 			account: store.account,
 			providers,
 			accountSetting: store.accountSetting,
-			accountConfig: store.accountConfig,
-			getClassificationDefault: async () => ({ state: "None" }),
 			secrets: classifierSecrets,
 			labelService: store.label,
 			messageLabelService: store.messageLabel,

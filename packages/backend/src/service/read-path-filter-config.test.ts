@@ -156,11 +156,6 @@ const readBodyThroughClient = async (
 		repositories,
 		storage,
 		secrets: {} as unknown as SecretsService,
-		classificationDefault: {
-			get: async () => ({ value: { state: "None" }, source: "Config" }),
-			put: async () => {},
-			delete: async () => {},
-		},
 		spamPipeline: [{ name: "Inline", thresholds: { state: "Unset" } }],
 		providers: async () => [],
 		maxMailTextBytes: Number.POSITIVE_INFINITY,

@@ -156,11 +156,6 @@ export const openStore = async (
 	const shared = {
 		...buildSharedDeps(
 			queuesOn(recordingQueue()),
-			{
-				get: async () => ({ value: { state: "None" }, source: "Config" }),
-				put: async () => {},
-				delete: async () => {},
-			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
 			providers,
 		),
