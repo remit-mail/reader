@@ -3,13 +3,14 @@ import { after, describe, it, type TestContext } from "node:test";
 import { startFakeGoogle } from "@remit/fake-google";
 import {
 	AccessTokenRefusedError,
-	type EventField,
+	AnswerLostError,
 	type RemotePart,
-	type RemoteWriteResult,
+	type RemoteSaveResult,
 } from "@remit/mail-oauth-service";
 import { GoogleError, googleCaller } from "./call.js";
 import type { GoogleEvent, GoogleGuest } from "./event.js";
 import { partOf } from "./part.js";
+import { googleCalendarReader } from "./read.js";
 import { fromICalendar, toICalendar } from "./translate.js";
 import { googleCalendarWriter } from "./write.js";
 
@@ -29,80 +30,66 @@ const WEEKLY: GoogleEvent = {
 	summary: "Weekly",
 	recurrence: ["RRULE:FREQ=WEEKLY;COUNT=4"],
 };
-const SECOND_WEEK = "2026-03-17T11:00:00.000Z";
+const SECOND_WEEK = "2026-03-17T11:00:00Z";
+const THIRD_WEEK = "2026-03-24T11:00:00Z";
 
-/** An id the way remit makes one for a new event. */
+/** An id the way Remit makes one for a new event. */
 const newEventId = () => crypto.randomUUID().replaceAll("-", "");
 
-/** A person who is signed in, with what remit does at Google. */
+const writerAt = (origin: string) => {
+	const call = googleCaller(`${origin}/calendar/v3`);
+	const reader = googleCalendarReader(call);
+	return { reader, writer: googleCalendarWriter(reader, call) };
+};
+
+/** A person who is signed in, with what Remit does at Google. */
 const signedIn = async () => {
 	const google = await startFakeGoogle();
 	after(() => google.close());
 	await google.addAccount({ email: PERSON, timeZone: AMSTERDAM });
 	const token = await google.accessToken(PERSON);
-	const call = googleCaller(`${google.origin}/calendar/v3`);
-	const { write } = googleCalendarWriter(call);
+	const { reader, writer } = writerAt(google.origin);
 
-	const add = async (event: object): Promise<string> =>
-		(await google.addEvent(HOME, event)).id;
 	const read = async (
-		id: string,
+		eventId: string,
 		{ calendarId = PERSON, recurrenceId = "" } = {},
 	): Promise<RemotePart> => {
-		const path = ["calendars", calendarId, "events", id];
-		const at = { calendarId, eventId: id.split("_")[0] ?? "", recurrenceId };
-		return partOf(await call<GoogleEvent>(token, { path }), at);
+		const at = { calendarId, eventId, recurrenceId };
+		const part = await reader.readPart(token, at);
+		assert.ok(part && part.state !== "Unreadable", JSON.stringify(part));
+		return part;
 	};
-	/** Saves what the person made of the event that was read. */
+	const add = async (event: object): Promise<RemotePart> =>
+		read((await google.addEvent(HOME, event)).id);
+	/** Saves what the person made of the event that they saw. */
 	const save = (
-		part: RemotePart,
+		{ at, icalData: was }: RemotePart,
 		changes: GoogleEvent,
-		changed: (Exclude<EventField["kind"], "Guest"> | { guest: string })[],
-		writeId = "write-1",
-	): Promise<RemoteWriteResult> => {
-		const mine = { ...fromICalendar(part.icalData), ...changes };
-		return write(token, {
-			kind: "Save",
-			writer: "me",
-			writeId,
-			read: part,
-			icalData: toICalendar(mine, part.at.calendarId).icalData,
-			changed: changed.map((field) =>
-				typeof field === "string"
-					? { kind: field }
-					: { kind: "Guest", email: field.guest },
-			),
-		});
+		sentBefore = false,
+	): Promise<RemoteSaveResult> => {
+		const mine = { ...fromICalendar(was), ...changes };
+		const { icalData } = toICalendar(mine, at.calendarId);
+		return writer.save(token, { at, was, icalData, sentBefore });
 	};
-	const create = (
-		event: GoogleEvent,
-		id: string,
-		writeId = "write-1",
-		deleted: RemotePart | null = null,
-	) =>
-		write(token, {
-			kind: "Create",
-			writer: "me",
-			writeId,
-			at: { calendarId: PERSON, eventId: id, recurrenceId: "" },
+	const create = (event: GoogleEvent, eventId: string, sentBefore = false) =>
+		writer.save(token, {
+			at: { calendarId: PERSON, eventId, recurrenceId: "" },
+			was: "",
 			icalData: toICalendar(event, PERSON).icalData,
-			deleted,
+			sentBefore,
 		});
-	const remove = (part: RemotePart) =>
-		write(token, {
-			kind: "Delete",
-			writer: "me",
-			writeId: "delete",
-			read: part,
-		});
+	const remove = ({ at, icalData: was }: RemotePart, sentBefore = false) =>
+		writer.save(token, { at, was, icalData: "", sentBefore });
 	const mails = async () =>
 		(await google.messages()).map(({ kind, to }) => `${kind} ${to}`);
 	const writes = async () =>
-		(await google.requests()).filter(({ method }) =>
-			["PATCH", "DELETE"].includes(method),
-		);
+		(await google.requests())
+			.map(({ method }) => method)
+			.filter((method) => method !== "GET");
 	return {
 		google,
+		token,
+		writer,
 		add,
 		read,
 		save,
@@ -113,369 +100,262 @@ const signedIn = async () => {
 	};
 };
 
-const written = (result: RemoteWriteResult): GoogleEvent => {
-	assert.equal(result.kind, "Written", JSON.stringify(result));
+/** What Google has after a save that went in. */
+const saved = (result: RemoteSaveResult): GoogleEvent => {
+	assert.equal(result.kind, "Saved", JSON.stringify(result));
 	return (result as { part: RemotePart }).part.original as GoogleEvent;
 };
 
-const refusal = (result: RemoteWriteResult): string => {
+const refusal = (result: RemoteSaveResult): string => {
 	assert.equal(result.kind, "Refused", JSON.stringify(result));
 	return (result as { reason: string }).reason;
 };
 
+/** The body of each write that goes to Google from here on. */
+const bodiesOf = (t: TestContext, answer = fetch): (() => unknown[]) => {
+	const sent = t.mock.method(globalThis, "fetch", answer);
+	return () =>
+		sent.mock.calls
+			.map(({ arguments: [, request] }) => request?.body)
+			.filter((body) => body)
+			.map((body) => JSON.parse(String(body)));
+};
+
 describe("a new event", () => {
-	it("goes in without its guests, who hear of it once, from the save after it", async () => {
-		const { create, save, mails } = await signedIn();
+	it("goes in with its id and its guests in one request, and they hear of it once", async () => {
+		const { create, mails, writes } = await signedIn();
 		const id = newEventId();
-		const made = await create(
-			{ ...LUNCH, attendees: [{ email: GUEST }], sequence: 3 },
-			id,
+
+		const event = saved(
+			await create({ ...LUNCH, attendees: [{ email: GUEST }] }, id),
 		);
 
-		const event = written(made);
-		assert.equal(event.id, id);
-		assert.equal(event.attendees, undefined);
-		assert.deepEqual([event.summary, event.start], ["Lunch", LUNCH.start]);
-		assert.deepEqual(await mails(), []);
-		assert.ok(made.kind === "Written");
-		assert.deepEqual(made.part.writtenBy, { me: "write-1" });
-
-		const invite = () =>
-			save(
-				made.part,
-				{ attendees: [{ email: GUEST }] },
-				[{ guest: GUEST }],
-				"write-2",
-			);
-		assert.equal(written(await invite()).attendees?.[0]?.email, GUEST);
-		assert.deepEqual(await invite(), { kind: "Stale" });
+		assert.deepEqual([event.id, event.summary], [id, "Lunch"]);
+		assert.deepEqual(event.start, LUNCH.start);
+		assert.equal(event.attendees?.[0]?.email, GUEST);
+		assert.deepEqual(await writes(), ["POST"]);
 		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
 	});
 
-	it("is there once when its answer got lost", async () => {
-		const { google, create, read } = await signedIn();
+	it("is looked for and never sent again when the answer got lost", async () => {
+		const { google, create, mails, writes } = await signedIn();
+		const event = { ...LUNCH, attendees: [{ email: GUEST }] };
 		const id = newEventId();
 		await google.failNext({ method: "POST", with: "LoseAnswer" });
 
-		await assert.rejects(create(LUNCH, id), (error) => {
-			assert.ok(!(error instanceof GoogleError));
-			return true;
-		});
-		assert.deepEqual(await create(LUNCH, id), { kind: "AlreadyThere" });
-		assert.deepEqual((await read(id)).writtenBy, { me: "write-1" });
+		await assert.rejects(create(event, id), AnswerLostError);
+
+		assert.equal(saved(await create(event, id, true)).id, id);
+		assert.match(
+			refusal(await create(event, newEventId(), true)),
+			/isn't at Google/,
+		);
+		assert.deepEqual(await writes(), ["POST"]);
+		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
 	});
 
-	it("takes the place of a deleted one with its id, and mails nobody", async (t) => {
-		const { google, add, read, create, remove, mails } = await signedIn();
-		const id = await add({
-			...LUNCH,
-			id: newEventId(),
-			sequence: 2,
-			location: "Room 1",
-			attendees: [{ email: GUEST }],
-			attachments: [{ fileUrl: "https://files.example/plan" }],
-			extendedProperties: { private: { remitWriteIdthem: "theirs" } },
-		});
-		await remove(await read(id));
-		const deleted = await read(id);
-		const before = await mails();
+	it("is refused when its id was used before", async () => {
+		const { add, create, remove } = await signedIn();
+		const id = newEventId();
+		await remove(await add({ ...LUNCH, id }));
 
-		const dinner = { ...LUNCH, summary: "Dinner" };
-		const sent = t.mock.method(globalThis, "fetch");
-		const event = written(await create(dinner, id, "write-9", deleted));
-
-		// The stand-in keeps the number also when the request has none.
-		const [, request] = sent.mock.calls[0]?.arguments ?? [];
-		assert.equal(JSON.parse(String(request?.body)).sequence, 2);
-		assert.deepEqual([event.id, event.status], [id, "confirmed"]);
-		assert.equal(event.summary, "Dinner");
-		assert.deepEqual(
-			[event.location, event.attendees, event.attachments],
-			[undefined, undefined, undefined],
-		);
-		assert.deepEqual(event.extendedProperties?.private, {
-			remitWriteIdthem: "theirs",
-			remitWriteIdme: "write-9",
-		});
-		assert.deepEqual(await mails(), before);
-		assert.deepEqual(await create(dinner, id, "write-9", deleted), {
-			kind: "Stale",
-		});
-		assert.equal((await google.requests()).at(-1)?.method, "PUT");
-	});
-
-	it("leaves a deleted series alone, whose dates could come back", async () => {
-		const { google, add, read, create, remove } = await signedIn();
-		for (const [old, event] of [
-			[WEEKLY, LUNCH],
-			[LUNCH, WEEKLY],
-		] as const) {
-			const id = await add({ ...old, id: newEventId() });
-			await remove(await read(id));
-			const deleted = await read(id);
-			const { length } = await google.requests();
-
-			assert.deepEqual(await create(event, id, "write-9", deleted), {
-				kind: "Gone",
-			});
-			assert.equal((await google.requests()).length, length);
-		}
-	});
-
-	it("takes over what a deleted one had, and nothing that Google decides", async () => {
-		const { add, read, create, remove } = await signedIn();
-		const attachments = [{ fileUrl: "https://files.example/plan" }];
-		const conferenceData = {
-			conferenceId: "aaa-bbbb-ccc",
-			entryPoints: [{ entryPointType: "video", uri: "https://meet.example/a" }],
-		};
-		const old = await read(
-			await add({
-				...LUNCH,
-				attachments,
-				conferenceData: {
-					...conferenceData,
-					createRequest: { requestId: "1" },
-				},
-				visibility: "private",
-				guestsCanSeeOtherGuests: false,
-				extendedProperties: { private: { theirs: "1" } },
-			}),
-		);
-		await remove(old);
-
-		const event = written(
-			await create(fromICalendar(old.icalData), newEventId(), "write-9"),
-		);
-		assert.notEqual(event.id, (old.original as GoogleEvent).id);
-		assert.notEqual(event.iCalUID, (old.original as GoogleEvent).iCalUID);
-		assert.deepEqual(event.attachments, attachments);
-		assert.deepEqual(event.conferenceData, conferenceData);
-		assert.equal(event.visibility, "private");
-		assert.equal(event.guestsCanSeeOtherGuests, false);
-		assert.deepEqual(event.extendedProperties, {
-			private: { remitWriteIdme: "write-9" },
-		});
+		assert.match(refusal(await create(LUNCH, id)), /also changed at Google/);
 	});
 });
 
 describe("a save", () => {
-	it("writes nothing when the event has another version by now", async () => {
-		const { google, add, read, save, mails } = await signedIn();
-		const id = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
-		const seen = await read(id);
-		await google.changeEvent(HOME, id, { location: "Room 4" });
-		const now = await read(id);
-
-		assert.deepEqual(await save(seen, { summary: "Mine" }, ["Summary"]), {
-			kind: "Stale",
-		});
-		assert.deepEqual(await read(id), now);
-		assert.deepEqual(await mails(), []);
-	});
-
-	it("sends only what changed, and keeps what remit doesn't know", async () => {
-		const { add, read, save } = await signedIn();
+	it("sends only what the person changed, next to what changed at Google", async (t) => {
+		const { google, add, save, writes } = await signedIn();
 		const theirs = {
 			description: "Agenda",
 			attachments: [{ fileUrl: "https://files.example/plan" }],
-			conferenceData: { conferenceId: "aaa-bbbb-ccc" },
 			attendees: [{ email: GUEST, additionalGuests: 2 }],
 			colorId: "7",
 		};
-		const seen = await read(
-			await add({
-				...LUNCH,
-				...theirs,
-				extendedProperties: { private: { theirs: "1" } },
-			}),
-		);
+		const seen = await add({ ...LUNCH, ...theirs });
+		await google.changeEvent(HOME, seen.at.eventId, { location: "Room 4" });
+		const bodies = bodiesOf(t);
 
-		const event = written(
-			await save(
-				seen,
-				{ summary: "Dinner", description: "Not in the list", attendees: [] },
-				["Summary"],
-			),
-		);
-		assert.equal(event.summary, "Dinner");
-		assert.equal(event.description, theirs.description);
-		assert.deepEqual(event.attachments, theirs.attachments);
-		assert.deepEqual(event.conferenceData, theirs.conferenceData);
+		const event = saved(await save(seen, { summary: "Dinner" }));
+
+		assert.deepEqual(bodies(), [{ summary: "Dinner" }]);
+		assert.deepEqual(await writes(), ["PATCH"]);
+		assert.deepEqual([event.summary, event.location], ["Dinner", "Room 4"]);
 		assert.equal(event.attendees?.[0]?.additionalGuests, 2);
-		assert.equal(event.colorId, "7");
-		assert.deepEqual(event.extendedProperties?.private, {
-			theirs: "1",
-			remitWriteIdme: "write-1",
-		});
+	});
+
+	it("is refused with Google's version when the same thing changed there", async () => {
+		const { google, add, save, remove, writes } = await signedIn();
+		const seen = await add(LUNCH);
+		await google.changeEvent(HOME, seen.at.eventId, { summary: "Theirs" });
+
+		for (const result of [
+			await save(seen, { summary: "Mine" }),
+			await remove(seen),
+		]) {
+			assert.match(refusal(result), /also changed at Google/);
+			assert.ok(result.kind === "Refused");
+			assert.match(result.part?.icalData ?? "", /SUMMARY:Theirs/);
+		}
+		assert.deepEqual(await writes(), []);
+	});
+
+	it("is refused when Google no longer has the event", async () => {
+		const { google, add, save } = await signedIn();
+		const seen = await add(LUNCH);
+		await google.deleteEvent(HOME, seen.at.eventId);
+
+		const result = await save(seen, { summary: "Mine" });
+
+		assert.match(refusal(result), /isn't at Google/);
+		assert.ok(result.kind === "Refused");
+		assert.equal(result.part, null);
+	});
+
+	it("reads once more when somebody was first", async () => {
+		const { google, add, save, writes } = await signedIn();
+		const seen = await add(LUNCH);
+		const first = { status: 412, reason: "conditionNotMet" };
+		await google.failNext({ method: "PATCH", with: first });
+
+		saved(await save(seen, { summary: "Mine" }));
+
+		assert.deepEqual(await writes(), ["PATCH", "PATCH"]);
+	});
+
+	it("only looks once an earlier try got no answer", async () => {
+		const { google, add, save, mails, writes } = await signedIn();
+		const seen = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
+		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
+
+		await assert.rejects(save(seen, { summary: "Dinner" }), AnswerLostError);
+
+		saved(await save(seen, { summary: "Dinner" }, true));
+		assert.match(
+			refusal(await save(seen, { location: "Room 4" }, true)),
+			/your change isn't there/,
+		);
+		assert.deepEqual(await writes(), ["PATCH"]);
+		assert.deepEqual(await mails(), [`Update ${GUEST}`]);
 	});
 
 	it("empties what the person emptied", async () => {
-		const { add, read, save } = await signedIn();
-		const seen = await read(
-			await add({
-				...LUNCH,
-				description: "Old",
-				location: "Room 4",
-				status: "tentative",
-				transparency: "transparent",
+		const { add, save } = await signedIn();
+		const texts = { description: "Old", location: "Room 4" };
+		const seen = await add({
+			...LUNCH,
+			...texts,
+			status: "tentative",
+			transparency: "transparent",
+		});
+
+		const event = saved(
+			await save(seen, {
+				summary: undefined,
+				description: undefined,
+				location: undefined,
+				status: undefined,
+				transparency: undefined,
 			}),
 		);
 
-		const event = written(
-			await save(
-				seen,
-				{
-					summary: undefined,
-					description: undefined,
-					location: undefined,
-					status: undefined,
-					transparency: undefined,
-				},
-				["Summary", "Description", "Location", "Status", "Transparency"],
-			),
+		const { summary, description, location, status, transparency } = event;
+		assert.deepEqual(
+			[summary, description, location, status, transparency],
+			[undefined, undefined, undefined, "confirmed", "opaque"],
 		);
-		assert.equal(event.summary, undefined);
-		assert.equal(event.description, undefined);
-		assert.equal(event.location, undefined);
-		assert.equal(event.status, "confirmed");
-		assert.equal(event.transparency, "opaque");
 	});
 
 	it("makes a day of a time, and a time of a day", async () => {
 		const { add, read, save } = await signedIn();
-		const id = await add(LUNCH);
+		const seen = await add(LUNCH);
 		const day = { start: { date: "2026-03-10" }, end: { date: "2026-03-11" } };
 
-		const whole = written(await save(await read(id), day, ["Start", "End"]));
+		const whole = saved(await save(seen, day));
 		assert.deepEqual([whole.start, whole.end], [day.start, day.end]);
 		const { start, end } = LUNCH;
-		const timed = written(
-			await save(await read(id), { start, end }, ["Start", "End"]),
+		const timed = saved(
+			await save(await read(seen.at.eventId), { start, end }),
 		);
 		assert.deepEqual([timed.start, timed.end], [start, end]);
 	});
 
 	it("never calls an event off, because Google then deletes it", async () => {
-		const { add, read, save, create, writes } = await signedIn();
-		const seen = await read(await add(LUNCH));
-		const off = { status: "cancelled" };
+		const { add, save, writes } = await signedIn();
+		const seen = await add(LUNCH);
 
-		assert.match(refusal(await save(seen, off, ["Status"])), /Delete it/);
-		assert.match(
-			refusal(await create({ ...LUNCH, ...off }, newEventId())),
-			/Delete it/,
-		);
+		assert.match(refusal(await save(seen, { status: "cancelled" })), /Delete/);
 		assert.deepEqual(await writes(), []);
-	});
-
-	it("does nothing to a part that is cancelled", async () => {
-		const { google, add, read, save, remove, writes } = await signedIn();
-		const id = await add(LUNCH);
-		await google.deleteEvent(HOME, id);
-		const seen = await read(id);
-
-		assert.deepEqual(await save(seen, { summary: "Mine" }, ["Summary"]), {
-			kind: "Gone",
-		});
-		assert.deepEqual(await remove(seen), { kind: "Gone" });
-		assert.deepEqual(await writes(), []);
-	});
-
-	it("can be found by its id when its answer got lost, and lands once", async () => {
-		const { google, add, read, save, mails } = await signedIn();
-		const id = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
-		const seen = await read(id);
-		const again = () => save(seen, { summary: "Dinner" }, ["Summary"]);
-		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
-
-		await assert.rejects(again());
-		// Somebody at Google puts the old title back.
-		await google.changeEvent(HOME, id, { summary: "Lunch" });
-		assert.deepEqual((await read(id)).writtenBy, { me: "write-1" });
-		assert.deepEqual(await again(), { kind: "Stale" });
-		assert.deepEqual(await mails(), [`Update ${GUEST}`]);
 	});
 });
 
 describe("a series", () => {
 	it("changes on one date only, also the first time that date changes", async () => {
 		const { add, read, save, remove } = await signedIn();
-		const id = await add(WEEKLY);
-		const date = `${id}_20260317T110000Z`;
-		const at = { recurrenceId: SECOND_WEEK };
-		const series = await read(id);
-		const next = await read(`${id}_20260324T110000Z`, at);
+		const series = await add(WEEKLY);
+		const { eventId } = series.at;
+		const second = await read(eventId, { recurrenceId: SECOND_WEEK });
+		const third = await read(eventId, { recurrenceId: THIRD_WEEK });
 
-		const moved = written(
-			await save(
-				await read(date, at),
-				{
-					start: { ...LUNCH.start, dateTime: "2026-03-18T15:00:00+01:00" },
-					end: { ...LUNCH.end, dateTime: "2026-03-18T16:00:00+01:00" },
-				},
-				["Start", "End"],
-			),
+		const moved = saved(
+			await save(second, {
+				start: { ...LUNCH.start, dateTime: "2026-03-18T15:00:00+01:00" },
+				end: { ...LUNCH.end, dateTime: "2026-03-18T16:00:00+01:00" },
+			}),
 		);
-		assert.equal(moved.id, date);
+		saved(await remove(third));
+
+		assert.equal(moved.id, `${eventId}_20260317T110000Z`);
 		assert.equal(moved.start?.dateTime, "2026-03-18T15:00:00+01:00");
-		assert.deepEqual(await read(id), series);
-
-		assert.deepEqual(await remove(next), { kind: "Gone" });
-		assert.equal((await read(id)).state, "Present");
-		assert.equal(
-			(await read((next.original as { id: string }).id, at)).state,
-			"Cancelled",
-		);
+		assert.deepEqual(await read(eventId), series);
+		const gone = await read(eventId, { recurrenceId: THIRD_WEEK });
+		assert.equal(gone.state, "Cancelled");
 	});
 
 	it("ends where the person cut it", async () => {
-		const { add, read, save } = await signedIn();
-		const seen = await read(await add(WEEKLY));
+		const { add, save } = await signedIn();
 		const recurrence = [
 			"RRULE:FREQ=WEEKLY;UNTIL=20260331T095959Z",
 			"EXDATE;TZID=Europe/Amsterdam:20260317T120000",
 		];
 
-		const event = written(await save(seen, { recurrence }, ["RecurrenceRule"]));
+		const event = saved(await save(await add(WEEKLY), { recurrence }));
+
 		assert.deepEqual(event.recurrence, recurrence);
 	});
 
 	it("stops repeating, also with dates that were left out", async () => {
-		const { add, read, save } = await signedIn();
+		const { add, save } = await signedIn();
 		const left = "EXDATE;TZID=Europe/Amsterdam:20260317T120000";
-		const seen = await read(
-			await add({ ...WEEKLY, recurrence: ["RRULE:FREQ=WEEKLY", left] }),
-		);
+		const recurrence = ["RRULE:FREQ=WEEKLY", left];
+		const seen = await add({ ...WEEKLY, recurrence });
 
-		const event = written(
-			await save(seen, { recurrence: [left] }, ["RecurrenceRule"]),
-		);
+		const event = saved(await save(seen, { recurrence: [left] }));
+
 		assert.equal(event.recurrence, undefined);
 	});
 });
 
 describe("the guests", () => {
 	it("change one by one, and the others stay as Google has them", async () => {
-		const { add, read, save, mails } = await signedIn();
+		const { google, add, save, mails } = await signedIn();
 		const kept = { email: "kept@example.org", optional: true, comment: "Late" };
-		const seen = await read(
-			await add({ ...LUNCH, attendees: [kept, { email: OTHER }] }),
+		const seen = await add({ ...LUNCH, attendees: [kept, { email: OTHER }] });
+		const accepted = { ...kept, responseStatus: "accepted" };
+		await google.changeEvent(HOME, seen.at.eventId, {
+			attendees: [accepted, { email: OTHER }],
+		});
+		const before = (await mails()).length;
+
+		const event = saved(
+			await save(seen, { attendees: [kept, { email: GUEST }] }),
 		);
 
-		const event = written(
-			await save(
-				seen,
-				// Remit's list lacks the one that stays, as it can lack the organiser.
-				{ attendees: [{ email: GUEST }] },
-				[{ guest: GUEST }, { guest: OTHER }],
-			),
-		);
 		assert.deepEqual(event.attendees, [
-			{ ...kept, responseStatus: "needsAction" },
+			accepted,
 			{ email: GUEST, responseStatus: "needsAction" },
 		]);
-		assert.deepEqual((await mails()).sort(), [
+		assert.deepEqual((await mails()).slice(before).sort(), [
 			`Cancellation ${OTHER}`,
 			`Invitation ${GUEST}`,
 			"Update kept@example.org",
@@ -483,44 +363,33 @@ describe("the guests", () => {
 	});
 
 	it("can all go", async () => {
-		const { add, read, save } = await signedIn();
-		const seen = await read(
-			await add({ ...LUNCH, attendees: [{ email: GUEST }] }),
-		);
+		const { add, save } = await signedIn();
+		const seen = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
 
-		const event = written(
-			await save(seen, { attendees: undefined }, [{ guest: GUEST }]),
-		);
+		const event = saved(await save(seen, { attendees: undefined }));
+
 		assert.equal(event.attendees, undefined);
 	});
 
 	it("hear the person's answer, which changes only the person's own line", async () => {
 		const { add, read, save, mails } = await signedIn();
-		const host = "host@example.org";
-		const seen = await read(
-			await add({
-				...LUNCH,
-				organizer: { email: host },
-				attendees: [
-					{ email: host, responseStatus: "accepted" },
-					{ email: PERSON },
-				],
-			}),
-		);
-		const answer = (responseStatus: string, part: RemotePart) =>
-			save(part, { attendees: [{ email: PERSON, responseStatus }] }, [
-				{ guest: PERSON },
-			]);
+		const host = { email: "host@example.org", responseStatus: "accepted" };
+		const seen = await add({
+			...LUNCH,
+			organizer: { email: host.email },
+			attendees: [host, { email: PERSON }],
+		});
+		const answer = async (responseStatus: string) => {
+			const attendees = [host, { email: PERSON, responseStatus }];
+			const now = await read(seen.at.eventId);
+			return saved(await save(now, { attendees })).attendees?.map(
+				(guest) => guest.responseStatus,
+			);
+		};
 
-		const yes = await answer("accepted", seen);
-		assert.deepEqual(
-			written(yes).attendees?.map((guest) => guest.responseStatus),
-			["accepted", "accepted"],
-		);
-		assert.ok(yes.kind === "Written");
-		const back = written(await answer("needsAction", yes.part));
-		assert.equal(back.attendees?.[1]?.responseStatus, "needsAction");
-		assert.deepEqual(await mails(), [`Answer ${host}`, `Answer ${host}`]);
+		assert.deepEqual(await answer("accepted"), ["accepted", "accepted"]);
+		assert.deepEqual(await answer("needsAction"), ["accepted", "needsAction"]);
+		assert.deepEqual(await mails(), Array(2).fill(`Answer ${host.email}`));
 	});
 
 	// The stand-in doesn't cover a list with guests left out, or a person whom
@@ -536,132 +405,114 @@ describe("the guests", () => {
 		};
 		const at = { calendarId: PERSON, eventId: "cut", recurrenceId: "" };
 		const answered = { ...own, responseStatus: "accepted" };
-		const saveWith = async (
-			t: TestContext,
-			attendees: GoogleGuest[],
-			email: string,
-		) => {
-			const sent = t.mock.method(globalThis, "fetch", async () =>
-				Response.json(event),
+		const saveWith = async (t: TestContext, attendees: GoogleGuest[]) => {
+			const bodies = bodiesOf(t, async () => Response.json(event));
+			const result = await writerAt("https://google.example").writer.save(
+				"token",
+				{
+					at,
+					was: partOf(event, at).icalData,
+					icalData: toICalendar({ ...event, attendees }, PERSON).icalData,
+					sentBefore: false,
+				},
 			);
-			const { icalData } = toICalendar({ ...event, attendees }, PERSON);
-			const result = await googleCalendarWriter().write("token", {
-				kind: "Save",
-				writer: "me",
-				writeId: "write-1",
-				read: partOf(event, at),
-				icalData,
-				changed: [{ kind: "Guest", email }],
-			});
-			const [, request] = (sent.mock.calls[0]?.arguments ??
-				[]) as unknown as Parameters<typeof fetch>;
-			return { result, body: request && JSON.parse(String(request.body)) };
+			return { result, bodies: bodies() };
 		};
 
 		it("sends the person's own answer alone", async (t) => {
-			const { result, body } = await saveWith(t, [answered], PERSON);
-			assert.equal(result.kind, "Written");
-			assert.deepEqual(body, {
-				attendees: [{ ...own, responseStatus: "accepted", comment: "Hi" }],
-				attendeesOmitted: true,
-				extendedProperties: { private: { remitWriteIdme: "write-1" } },
-			});
+			const { result, bodies } = await saveWith(t, [answered]);
+			assert.equal(result.kind, "Saved");
+			assert.deepEqual(bodies, [
+				{
+					attendees: [{ ...answered, comment: "Hi" }],
+					attendeesOmitted: true,
+				},
+			]);
 		});
 
 		it("sends no other guest", async (t) => {
-			const { result, body } = await saveWith(
-				t,
-				[answered, { email: GUEST }],
-				GUEST,
-			);
+			const guests = [answered, { email: GUEST }];
+			const { result, bodies } = await saveWith(t, guests);
 			assert.match(refusal(result), /every guest/);
-			assert.equal(body, undefined);
+			assert.deepEqual(bodies, []);
 		});
+	});
+});
 
-		it("doesn't take the person off it", async (t) => {
-			const { result, body } = await saveWith(t, [], PERSON);
-			assert.match(refusal(result), /every guest/);
-			assert.equal(body, undefined);
-		});
+describe("an answer to an invitation that Remit has no event of", () => {
+	const host = { email: "host@example.org", responseStatus: "accepted" };
+	const invited: GoogleEvent = {
+		...LUNCH,
+		iCalUID: "abc@mail.example",
+		organizer: { email: host.email },
+		attendees: [host, { email: PERSON }],
+	};
+	const world = async () => {
+		const { google, token, writer, ...others } = await signedIn();
+		const answer = (event: GoogleEvent, sentBefore = false) => {
+			const attendees = [{ email: PERSON, responseStatus: "accepted" }];
+			return writer.save(token, {
+				at: { calendarId: PERSON, eventId: "", recurrenceId: "" },
+				was: "",
+				icalData: toICalendar({ ...event, attendees }, PERSON).icalData,
+				sentBefore,
+			});
+		};
+		return { google, answer, ...others };
+	};
+
+	it("changes the person's own line in the event that Google hides", async () => {
+		const { google, answer, mails } = await world();
+		await google.addEvent(HOME, invited, { hidden: true });
+		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
+
+		await assert.rejects(answer(invited), AnswerLostError);
+
+		const { attendees } = saved(await answer(invited, true));
+		assert.deepEqual(
+			attendees?.map((guest) => guest.responseStatus),
+			["accepted", "accepted"],
+		);
+		assert.deepEqual(await mails(), [`Answer ${host.email}`]);
+	});
+
+	it("is refused when Google hasn't got it, or not for this person", async () => {
+		const { google, answer, writes } = await world();
+		assert.match(refusal(await answer(invited)), /doesn't have this/);
+		await google.addEvent(HOME, { ...invited, attendees: [host] });
+		assert.match(refusal(await answer(invited)), /guest list/);
+		assert.deepEqual(await writes(), []);
 	});
 });
 
 describe("a delete", () => {
 	it("goes in once, and tells the guests once", async () => {
-		const { google, add, read, remove, mails } = await signedIn();
-		const id = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
-		const seen = await read(id);
+		const { google, add, remove, mails, writes } = await signedIn();
+		const seen = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
 		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
 
-		await assert.rejects(remove(seen));
-		assert.deepEqual(await remove(seen), { kind: "Stale" });
-		assert.equal((await read(id)).state, "Cancelled");
+		await assert.rejects(remove(seen), AnswerLostError);
+
+		assert.deepEqual(await remove(seen, true), { kind: "Saved", part: null });
+		assert.deepEqual(await writes(), ["PATCH"]);
 		assert.deepEqual(await mails(), [`Cancellation ${GUEST}`]);
-	});
-
-	it("still shows on an event that somebody brought back", async () => {
-		const { google, add, read, remove } = await signedIn();
-		const id = await add(LUNCH);
-		assert.deepEqual(await remove(await read(id)), { kind: "Gone" });
-		await google.changeEvent(HOME, id, { status: "confirmed" });
-
-		const { state, writtenBy, icalData } = await read(id);
-		assert.equal(state, "Present");
-		assert.deepEqual(writtenBy, { me: "delete" });
-		assert.deepEqual(googleCalendarWriter().writtenByOf(icalData), writtenBy);
 	});
 
 	it("takes somebody else's event out of the person's own calendar", async () => {
 		const { add, read, remove, mails } = await signedIn();
-		const id = await add({
+		const seen = await add({
 			...LUNCH,
 			organizer: { email: GUEST },
 			attendees: [{ email: GUEST }, { email: PERSON }],
 		});
 
-		assert.deepEqual(await remove(await read(id)), { kind: "Gone" });
-		assert.equal((await read(id)).state, "Cancelled");
+		assert.equal((await remove(seen)).kind, "Saved");
+		assert.equal((await read(seen.at.eventId)).state, "Cancelled");
 		assert.deepEqual(await mails(), [`Answer ${GUEST}`]);
-	});
-
-	it("leaves an event that changed in the meantime", async () => {
-		const { google, add, read, remove } = await signedIn();
-		const id = await add(LUNCH);
-		const seen = await read(id);
-		await google.changeEvent(HOME, id, { summary: "Dinner" });
-
-		assert.deepEqual(await remove(seen), { kind: "Stale" });
-		assert.equal((await read(id)).state, "Present");
-	});
-
-	it("tells an event that is gone from a calendar that is gone", async () => {
-		const { google, read, remove, save } = await signedIn();
-		const calendar = "family@group.calendar.google.com";
-		await google.addCalendar(PERSON, { id: calendar });
-		const { id } = await google.addEvent(
-			{ account: PERSON, calendar },
-			LUNCH as object,
-		);
-		const seen = await read(id, { calendarId: calendar });
-
-		await google.failNext({
-			method: "PATCH",
-			with: { status: 410, reason: "deleted" },
-		});
-		assert.deepEqual(await remove(seen), { kind: "Gone" });
-		await google.failNext({
-			method: "PATCH",
-			with: { status: 404, reason: "notFound" },
-		});
-		assert.deepEqual(await save(seen, { summary: "Mine" }, ["Summary"]), {
-			kind: "Gone",
-		});
-		await google.removeCalendar(PERSON, calendar);
-		assert.match(refusal(await remove(seen)), /can't open this calendar/);
 	});
 });
 
-describe("an answer that isn't a yes", () => {
+describe("an answer of Google that isn't a yes", () => {
 	it("is a refusal when it is about the change", async () => {
 		const { google, add, read, save } = await signedIn();
 		const calendar = "team@group.calendar.google.com";
@@ -672,83 +523,62 @@ describe("an answer that isn't a yes", () => {
 		);
 		const team = await read(id, { calendarId: calendar });
 		assert.equal(
-			refusal(await save(team, { summary: "Mine" }, ["Summary"])),
+			refusal(await save(team, { summary: "Mine" })),
 			"You can still look at this calendar, but not change it.",
 		);
 
-		const home = await read(await add(LUNCH));
+		const home = await add(LUNCH);
 		const { end } = home.original as GoogleEvent;
 		const late = { start: { ...end, dateTime: "2026-03-10T15:00:00+01:00" } };
 		assert.equal(
-			refusal(await save(home, late, ["Start"])),
+			refusal(await save(home, late)),
 			"Google said: The specified time range is empty.",
 		);
 	});
 
-	it("settles nothing when it is about something else", async () => {
-		const { google, add, read, save, mails } = await signedIn();
-		const seen = await read(
-			await add({ ...LUNCH, attendees: [{ email: GUEST }] }),
-		);
-		const answers = [
+	it("leaves the change to another try when Google did nothing", async () => {
+		const { google, add, save } = await signedIn();
+		const seen = await add(LUNCH);
+		for (const answer of [
 			{ status: 403, reason: "rateLimitExceeded" },
 			{ status: 403, reason: "insufficientPermissions" },
-			{ status: 409, reason: "conflict" },
 			{ status: 429, reason: "rateLimitExceeded" },
-			{ status: 503, reason: "backendError" },
-		];
-		for (const answer of answers) {
+		]) {
 			await google.failNext({ method: "PATCH", with: answer });
-			await assert.rejects(
-				save(seen, { summary: "Mine" }, ["Summary"]),
-				answer,
-			);
+			await assert.rejects(save(seen, { summary: "Mine" }), (error) => {
+				assert.ok(error instanceof GoogleError);
+				assert.equal(error.status, answer.status);
+				return true;
+			});
 		}
-		assert.deepEqual(await mails(), []);
-		written(await save(seen, { summary: "Mine" }, ["Summary"]));
-	});
-
-	it("says so when it is about the token", async () => {
-		const { google, add, read, save } = await signedIn();
-		const seen = await read(await add(LUNCH));
+		saved(await save(seen, { summary: "Mine" }));
 		await google.endSignIn(PERSON);
-
 		await assert.rejects(
-			save(seen, { summary: "Mine" }, ["Summary"]),
+			save(seen, { summary: "Again" }),
 			AccessTokenRefusedError,
 		);
 	});
 
-	it("settles nothing when only the check of the calendar gets a page", async (t) => {
-		const { add, read, remove } = await signedIn();
-		const seen = await read(await add(LUNCH));
-		const answers = [
-			Response.json(
-				{ error: { errors: [{ reason: "notFound" }] } },
-				{ status: 404 },
-			),
-			new Response("<html>", { status: 404 }),
-		];
-		t.mock.method(globalThis, "fetch", async () => answers.shift());
-		await assert.rejects(remove(seen), { status: 404, reason: "" });
-	});
+	it("counts as lost when Google may have done it", async (t) => {
+		const { google, add, save } = await signedIn();
+		const seen = await add(LUNCH);
+		const unavailable = { status: 503, reason: "backendError" };
+		await google.failNext({ method: "PATCH", with: unavailable });
+		await assert.rejects(save(seen, { summary: "Mine" }), AnswerLostError);
 
-	it("settles nothing as the page of a server on the way", async (t) => {
-		const { add, read, save, remove } = await signedIn();
-		const seen = await read(await add(LUNCH));
+		// The page of a server on the way.
+		const { fetch } = globalThis;
 		for (const status of [400, 403, 404, 412, 502]) {
 			const page = { status, headers: { "content-type": "text/html" } };
 			t.mock.method(
 				globalThis,
 				"fetch",
-				async () => new Response("<html>", page),
+				async (...[url, request]: Parameters<typeof fetch>) =>
+					request?.method === "PATCH"
+						? new Response("<html>", page)
+						: fetch(url, request),
 			);
-			const answer = { status, reason: "" };
-			await assert.rejects(
-				save(seen, { summary: "Mine" }, ["Summary"]),
-				answer,
-			);
-			await assert.rejects(remove(seen), answer);
+			await assert.rejects(save(seen, { summary: "Mine" }), AnswerLostError);
 		}
 	});
 });

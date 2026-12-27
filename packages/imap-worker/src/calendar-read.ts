@@ -143,7 +143,11 @@ export const readConnectedCalendar = async (
 		stored: StoredEvent,
 		icalData: string | null,
 	): Promise<boolean> => {
-		if (icalData === atProvider(stored)) return true;
+		const isPending = stored.change?.state === CalendarChangeState.Pending;
+		// The same text can still give other times, in another zone.
+		if (icalData === atProvider(stored) && (isPending || icalData === null)) {
+			return true;
+		}
 		const write = await putAtProvider(calendar, resourceName, stored, icalData);
 		if (!write.ok) {
 			report(resourceName, write.error.code);

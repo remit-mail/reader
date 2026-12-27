@@ -81,8 +81,7 @@ const signedIn = async (timeZone?: string) => {
 		},
 		partAt: (eventId: string, recurrenceId = "") =>
 			reader.readPart(token, { calendarId: PERSON, eventId, recurrenceId }),
-		invitation: (icalUid: string, recurrenceId = "") =>
-			reader.findInvitation(token, icalUid, recurrenceId),
+		invitation: (icalUid: string) => reader.findInvitation(token, icalUid),
 	};
 };
 
@@ -187,20 +186,13 @@ describe("reading changes", () => {
 		assert.deepEqual(new Set(parameters), new Set(["pageToken", "syncToken"]));
 	});
 
-	it("gives the version, and the id of remit's last write", async () => {
+	it("gives the version, and the event the way Google has it", async () => {
 		const { google, read } = await signedIn();
-		const event = await google.addEvent(HOME, {
-			id: "written",
-			extendedProperties: {
-				private: { remitWriteIdme: "a-write", other: "x" },
-			},
-			...NOON,
-		});
+		const event = await google.addEvent(HOME, { id: "event", ...NOON });
 
-		const [part] = (await read()).parts;
+		const { version, original } = readable((await read()).parts[0]);
 
-		const { version, writtenBy, original } = readable(part);
-		assert.deepEqual([version, writtenBy], [event.etag, { me: "a-write" }]);
+		assert.equal(version, event.etag);
 		assert.deepEqual(original, event);
 	});
 
@@ -545,48 +537,5 @@ describe("an invitation", () => {
 		});
 		assert.match(found.icalData, /^ORGANIZER:mailto:host@example\.org\r$/m);
 		assert.equal(await invitation("other@mail.example"), null);
-	});
-
-	it("is found for one date, with its series and without", async () => {
-		const { google, invitation } = await signedIn();
-		await google.addEvent(
-			HOME,
-			{ id: "series", ...WEEKLY, ...from },
-			{ hidden: true },
-		);
-		await google.addEvent(HOME, THEIRS, { hidden: true });
-
-		const dates = [
-			await invitation(from.iCalUID, "2026-03-30T07:00:00Z"),
-			await invitation("theirs@example.org", "2026-03-02T12:00:00Z"),
-		].map(readable);
-		assert.deepEqual(listed(dates), [
-			["series", "2026-03-30T07:00:00Z", "Present"],
-			["theirs_20260302T120000Z", "", "Present"],
-		]);
-		for (const [uid, recurrenceId] of [
-			["theirs@example.org", ""],
-			["theirs@example.org", "2026-03-09T12:00:00Z"],
-			[from.iCalUID, "2026-03-31T07:00:00Z"],
-		] as const) {
-			assert.equal(await invitation(uid, recurrenceId), null);
-		}
-	});
-
-	it("counts as unreadable and not as absent when its date can't be read", async () => {
-		const { google, invitation } = await signedIn();
-		await google.addEvent(HOME, {
-			...THEIRS,
-			originalStartTime: { dateTime: "2026-03-02T12:00:00Z", timeZone: "BST" },
-		});
-
-		const found = await invitation(
-			"theirs@example.org",
-			"2026-03-02T12:00:00Z",
-		);
-		assert.ok(found);
-		assert.deepEqual(listed([found]), [
-			["theirs_20260302T120000Z", "", "Unreadable"],
-		]);
 	});
 });
