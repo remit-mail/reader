@@ -1,14 +1,13 @@
 //! Sending a draft by its id, and seeing what became of it. The server sends one draft once,
 //! so an answer that got lost never makes a second mail.
 
+use crate::api::cli;
 use crate::api::client::{GetOutboxMessage, ListOutboxMessages, SendOutboxMessage};
 use crate::api::http::Error;
 use crate::api::runtime::visible;
 use crate::api::types::{OutboxMessageResponse, OutboxMessageStatus, Uuid};
 use crate::compose::Draft;
-use crate::mail::{
-    Reader, can_ask, flag, json_text, lines, moment, print, print_json, subject, tell, yes,
-};
+use crate::mail::{Reader, flag, json_text, lines, moment, print, print_json, subject, tell, yes};
 use crate::numbers::{ID_LENGTH, is_id};
 use crate::writing::Writing;
 use crate::{Failure, code, is_doubtful, store};
@@ -24,9 +23,11 @@ pub fn commands() -> [Command; 2] {
             .about("Send a draft, or try again to send a mail that failed")
             .arg(draft().required(true))
             .arg(crate::compose::option("send", "without-original"))
+            .arg(cli::force())
             .arg(flag("json", "Print what the server sent, unchanged"))
             .after_help(
-                "A mail that is on its way or was sent never goes again, so this is safe to repeat.",
+                "A mail that is on its way or was sent never goes again, so this is safe to \
+                 repeat. It asks first when a mail may already have arrived.",
             ),
         Command::new("outbox")
             .about("List your drafts, and the mail that waits, failed or may have been sent")
@@ -44,11 +45,7 @@ pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Resul
     let draft = matches.get_one::<String>("draft").map(|text| id(text));
     let draft = draft.transpose().map_err(Failure::wrong_use)?;
     match (name, draft) {
-        ("send", Some(id)) => {
-            let without = matches.get_one::<serde_json::Value>("without-original");
-            let without_original = without.and_then(serde_json::Value::as_bool);
-            send_again(reader, id, without_original, is_json).await
-        }
+        ("send", Some(id)) => send_again(reader, id, matches).await,
         (_, Some(outbox_message_id)) => {
             let (text, mail) = reader.ask(&GetOutboxMessage { outbox_message_id }).await?;
             match is_json {
@@ -60,31 +57,27 @@ pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Resul
     }
 }
 
-/// Sends a draft that has an id already. A mail that may have arrived needs a person who
-/// sees the question.
+/// Sends a draft that has an id already, and asks first when it may have arrived.
 async fn send_again(
     reader: &Reader<'_>,
     outbox_message_id: Uuid,
-    without_original: Option<bool>,
-    is_json: bool,
+    matches: &ArgMatches,
 ) -> Result<(), Failure> {
     let operation = GetOutboxMessage { outbox_message_id };
     let found = reader.client.send(&operation).await;
     let mail = found.map_err(|error| explain(reader, &operation.outbox_message_id, error))?;
-    let mut may_have_arrived = None;
-    if may_have_arrived_before(&mail) {
-        may_have_arrived = Some(can_ask());
-    }
-    if may_have_arrived == Some(true) && !agrees(&mail)? {
+    let may_have_arrived = may_have_arrived_before(&mail).then_some(true);
+    if may_have_arrived.is_some() && !cli::agrees(&again(&mail), matches)? {
         eprintln!("Nothing was sent.");
         return Ok(());
     }
+    let without = matches.get_one::<serde_json::Value>("without-original");
     let operation = SendOutboxMessage {
         outbox_message_id: operation.outbox_message_id,
-        without_original,
+        without_original: without.and_then(serde_json::Value::as_bool),
         may_have_arrived,
     };
-    send(reader, &operation, is_json).await
+    send(reader, &operation, matches.get_flag("json")).await
 }
 
 /// Goes on with the mail that this command made before, as the server has it now.
@@ -165,11 +158,15 @@ pub fn may_have_arrived_before(mail: &OutboxMessageResponse) -> bool {
 
 fn agrees(mail: &OutboxMessageResponse) -> Result<bool, String> {
     if may_have_arrived_before(mail) {
-        eprintln!("\n{}", whole(mail));
-        return yes("This mail may already have arrived. Send it again?");
+        return yes(&again(mail));
     }
     eprint!("\n{}", head(mail));
     yes("Send it?")
+}
+
+fn again(mail: &OutboxMessageResponse) -> String {
+    let mail = whole(mail);
+    format!("\n{mail}\nThis mail may already have arrived. Send it again?")
 }
 
 /// Says where a mail is that wasn't sent.
