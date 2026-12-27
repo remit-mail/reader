@@ -116,7 +116,7 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | Dependent | Choice | Why |
 | --- | --- | --- |
 | A filter, move or role appointment binding to a folder | **Wait** — the API refuses a target that is not `synced` (422) | A dangling reference is permanent; blocking costs seconds. |
-| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending`, which includes a create between two attempts, or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. |
+| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending`, which includes a create between two attempts, or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. The import binds right after the sweep, which has taken away a folder that is gone (D10). A filter that is bound to a folder that is gone later is switched off. |
 | `MESSAGE_MOVE`, `MESSAGE_COPY`, `MESSAGE_DELETE`, `EMPTY_TRASH` | **Reconcile** — resolve the path from the row at execution time instead of the event payload | A rename settling between enqueue and execution would leave a payload path that has moved. Under D2 the row's path is always server-valid. |
 | A folder delete, while a move or copy into or out of that folder still has to run | **Wait** — the worker keeps the folder, and the delete settles as `failed` with the reason | See D13. |
 | A move or copy into or out of a folder whose delete is recorded | **Wait** — refused before anything is sent. The user can move the mail once the delete has failed | See D13. |
@@ -187,7 +187,7 @@ So the delete is refused with **400**, and the error names what is bound and lin
 `pending-create` — `pending` with no `pendingPath`. The server has not confirmed the folder yet and an attempt is running or still to come; `fullPath` is the requested path.
 `pending-rename` — `pending` with `pendingPath`. The server holds `fullPath`; the target is `pendingPath`.
 `deleting` — a delete is in flight; the server still holds `fullPath`.
-`failed-rename` — `failed` with `pendingPath`. The server holds `fullPath`; the rename did not land.
+`failed-rename` — `failed` with `pendingPath`. The rename did not land. The server holds `fullPath`, unless another client took the folder; the next sweep finds that out (D10).
 `failed-delete` — `failed` with no `pendingPath`. The server holds `fullPath`; the delete did not land.
 `failed-create` — `failed` with no `pendingPath` and no `uidValidity`. Nothing shows that the server holds `fullPath`; the next sweep decides (D7).
 

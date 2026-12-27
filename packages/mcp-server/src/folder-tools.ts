@@ -121,7 +121,7 @@ const renameOutcome = (watched: Watched, requested: string): CallToolResult => {
 			);
 		case MailboxSyncStatus.failed:
 			return toolError(
-				`The mail server refused to rename “${folder.fullPath}” to “${requested}”: ${folder.syncFailureReason || "no reason given"}. Call rename_folder again to retry, or pass the current path “${folder.fullPath}” to drop the failed rename.`,
+				`The mail server refused to rename “${folder.fullPath}” to “${requested}”: ${folder.syncFailureReason || "no reason given"}. Call rename_folder again to retry, or pass the current path “${folder.fullPath}” to drop the failed rename. If the server no longer has the folder, retrying does not help: call list_mailboxes after the next folder sync to see what is there now.`,
 			);
 		default:
 			return settledOrRefused(folder);

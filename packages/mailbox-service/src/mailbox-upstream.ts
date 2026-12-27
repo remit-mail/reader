@@ -70,17 +70,6 @@ export const upstreamFailureReason = (error: unknown): string => {
 };
 
 /**
- * Something after the server RENAME failed — the local settle, not the
- * mutation. The rename landed, so this is never a refused rename: marking the
- * rows `failed` would offer a retry of work the server has already done, and
- * `fullPath` would go on naming a path the server no longer holds.
- *
- * It is rethrown rather than swallowed. The rows are still `pending` with their
- * targets recorded, so the redelivery's guard passes and the settle runs again;
- * swallowing it would ack the message and leave the subtree `pending` forever,
- * skipped by message sync with no route out.
- */
-/**
  * The folder a rename was to move is gone: the server refused the RENAME as
  * non-existent, and its own listing holds neither the path being left nor the path
  * being aimed at. Trying again can't help, so the rename fails. The folder's row and
@@ -118,6 +107,17 @@ export class FolderCreateSettleError extends Error {
 	}
 }
 
+/**
+ * Something after the server RENAME failed — the local settle, not the
+ * mutation. The rename landed, so this is never a refused rename: marking the
+ * rows `failed` would offer a retry of work the server has already done, and
+ * `fullPath` would go on naming a path the server no longer holds.
+ *
+ * It is rethrown rather than swallowed. The rows are still `pending` with their
+ * targets recorded, so the redelivery's guard passes and the settle runs again;
+ * swallowing it would ack the message and leave the subtree `pending` forever,
+ * skipped by message sync with no route out.
+ */
 export class FolderRenameSettleError extends Error {
 	name = "FolderRenameSettleError";
 	readonly cause: unknown;
