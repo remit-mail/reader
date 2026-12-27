@@ -188,6 +188,7 @@ interface Wiring {
 	quarantine?: boolean;
 	unsubscribe?: boolean;
 	calendar?: boolean;
+	maxMailTextBytes?: number;
 }
 
 const bodySync = (wiring: Wiring = {}): BodySyncService => {
@@ -218,6 +219,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 		store.envelope,
 		new SyncWarningService(store.syncWarning),
 		spamConfigFor(store),
+		wiring.maxMailTextBytes ?? Number.POSITIVE_INFINITY,
 		silentLog,
 		wiring.placement
 			? {
@@ -1115,7 +1117,7 @@ describe("body sync and the quarantine", () => {
 				uidValidity: world.inbox.uidValidity,
 				attempts: 3,
 			},
-			uid,
+			{ messageId, uid },
 			{ stage: "BodyParse", code: "UnreadableBody", message: "boundary" },
 		);
 
@@ -1135,6 +1137,33 @@ describe("body sync and the quarantine", () => {
 
 		assert.equal(result.skippedCount, 1);
 		assert.equal((await messageRow(messageId)).bodyStorageKey, undefined);
+	});
+
+	it("sets aside only the mail whose text is too large, and never fetches it again", async () => {
+		const large = await arrive(PERSONAL);
+		const { uid } = await messageRow(large);
+		const held = world.imap.folder("INBOX").messages.get(uid);
+		assert.ok(held);
+		held.raw = Buffer.from(`Subject: long\r\n\r\n${"a ".repeat(50_000)}`);
+		const others = [await arrive(FROM_SOMEONE), await arrive(FROM_SOMEONE)];
+		const wiring = { quarantine: true, maxMailTextBytes: 50_000 };
+
+		await sync(bodySync(wiring), [large, ...others]);
+
+		assert.equal((await messageRow(large)).bodyStorageKey, undefined);
+		for (const other of others) {
+			assert.ok((await messageRow(other)).bodyStorageKey);
+		}
+		const setAside = await world.store.quarantine.listByAccountConfigId(
+			world.account.accountConfigId,
+		);
+		assert.deepEqual(
+			setAside.map((item) => [item.uid, item.failureCode]),
+			[[uid, "TooLarge"]],
+		);
+		const fetches = world.imap.commands("BODY").length;
+		await sync(bodySync(wiring), [large, ...others]);
+		assert.equal(world.imap.commands("BODY").length, fetches);
 	});
 
 	it("drops the warning of a mail that it sets aside", async () => {

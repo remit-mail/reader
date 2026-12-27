@@ -5,6 +5,7 @@ import type {
 	CreateExportResponse,
 	QuarantineListResponse,
 } from "@remit/api-openapi-types";
+import type { QuarantineItem } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -50,7 +51,11 @@ const callerOf = (sub: string): HandlerContext<QueueName> => ({
 let client: RemitClient;
 let cleanup: () => void;
 
-const quarantine = (sub: string, uid: number) =>
+const quarantine = (
+	sub: string,
+	uid: number,
+	failureCode: QuarantineItem["failureCode"] = QuarantineFailureCode.UnreadableBody,
+) =>
 	client.quarantine.upsert({
 		accountConfigId: deriveAccountConfigId(sub),
 		accountId: `acct-${sub}`,
@@ -61,7 +66,7 @@ const quarantine = (sub: string, uid: number) =>
 		quarantinedAt: uid,
 		attempts: 3,
 		failureStage: QuarantineFailureStage.BodyParse,
-		failureCode: QuarantineFailureCode.UnreadableBody,
+		failureCode,
 		failureMessage: "multipart boundary was never closed",
 		workerVersion: "worker 1.0.0",
 	});
@@ -110,8 +115,9 @@ after(() => {
 });
 
 describe("MeOperations_listQuarantine", () => {
-	it("lists the caller's quarantined messages and nobody else's", async () => {
+	it("lists the caller's quarantined messages to report and nobody else's", async () => {
 		await quarantine("me-caller", 40217);
+		await quarantine("me-caller", 40218, QuarantineFailureCode.TooLarge);
 		await quarantine("me-stranger", 99);
 
 		const response = await listQuarantine({} as Context, callerOf("me-caller"));

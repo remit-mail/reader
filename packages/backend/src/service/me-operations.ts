@@ -7,6 +7,7 @@ import type {
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
+import { QuarantineFailureCode } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import { CONTENT_URL_TTL_SECONDS } from "@remit/storage-service";
 import { toVipSuggestionEntry } from "../handlers/vip-suggestions.js";
@@ -23,6 +24,7 @@ export const listVipSuggestionsFor = async (
 	).map(toVipSuggestionEntry),
 });
 
+/** The messages to report. One with too much text for this server is not at fault. */
 export const listQuarantineFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
@@ -35,7 +37,13 @@ export const listQuarantineFor = async (
 			SURFACED_WARNING_CAP,
 		),
 	]);
-	return { entries, warnings: warnings.items, warningsTotal: warnings.total };
+	return {
+		entries: entries.filter(
+			({ failureCode }) => failureCode !== QuarantineFailureCode.TooLarge,
+		),
+		warnings: warnings.items,
+		warningsTotal: warnings.total,
+	};
 };
 
 export const createExportFor = async (
