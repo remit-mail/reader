@@ -570,7 +570,7 @@ impl Tidy<'_> {
     ) -> Result<(), Failure> {
         for batch in moves.chunks(most()) {
             journal.before(order, batch)?;
-            match self.send(order, &ids(batch)).await {
+            match self.send_once(order, &ids(batch)).await {
                 Ok((text, mut answer)) => {
                     let place = |mail: &BulkMessageOutcome| {
                         let mut batch = batch.iter();
@@ -601,7 +601,7 @@ impl Tidy<'_> {
         Ok(())
     }
 
-    async fn send(
+    async fn send_once(
         &self,
         order: &Order,
         ids: &[String],
