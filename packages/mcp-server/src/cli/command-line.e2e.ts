@@ -47,6 +47,8 @@ const REMIT = join(
 );
 const EMAIL = "owner@remit.test";
 const PASSWORD = "correct horse battery staple";
+/** All that a script gets to see of a question, because that can show a mail. */
+const UNASKED = "Nothing was sent. Add --force to go on without a question.\n";
 
 interface Outcome {
 	code: number | null;
@@ -311,7 +313,7 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 	] as const) {
 		const asked = await remit(command);
 		assert.equal(asked.code, 2);
-		assert.match(asked.stderr, /Go on\?\nNothing was sent\. Add --force to/);
+		assert.equal(asked.stderr, UNASKED);
 		const forced = await remit([...command, "--force"]);
 		assert.equal(forced.code, 1);
 		assert.match(forced.stderr, answer);
@@ -577,10 +579,7 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 		assert.match(edited.stderr, /may already have arrived/);
 		const unasked = await remit(["send", id], { env });
 		assert.equal(unasked.code, 2);
-		assert.match(
-			unasked.stderr,
-			/Send it again\?\nNothing was sent\. Add --force/,
-		);
+		assert.equal(unasked.stderr, UNASKED);
 		const asked = await inTerminal(["send", id], "n", env);
 		assert.match(asked.shown, /may already have arrived\. Send it again\?/);
 	}
