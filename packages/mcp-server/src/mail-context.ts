@@ -1,4 +1,4 @@
-import { type MessageLinker, messageLinker } from "@remit/backend/message-link";
+import { messageLinker } from "@remit/backend/message-link";
 import type { MailSources } from "@remit/backend/unified-threads";
 import type {
 	AccountItem,
@@ -33,11 +33,11 @@ export const readMailContext = async (
 		client.label.listByAccountConfig(accountConfigId),
 	]);
 	const accountIds = accounts.map(({ accountId }) => accountId);
-	const [mailboxes, linkTo]: [MailboxSummary[], MessageLinker] =
-		await Promise.all([
-			client.mailbox.listSummariesByAccounts(accountIds),
-			messageLinker(client, apiConfig.publicOrigin, accountIds, settings),
-		]);
+	const [mailboxes, trashMailboxIds] = await Promise.all([
+		client.mailbox.listSummariesByAccounts(accountIds),
+		client.mailboxSpecialUse.findTrashMailboxIds(accountIds, settings),
+	]);
+	const linkTo = messageLinker(apiConfig.publicOrigin, trashMailboxIds);
 	const mailboxById = new Map(
 		mailboxes.map((mailbox) => [mailbox.mailboxId, mailbox]),
 	);
@@ -48,7 +48,7 @@ export const readMailContext = async (
 		accounts,
 		labels: labels.sort((left, right) => left.name.localeCompare(right.name)),
 		mailboxes,
-		sources: { accounts, settings, mailboxes },
+		sources: { accounts, settings, mailboxes, trashMailboxIds },
 		placeOf: (row) => {
 			const mailbox = mailboxById.get(row.mailboxId);
 			return {
