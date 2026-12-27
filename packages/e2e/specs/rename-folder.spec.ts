@@ -1,20 +1,14 @@
 /**
  * Renaming a folder, measured on the mail server.
  *
- * The whole design turns on the row never claiming a path Dovecot does not
- * hold, so a read model asserting its own
- * write proves nothing here: the bug this replaces was precisely a row and a
- * server that disagreed. Both ends are read — Dovecot's own LIST, and the
- * folder listing the client sees.
+ * The row never claims a path that Dovecot does not hold, so a read model that
+ * asserts its own write proves nothing here. Both ends are read: Dovecot's own
+ * LIST, and the folder listing the client sees.
  *
- * The second test is the sweep guard, which only becomes reachable once a
- * rename records a target instead of a path. Between Dovecot executing RENAME
- * and the settle writing back, LIST returns a path no row is keyed to; the
- * sweep's insert branch has no state guard of its own, so without that guard it
- * inserts a second row under a fresh mailboxId and initial-syncs the folder's
- * mail into it — leaving the original as a permanent phantom still holding
- * every message, filter and role appointment bound to it. The proof is the
- * mailboxId surviving the rename, with no second row for the new path.
+ * The second test asks for a folder sync while the rename runs. Dovecot can have
+ * the new path before the row does, and a second row for it would leave every
+ * mail, filter and role at the old one. The proof is the mailboxId surviving the
+ * rename, with no second row for the new path.
  *
  * Runs as its own throwaway user (see `src/provision.ts`). Mailbox management
  * and SYNC_MAILBOXES share one FIFO group per account, so a rename queued
@@ -121,8 +115,7 @@ test.describe("Renaming a folder", () => {
 		);
 
 		await api.renameMailbox(run.accountId, folder.mailboxId, after);
-		// A sync round mid-rename is the window D14 closes: Dovecot may already
-		// hold the new path while the settle has not written it back.
+		// Dovecot may already hold the new path while the row still has the old one.
 		await api.triggerSync(run.accountId);
 
 		const settled = await waitFor(
