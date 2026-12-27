@@ -121,6 +121,15 @@ export interface IMessageRepository {
 		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid" | "updatedAt">>,
 	): Promise<MessageItem[]>;
 	/**
+	 * {@link deleteIfPlacement} for the rows of mail that was erased from this
+	 * folder, each only while it still stands there at that UID.
+	 */
+	deleteErased(
+		mailboxId: string,
+		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid">>,
+		mail: RemovedMail,
+	): Promise<void>;
+	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
 	 * still belongs to the folder it is moving out of, a move that names no source,
 	 * and a `deleted` row.

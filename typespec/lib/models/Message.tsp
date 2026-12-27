@@ -257,7 +257,7 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   syncStatus: MessageSyncStatus = MessageSyncStatus.synced;
 
-  @doc("Which mutation gave up on this message. A give-up only while `syncStatus` is `abandoned`. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that writes `abandoned`, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
+  @doc("Which mutation gave up on this message. A give-up only while `syncStatus` is `abandoned`. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. On an `active` and `synced` row `delete` marks a mail that a cut-off erase may have taken. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that writes `abandoned`, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
   @visibility(Lifecycle.Read)
   abandonedMutation: MessageMutation = MessageMutation.none;
 
@@ -677,7 +677,7 @@ model UpdateMessageLabelsInput {
 
 @doc("What emptying Trash would erase now")
 model TrashResponse {
-  @doc("Number of messages that emptying Trash would erase now. It includes messages that an earlier request is still erasing, until the mail server has confirmed it.")
+  @doc("Number of messages that emptying Trash would erase now. It leaves out messages that an earlier request is still erasing.")
   messageCount: int32;
 
   @doc("Number of messages still on their way into Trash. They are not in `messageCount`, and a request with this `confirmation` leaves them.")
