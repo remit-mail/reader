@@ -192,17 +192,6 @@ export {
 	type RemitRootDeps,
 	reconcileRemitFolders,
 } from "./label-folders.js";
-export {
-	backfillListIds,
-	type ListIdBackfillCheckpoint,
-	type ListIdBackfillCheckpointStore,
-	type ListIdBackfillDeps,
-	type ListIdBackfillLogger,
-	type ListIdBackfillOptions,
-	type ListIdBackfillProgress,
-	type ListIdBackfillResult,
-	type ListIdBackfillTotals,
-} from "./list-id-backfill.js";
 export { couldBeSameMail } from "./mail-identity.js";
 export {
 	guardConnectionCursor,
@@ -377,11 +366,9 @@ export {
 	isBeingErased,
 	isGivenBack,
 	isRefused,
-	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
 	REFUSED_SYNC_STATUS,
-	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {

@@ -206,11 +206,7 @@ const syncMailboxesForAccount = async (
 	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
-	const { envelope, mailboxLock } = client;
-
-	const repairMailboxIds = new Set(
-		await envelope.listStructureRefetchMailboxIds(),
-	);
+	const { mailboxLock } = client;
 
 	const gone = await mailboxService.findBySyncStatus(
 		accountId,
@@ -237,7 +233,6 @@ const syncMailboxesForAccount = async (
 		return mailboxSyncService.syncMailboxes(
 			{ accountId },
 			connection,
-			repairMailboxIds,
 			stop,
 			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
 			(renamed) =>
@@ -292,8 +287,7 @@ const syncMailboxesForAccount = async (
 	}
 
 	// The STATUS sweep above already asked the server about every folder, so
-	// only a folder it found something new in, or one with a queued structure
-	// repair, gets a job. A side-effect trigger
+	// only a folder it found something new in gets a job. A side-effect trigger
 	// also skips mailboxes synced inside the freshness window; a sync asked for
 	// by name skips that gate, or a refresh right after a side-effect sync would
 	// do nothing (issue #37).

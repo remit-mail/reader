@@ -49,11 +49,6 @@ export const imapWorkerConfigFromEnv = (
 				attempts.messageDelete,
 				env,
 			),
-			messageCopy: attemptBudget(
-				"MESSAGE_COPY_MAX_ATTEMPTS",
-				attempts.messageCopy,
-				env,
-			),
 		},
 		headerBatchSize,
 		bodyBatchSize: BODY_BATCH_SIZE,
@@ -65,8 +60,8 @@ export const imapWorkerConfigFromEnv = (
 };
 
 /**
- * The mailbox queue tries a job once more than the other queues do. A move, copy,
- * delete or flag change settles on its last try, so it has to count to that one.
+ * The mailbox queue tries a job once more than the other queues do. A move, delete
+ * or flag change settles on its last try, so it has to count to that one.
  * The same jobs can come from another queue, and there the usual budget holds.
  */
 export const withTriesOfQueue = (
@@ -79,7 +74,6 @@ export const withTriesOfQueue = (
 		flagPush: tries,
 		messageMove: tries,
 		messageDelete: tries,
-		messageCopy: tries,
 	},
 });
 

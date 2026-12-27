@@ -76,8 +76,8 @@ export interface IMailboxRepository {
 	 * Take away a folder that the mail server no longer has. Its row goes last: while
 	 * mail stands in it, or a move of ours is taking mail out of it, the row stays as
 	 * `gone`. It then gives its path free, and only {@link findBySyncStatus} still
-	 * reads it. Every other read answers as if the folder has no row. The row of a copy
-	 * that was given up (`deleted`) stands for no mail, so it goes with the folder.
+	 * reads it. Every other read answers as if the folder has no row. A
+	 * `deleted` row stands for no mail, so it goes with the folder.
 	 *
 	 * Nothing happens when the folder isn't at the path that the caller read any more,
 	 * or when a change of ours is recorded on it.

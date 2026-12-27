@@ -19,7 +19,6 @@ import {
 	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
-import { showCopyNotMade } from "./copy-not-made.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -125,19 +124,6 @@ const roundsOf = (a: Arranged): unknown[] =>
 		.map((body) => body.mailboxId);
 
 describe("a placement move push", () => {
-	it("keeps saying that a copy of the mail was not made", async () => {
-		const a = await arrange();
-		await showCopyNotMade(a.w.client.message, a.message.messageId);
-
-		await pushMove(a, await moveToJunk(a));
-
-		await assertMovedOnce(a);
-		assert.equal(
-			(await a.w.row(a.message.messageId))?.abandonedMutation,
-			MessageMutation.copy,
-		);
-	});
-
 	it("moves the message on the server, settles the row and clears the marker", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);

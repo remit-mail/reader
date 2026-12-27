@@ -15,7 +15,6 @@ import {
 	isMailboxPresentUpstream,
 	MAIL_ON_ITS_WAY,
 } from "./mailbox-upstream.js";
-import { hasMailOnTheWay } from "./placement-settled.js";
 import { recognisedUids } from "./recognised-mail.js";
 import type { IImapConnection, UidSet } from "./types.js";
 
@@ -36,7 +35,6 @@ export interface FolderChangeDeps {
 		| "listIdentityCandidates"
 		| "deleteErased"
 		| "hasPlacementOnTheWay"
-		| "listWaitingCopies"
 	>;
 	account: Pick<AccountItem, "accountConfigId" | "accountId">;
 }
@@ -169,7 +167,7 @@ export const deleteOnServer = async (
 	}
 	// The row of a mail that still has to arrive would go with the folder, and its
 	// mail would stay on the server without one.
-	if (await hasMailOnTheWay(messages, accountId, mailboxId)) {
+	if (await messages.hasPlacementOnTheWay(mailboxId)) {
 		throw new FolderChangeRefusedError(MAIL_ON_ITS_WAY);
 	}
 	// DELETE takes a path and whatever the folder there holds, so the count just before

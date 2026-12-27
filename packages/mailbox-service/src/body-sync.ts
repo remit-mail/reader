@@ -1118,8 +1118,7 @@ export class BodySyncService {
 			// undo to stay derivable. A redelivery after a failed enqueue finds
 			// the move already applied locally, so the source is the folder the
 			// uid still names, not the one the row now points at.
-			const sourceMailboxId =
-				uidMailboxIdOf(decidedRow) ?? decidedRow.mailboxId;
+			const sourceMailboxId = uidMailboxIdOf(decidedRow);
 			const filed = await this.filterConfig?.placementMoveService.moveMessage(
 				accountConfigId,
 				messageId,

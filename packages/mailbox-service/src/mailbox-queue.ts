@@ -12,7 +12,6 @@ import type {
 import { ConflictError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import { MAIL_ON_ITS_WAY } from "./mailbox-upstream.js";
-import { hasMailOnTheWay } from "./placement-settled.js";
 
 interface FolderEvent {
 	eventId: string;
@@ -82,10 +81,7 @@ export type CreateMailboxQueueInput = Omit<CreateMailboxInput, "syncStatus">;
 
 export interface MailboxQueueConfig {
 	mailboxService: IMailboxRepository;
-	messageService: Pick<
-		IMessageRepository,
-		"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
-	>;
+	messageService: Pick<IMessageRepository, "hasPlacementOnTheWay">;
 	enqueue: EnqueueMailboxManagement;
 }
 
@@ -175,10 +171,7 @@ export class MailboxQueueService {
 		// Asked after the folder is marked, because no move starts from then on. A move
 		// that is refused later leaves its mail here, and this delete would take it. One
 		// that takes no mail leaves such a folder alone, so it can follow the moves.
-		if (
-			takesMail &&
-			(await hasMailOnTheWay(messageService, accountId, mailboxId))
-		) {
+		if (takesMail && (await messageService.hasPlacementOnTheWay(mailboxId))) {
 			await mailboxService.transition(accountId, mailboxId, {
 				from: [MailboxSyncStatus.deleting],
 				to: MailboxSyncStatus.synced,

@@ -3,7 +3,6 @@ import { describe, test } from "node:test";
 import type {
 	CreateThreadMessageInput,
 	IAddressRepository,
-	IEnvelopeRepository,
 	IMailboxRepository,
 	IMessageRepository,
 	ISyncWarningRepository,
@@ -89,9 +88,6 @@ const createThreadWithFlags = async (
 		stub<IMailboxRepository>(),
 		noFolderRoles,
 		stub<IMessageRepository>(),
-		{
-			listQueuedStructureRefetches: async () => [],
-		} as unknown as IEnvelopeRepository,
 		stub<IAddressRepository>(),
 		stub<IThreadMessageRepository>(),
 		new SyncWarningService(stub<ISyncWarningRepository>()),

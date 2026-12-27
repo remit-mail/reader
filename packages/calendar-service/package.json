@@ -10,9 +10,9 @@
 			"types": "./src/index.ts",
 			"default": "./src/index.ts"
 		},
-		"./memory-store": {
-			"types": "./src/memory-store.ts",
-			"default": "./src/memory-store.ts"
+		"./store-event": {
+			"types": "./src/store-event.ts",
+			"default": "./src/store-event.ts"
 		}
 	},
 	"packManifest": {
@@ -23,9 +23,9 @@
 				"types": "./dist/index.d.ts",
 				"default": "./dist/index.js"
 			},
-			"./memory-store": {
-				"types": "./dist/memory-store.d.ts",
-				"default": "./dist/memory-store.js"
+			"./store-event": {
+				"types": "./dist/store-event.d.ts",
+				"default": "./dist/store-event.js"
 			}
 		},
 		"files": [
@@ -36,7 +36,7 @@
 		"prepack": "node ../../npm-scripts/pack-dist.mjs prepack",
 		"postpack": "node ../../npm-scripts/pack-dist.mjs postpack",
 		"test:typecheck": "tsgo --noEmit",
-		"test:run": "node $NODE_TEST_FLAGS --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/memory-store.ts' --test-coverage-lines=90 --test 'src/**/*.test.ts'"
+		"test:run": "node $NODE_TEST_FLAGS --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/test-store.ts' --test-coverage-exclude='src/store-event.ts' --test-coverage-lines=90 --test 'src/**/*.test.ts'"
 	},
 	"dependencies": {
 		"@remit/api-openapi-types": "*",
@@ -44,6 +44,9 @@
 		"@remit/domain-enums": "*",
 		"@remit/mail-oauth-service": "*",
 		"ical.js": "2.2.1"
+	},
+	"devDependencies": {
+		"@remit/drizzle-service": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {

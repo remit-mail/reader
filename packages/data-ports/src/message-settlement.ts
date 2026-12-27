@@ -37,10 +37,6 @@ export type MessageSettlementFields = Pick<
  * `originalUid` says nothing once a placement has settled. Reading it
  * unconditionally would resurrect a give-up a later mutation has settled.
  *
- * A copy needs no such gate. It stands on the original, which never left its folder,
- * so `syncStatus` there says nothing about the copy. On an `active` row `copy` always
- * means that a copy the person asked for was not made.
- *
  * Two give-ups this deliberately does not name. `flag-push` never writes a
  * placement at all — it puts the read or star state back. `placement-move-push` does restore the row when its push is
  * exhausted, and drops its marker with it, but leaves this field at `none`:
@@ -53,8 +49,7 @@ export const abandonedMutationOf = (
 ): MessageItem["abandonedMutation"] =>
 	message.syncStatus === MessageSyncStatus.abandoned ||
 	(message.status === MessageStatus.active &&
-		(message.syncStatus !== MessageSyncStatus.synced ||
-			message.abandonedMutation === MessageMutation.copy))
+		message.syncStatus !== MessageSyncStatus.synced)
 		? message.abandonedMutation
 		: MessageMutation.none;
 

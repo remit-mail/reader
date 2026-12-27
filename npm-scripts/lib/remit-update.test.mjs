@@ -1082,41 +1082,6 @@ describe("remit update — the release's Caddy configuration", () => {
 	});
 });
 
-// v0.9.22 and v0.9.23 never hand the update to the release's wrapper. They
-// check the release's mode files themselves with only routes.caddy copied into
-// /etc/caddy, so a mode file that imports anything else strands them.
-describe("remit update — driven by a v0.9.22 wrapper", () => {
-	const box = sandbox({ scenario: { probe: "ok", migrate_exit: 0 } });
-	const previous = join(box.dir, "previous-remit");
-	const v0922Assets =
-		'CADDY_ASSETS="caddy/routes.caddy caddy/off.caddy caddy/internal.caddy caddy/tailscale.caddy caddy/acme.caddy caddy/tunnel.caddy"';
-	const previousSource = WRAPPER_SOURCE.replace(
-		/^handoff_to_release_wrapper\(\) \{$/m,
-		"handoff_to_release_wrapper() {\n\treturn 0",
-	).replace(/^CADDY_ASSETS=.*$/m, v0922Assets);
-	assert.match(previousSource, /handoff_to_release_wrapper\(\) \{\n\treturn 0/);
-	assert.ok(previousSource.includes(v0922Assets));
-	writeExecutable(previous, previousSource);
-	writeFileSync(
-		join(box.state, "request.json"),
-		JSON.stringify({
-			runId: "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
-			targetVersion: "v1.5.0",
-			requestedAt: justNow(),
-			requestedBy: "owner@example.test",
-		}),
-	);
-	const result = spawnSync("sh", [previous, "update"], {
-		env: box.env,
-		encoding: "utf8",
-	});
-
-	it("passes the release's Caddy set and succeeds", () => {
-		assert.equal(result.status, 0, result.stderr);
-		assert.equal(box.stateJson().run.outcome, "succeeded");
-	});
-});
-
 // The update is driven by the previous release's wrapper, and that one has
 // never heard of the Caddy files: it is the release before they were host
 // files. One `remit update` still has to leave the release's set live.
@@ -4490,42 +4455,6 @@ describe("remit update — a migrating release whose gate fails", () => {
 		assert.deepEqual(box.liveBytes(), readFileSync(snapshot));
 		assert.equal(box.liveSchema(), 8);
 		assert.equal(box.liveHasFilterMove(), false);
-	});
-});
-
-// `remit check-categories` (#321). The wrapper is the self-host interface, so the
-// read-only mode of the migrate entrypoint gets a command rather than a compose
-// line in the README — and the command is where --no-deps lives, because without
-// it `compose run` starts volume-init, which chowns the data volumes as root.
-describe("remit check-categories", () => {
-	const box = sandbox({ scenario: { probe: "ok" } });
-	const result = box.run(["check-categories"]);
-
-	it("runs the migrate entrypoint's read-only mode", () => {
-		assert.equal(result.status, 0, result.stderr);
-		assert.ok(
-			box
-				.log()
-				.split("\n")
-				.some(
-					(line) =>
-						line ===
-						"compose run --rm --no-deps migrate node migrate.mjs --check",
-				),
-			`no read-only migrate run in:\n${box.log()}`,
-		);
-	});
-
-	it("starts no dependency, so nothing writes on the operator's behalf", () => {
-		const log = box.log();
-		assert.ok(!log.includes("compose up"), log);
-		assert.ok(!log.includes("volume-init"), log);
-	});
-
-	it("takes no arguments", () => {
-		const rejected = box.run(["check-categories", "--repair"]);
-		assert.equal(rejected.status, 1);
-		assert.match(rejected.stderr, /takes no arguments/);
 	});
 });
 

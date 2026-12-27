@@ -9,7 +9,6 @@ import {
 	type IImapConnection,
 	isBeingErased,
 	type StrayRow,
-	sourcesOfWaitingCopies,
 	strayRowsOf,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
@@ -34,7 +33,6 @@ type Stray = StrayRow & { mayHaveLeft: boolean };
 const strayRowsAmong = async (
 	{ ctx: { client, log }, account, mailbox, connection }: OpenFolder,
 	rows: readonly IdentityCandidate[],
-	readOnly = false,
 ): Promise<Stray[]> => {
 	const stray = await strayRowsOf(
 		{ messageService: client.message, storageService: client.storage, log },
@@ -48,7 +46,7 @@ const strayRowsAmong = async (
 	);
 	const isEmpty = ({ uid, hidesMail }: StrayRow) => uid > 0 && !hidesMail;
 	const { uidnext } = stray.some(isEmpty)
-		? await connection.openBox(mailbox.fullPath, readOnly, true)
+		? await connection.openBox(mailbox.fullPath, false, true)
 		: { uidnext: 0 };
 	return stray.map((row) => ({
 		...row,
@@ -126,29 +124,19 @@ const giveOwnUids = async (
 };
 
 /**
- * Opens the folder, and answers with the UID to send a move or a copy of this row
- * with. The second row of a mail can have none, one that its folder never gave
+ * Opens the folder, and answers with the UID to send a move of this row with. The second row of a mail can have none, one that its folder never gave
  * out, or that of another mail. When its mail may have left, a move leaves the other
- * copy alone, and the round of the folder decides (imap-mutations R2). A copy is made
- * from the other one: they are the same. It leaves the mail where it is and writes
- * nothing on this row, so a retry finds the same answer.
+ * copy alone, and the round of the folder decides (imap-mutations R2).
  */
 export const ownUidOf = async (
 	folder: OpenFolder,
 	{ messageId, uid }: { messageId: string; uid: number },
-	forA: "Move" | "Copy",
 ): Promise<number> => {
-	const readOnly = forA === "Copy";
 	const { connection, mailbox } = folder;
-	await connection.openBox(mailbox.fullPath, readOnly);
-	const stray = await strayRowsAmong(
-		folder,
-		await rowsLike(folder, messageId),
-		readOnly,
-	);
+	await connection.openBox(mailbox.fullPath, false);
+	const stray = await strayRowsAmong(folder, await rowsLike(folder, messageId));
 	const own = stray.find((row) => row.messageId === messageId);
 	if (!own) return uid;
-	if (forA === "Copy") return own.ownUid;
 	if (own.mayHaveLeft) return uid;
 	await giveOwnUids(folder, [own]);
 	return own.ownUid;
@@ -157,7 +145,7 @@ export const ownUidOf = async (
 /**
  * Brings the rows of the mails that an erase is about to claim to one UID, so that
  * the claim takes all rows of a mail or none. It reconciles (imap-mutations R2): a
- * row that waits for a move or a copy, or whose move gave up, keeps its UID for the
+ * row that waits for a move, or whose move gave up, keeps its UID for the
  * job that settles it, and `neededUids` has the UID of its mail. So does a row whose
  * mail may have left: the round of the folder settles it.
  */
@@ -175,11 +163,6 @@ export const gatherRows = async (
 	);
 	if (found.length === 0) return { gathered: [], neededUids: new Set() };
 	const ids = found.map(({ messageId }) => messageId);
-	const copied = await sourcesOfWaitingCopies(
-		message,
-		folder.account.accountId,
-		ids,
-	);
 	const now = new Map(
 		(await message.get(ids)).map((row) => [row.messageId, row]),
 	);
@@ -188,9 +171,7 @@ export const gatherRows = async (
 		const row = now.get(messageId);
 		if (!row || isBeingErased(row)) return false;
 		const isWanted =
-			row.mailboxId !== mailboxId ||
-			copied.has(messageId) ||
-			isMoveGivenUp(row, mailboxId);
+			row.mailboxId !== mailboxId || isMoveGivenUp(row, mailboxId);
 		if (isWanted) neededUids.add(ownUid);
 		return !isWanted && !mayHaveLeft;
 	});

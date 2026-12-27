@@ -84,11 +84,11 @@ const round = (
 const stored = (w: World, { mailboxId }: MailboxItem) =>
 	w.client.mailbox.get(w.account.accountId, mailboxId);
 
-const change = ({ imap }: World, verb: "MOVE" | "STORE" | "EXPUNGE" | "COPY") =>
+const change = ({ imap }: World, verb: "MOVE" | "STORE" | "EXPUNGE") =>
 	imap.commands(verb);
 
 const assertServerUntouched = (w: World): void => {
-	for (const verb of ["MOVE", "STORE", "EXPUNGE", "COPY"] as const) {
+	for (const verb of ["MOVE", "STORE", "EXPUNGE"] as const) {
 		assert.deepEqual(change(w, verb), []);
 	}
 };

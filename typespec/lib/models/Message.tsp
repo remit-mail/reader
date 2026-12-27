@@ -257,7 +257,7 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   syncStatus: MessageSyncStatus = MessageSyncStatus.synced;
 
-  @doc("Which mutation gave up on this message. A give-up only on an `active` row whose `syncStatus` isn't `synced`. `copy` counts on every `active` row: a copy of this message was not made. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. On an `active` and `synced` row `delete` marks a mail that a cut-off erase may have taken. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that gives the row back, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
+  @doc("Which mutation gave up on this message. A give-up only on an `active` row whose `syncStatus` isn't `synced`. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. On an `active` and `synced` row `delete` marks a mail that a cut-off erase may have taken. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that gives the row back, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
   @visibility(Lifecycle.Read)
   abandonedMutation: MessageMutation = MessageMutation.none;
 
@@ -638,21 +638,6 @@ model DeleteMessagesInput {
     Without it nothing says where the user saw them, so each message is deleted from the folder it is in when the request arrives.
     """)
   expectedMailboxId?: UUID;
-}
-
-// ============================================
-// Copy Messages
-// ============================================
-
-@doc("Input for copying messages to another mailbox")
-model CopyMessagesInput {
-  @doc("List of message IDs to copy")
-  @minItems(1)
-  @maxItems(100)
-  messageIds: UUID[];
-
-  @doc("Destination mailbox ID")
-  destinationMailboxId: UUID;
 }
 
 // ============================================

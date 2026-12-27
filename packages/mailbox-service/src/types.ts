@@ -459,23 +459,6 @@ export interface IImapConnection {
 	 */
 	moveOut(uids: UidSet, destination: string): Promise<boolean>;
 	/**
-	 * Copy messages to another mailbox.
-	 * Returns mapping of source UIDs to destination UIDs.
-	 * Requires mailbox to be open.
-	 *
-	 * @param uids - Array of message UIDs to copy
-	 * @param destination - Destination mailbox path
-	 * @returns Object with destination path, uidValidity, and uidMap
-	 */
-	copyMessages(
-		uids: number[],
-		destination: string,
-	): Promise<{
-		destination: string;
-		uidValidity: number;
-		uidMap: Map<number, number>;
-	}>;
-	/**
 	 * Permanently delete messages (mark \Deleted + expunge).
 	 * Requires mailbox to be open.
 	 *

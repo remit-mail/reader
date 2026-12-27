@@ -87,7 +87,7 @@ export type PausedPlacement =
  * being provable: the earlier attempt's tagged OK can be lost with the
  * connection, so restoring the source pair on that assumption would write a
  * settled placement naming a folder the server has already moved the mail out
- * of. `message-copy.ts` asks the same question for the same reason.
+ * of.
  *
  * The SOURCE is asked first and a hit ends it (#1122): where the mutation never
  * ran, every hit at the destination is an older copy of the same mail — a sieve
@@ -609,7 +609,6 @@ export const handleMessageMove = async (
 							uid = await ownUidOf(
 								{ ctx, account, mailbox, connection },
 								message,
-								"Move",
 							);
 
 							// A cursor rebuild could not tell which mail is the row's own, so

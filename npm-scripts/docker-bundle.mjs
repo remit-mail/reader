@@ -154,15 +154,7 @@ export const TARGETS = [
 		entry: "packages/migrate/src/run-migrate.ts",
 		outfile: "dist-docker/backend/migrate.mjs",
 	},
-	// Same "backend image with a command" shape as backend-migrate, for the
-	// one-time ListId backfill (issue #263) — never wired into a compose
-	// one-shot, run by hand once per install.
-	{
-		name: "backend-backfill-list-id",
-		entry: "packages/backend/scripts/backfill-list-id.ts",
-		outfile: "dist-docker/backend/backfill-list-id.mjs",
-	},
-	// `remit config save` (issue #1021). The same shape again, and for the same
+	// `remit config save` (issue #1021). The same shape, and for the same
 	// reason the exec seam exists: the operator runs it before a migration drops
 	// the database, with no browser and no session, over the identical reader
 	// the export endpoint uses.

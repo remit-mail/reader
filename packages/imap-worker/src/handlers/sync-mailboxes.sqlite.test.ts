@@ -7,8 +7,6 @@ import {
 	MessageCategory,
 	SyncPhase,
 } from "@remit/domain-enums";
-import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
-import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
@@ -362,37 +360,6 @@ describe("which folders a round enqueues", () => {
 			assert.deepEqual(await enqueuedPaths(world), ["Archive"]);
 		});
 	}
-
-	it("a quiet folder with a queued structure repair, in a round nobody asked for", async (t) => {
-		const world = await settledWorld(t);
-		const { accountId } = world.account;
-		const sent = await folderAt(world, "Sent");
-		await world.client.account.update(accountId, { lastSyncAt: 1 });
-		await world.client.mailbox.update(accountId, sent.mailboxId, {
-			lastMessageSyncAt: 1,
-			initialSyncCompletedAt: 1,
-		});
-		const [message] = await world.client.message.listAllByMailbox(
-			sent.mailboxId,
-		);
-		const store = openSqlite({
-			filename: sqliteDatabasePathsFromEnv().mail,
-			mode: "open",
-		});
-		store.sqlite
-			.prepare(
-				"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",
-			)
-			.run(message.messageId);
-		store.close();
-
-		await syncMailboxes(
-			{ ...discoveryEvent(accountId), explicitRequest: false },
-			world.ctx(),
-		);
-
-		assert.deepEqual(await enqueuedPaths(world), ["Sent"]);
-	});
 
 	it("leaves a folder with a job still queued outstanding, without a second job", async (t) => {
 		const world = await settledWorld(t);

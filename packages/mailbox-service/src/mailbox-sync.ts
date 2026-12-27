@@ -147,7 +147,6 @@ export class MailboxSyncService {
 	 *
 	 * @param account - Account info including accountId
 	 * @param connection - Active IMAP connection
-	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
 	 *   before each new folder is stored, because its clean-up may be over by then.
 	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
@@ -160,7 +159,6 @@ export class MailboxSyncService {
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
-		repairMailboxIds: ReadonlySet<string>,
 		stopWhenRemoved: () => Promise<void>,
 		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 		afterRename: (renamed: RenamedFolder) => Promise<void>,
@@ -271,7 +269,6 @@ export class MailboxSyncService {
 						existing,
 						mailboxInfo,
 						connection,
-						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
 						if (leftSinceList(error, existing.fullPath)) {
 							return { updated: false, unsynced: false };
@@ -590,7 +587,6 @@ export class MailboxSyncService {
 		existing: MailboxItem,
 		mailboxInfo: FlatMailboxInfo,
 		connection: IImapConnection,
-		needsRepair: boolean,
 	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		const askedAt = Date.now();
@@ -639,8 +635,7 @@ export class MailboxSyncService {
 			existing.unseenCount !== status.unseen ||
 			existing.statusRefused ||
 			specialUseChanged;
-		const unsynced =
-			hasChanges || needsRepair || isBehindServer(existing, status);
+		const unsynced = hasChanges || isBehindServer(existing, status);
 
 		if (!unsynced) {
 			await this.mailboxService.stampUnchanged(existing, askedAt);

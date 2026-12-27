@@ -12,7 +12,7 @@ enum MessageSyncStatus {
   @doc("Pending sync to IMAP server. On an `active` row this says nothing by itself: an ordinary inbound sync writes it and nothing later promotes it. A mail whose move or delete was refused has it too, and `abandonedMutation` then names that change.")
   pending: "pending",
 
-  @doc("On a `moving` or `deleting` row: a transient attempt failed and a redelivery is coming. NOT a give-up: the move, delete and copy handlers write this and re-throw for the queue, leaving `status` at its in-flight value, and a dependent mutation waits on it. On an `active` row: the mutation gave up and the row was put back, and nobody knows whether it arrived. The next rounds of its folders keep the row, move it or remove it.")
+  @doc("On a `moving` or `deleting` row: a transient attempt failed and a redelivery is coming. NOT a give-up: the move and delete handlers write this and re-throw for the queue, leaving `status` at its in-flight value, and a dependent mutation waits on it. On an `active` row: the mutation gave up and the row was put back, and nobody knows whether it arrived. The next rounds of its folders keep the row, move it or remove it.")
   failed: "failed",
 
   @doc("Written by earlier versions only. A round of the folder treats the row like any other.")

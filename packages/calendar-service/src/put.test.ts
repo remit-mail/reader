@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { computeEtag } from "./etag.js";
 import { asLf, singleEvent } from "./fixtures.js";
-import { MemoryCalendarStore } from "./memory-store.js";
 import { parseCalendar, serializeCalendar } from "./parse.js";
 import {
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	prepareCalendarObject,
 	provisionDefaultCalendar,
 } from "./put.js";
+import { TestCalendarStore } from "./test-store.js";
 import { CalendarWork } from "./work.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
@@ -33,7 +33,7 @@ const RESOURCE = singleEvent(
 
 describe("provisionDefaultCalendar", () => {
 	it("gives an account config a default collection at the default segment", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const collection = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
 
@@ -43,13 +43,20 @@ describe("provisionDefaultCalendar", () => {
 	});
 
 	it("returns the same collection on a second first use", async () => {
-		const store = new MemoryCalendarStore();
+		const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 
 		const first = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
 		const second = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
 
 		assert.equal(second.calendarId, first.calendarId);
-		assert.equal(store.collections.size, 1);
+		assert.equal(
+			(
+				await store.repos.calendarCollection.listByAccountConfig(
+					ACCOUNT_CONFIG_ID,
+				)
+			).length,
+			1,
+		);
 	});
 });
 
