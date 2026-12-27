@@ -86,6 +86,9 @@ const copyRedriveFor = async (
 			deriveCopyMessageId(row.messageId, copy.mailboxId) === copy.messageId,
 	);
 	if (!source) return { kind: "unresolvable", reason: "source row missing" };
+	if (source.folderIsGone) {
+		return { kind: "unresolvable", reason: "source folder gone" };
+	}
 	if (source.status === MessageStatus.deleted) {
 		return { kind: "unresolvable", reason: "source row deleted" };
 	}

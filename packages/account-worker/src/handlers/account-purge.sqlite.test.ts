@@ -231,6 +231,21 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		await nothingIsLeftOf("failed-batch", mailboxId);
 	});
 
+	it("takes the mail of a folder that the mail server no longer has", async () => {
+		const mailboxId = await mailboxWith("gone-folder", 2);
+		await repos.mailbox.deleteOnceEmpty({
+			accountId: "gone-folder",
+			mailboxId,
+			fullPath: "INBOX",
+		});
+		await repos.account.markRemoved("gone-folder", 1);
+		const { container } = await jobsFor("gone-folder");
+
+		await deliver(container);
+
+		await nothingIsLeftOf("gone-folder", mailboxId);
+	});
+
 	it("takes the mail a running sync stored after the list was made, also when it is not listed yet", async () => {
 		const mailboxId = await mailboxWith("late-sync", 1);
 		await repos.account.markRemoved("late-sync", 1);

@@ -147,6 +147,22 @@ describe("message lookups without sqlite_stat1", () => {
 		});
 	}
 
+	test("the first of all listActivePlacements of a folder needs no sorting", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listActivePlacements("folder", "Any", {
+					limit: 1,
+				}),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) |TEMP B-TREE/.test(detail)),
+			["SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=?)"],
+		);
+	});
+
 	test("a page of listActivePlacements starts at its first row and needs no sorting", async () => {
 		const plan = queryPlan(
 			sqlite,

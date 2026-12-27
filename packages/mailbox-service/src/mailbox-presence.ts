@@ -5,26 +5,6 @@ export const isNotFoundError = (error: unknown): boolean =>
 	error instanceof Error && error.name === "NotFoundError";
 
 /**
- * Every state a mailbox row can carry, for a transition whose caller decided
- * against none of them.
- *
- * A transition predicate is supposed to name the state the caller read
- * (docs/architecture/folder-rename-and-delete.md D3). What still uses this one
- * is the delete path — its intent recorder and its settle are today's
- * unconditional writes, moved onto the only door that can write a folder state
- * at all, and #362 narrows each to the from-set its transition-table row
- * allows, which is also where its loser gets a 409. The rename path is already
- * narrowed: `INTENT_RECORDABLE_FROM` for the intent, and `pending` plus the
- * recorded target for the settle.
- */
-export const EVERY_MAILBOX_STATE = [
-	MailboxSyncStatus.synced,
-	MailboxSyncStatus.pending,
-	MailboxSyncStatus.failed,
-	MailboxSyncStatus.deleting,
-] as const;
-
-/**
  * Whether a folder mutation is in flight, so nothing else may touch the folder
  * over IMAP.
  *

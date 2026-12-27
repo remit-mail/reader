@@ -162,17 +162,18 @@ export interface IMessageRepository {
 	 * Where the `active` rows of {@link listByUids} stand, without those that a move, a
 	 * delete or a search gave up on with an answer (`abandoned`). Any number of rows can
 	 * have the UID 0, so those are read a page at a time: the first `limit` after a row.
+	 * With `Any` every UID counts.
 	 */
 	listActivePlacements(
 		mailboxId: string,
-		uids: readonly number[],
+		uids: readonly number[] | "Any",
 		page?: { after?: string | undefined; limit: number },
 	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
 	 * one of these ids whatever their Date, so one read also says which ids are
-	 * taken. A row whose folder is gone comes only by its id, because nothing else
-	 * says which account it is of.
+	 * taken. A row whose folder has no row any more comes only by its id, because
+	 * nothing else says which account it is of.
 	 */
 	listIdentityCandidates(
 		accountConfigId: string,

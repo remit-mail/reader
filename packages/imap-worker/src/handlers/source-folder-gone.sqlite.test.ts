@@ -145,13 +145,15 @@ const pathNow = async ({ w }: Arranged, path: string): Promise<MailboxItem> => {
 const assertGivenBack = async (
 	{ w, projects, message }: Arranged,
 	kind: Kind,
-	syncStatus: string = MessageSyncStatus.abandoned,
 ): Promise<void> => {
 	const row = await w.row(message.messageId);
 	assert.equal(row?.mailboxId, projects.mailboxId);
 	assert.equal(row?.uid, message.uid);
 	assert.equal(row?.status, MessageStatus.active);
-	assert.equal(row?.syncStatus, syncStatus);
+	assert.equal(
+		row?.syncStatus,
+		kind === "filing" ? MessageSyncStatus.synced : MessageSyncStatus.failed,
+	);
 	assert.equal(
 		row?.abandonedMutation,
 		kind === "filing"
@@ -251,15 +253,7 @@ for (const kind of KINDS) {
 
 			await syncFolders(a);
 
-			// Only a permanent delete is given back by its own last attempt, without an
-			// answer. The folder sync does it for the others.
-			await assertGivenBack(
-				a,
-				kind,
-				kind === "permanent delete"
-					? MessageSyncStatus.failed
-					: MessageSyncStatus.abandoned,
-			);
+			await assertGivenBack(a, kind);
 			await a.w.sync(a.archive.mailboxId);
 			await assertShownIn(a, a.archive);
 			assertNothingSent(a);

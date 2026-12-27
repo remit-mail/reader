@@ -71,6 +71,8 @@ const UNSETTLED_REASON: Record<
 	[MailboxSyncStatus.deleting]: (path) => `“${path}” is being deleted.`,
 	[MailboxSyncStatus.failed]: (path) =>
 		`The last change to “${path}” failed. Retry or dismiss it first.`,
+	[MailboxSyncStatus.gone]: (path) =>
+		`“${path}” is no longer on the mail server.`,
 };
 
 // A durable reference binds only to a folder the mail server has confirmed
