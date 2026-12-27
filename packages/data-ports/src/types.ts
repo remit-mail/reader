@@ -102,6 +102,12 @@ export interface AccountMail {
 	bodyStorageKey?: string;
 }
 
+/** A mail that no folder leads to, and whether it says itself that it is of the account that was asked for. */
+export interface MailWithoutFolder {
+	messageId: string;
+	isOfAccount: boolean;
+}
+
 /** A mail whose text is not stored, and where the mail server has it. */
 export interface MailWithoutText {
 	messageId: string;
@@ -500,6 +506,18 @@ export interface SightedMailWrite {
 	references: MessageReferenceInput[];
 	addresses: Omit<CreateEnvelopeAddressInput, "messageId">[];
 	bodyParts: BodyPartUpsertInput[];
+}
+
+/** The flags that a sync read from the server, as changes to what is stored. */
+export interface ServerFlagsWrite {
+	messageId: string;
+	/** Where the row stood when sync read them. */
+	at: PlacementPredicate;
+	added: string[];
+	removed: string[];
+	/** What changes in the list. */
+	listing?: Pick<ThreadMessageItem, "threadMessageId"> &
+		Pick<UpdateThreadMessageInput, "isRead" | "hasStars" | "star">;
 }
 
 /** Where a row stands, and nothing about its mail. */

@@ -37,6 +37,7 @@ import {
 	CalendarFreeBusyOperations,
 } from "./calendar-event.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { MeOperations } from "./me.js";
 
 /**
  * What a person does to an event in a connected calendar, over the real store:
@@ -1304,6 +1305,20 @@ describe("taking a sign-in or its whole account away", () => {
 			),
 	};
 
+	const deleteMe = (changesConfirmation?: string) =>
+		MeOperations.MeOperations_deleteMe(
+			contextOf({
+				query: { changesConfirmation },
+				requestBody: { confirmEmail: caller.identity.email },
+			}),
+			{
+				...caller,
+				client: { ...caller.client, queues: { accountFanout: purges } },
+			},
+		);
+	const lookAtAll = (): Promise<AccountOpenChangesResponse> =>
+		MeOperations.MeOperations_listMyOpenChanges(contextOf({}), caller);
+
 	/** Runs `write` when everything was checked, right before the removal lands. */
 	const inBetween = (write: () => Promise<unknown>): void => {
 		overtakeWith(write);
@@ -1327,10 +1342,16 @@ describe("taking a sign-in or its whole account away", () => {
 		const account = await client.account.get(accountId);
 		assert.equal(linkedProviderOf(account), "example");
 		assert.equal(account.deletedAt, undefined);
+		const { accountConfigId } = caller.identity;
+		const { deletedAt } = await client.accountConfig.get(accountConfigId);
+		assert.equal(deletedAt, undefined);
 		assert.equal((await storedIn(calendar)).length > 0, true);
 	};
 
-	for (const [what, take] of Object.entries(removals)) {
+	for (const [what, take] of Object.entries({
+		...removals,
+		"the whole Remit account": deleteMe,
+	})) {
 		it(`keeps ${what} while there are changes that the request doesn't cover`, async () => {
 			const object = await arrived();
 			await update(object, { summary: "Retro" });
@@ -1422,7 +1443,9 @@ describe("taking a sign-in or its whole account away", () => {
 				assert.equal((await look()).items.length, 1);
 			});
 		}
+	}
 
+	for (const [what, take] of Object.entries(removals)) {
 		it(`takes ${what} as confirmed when an answer in between couldn't be queued`, async () => {
 			const object = await arrived();
 			await update(object, { summary: "Retro" });
@@ -1460,6 +1483,75 @@ describe("taking a sign-in or its whole account away", () => {
 			assert.deepEqual(await storedIn(calendar), []);
 		});
 	}
+
+	it("takes the whole Remit account only with the changes of all its accounts", async () => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		const ofOneAccount = await seen();
+		const { accountConfigId, sub } = caller.identity;
+		const other = await client.account.create({
+			...(await client.account.get(accountId)),
+			accountId: undefined,
+			username: "second@example.com",
+			email: "second@example.com",
+		});
+		accountId = other.accountId;
+		const second = await connect({ remoteCalendarId: "second@example.com" });
+		await create({ calendarId: second.calendarId, summary: "Demo" });
+
+		await assertKept(deleteMe(ofOneAccount));
+		const { items, confirmation } = await lookAtAll();
+		assert.deepEqual(
+			items.map(({ calendarId, summary }) => [calendarId, summary]),
+			[
+				[calendar.calendarId, "Retro"],
+				[second.calendarId, "Demo"],
+			],
+		);
+
+		await deleteMe(confirmation);
+
+		assert.deepEqual((await lookAtAll()).items, []);
+		const { state, deletedAt } =
+			await client.accountConfig.get(accountConfigId);
+		assert.equal(state, "deleting");
+		assert.ok(deletedAt);
+		assert.deepEqual(
+			purges.sent.map(({ body }) => body),
+			[{ type: "AccountDelete", accountConfigId, userId: sub }],
+		);
+	});
+
+	it("goes on with a removal of the whole Remit account that is asked for again", async () => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		const { confirmation } = await lookAtAll();
+
+		for (const answer of [confirmation, confirmation, undefined])
+			assert.equal((await deleteMe(answer)).statusCode, 202);
+
+		assert.equal(purges.sent.length, 3);
+	});
+
+	it("takes the whole Remit account without a confirmation when no change is open", async () => {
+		await arrived();
+
+		assert.equal((await deleteMe()).statusCode, 202);
+	});
+
+	it("saves no change once the whole Remit account is being removed", async () => {
+		const object = await arrived();
+		await deleteMe();
+		jobs = [];
+
+		await assert.rejects(update(object, { summary: "Retro" }), {
+			statusCode: 409,
+		});
+
+		assert.deepEqual((await lookAtAll()).items, []);
+		assert.deepEqual(jobs, []);
+		assert.equal((await stored(object)).etag, object.etag);
+	});
 
 	it("says which changes would go, also in a calendar that is off", async () => {
 		const [edited, moved, removed] = [

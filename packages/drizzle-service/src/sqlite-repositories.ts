@@ -52,7 +52,7 @@ export const composeSqliteRepositories = (
 	const searchIndex = new SearchIndex(mail.db, search);
 	const messageObjects = new MessageObjects(mail.db, objects);
 	const accountSetting = new AccountSettingRepo(app.db);
-	const address = new AddressRepo(mail.db);
+	const address = new AddressRepo(mail.db, app.db);
 	const message = new DrizzleMessageRepository(
 		mail,
 		searchIndex,
@@ -89,7 +89,7 @@ export const composeSqliteRepositories = (
 		configImport: new ConfigImportRepo(app.db),
 		quarantine: new QuarantineRepo(mail.db),
 		syncWarning: new SyncWarningRepo(mail),
-		organizeJobRequest: new OrganizeJobRequestRepo(mail.db),
+		organizeJobRequest: new OrganizeJobRequestRepo(mail.db, app.db),
 		placementMove: new MessagePlacementMoveRepo(mail.db),
 		junkRescue: new JunkRescueRepo(mail.db),
 		flagPush: new MessageFlagPushRepo(mail.db),

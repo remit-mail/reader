@@ -19,7 +19,7 @@ describe("the rows a move reads for the addresses of its mail", async () => {
 	const { store, close } = await openD1TestStore("mail");
 	after(close);
 
-	const repo = new AddressRepo(store.db);
+	const repo = new AddressRepo(store.db, store.db);
 
 	const mail = (messageId: SQL, mailboxId: SQL, rows: SQL) =>
 		sql`insert into message (message_id, mailbox_id, uid, sequence_number, rfc822_size, internal_date, envelope_id, root_body_part_id, created_at, updated_at)

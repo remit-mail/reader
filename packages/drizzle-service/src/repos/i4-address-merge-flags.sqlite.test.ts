@@ -25,7 +25,7 @@ describe("concurrent flag merges on one address", () => {
 
 	before(async () => {
 		({ db, close } = await createTestDb());
-		repo = new AddressRepo(db as never);
+		repo = new AddressRepo(db, db);
 	});
 
 	after(async () => {

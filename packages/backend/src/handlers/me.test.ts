@@ -302,7 +302,10 @@ describe("MeOperations_deleteMe", () => {
 		const queue = recordingQueue();
 		const answer = await MeOperations.MeOperations_deleteMe(
 			{
-				request: { requestBody: { confirmEmail: `${sub}@example.com` } },
+				request: {
+					query: {},
+					requestBody: { confirmEmail: `${sub}@example.com` },
+				},
 			} as unknown as Context,
 			{
 				...callerOf(sub),

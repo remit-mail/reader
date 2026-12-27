@@ -11,6 +11,7 @@ import type {
 	LabelItem,
 	UpdateLabelInput,
 } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { logger } from "@remit/logger";
 import {
 	createLabelWithFolders,
@@ -97,6 +98,10 @@ export const UnifiedLabelOperations: Record<
 		ctx: HandlerContext<QueueName>,
 	): Promise<LabelWithFoldersResponse> => {
 		const { account, mailbox, label, labelMailbox, mailboxQueue } = ctx.client;
+		await ensureAccountConfig(
+			ctx.client.accountConfig,
+			ctx.identity.accountConfigId,
+		);
 		const created = unwrap(
 			await createLabelWithFolders(
 				{ account, mailbox, label, labelMailbox, mailboxQueue, log: logger },
