@@ -9,6 +9,8 @@ import type {
 	IMessageRepository,
 	IThreadMessageRepository,
 	MailboxItem,
+	PlacementPredicate,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	ThreadMessageItem,
 } from "@remit/data-ports";
@@ -1115,6 +1117,7 @@ export class MessageSyncService {
 		known: "Rewrite" | "FlagsOnly",
 	): Promise<BatchOutcome> {
 		const { uid } = msg;
+		const here = { mailboxId: round.mailbox.mailboxId, uid };
 		const landed = (messageId: string, saved: boolean): BatchOutcome => {
 			if (!saved) return { kind: "waiting", uid };
 			const rows = [{ messageId, uid }];
@@ -1126,15 +1129,38 @@ export class MessageSyncService {
 				return { kind: "waiting", uid };
 			case "Left":
 				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
-			case "ListedElsewhere":
-				await this.applyFlagsTo(round, identity.messageId, msg.flags);
-				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
+			case "ListedElsewhere": {
+				const { messageId, status, mailboxId, uid: from } = identity.row;
+				// While a move of our own is on its way, the row has its new folder and
+				// still the UID of this one. The new folder can give out the same number,
+				// so only the status says that the move has settled.
+				const at = { status, mailboxId, uid: from };
+				const applied = await this.applyFlagsTo(
+					round,
+					messageId,
+					at,
+					msg.flags,
+				);
+				return applied === "Elsewhere"
+					? { kind: "waiting", uid }
+					: { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
+			}
 			case "Known": {
 				const written: SyncedMessage[] = [];
 				const bodyless: SyncedMessage[] = [];
 				let waiting = false;
 				for (const { messageId, status, bodyStorageKey } of identity.rows) {
-					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
+					const applied = await this.applyFlagsTo(
+						round,
+						messageId,
+						here,
+						msg.flags,
+					);
+					if (applied === "Elsewhere") {
+						waiting = true;
+						continue;
+					}
+					const listed = applied === "Applied";
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
@@ -1158,8 +1184,14 @@ export class MessageSyncService {
 					kind: "Move",
 					from: { status, mailboxId, uid: from },
 				});
-				if (saved) await this.applyFlagsTo(round, messageId, msg.flags);
-				return landed(messageId, saved);
+				if (!saved) return landed(messageId, false);
+				const applied = await this.applyFlagsTo(
+					round,
+					messageId,
+					here,
+					msg.flags,
+				);
+				return landed(messageId, applied !== "Elsewhere");
 			}
 			case "NewMail":
 				return landed(
@@ -1171,19 +1203,25 @@ export class MessageSyncService {
 		}
 	}
 
-	/** Give a stored row the server's flags. Resolves `false` when nothing lists the row yet. */
+	/**
+	 * Give a stored row the server's flags, while it stands `at` the place they
+	 * were read for. The mail of a row that is `Elsewhere` waits for the next
+	 * round: when its move fails, the row is back and still has to get them.
+	 */
 	private async applyFlagsTo(
 		round: SyncRound,
 		messageId: string,
+		at: PlacementPredicate,
 		flags: string[],
-	): Promise<boolean> {
+	): Promise<"Applied" | "Unlisted" | "Elsewhere"> {
 		const listing = await this.threadMessageService.findByMessageId(
 			round.accountConfigId,
 			messageId,
 		);
-		if (!listing) return false;
-		await this.applyServerFlags(listing, flags);
-		return true;
+		if (!listing) return "Unlisted";
+		return (await this.applyServerFlags(listing, at, flags))
+			? "Applied"
+			: "Elsewhere";
 	}
 
 	/**
@@ -1197,8 +1235,9 @@ export class MessageSyncService {
 	 */
 	private async applyServerFlags(
 		existing: ThreadMessageItem,
+		at: PlacementPredicate,
 		flags: string[],
-	): Promise<void> {
+	): Promise<boolean> {
 		const isRead = flags.includes(MessageSystemFlag.Seen);
 		const hasStars = flags.includes(MessageSystemFlag.Flagged);
 
@@ -1235,34 +1274,16 @@ export class MessageSyncService {
 			}
 		}
 
-		// The flags first, the list row second — the same order the local flip
-		// path uses. A crash between the two leaves the pair inconsistent
-		// exactly as a crashed local flip would, and the round's watermark has
-		// not moved, so the next round re-fetches the message and re-applies
-		// both writes (each is idempotent).
-		await this.mirrorFlags(existing.messageId, flags);
-
-		if (Object.keys(updates).length === 0) return;
-
-		await this.threadMessageService.update(
-			existing.accountConfigId,
-			existing.threadMessageId,
-			updates,
-			{
-				// The CURRENT values of every sort-key attribute: ElectroDB uses
-				// them for the conditional check on the existing row and to
-				// recompute the new keys. Passing the new value here would fail
-				// that check and silently drop the update (see FlagQueueService).
-				composites: {
-					sentDate: existing.sentDate,
-					mailboxId: existing.mailboxId,
-					isRead: existing.isRead,
-					isDeleted: existing.isDeleted,
-					hasStars: existing.hasStars,
-					hasAttachment: existing.hasAttachment,
-				},
-			},
+		const changes = Object.keys(updates).length > 0;
+		const isStored = await this.mirrorFlags(
+			existing.messageId,
+			at,
+			flags,
+			changes
+				? { threadMessageId: existing.threadMessageId, ...updates }
+				: undefined,
 		);
+		if (!isStored || !changes) return isStored;
 
 		this.log.info(
 			{
@@ -1272,6 +1293,7 @@ export class MessageSyncService {
 			},
 			"Applied server flag state from CHANGEDSINCE",
 		);
+		return true;
 	}
 
 	private async hasPendingPush(
@@ -1285,8 +1307,9 @@ export class MessageSyncService {
 
 	/**
 	 * Bring the MessageFlag records in line with the server for the read
-	 * and star state and the RFC 5788 keywords $Junk / $NotJunk. A pending local
-	 * push wins over the server's known-stale answer.
+	 * and star state and the RFC 5788 keywords $Junk / $NotJunk, and the list with
+	 * them. A pending local push wins over the server's known-stale answer.
+	 * Resolves `false`, with nothing written, when the row no longer stands `at`.
 	 *
 	 * This mailbox is never remit-only — Apple Mail or another IMAP client is
 	 * routinely connected too — so a keyword is message state, nothing more. It
@@ -1295,20 +1318,30 @@ export class MessageSyncService {
 	 */
 	private async mirrorFlags(
 		messageId: string,
+		at: PlacementPredicate,
 		serverFlags: string[],
-	): Promise<void> {
-		if (!this.messageFlagService) return;
-		const held = await this.messageFlagService.getFlags(messageId);
-		for (const flagName of MIRRORED_FLAGS) {
-			const present = serverFlags.includes(flagName);
-			if (held.some((flag) => flag.flagName === flagName) === present) continue;
-			if (await this.hasPendingPush(messageId, flagName)) continue;
-			if (present) {
-				await this.messageFlagService.addFlag(messageId, flagName);
-			} else {
-				await this.messageFlagService.removeFlag(messageId, flagName);
+		listing?: ServerFlagsWrite["listing"],
+	): Promise<boolean> {
+		const added: string[] = [];
+		const removed: string[] = [];
+		if (this.messageFlagService) {
+			const held = await this.messageFlagService.getFlags(messageId);
+			for (const flagName of MIRRORED_FLAGS) {
+				const present = serverFlags.includes(flagName);
+				if (held.some((flag) => flag.flagName === flagName) === present)
+					continue;
+				if (await this.hasPendingPush(messageId, flagName)) continue;
+				(present ? added : removed).push(flagName);
 			}
 		}
+		if (added.length + removed.length === 0 && !listing) return true;
+		return this.messageService.saveServerFlags({
+			messageId,
+			at,
+			added,
+			removed,
+			listing,
+		});
 	}
 
 	/**
@@ -1496,8 +1529,6 @@ export class MessageSyncService {
 		});
 		if (!stored) return false;
 
-		await this.mirrorFlags(messageId, msg.flags);
-
 		// Withholding reads the pointer, so it is re-derived whenever the
 		// pointer could have changed the answer: a save into Junk, and a
 		// re-point in either direction. The reconcile both applies and lifts,
@@ -1509,6 +1540,9 @@ export class MessageSyncService {
 				roles.configJunkRoles,
 			);
 		}
+
+		const here = { mailboxId, uid: msg.uid };
+		if (!(await this.mirrorFlags(messageId, here, msg.flags))) return false;
 
 		await this.createThreadForMessage(
 			this.threadMessageService,

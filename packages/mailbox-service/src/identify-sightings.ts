@@ -167,7 +167,7 @@ type KnownRow = Pick<MessageItem, "messageId" | "status" | "bodyStorageKey">;
  */
 export type SightingIdentity =
 	| { kind: "Known"; rows: KnownRow[] }
-	| { kind: "ListedElsewhere"; messageId: string }
+	| { kind: "ListedElsewhere"; row: IdentityCandidate }
 	| { kind: "Moved"; row: MovedRow }
 	| { kind: "NewMail"; messageId: string }
 	| { kind: "Left" }
@@ -331,10 +331,7 @@ export const identifySightings = async (
 			switch (verdict.kind) {
 				case "ThisRow":
 					if (!folder.holdsEverything) open.delete(verdict.row);
-					return {
-						kind: "ListedElsewhere",
-						messageId: verdict.row.messageId,
-					};
+					return { kind: "ListedElsewhere", row: verdict.row };
 				case "Moved":
 					open.delete(verdict.row);
 					return verdict;

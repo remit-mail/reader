@@ -367,6 +367,33 @@ describe("a mail that left its folder without Remit", () => {
 		assert.equal(await w.row(erased.messageId), undefined);
 	});
 
+	it("keeps its category when another app moved it and the server then renumbered its folder", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const moved = await w.message(inbox);
+		await w.message(inbox);
+		await label(w, moved);
+		await w.client.message.update(moved.messageId, {
+			category: MessageCategory.newsletter,
+		});
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Archive", mail(moved.messageIdHeader));
+		w.imap.renumber("INBOX", 2);
+
+		// One round notices the new UIDVALIDITY, and the next rebuilds the folder.
+		await w.sync(inbox.mailboxId);
+		await w.sync(inbox.mailboxId);
+		assert.deepEqual(await placeOf(w, moved), [inbox.mailboxId, 0]);
+		await drain();
+		await w.sync(archive.mailboxId);
+
+		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
+		assert.equal(
+			(await w.row(moved.messageId))?.category,
+			MessageCategory.newsletter,
+		);
+		assert.equal(await labels(w, moved), 1);
+	});
+
 	it("keeps its row when the account files by label and doesn't list All Mail", async () => {
 		const { w, inbox, drain } = await arrange();
 		await w.folder("[Gmail]/Sent Mail");

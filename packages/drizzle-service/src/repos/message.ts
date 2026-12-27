@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
 	type CreateMessageInput,
 	type IdentityCandidate,
@@ -14,6 +15,7 @@ import {
 	readSpamScoreBands,
 	readStoredClassifierScores,
 	readStoredSpamVerdict,
+	type ServerFlagsWrite,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
 	type WhichPlacements,
@@ -39,6 +41,7 @@ import {
 	lt,
 	ne,
 	not,
+	notExists,
 	notInArray,
 	or,
 	type SQL,
@@ -1875,6 +1878,74 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 		await this.search.sync(listings.map((listing) => listing.threadMessageId));
 		return stored && toMessageItem(stored);
+	}
+
+	async saveServerFlags({
+		messageId,
+		at,
+		added,
+		removed,
+		listing,
+	}: ServerFlagsWrite): Promise<boolean> {
+		const now = Date.now();
+		const row = this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.messageId, messageId), ...placementTerms(at)));
+		const standsThere = exists(row);
+		const holds = (flagNames: string[]) =>
+			and(
+				eq(messageFlagTable.messageId, messageId),
+				inArray(messageFlagTable.flagName, flagNames),
+			);
+		const writes: SqliteBatchItem[] = added.map((flagName) =>
+			insertWhere(
+				this.db,
+				messageFlagTable,
+				[
+					{
+						messageFlagId: randomUUID(),
+						messageId,
+						flagName,
+						setAt: now,
+						createdAt: now,
+						updatedAt: now,
+					},
+				],
+				and(
+					standsThere,
+					notExists(
+						this.db
+							.select({ flagName: messageFlagTable.flagName })
+							.from(messageFlagTable)
+							.where(holds([flagName])),
+					),
+				) as SQL,
+			),
+		);
+		if (removed.length > 0) {
+			writes.push(
+				this.db
+					.delete(messageFlagTable)
+					.where(and(holds(removed), standsThere)),
+			);
+		}
+		if (listing) {
+			const { threadMessageId, ...shown } = listing;
+			writes.push(
+				this.db
+					.update(threadMessageTable)
+					.set({ ...shown, updatedAt: now })
+					.where(
+						and(
+							eq(threadMessageTable.threadMessageId, threadMessageId),
+							standsThere,
+						),
+					),
+			);
+		}
+		const [placed] = await this.batch([row, ...writes]);
+		return placed.length > 0;
 	}
 
 	async updateUid(

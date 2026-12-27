@@ -502,6 +502,18 @@ export interface SightedMailWrite {
 	bodyParts: BodyPartUpsertInput[];
 }
 
+/** The flags that a sync read from the server, as changes to what is stored. */
+export interface ServerFlagsWrite {
+	messageId: string;
+	/** Where the row stood when sync read them. */
+	at: PlacementPredicate;
+	added: string[];
+	removed: string[];
+	/** What changes in the list. */
+	listing?: Pick<ThreadMessageItem, "threadMessageId"> &
+		Pick<UpdateThreadMessageInput, "isRead" | "hasStars" | "star">;
+}
+
 /** Where a row stands, and nothing about its mail. */
 export type RowPlacement = Pick<
 	MessageItem,

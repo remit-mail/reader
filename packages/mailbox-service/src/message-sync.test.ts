@@ -22,6 +22,7 @@ import {
 	FakeImapServer,
 } from "./test-helpers/fake-imap.js";
 import {
+	beforeNext,
 	messageAtUid,
 	openStore,
 	type RecordingQueue,
@@ -576,6 +577,72 @@ describe("a sighting that is out of date by the time it is applied", () => {
 			assert.equal(thread.hasStars, true);
 		});
 	}
+
+	/** The mail is in Receipts, starred and unread, and the sync of that folder saw it. */
+	const starInReceipts = async (filed: number) => {
+		imap.store("Receipts", [filed], [MessageSystemFlag.Flagged]);
+		await syncService(imap.connection()).syncMessages(
+			receipts.mailboxId,
+			account.accountId,
+			account.accountConfigId,
+			async () => {},
+		);
+	};
+
+	const assertStarredAndUnread = async (messageId: string) => {
+		const thread = await threadOf(messageId);
+		assert.equal(thread.hasStars, true);
+		assert.equal(thread.isRead, false);
+		assert.deepEqual(
+			(await store.messageFlag.getFlags(messageId)).map(
+				({ flagName }) => flagName,
+			),
+			[MessageSystemFlag.Flagged],
+		);
+	};
+
+	it("keeps the star of a mail that another app moved and starred right before the write", async () => {
+		const { uid, messageId } = await changedInInbox();
+		beforeNext(store.threadMessage, "findByMessageId", async () =>
+			starInReceipts(await serverMove(inbox, uid, receipts)),
+		);
+
+		await sync(inbox);
+
+		await assertStarredAndUnread(messageId);
+		await sync(inbox);
+		assert.equal((await sync(inbox)).cursorStalled, false);
+		await assertStarredAndUnread(messageId);
+	});
+
+	it("keeps the star when the user's move settles right before the write, at the same number", async () => {
+		const { uid, messageId } = await changedInInbox();
+		await userMovesToReceipts(messageId);
+		beforeNext(store.threadMessage, "findByMessageId", async () => {
+			const filed = await serverMove(inbox, uid, receipts);
+			assert.equal(filed, uid);
+			await settleMove(messageId, filed);
+			await starInReceipts(filed);
+		});
+
+		await sync(inbox);
+
+		await assertStarredAndUnread(messageId);
+	});
+
+	it("still brings a change that it held back for a move that then failed", async () => {
+		const { uid, messageId } = await changedInInbox();
+		beforeNext(store.threadMessage, "findByMessageId", () =>
+			userMovesToReceipts(messageId),
+		);
+		await sync(inbox);
+		assert.equal((await threadOf(messageId)).isRead, false);
+
+		await store.message.updateUid(messageId, uid, inbox.mailboxId);
+		await sync(inbox);
+
+		assert.equal((await threadOf(messageId)).isRead, true);
+	});
 
 	it("takes no other mail at a reused uid for the message that moved", async () => {
 		const { uid, messageId } = await changedInInbox();
