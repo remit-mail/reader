@@ -35,7 +35,6 @@ export {
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
-	buildParsedBodyKey,
 	type ContentEncodingValue,
 	type CreateOutboxAttachmentUploadUrlParams,
 	computeChecksum,
@@ -49,8 +48,6 @@ export {
 	messageObjectKeysOf,
 	type OutboxAttachmentListItem,
 	type OutboxAttachmentUploadTarget,
-	type ParsedAttachmentMeta,
-	type ParsedBody,
 	type ParsedContentStorageKey,
 	type ParsedExportArchiveKey,
 	type ParsedOutboxAttachmentKey,
@@ -65,7 +62,6 @@ export {
 	type StoredContent,
 	type StoreMessageBodyParams,
 	type StoreOutboxAttachmentParams,
-	type StoreParsedBodyParams,
 } from "./storage.js";
 export {
 	buildStorageUri,

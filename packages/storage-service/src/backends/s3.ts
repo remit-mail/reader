@@ -16,7 +16,6 @@ import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { gunzipWithin } from "../gunzip-within.js";
 import type {
 	OutboxAttachmentListItem,
-	ParsedBody,
 	StorageReference,
 	StorageService,
 	StoredContent,
@@ -28,7 +27,6 @@ import {
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
-	buildParsedBodyKey,
 	ContentMeter,
 	computeChecksum,
 	isStorageNotFoundError,
@@ -462,42 +460,6 @@ export const createS3StorageService = (
 		});
 	};
 
-	const storeParsedBody: StorageService["storeParsedBody"] = (params) => {
-		const { accountConfigId, accountId, messageId, parsed } = params;
-		const content = Buffer.from(JSON.stringify(parsed), "utf8");
-		return storeInternal({
-			key: buildParsedBodyKey(accountConfigId, accountId, messageId),
-			content,
-			contentType: "application/json",
-		});
-	};
-
-	const retrieveParsedBody: StorageService["retrieveParsedBody"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-	) => {
-		const key = buildParsedBodyKey(accountConfigId, accountId, messageId);
-
-		const response = await client
-			.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
-			.catch((error: unknown) => {
-				if (isStorageNotFoundError(error)) return null;
-				throw error;
-			});
-
-		if (!response) return null;
-		if (!response.Body) {
-			throw new Error(`Empty response body for parsed body: ${key}`);
-		}
-
-		const body = await response.Body.transformToByteArray();
-		const buffer = Buffer.from(body);
-		const decoded =
-			response.ContentEncoding === "gzip" ? gunzipSync(buffer) : buffer;
-		return JSON.parse(decoded.toString("utf8")) as ParsedBody;
-	};
-
 	const retrieve = async (uri: string): Promise<Buffer> => {
 		const { storageKey } = parseStorageUri(uri);
 
@@ -665,8 +627,6 @@ export const createS3StorageService = (
 		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
-		storeParsedBody,
-		retrieveParsedBody,
 		retrieveMessageBody,
 		retrieveMessageBodyStream,
 		retrieve,

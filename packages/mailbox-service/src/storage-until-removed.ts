@@ -31,7 +31,6 @@ export const storageUntilRemoved = (
 	return {
 		...storage,
 		storeMessageBody: keeping((params) => storage.storeMessageBody(params)),
-		storeParsedBody: keeping((params) => storage.storeParsedBody(params)),
 		storeBodyPart: keeping((params) => storage.storeBodyPart(params)),
 		storeOutboxAttachment: keeping((params) =>
 			storage.storeOutboxAttachment(params),

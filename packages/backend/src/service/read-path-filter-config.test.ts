@@ -148,7 +148,6 @@ const repositoriesWithFilter = (
 
 const storage = {
 	storeMessageBody: async () => ({ uri: "s3://bodies/m-1" }),
-	storeParsedBody: async () => {},
 	listBodyParts: async () => [],
 } as unknown as StorageService;
 

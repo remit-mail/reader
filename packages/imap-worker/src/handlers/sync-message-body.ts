@@ -126,11 +126,8 @@ export const syncMessageBody = async (
 		return;
 	}
 
-	const storage = storageUntilRemoved(
-		files,
-		accountService,
-		stopWhenRemoved(accountService, account),
-	);
+	const stop = stopWhenRemoved(accountService, account);
+	const storage = storageUntilRemoved(files, accountService, stop);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
 	// the general MessageMoveService move/delete/copy machinery uses, not a
@@ -249,6 +246,7 @@ export const syncMessageBody = async (
 					messageLabelService,
 					logger: log,
 				},
+				stop,
 			);
 
 			// Guard at the openBox choke point (epic #1281 invariants 3 & 5). The
