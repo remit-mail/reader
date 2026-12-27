@@ -12,10 +12,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # What this pull request changed, reduced to one answer: prose, or not. The
-  # jobs that need a workspace install stand down when it is prose, because a
-  # change that adds no source file cannot break a typecheck, a suite, or the
-  # publish closure.
+  # What this pull request changed, reduced to one answer: prose, or not. Every
+  # other job but `gate` stands down when it is prose, because a change that adds
+  # no source file cannot break a typecheck, a suite, or the publish closure.
   #
   # A job rather than a `paths` filter on the trigger. A filter stops the whole
   # workflow from reporting, `gate` included, and a required check that never
@@ -50,14 +49,13 @@ jobs:
           echo "result=$answer" >>"$GITHUB_OUTPUT"
 
   # Static validation that needs no workspace install: the installer script, the
-  # deploy compose stacks, and the manifest syntax.
-  #
-  # Runs on every pull request, prose included. It carries the suite that proves
-  # the docs-only decision above and the guard that proves every check is still
-  # wired, so the two things the skipping rests on are checked on the runs that
-  # skip.
+  # deploy compose stacks, and the manifest syntax. It carries the suite that
+  # proves the docs-only decision above and the guard that proves every check is
+  # still wired. A change to either is code, so it never skips them.
   validate:
     runs-on: ubuntu-latest
+    needs: [docs-only]
+    if: needs['docs-only'].outputs.result != 'true'
     steps:
       - uses: actions/checkout@v7
 
@@ -385,9 +383,8 @@ jobs:
   # required check reads as passing to branch protection. Hence `always()` plus
   # an assertion per dependency: `failure`, `cancelled`, and any unaccounted-for
   # `skipped` all fail here. A skip is legitimate in exactly two situations: the
-  # two pull-request-only jobs, e2e-dev and publish-dry-run, on main; and the
-  # jobs that need a workspace install, on a pull request the classifier read as
-  # prose.
+  # two pull-request-only jobs, e2e-dev and publish-dry-run, on main; and every
+  # job but docs-only, on a pull request the classifier read as prose.
   #
   # That second permission is granted by the classifier's own result and nothing
   # else. If docs-only failed, was cancelled, or returned any other answer, no
@@ -462,7 +459,7 @@ jobs:
           }
 
           require docs-only "$DOCS_ONLY"
-          require validate "$VALIDATE"
+          require validate "$VALIDATE" "$DOCS_MAY_SKIP"
           require lint "$LINT" "$DOCS_MAY_SKIP"
           require typecheck "$TYPECHECK" "$DOCS_MAY_SKIP"
           require remit-cli "$REMIT_CLI" "$DOCS_MAY_SKIP"
