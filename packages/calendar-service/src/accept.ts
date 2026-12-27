@@ -10,14 +10,22 @@ import {
 	CalendarInviteAnswer,
 	CalendarInviteMethod,
 	CalendarSuggestionState,
+	RecurrenceScope,
 } from "@remit/domain-enums";
 import ICAL from "ical.js";
 import { isConnected } from "./connected.js";
 import type { CalendarResult } from "./errors.js";
-import { parseCalendar, serializeCalendar } from "./parse.js";
+import {
+	type ParsedCalendar,
+	parseCalendar,
+	serializeCalendar,
+} from "./parse.js";
 import { attendeeLineOf, PARTSTAT_OF_ANSWER } from "./participation.js";
 import { prepareCalendarObject, readWrittenObject } from "./put.js";
-import { mailAddressOf } from "./suggest.js";
+import { recurrenceSlotOf } from "./reply.js";
+import { parsedOrThrow } from "./scheduling.js";
+import { applyScopedDelete } from "./scope.js";
+import { cancelledDateOf, listInState, mailAddressOf } from "./suggest.js";
 
 const eventsOf = (component: ICAL.Component): ICAL.Component[] =>
 	component.getAllSubcomponents("vevent");
@@ -104,6 +112,23 @@ export const buildAcceptedCalendar = async (
 	return { ok: true, value: serializeCalendar(component) };
 };
 
+/** The event without this one date of it, or as it was when it doesn't have that date. */
+const withoutDate = async (
+	icalData: string,
+	date: ParsedCalendar,
+	timezone: string,
+): Promise<string> => {
+	const event = await parsedOrThrow(icalData);
+	const taken = await applyScopedDelete(event, timezone, {
+		scope: RecurrenceScope.This,
+		recurrenceId: recurrenceSlotOf(date.master, timezone),
+		followingUid: "",
+	});
+	return taken.ok && taken.value.kind === "Replace"
+		? taken.value.icalData
+		: icalData;
+};
+
 /**
  * An invitation with the person's answer, as an event of the calendar with this
  * address. A provider knows the person by that address, whatever other address
@@ -162,6 +187,29 @@ export interface AcceptedCalendarSuggestion {
 }
 
 /**
+ * The dates of this event that the person took out since it was sent. They can do
+ * that before the event is in the calendar, and it would bring the dates back.
+ */
+const datesTakenOut = async (
+	store: ICalendarStore,
+	{ accountConfigId, suggestion }: AcceptCalendarSuggestionInput,
+): Promise<ParsedCalendar[]> => {
+	const cancellations = await listInState(
+		store.repos.calendarSuggestion,
+		accountConfigId,
+		CalendarSuggestionState.Accepted,
+		({ icalUid, method, sequence }) =>
+			icalUid === suggestion.icalUid &&
+			method === CalendarInviteMethod.Cancel &&
+			sequence > suggestion.sequence,
+	);
+	const dates = await Promise.all(
+		cancellations.map(({ icalData }) => cancelledDateOf(icalData)),
+	);
+	return dates.filter((date) => date !== null);
+};
+
+/**
  * Adds a suggested event to a calendar, then settles the suggestion.
  *
  * The resource is prepared by `prepareCalendarObject`, the same function every
@@ -178,7 +226,8 @@ export interface AcceptedCalendarSuggestion {
  * event on its own — a cancellation reaches the calendar only because a person
  * pressed the button, and only when the calendar holds the meeting being
  * withdrawn. In a connected calendar the provider does that itself, so there a
- * cancellation only clears the card.
+ * cancellation only clears the card. The cancellation of one date takes that date
+ * out of the event and leaves the rest of the series, with its answer, as it is.
  *
  * No mail is sent. There is no iMIP reply here and none anywhere on this path;
  * the organizer learns nothing from the user accepting.
@@ -192,13 +241,6 @@ export const acceptCalendarSuggestion = async (
 	store: ICalendarStore,
 	input: AcceptCalendarSuggestionInput,
 ): Promise<CalendarResult<AcceptedCalendarSuggestion>> => {
-	const icalData = await buildAcceptedCalendar(
-		input.suggestion,
-		input.attendee,
-		input.answer,
-	);
-	if (!icalData.ok) return icalData;
-
 	const collection = await store.repos.calendarCollection.get(
 		input.accountConfigId,
 		input.calendarId,
@@ -209,6 +251,8 @@ export const acceptCalendarSuggestion = async (
 				input.calendarId,
 				input.suggestion.icalUid,
 			);
+
+	const cancelledDate = await cancelledDateOf(input.suggestion.icalData);
 
 	// A cancellation cancels something. With no resource carrying this UID
 	// there is nothing in the calendar to withdraw, and writing one would
@@ -225,7 +269,9 @@ export const acceptCalendarSuggestion = async (
 				accountConfigId: input.accountConfigId,
 				suggestionId: input.suggestion.suggestionId,
 				settle: {
-					state: CalendarSuggestionState.Dismissed,
+					state: cancelledDate
+						? CalendarSuggestionState.Accepted
+						: CalendarSuggestionState.Dismissed,
 					acceptedCalendarObjectId: "",
 				},
 			},
@@ -243,12 +289,28 @@ export const acceptCalendarSuggestion = async (
 		};
 	}
 
+	const event =
+		cancelledDate && existing
+			? { ok: true as const, value: existing.icalData }
+			: await buildAcceptedCalendar(
+					input.suggestion,
+					input.attendee,
+					input.answer,
+				);
+	if (!event.ok) return event;
+	let icalData = event.value;
+	for (const date of cancelledDate
+		? [cancelledDate]
+		: await datesTakenOut(store, input)) {
+		icalData = await withoutDate(icalData, date, collection.timezone);
+	}
+
 	const write = await prepareCalendarObject(collection, {
 		accountConfigId: input.accountConfigId,
 		calendarId: input.calendarId,
 		resourceName:
 			existing?.resourceName ?? `${input.suggestion.suggestionId}.ics`,
-		icalData: icalData.value,
+		icalData,
 	});
 	if (!write.ok) return write;
 
@@ -265,7 +327,8 @@ export const acceptCalendarSuggestion = async (
 			suggestionId: input.suggestion.suggestionId,
 			settle: {
 				state: SUGGESTION_STATE_OF_ANSWER[input.answer],
-				acceptedCalendarObjectId: calendarObjectId,
+				// The answer to the series holds the event, not the date that went.
+				acceptedCalendarObjectId: cancelledDate ? "" : calendarObjectId,
 			},
 		},
 	]);

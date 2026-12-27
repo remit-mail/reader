@@ -414,6 +414,34 @@ describe("recordCalendarSuggestion", () => {
 		assert.equal(store.objects.size, 0);
 	});
 
+	it("offers the cancellation of one date, and leaves the invitation to the series open", async () => {
+		const store = new MemoryCalendarStore();
+		const series = await record(
+			store,
+			invitation({ extra: ["RRULE:FREQ=WEEKLY;COUNT=3"] }),
+			"message-1",
+		);
+		assert.ok(series.ok);
+
+		const cancel = await record(
+			store,
+			invitation({
+				method: "CANCEL",
+				sequence: 1,
+				extra: ["RECURRENCE-ID;TZID=Europe/Amsterdam:20260901T100000"],
+			}),
+			"message-2",
+		);
+
+		assert.ok(cancel.ok);
+		assert.equal(cancel.value.suggestion.method, CalendarInviteMethod.Cancel);
+		assert.equal(cancel.value.suggestion.endsAtUtc, "2026-09-01T09:00:00Z");
+		assert.deepEqual(
+			[...store.suggestions.values()].map(({ state }) => state),
+			[CalendarSuggestionState.Pending, CalendarSuggestionState.Pending],
+		);
+	});
+
 	it("writes nothing when the iCalendar will not parse", async () => {
 		const store = new MemoryCalendarStore();
 
