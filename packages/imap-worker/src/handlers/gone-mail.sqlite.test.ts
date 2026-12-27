@@ -18,7 +18,7 @@ import {
 import { type IImapConnection, MIN_CUT_OFF } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
-import { emitFrom } from "../emit.js";
+import { emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
 import type {
 	MessageDeleteEvent,
 	PlacementMovePushEvent,
@@ -152,6 +152,33 @@ const push = (w: World, receiveCount: number, ctx = w.ctx()) =>
 		ctx,
 		receiveCount,
 	);
+
+/** The most mails that one answer of the store held in full, while `ctx` was used. */
+const largestRead = (
+	w: World,
+): { ctx: ProcessContext; mails: () => number } => {
+	let largest = 0;
+	const message = new Proxy(w.client.message, {
+		get: (target, key) => {
+			const read = Reflect.get(target, key);
+			if (typeof read !== "function") return read;
+			return async (...args: unknown[]) => {
+				const answer = await read.apply(target, args);
+				if (Array.isArray(answer)) {
+					const inFull = answer.filter(
+						(row) => row?.internalDate !== undefined,
+					);
+					largest = Math.max(largest, inFull.length);
+				}
+				return answer;
+			};
+		},
+	});
+	return {
+		ctx: w.ctx({ client: { ...w.client, message } }),
+		mails: () => largest,
+	};
+};
 
 describe("a mail that left its folder without Remit", () => {
 	it("goes from Remit when no folder has it, and the other mail stays", async () => {
@@ -589,6 +616,122 @@ describe("a mail that left its folder without Remit", () => {
 			w.imap.log.length < 30,
 			`${w.imap.log.length} commands for 30 mails`,
 		);
+	});
+
+	it("goes together with many others, of which the store is asked for a part at a time", async () => {
+		const { w, inbox, drain } = await arrange();
+		await crowd(w, inbox);
+		const kept = await w.message(inbox);
+		for (const uid of w.imap.uids("INBOX")) {
+			if (uid !== kept.uid) w.imap.expunge("INBOX", uid);
+		}
+		const { ctx, mails } = largestRead(w);
+
+		await secondRound(w, inbox, ctx);
+		await drain(ctx);
+
+		assert.deepEqual(
+			(await w.client.message.listAllByMailbox(inbox.mailboxId)).map(
+				({ messageId }) => messageId,
+			),
+			[kept.messageId],
+		);
+		assert.ok(mails() <= 500, `${mails()} mails in one answer`);
+	});
+
+	it("is followed together with others, with one sync of their new folder", async () => {
+		const { w, inbox } = await arrange();
+		const projects = await w.folder("Projects");
+		const moved = [await w.message(inbox), await w.message(inbox)];
+		w.imap.empty("INBOX");
+		for (const { messageIdHeader } of moved) {
+			w.imap.deliver("Projects", mail(messageIdHeader));
+		}
+		await secondRound(w, inbox);
+		const sent = w.queued().length;
+		// The queue takes each sync at once, so none waits when the next is sent.
+		w.queue.answer(async () => {
+			const { type, eventId } = w.queued().at(-1) as Record<string, string>;
+			if (type !== "SYNC_MESSAGES") return {};
+			await w.client.mailboxLock.releaseLock(
+				w.account.accountId,
+				projects.mailboxId,
+				SYNC_MESSAGES_PENDING,
+				eventId,
+			);
+			return {};
+		});
+
+		await push(w, 1);
+
+		for (const { messageId } of moved) {
+			assert.equal((await w.row(messageId))?.mailboxId, projects.mailboxId);
+		}
+		const syncs = w
+			.queued()
+			.slice(sent)
+			.filter(({ type }) => type === "SYNC_MESSAGES");
+		assert.equal(syncs.length, 1);
+	});
+
+	it("is left to the next search while the folder that has it is being synced", async () => {
+		const { w, inbox } = await arrange();
+		const projects = await w.folder("Projects");
+		const moved = await w.message(inbox);
+		w.imap.expunge("INBOX", moved.uid);
+		w.imap.deliver("Projects", mail(moved.messageIdHeader));
+		await secondRound(w, inbox);
+		const sent = w.queued().length;
+
+		await w.client.mailboxLock.withMailboxLock(
+			projects.mailboxId,
+			"SYNC_MESSAGES",
+			w.account.accountId,
+			() => push(w, 1),
+		);
+
+		assert.equal((await w.row(moved.messageId))?.mailboxId, inbox.mailboxId);
+		assert.deepEqual(
+			w
+				.queued()
+				.slice(sent)
+				.map(({ type, mailboxId }) => [type, mailboxId]),
+			[["SYNC_MESSAGES", inbox.mailboxId]],
+		);
+		await secondRound(w, inbox);
+		await push(w, 1);
+		assert.equal((await w.row(moved.messageId))?.mailboxId, projects.mailboxId);
+	});
+
+	it("is left to the next search when one has very many others to follow", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("Projects");
+		const moved: SeededMessage[] = [];
+		while (moved.length < 301) moved.push(await w.message(inbox));
+		w.imap.empty("INBOX");
+		for (const { messageIdHeader } of moved) {
+			w.imap.deliver("Projects", mail(messageIdHeader));
+		}
+		const left = async () =>
+			(await w.client.message.listAllByMailbox(inbox.mailboxId)).length;
+		await secondRound(w, inbox);
+		const sent = w.queued().length;
+
+		await push(w, 1);
+
+		assert.equal(await left(), 1);
+		assert.ok(
+			w
+				.queued()
+				.slice(sent)
+				.some(
+					({ type, mailboxId }) =>
+						type === "SYNC_MESSAGES" && mailboxId === inbox.mailboxId,
+				),
+		);
+		await secondRound(w, inbox);
+		await push(w, 1);
+		assert.equal(await left(), 0);
 	});
 });
 

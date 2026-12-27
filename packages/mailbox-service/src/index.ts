@@ -81,7 +81,11 @@ export {
 } from "./connection-test.js";
 export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
-export { departedRowsOf, MIN_CUT_OFF } from "./departed-rows.js";
+export {
+	departedOf,
+	MIN_CUT_OFF,
+	unlistedRowsOf,
+} from "./departed-rows.js";
 export {
 	type CreatedFilter,
 	createFilter,

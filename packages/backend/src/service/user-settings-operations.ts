@@ -37,7 +37,7 @@ import type { RemitClient } from "./data-client.js";
 export interface UserSettingsDeps {
 	accountSetting: Pick<
 		IAccountSettingRepository,
-		"get" | "getMany" | "upsert" | "delete"
+		"get" | "getMany" | "upsert" | "upsertOfAccount" | "delete"
 	>;
 	accountConfig: Pick<IAccountConfigRepository, "get">;
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
@@ -112,18 +112,19 @@ export const updateUserSettingsFor = async (
 		input,
 	);
 	if (!classification.ok) return classification;
-	const sender = input.defaultInvitationSenderAccountId;
-	if (sender !== undefined) {
-		const account = sendingAccountFor(
-			await deps.accounts.listAllByAccountConfig(accountConfigId),
-			sender,
-		);
-		if (!account.ok) {
-			return {
-				ok: false,
-				error: { code: "UnknownSender", message: account.error.message },
-			};
-		}
+	const senderId = input.defaultInvitationSenderAccountId;
+	const sender =
+		senderId === undefined
+			? undefined
+			: sendingAccountFor(
+					await deps.accounts.listAllByAccountConfig(accountConfigId),
+					senderId,
+				);
+	if (sender?.ok === false) {
+		return {
+			ok: false,
+			error: { code: "UnknownSender", message: sender.error.message },
+		};
 	}
 	await writeClassificationChange(deps, accountConfigId, classification.value);
 	for (const [field, name] of SPAM_PLACEMENT_SETTINGS) {
@@ -135,11 +136,11 @@ export const updateUserSettingsFor = async (
 			value: { kind: "String", value },
 		});
 	}
-	if (sender !== undefined) {
-		await deps.accountSetting.upsert({
+	if (sender) {
+		await deps.accountSetting.upsertOfAccount(sender.value, {
 			accountConfigId,
 			name: AccountSettingName.DefaultInvitationSenderAccountId,
-			value: { kind: "String", value: sender },
+			value: { kind: "String", value: sender.value.accountId },
 		});
 	}
 	return { ok: true, value: await readUserSettings(deps, accountConfigId) };

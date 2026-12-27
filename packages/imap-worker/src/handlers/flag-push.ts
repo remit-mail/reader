@@ -1,4 +1,4 @@
-import type { MessageFlagPushItem } from "@remit/data-ports";
+import type { AccountItem, MessageFlagPushItem } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import {
@@ -74,6 +74,8 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   of the folder, which has all mail that left searched for. An external delete
  *   supersedes the marker entirely: when no folder has the mail, the search removes
  *   the marker with the row.
+ * - A mail that is marked `\Deleted` keeps its marker until a whole sync round
+ *   followed, because another program can have copied it to its new folder.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -104,16 +106,19 @@ export const handleFlagPush = async (
 	/**
 	 * The unread count follows the marker, so this comes after the marker is gone.
 	 */
-	const tellUndone = async (): Promise<void> => {
+	const tellUndone = async (account: AccountItem): Promise<void> => {
 		if (!isReadOrStar) return;
-		await tellChangeUndone(ctx.client, { accountId, accountConfigId });
+		await tellChangeUndone(ctx.client, account);
 	};
 
 	const marker = await markerService.find(messageId, flagName);
 	if (!marker) {
 		// The attempt before this one can have stopped between the two. Nothing says
 		// whether it did, and an app that reads once too often shows nothing wrong.
-		if (receiveCount > 1) await tellUndone();
+		if (receiveCount > 1) {
+			const [account] = await accountService.get([accountId]);
+			if (account) await tellUndone(account);
+		}
 		log.info(
 			{ messageId, flagName, accountId },
 			"No pending flag-push marker (already confirmed or superseded); nothing to push",
@@ -258,7 +263,7 @@ export const handleFlagPush = async (
 			await flagQueue.showServerState(marker, present);
 		}
 		await markerService.delete(marker);
-		await tellUndone();
+		await tellUndone(account);
 	};
 
 	// A read or star change is only owed when it turned the flag around. A keyword
@@ -297,6 +302,15 @@ export const handleFlagPush = async (
 		});
 	};
 
+	/**
+	 * Another program that moves a mail by copying it leaves the original behind,
+	 * marked `\Deleted`. Sync follows the copy, so the change waits for that. When a
+	 * whole sync round came after the first try, a mail that is still here has no
+	 * copy, and the change stands where it is.
+	 */
+	const isFollowed =
+		wasTried(marker) && (event.followedUntil ?? 0) >= marker.updatedAt;
+
 	await onServer(async (scope) => {
 		const getGuardedConnection = async (): Promise<IImapConnection> =>
 			guardConnectionCursor(
@@ -321,7 +335,18 @@ export const handleFlagPush = async (
 					return;
 				}
 
-				await connection.changeFlag(message.uid, flagName, marker.operation);
+				const { isMarkedDeleted } = await connection.changeFlag(
+					message.uid,
+					flagName,
+					marker.operation,
+				);
+				if (isMarkedDeleted && !isFollowed) {
+					log.info(
+						{ messageId, flagName, accountId, operation: marker.operation },
+						"Message is marked as deleted and can have a copy elsewhere; its flag change stays owed",
+					);
+					return;
+				}
 
 				// Confirmed by the server — never cleared on attempt (the defect
 				// issue #1273 fixes).

@@ -8,6 +8,7 @@ import type {
 import { ConfigReadError } from "@remit/config-format/errors";
 import { readConfigDocument } from "@remit/config-format/read";
 import {
+	type AccountAsRead,
 	type AccountItem,
 	type AccountSettingValue,
 	type ConfigImportUnresolvedRefItem,
@@ -1004,6 +1005,7 @@ const applyDocument = async (
 	);
 
 	// ---- accounts -------------------------------------------------------
+	const landed: [ConfigAccount, AccountItem][] = [];
 	for (const account of document.accounts) {
 		const held = heldFor(account);
 
@@ -1029,6 +1031,7 @@ const applyDocument = async (
 			warnings.push(...signInWarnings(account, held, listed));
 			if (needsCredential) accountsNeedingCredentials.push(held.accountId);
 			liveAccountId.set(account.accountId, held.accountId);
+			landed.push([account, held]);
 			record(
 				ConfigImportSection.Accounts,
 				account.email,
@@ -1052,6 +1055,7 @@ const applyDocument = async (
 				}),
 		);
 		liveAccountId.set(account.accountId, created.accountId);
+		landed.push([account, created]);
 		warnings.push(...signInWarnings(account, undefined, listed));
 		accountsNeedingCredentials.push(created.accountId);
 		record(
@@ -1217,14 +1221,13 @@ const applyDocument = async (
 	}
 
 	const unresolvedRefs: ConfigImportUnresolvedRefItem[] = [];
-	for (const account of document.accounts) {
-		const accountId = liveAccountId.get(account.accountId) ?? account.accountId;
+	for (const [account, here] of landed) {
 		await write(ConfigImportSection.Settings, account.email, () =>
-			settings.writeAccount(account, accountId),
+			settings.writeAccount(account, here),
 		);
 		unresolvedRefs.push(
 			...(await write(ConfigImportSection.Settings, account.email, () =>
-				settings.writeFolders(account, accountId, foldersOf(account.accountId)),
+				settings.writeFolders(account, here, foldersOf(account.accountId)),
 			)),
 		);
 		record(
@@ -1316,36 +1319,54 @@ class SettingWriter {
 		});
 	}
 
-	async writeAccount(account: ConfigAccount, accountId: string): Promise<void> {
-		const per = (base: AccountSettingNameValue): string =>
-			composeSettingName(base, accountId);
+	private putOf(
+		here: AccountAsRead,
+		name: string,
+		value: AccountSettingValue,
+	): Promise<void> {
+		return this.deps.repositories.accountSetting.upsertOfAccount(here, {
+			accountConfigId: this.accountConfigId,
+			name,
+			value,
+		});
+	}
+
+	async writeAccount(
+		account: ConfigAccount,
+		here: AccountAsRead,
+	): Promise<void> {
+		const put = (
+			base: AccountSettingNameValue,
+			value: AccountSettingValue,
+		): Promise<void> =>
+			this.putOf(here, composeSettingName(base, here.accountId), value);
 
 		if (account.displayName !== "") {
-			await this.put(per(AccountSettingName.AccountDisplayName), {
+			await put(AccountSettingName.AccountDisplayName, {
 				kind: "String",
 				value: account.displayName,
 			});
 		}
 		if (account.muted !== null) {
-			await this.put(per(AccountSettingName.AccountMuted), {
+			await put(AccountSettingName.AccountMuted, {
 				kind: "MutedFlag",
 				value: account.muted,
 			});
 		}
 		if (account.composeLanguages.length > 0) {
-			await this.put(per(AccountSettingName.AccountComposeLanguages), {
+			await put(AccountSettingName.AccountComposeLanguages, {
 				kind: "StringList",
 				value: account.composeLanguages,
 			});
 		}
 		if (account.signature.plainText !== "") {
-			await this.put(per(AccountSettingName.AccountSignaturePlainText), {
+			await put(AccountSettingName.AccountSignaturePlainText, {
 				kind: "String",
 				value: account.signature.plainText,
 			});
 		}
 		if (account.signature.html !== "") {
-			await this.put(per(AccountSettingName.AccountSignatureHtml), {
+			await put(AccountSettingName.AccountSignatureHtml, {
 				kind: "String",
 				value: account.signature.html,
 			});
@@ -1359,9 +1380,10 @@ class SettingWriter {
 	 */
 	async writeFolders(
 		account: ConfigAccount,
-		accountId: string,
+		here: AccountAsRead,
 		folders: ReadonlyMap<string, string>,
 	): Promise<ConfigImportUnresolvedRefItem[]> {
+		const { accountId } = here;
 		const pending: ConfigImportUnresolvedRefItem[] = [];
 
 		for (const role of account.folderRoles) {
@@ -1378,7 +1400,7 @@ class SettingWriter {
 			}
 			await this.deps.appointFolderRole(
 				this.accountConfigId,
-				accountId,
+				here,
 				role.role as CanonicalMailboxRoleValue,
 				mailboxId,
 				role.folderPath,
@@ -1397,24 +1419,27 @@ class SettingWriter {
 				});
 				continue;
 			}
-			await this.writeMailboxOverride(mailboxId, override);
+			await this.writeMailboxOverride(here, mailboxId, override);
 		}
 
 		return pending;
 	}
 
 	async writeMailboxOverride(
+		here: AccountAsRead,
 		mailboxId: string,
 		override: ConfigAccount["folderOverrides"][number],
 	): Promise<void> {
 		if (override.displayName !== "") {
-			await this.put(
+			await this.putOf(
+				here,
 				composeSettingName(AccountSettingName.MailboxDisplayName, mailboxId),
 				{ kind: "String", value: override.displayName },
 			);
 		}
 		if (override.muted !== null) {
-			await this.put(
+			await this.putOf(
+				here,
 				composeSettingName(AccountSettingName.MailboxMuted, mailboxId),
 				{ kind: "MutedFlag", value: override.muted },
 			);

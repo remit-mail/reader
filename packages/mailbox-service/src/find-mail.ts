@@ -348,17 +348,39 @@ export const mailFinderFor = (
 	};
 };
 
-/** The same for many mails, which are read from the store together. */
+const MAILS_PER_READ = 500;
+
+/**
+ * The same for many mails. What is stored about a mail is read again when a folder
+ * is asked for it, because most folders answer without it.
+ */
 export const soughtMailsOf = async (
 	deps: FindMailDeps,
 	account: AccountScope,
-	messageIds: string[],
-): Promise<SoughtMail[]> =>
-	(await storedRowsOf(deps, account, messageIds)).map((row) => ({
-		messageId: row.messageId,
+	messageIds: readonly string[],
+): Promise<SoughtMail[]> => {
+	const sought: SoughtMail[] = [];
+	for (let start = 0; start < messageIds.length; start += MAILS_PER_READ) {
+		const some = messageIds.slice(start, start + MAILS_PER_READ);
+		for (const row of await storedRowsOf(deps, account, some)) {
+			sought.push(soughtMailOf(deps, account, row));
+		}
+	}
+	return sought;
+};
+
+const soughtMailOf = (
+	deps: FindMailDeps,
+	account: AccountScope,
+	row: StoredRow,
+): SoughtMail => {
+	const { messageId, internalDate } = row;
+	return {
+		messageId,
 		sentDate: row.dateRaw ? row.sentDate : undefined,
-		internalDate: row.internalDate,
+		internalDate,
 		isSearchable: isSearchable(row),
-		find: (connection, folder, read = NOTHING_READ) =>
-			findStoredMail(deps, account, row, connection, folder, read),
-	}));
+		find: (connection, folder, read) =>
+			mailFinderFor(deps, account, messageId)(connection, folder, read),
+	};
+};

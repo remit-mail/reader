@@ -1,4 +1,5 @@
 import type {
+	AccountAsRead,
 	AccountSettingItem,
 	IAccountSettingRepository,
 } from "@remit/data-ports";
@@ -83,24 +84,24 @@ export const loadSignatureForAccount = async (
 export const upsertAccountSignature = async (
 	accountSetting: IAccountSettingRepository,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	signature: { plainText?: string; html?: string },
 ): Promise<void> => {
 	const writes: Promise<unknown>[] = [];
 	if (signature.plainText !== undefined) {
 		writes.push(
-			accountSetting.upsert({
+			accountSetting.upsertOfAccount(account, {
 				accountConfigId,
-				name: composeSettingName(SIGNATURE_NAMES.plainText, accountId),
+				name: composeSettingName(SIGNATURE_NAMES.plainText, account.accountId),
 				value: { kind: "String", value: signature.plainText },
 			}),
 		);
 	}
 	if (signature.html !== undefined) {
 		writes.push(
-			accountSetting.upsert({
+			accountSetting.upsertOfAccount(account, {
 				accountConfigId,
-				name: composeSettingName(SIGNATURE_NAMES.html, accountId),
+				name: composeSettingName(SIGNATURE_NAMES.html, account.accountId),
 				value: { kind: "String", value: signature.html },
 			}),
 		);
