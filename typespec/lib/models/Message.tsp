@@ -257,7 +257,7 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   syncStatus: MessageSyncStatus = MessageSyncStatus.synced;
 
-  @doc("Which mutation gave up on this message. A give-up only on an `active` row whose `syncStatus` isn't `synced`. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. On an `active` and `synced` row `delete` marks a mail that a cut-off erase may have taken. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that gives the row back, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
+  @doc("Which mutation gave up on this message. A give-up only on an `active` row whose `syncStatus` isn't `synced`. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that gives the row back, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
   @visibility(Lifecycle.Read)
   abandonedMutation: MessageMutation = MessageMutation.none;
 

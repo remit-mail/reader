@@ -107,7 +107,7 @@ describe("remit redrive, against the shipped queue definitions", () => {
 
 	it("sends the folder changes of the mailbox queue again, and nothing else there", async () => {
 		const jobs = [
-			'{"type":"EMPTY_TRASH"}',
+			'{"type":"ERASE_MAIL"}',
 			'{"type":"MAILBOX_CREATE"}',
 			'{"type":"SYNC_MAILBOXES"}',
 			"not JSON",
