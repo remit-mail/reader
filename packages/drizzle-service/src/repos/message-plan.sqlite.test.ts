@@ -70,6 +70,26 @@ describe("message lookups without sqlite_stat1", () => {
 		}
 	});
 
+	test("a delete looks for a raw file only at its own mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			(
+				await selectsIssuedDuring(() =>
+					repos.message.deleteMany(["message"], "Gone"),
+				)
+			).filter((source) => source.includes('"body_storage_key" is null')),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) (?!json_each)/.test(detail)),
+			[
+				"SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH thread_message USING COVERING INDEX thread_message_by_message_id (message_id=?)",
+			],
+		);
+	});
+
 	test("listStructureRefetchMailboxIds walks the repair queue, not the messages", async () => {
 		const plan = queryPlan(
 			sqlite,

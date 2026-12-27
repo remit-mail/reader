@@ -169,6 +169,8 @@ The hourly repair also sends a move again whose source folder is gone, and its j
 
 The operation reconciles: nothing waits for the mail, and the sync that lists it again finds its labels and answers under its id.
 
+**The raw file of a mail that couldn't be read goes before its row.** The file is stored before the mail is read, so the row of a mail in the quarantine doesn't have the key of its file, and only that row leads to it. This reconciles: a job that stops between the two finds the row again and deletes both. A file that another row has the key of stays, because a copy uses the file of its source. So does the file of a mail without a listing or a folder, because nothing says whose it is. That one goes with the account.
+
 Two give-ups deliberately carry no marker. `flag-push` never writes a placement at all — it undoes the read or star change on the row, and raises an operator alert. `placement-move-push` does write one: a push that gives up restores the row to its source and drops its marker, so the message stops being stuck. It leaves `abandonedMutation` at `none` all the same, because Remit's own classification filing is not a mutation the user asked for, and a per-message treatment would report a failure against an intent nobody formed. The alert is that give-up's whole surface. A filing whose mail is in neither folder is searched for like any other, and has no alert.
 
 Three consequences every reader gets from this:

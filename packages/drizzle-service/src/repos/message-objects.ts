@@ -4,7 +4,7 @@ import {
 	messageObjectKeysOf,
 	type StorageService,
 } from "@remit/storage-service";
-import { and, asc, eq, gt, isNull, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageTable } from "../schema/message-data.js";
@@ -101,7 +101,9 @@ export class MessageObjects {
 			.where(
 				and(
 					inList(messageTable.messageId, messageIds),
-					isNull(messageTable.bodyStorageKey),
+					// The `+` keeps SQLite on these mails: by the key, it would read all
+					// mail that has none.
+					sql`+${messageTable.bodyStorageKey} is null`,
 					guard,
 				),
 			);
