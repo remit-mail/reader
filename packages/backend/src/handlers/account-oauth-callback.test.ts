@@ -88,11 +88,12 @@ const startTokenEndpoint = async (): Promise<string> => {
 const callback = (
 	query: Record<string, string>,
 	cookie?: string,
+	path = CALLBACK_PATH,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod: "GET",
-			path: CALLBACK_PATH,
+			path,
 			headers: { cookie },
 			queryStringParameters: query,
 			body: null,
@@ -266,6 +267,16 @@ describe("the Microsoft OAuth callback", () => {
 			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
 		);
 	});
+});
+
+it("answers 404 to the callback of a provider that isn't listed", async () => {
+	const response = await callback(
+		{ code: "auth-code", state: "state" },
+		undefined,
+		"/accounts/oauth/unknown/callback",
+	);
+
+	assert.equal(response.statusCode, 404);
 });
 
 describe("a Microsoft account from before the calendar went", () => {
