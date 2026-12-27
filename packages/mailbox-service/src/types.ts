@@ -303,6 +303,8 @@ export interface MailboxSyncResult {
 	deleted: number;
 	/** Folders holding something message sync has not applied yet. */
 	unsyncedMailboxIds: string[];
+	/** A folder on the server got no row, because the server refused its STATUS. */
+	isNewFolderRefused: boolean;
 }
 
 /** A message that changed, and the mod-sequence of that change. */

@@ -331,13 +331,14 @@ const syncMailboxesForAccount = async (
 	}
 
 	// The other folders come first, because a mail that moved takes its row along. A
-	// folder with news that got no job can still have some of it.
+	// folder with news that got no job can still have some of it, and so can a new one
+	// that the server refused.
 	const syncGoneFolders = async (): Promise<void> => {
 		const queued = new Set(mailboxes.map(({ mailboxId }) => mailboxId));
 		const isLeftDue = allMailboxes.some(
 			({ mailboxId }) => unsynced.has(mailboxId) && !queued.has(mailboxId),
 		);
-		if (isLeftDue) return;
+		if (isLeftDue || result.isNewFolderRefused) return;
 		for (const { mailboxId } of gone) {
 			await emitMailboxResync(emit, { accountId, mailboxId });
 		}

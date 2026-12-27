@@ -214,6 +214,8 @@ export interface SyncMessagesResult {
 	syncedMessageIds: string[];
 	hasMore: boolean;
 	remainingCount: number;
+	/** A mail that the folder lists could not be read or stored yet. */
+	hasHeldBack: boolean;
 	/**
 	 * The round had work to do and moved no cursor. Nothing throws on this
 	 * path — a message that cannot be applied is caught and held back — so
@@ -273,6 +275,7 @@ const emptySyncResult = (): SyncMessagesResult => ({
 	syncedMessageIds: [],
 	hasMore: false,
 	remainingCount: 0,
+	hasHeldBack: false,
 	cursorStalled: false,
 });
 
@@ -651,6 +654,7 @@ export class MessageSyncService {
 			syncedMessageIds,
 			hasMore,
 			remainingCount,
+			hasHeldBack: failedUids.size > 0,
 			cursorStalled: stalled,
 		};
 	}
@@ -1005,6 +1009,7 @@ export class MessageSyncService {
 			syncedMessageIds,
 			hasMore,
 			remainingCount: ordered.length - batch.length,
+			hasHeldBack: !changed.complete || failedUids.size > 0,
 			cursorStalled: stalled,
 		};
 	}

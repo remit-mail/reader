@@ -20,7 +20,7 @@ import {
 import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
-import type { SyncMessagesEvent } from "../events.js";
+import type { SyncMessageBodyEvent, SyncMessagesEvent } from "../events.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
 import { emitMailboxResync } from "./message-move.js";
 
@@ -46,10 +46,14 @@ export interface Round {
  * folder waits behind the inbox and Junk, where the filters or the spam check can
  * move a mail that comes in as new. So a mail that another program moved there takes
  * its row along instead, and Remit moves nothing.
+ *
+ * A renumbering leaves UID 0 on a row that it found no mail for. While a mail of the
+ * folder can't be read or stored (`hasHeldBack`), it can be the one of that row.
  */
 export const removeDeparted = async (
 	round: Round,
 	mailboxId: string,
+	hasHeldBack: boolean,
 	missedBefore: readonly string[] = [],
 ): Promise<void> => {
 	const { ctx, account, connection } = round;
@@ -78,7 +82,9 @@ export const removeDeparted = async (
 	const missed = new Set(missedBefore);
 	const rows = await messageService.listActivePlacements(
 		mailboxId,
-		stored.filter((uid) => !listed.has(uid)).slice(0, 2 * batchSize),
+		stored
+			.filter((uid) => !listed.has(uid) && !(uid === 0 && hasHeldBack))
+			.slice(0, 2 * batchSize),
 		2 * batchSize,
 	);
 	const gone = rows.filter(({ messageId }) => missed.has(messageId));
@@ -130,7 +136,8 @@ export const removeDeparted = async (
 /**
  * Removes a folder that the mail server no longer has, with the rows of its mail. A
  * folder that was renamed is a new folder, and its mail takes the rows along. So this
- * waits until every other folder is read, and the next folder sync asks again.
+ * waits until every other folder is read, and the next folder sync asks again. One
+ * that the server refuses can have the mail, so it counts as not read.
  */
 export const removeGoneFolder = async (
 	round: Round,
@@ -157,13 +164,12 @@ export const removeGoneFolder = async (
 };
 
 /**
- * Whether a sync has nothing to read in this folder first. It can't read one that the
- * server refuses, or that a change of ours is still on.
+ * Whether a sync has nothing to read in this folder first. It can't read one that a
+ * change of ours is still on.
  */
 const needsNoSyncFirst = (folder: MailboxItem): boolean =>
-	folder.statusRefused ||
-	isFolderMutationInFlight(folder) ||
-	isReadToTheEnd(folder);
+	!folder.statusRefused &&
+	(isFolderMutationInFlight(folder) || isReadToTheEnd(folder));
 
 /** The UIDs that the server gave the active rows of a folder, lowest first. */
 const storedUidsOf = async (
@@ -259,7 +265,7 @@ const leftOutOfAllMail = async (
 		allMail.mailboxId,
 		"SYNC_MESSAGES",
 		accountId,
-		async () => {
+		async (allMailLease) => {
 			const guarded = guardConnectionCursor(
 				connection,
 				{ mailboxService: mailbox },
@@ -277,6 +283,7 @@ const leftOutOfAllMail = async (
 			let isAllRecognised = true;
 			for (const row of rows) {
 				await lease.renew();
+				await allMailLease.renew();
 				const find = mailFinderFor(deps, account, row.messageId);
 				const search = await find(guarded, allMail);
 				if (search.kind === "Found") {
@@ -293,5 +300,28 @@ const leftOutOfAllMail = async (
 	if (!executed || !result) {
 		throw new Error("All Mail is being synced; trying again");
 	}
+	await askForTexts(ctx, allMail, rows);
 	return result;
+};
+
+/** All Mail has no news about a mail that moved there, so no round asks for its text. */
+const askForTexts = async (
+	ctx: ProcessContext,
+	{ accountId, mailboxId }: MailboxItem,
+	rows: readonly RowPlacement[],
+): Promise<void> => {
+	const emit = emitFrom(ctx);
+	const moved = await ctx.client.message.get(
+		rows.map(({ messageId }) => messageId),
+	);
+	for (const row of moved) {
+		if (row.mailboxId !== mailboxId || row.bodyStorageKey) continue;
+		const event: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
+			type: "SYNC_MESSAGE_BODY",
+			accountId,
+			mailboxId,
+			messageIds: [row.messageId],
+		};
+		await emit(event);
+	}
 };

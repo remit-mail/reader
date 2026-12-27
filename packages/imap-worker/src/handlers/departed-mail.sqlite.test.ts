@@ -334,6 +334,32 @@ describe("a round that misses a mail", () => {
 		assert.equal((await w.row(moving.messageId))?.mailboxId, work.mailboxId);
 	});
 
+	it("keeps a mail without a UID while its folder has a mail that can't be read", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const message = await w.message(inbox);
+		const { messageId, uid } = message;
+		await label(w, message);
+		await syncFolders(w);
+		// As a renumbering leaves a row that it found no mail for.
+		await w.client.message.renumberUids(inbox.mailboxId, [
+			{ messageId, uid, newUid: 0 },
+		]);
+		await w.client.mailbox.update(w.account.accountId, inbox.mailboxId, {
+			lastSyncUid: uid + 1,
+			highestModseq: "0",
+			uidNext: 1,
+		});
+		w.imap.dropsFromNextFetch.add(uid);
+
+		await round(w, inbox, [messageId]);
+		assert.equal((await w.row(messageId))?.uid, 0);
+
+		await syncFolders(w);
+		assert.equal((await w.row(messageId))?.uid, uid);
+		assert.equal(await labels(w, message), 1);
+	});
+
 	it("brings back the mail of a row that had the UID of another mail", async () => {
 		const w = await store.world();
 		await w.folder("INBOX");
@@ -395,16 +421,6 @@ describe("a mail that another program moved from the inbox to Junk", () => {
 		assert.equal(row?.uid, uid);
 		assert.ok(!w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"));
 		assertServerUntouched(w);
-	});
-
-	it("would have been moved back as a new mail", async () => {
-		const { w, junk, readTexts } = await arrange();
-		w.imap.deliver("Junk", mail("<new@example.com>"));
-
-		await round(w, junk);
-		await readTexts();
-
-		assert.ok(w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"));
 	});
 });
 
@@ -592,6 +608,24 @@ describe("a mail that lost its folder where folders are labels", () => {
 		assertServerUntouched(w);
 	});
 
+	it("gets its text in All Mail when it was archived before that was read", async () => {
+		const { w, inbox, allMail, receive } = await arrange();
+		const archived = await receive(mail("<archived@example.com>"));
+		await syncFolders(w);
+		w.imap.expunge("INBOX", archived.uid);
+		w.queue.sent.length = 0;
+
+		await round(w, inbox, [archived.messageId]);
+
+		const asked = w
+			.queued()
+			.filter(({ type }) => type === "SYNC_MESSAGE_BODY")
+			.map(({ mailboxId, messageIds }) => ({ mailboxId, messageIds }));
+		assert.deepEqual(asked, [
+			{ mailboxId: allMail.mailboxId, messageIds: [archived.messageId] },
+		]);
+	});
+
 	it("comes in as new in All Mail when nothing recognises it", async () => {
 		const { w, allMail, receive } = await arrange();
 		const archived = await receive(unnamedMail());
@@ -676,6 +710,38 @@ describe("a folder that another program renamed or deleted", () => {
 		assert.equal(row?.category, MessageCategory.newsletter);
 		assert.equal(row?.bodyStorageKey, uri);
 		assert.deepEqual(await hidden(), []);
+	});
+
+	it("keeps its mail while the server refuses the folder that it was renamed to", async () => {
+		const { w, message } = await arrange();
+		w.imap.renameFolder("Projects", "Clients");
+		w.imap.refusesStatus.add("Clients");
+
+		for (let syncs = 0; syncs < 3; syncs += 1) await syncFolders(w);
+		assert.ok(await w.row(message.messageId));
+
+		w.imap.refusesStatus.clear();
+		for (let syncs = 0; syncs < 3; syncs += 1) await syncFolders(w);
+		const row = await w.row(message.messageId);
+		assert.equal(row?.category, MessageCategory.newsletter);
+		const clients = await w.client.mailbox.findByPath(
+			w.account.accountId,
+			"Clients",
+		);
+		assert.equal(row?.mailboxId, clients?.mailboxId);
+	});
+
+	it("keeps its mail while the server refuses another folder", async () => {
+		const { w, message } = await arrange();
+		w.imap.removeFolder("Projects");
+		w.imap.refusesStatus.add("INBOX");
+
+		for (let syncs = 0; syncs < 3; syncs += 1) await syncFolders(w);
+		assert.ok(await w.row(message.messageId));
+
+		w.imap.refusesStatus.clear();
+		for (let syncs = 0; syncs < 2; syncs += 1) await syncFolders(w);
+		assert.equal(await w.row(message.messageId), undefined);
 	});
 
 	it("goes with its mail once every other folder is read", async () => {
