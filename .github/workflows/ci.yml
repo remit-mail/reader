@@ -237,6 +237,21 @@ jobs:
       - name: Unit tests — ${{ matrix.group }}
         run: ${{ matrix.command }}
 
+      # Moves and erases in Remit and in another mail program at the same time, on
+      # the Dovecot of the e2e suite. A step of its own, because the unit tests only
+      # show their output when they fail, and there this test is skipped.
+      - name: Moves and erases on a real mail server
+        if: matrix.group == 'imap-worker'
+        env:
+          E2E_IMAP_PASSWORD: app-password
+          E2E_SMTP_REJECT_ALLOWED_RECIPIENTS: not-started
+          IMAP_PORT: 11143
+        run: |
+          docker compose -f deploy/vps/docker-compose.dovecot.yml up -d --wait dovecot
+          cd packages/imap-worker
+          node --env-file=../../localhost-test-unit.env --test-force-exit \
+            --test src/handlers/change-mail.dovecot.test.ts
+
       # The e2e suite's own unit checks. They stub `fetch`, so they need neither
       # a deployment nor a browser and belong with the unit tests rather than in
       # either e2e lane — but the suite is a separate npm project from the
