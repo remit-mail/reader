@@ -10,6 +10,7 @@ import type {
 	MessageDeleteEventV3 as MessageDeleteEvent,
 	MessageMoveEventV3 as MessageMoveEvent,
 } from "@remit/data-ports/mutation-events";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
 
 export type {
 	EmptyTrashEvent,
@@ -86,37 +87,6 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	 */
 	force?: boolean;
 }
-
-export interface MailboxCreateEvent extends BaseEvent {
-	type: "MAILBOX_CREATE";
-	mailboxId: string;
-	path: string;
-	subscribe?: boolean;
-}
-
-export interface MailboxRenameEvent extends BaseEvent {
-	type: "MAILBOX_RENAME";
-	mailboxId: string;
-	oldPath: string;
-	newPath: string;
-}
-
-export interface MailboxDeleteEvent extends BaseEvent {
-	type: "MAILBOX_DELETE";
-	mailboxId: string;
-	path: string;
-	/** UIDVALIDITY of the folder the person asked to delete. */
-	uidValidity: number;
-	/** All mail up to this UID is the mail the person agreed to. Absent when they agreed to none. */
-	lastUid?: number;
-	/** Move that mail here instead of erasing it. */
-	moveMailTo: string | null;
-}
-
-export type MailboxManagementEvent =
-	| MailboxCreateEvent
-	| MailboxRenameEvent
-	| MailboxDeleteEvent;
 
 /**
  * Event for appending a sent message to the Sent mailbox via IMAP APPEND, or for

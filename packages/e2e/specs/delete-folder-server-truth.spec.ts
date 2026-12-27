@@ -94,7 +94,7 @@ test.describe("Deleting a folder", () => {
 		});
 		expect(response.status).toBe(204);
 
-		// The row stays, marked, until the mail server confirms (D11). Hiding it
+		// The row stays, marked, until the mail server confirms. Hiding it
 		// is what made a stuck delete look like a folder that vanished.
 		const recorded = await api.listMailboxes(run.accountId);
 		const marked = recorded.find((box) => box.mailboxId === folder.mailboxId);
@@ -113,7 +113,7 @@ test.describe("Deleting a folder", () => {
 		);
 
 		// The mail went with the folder rather than being orphaned under a dead
-		// mailboxId, where it stayed searchable forever (D8).
+		// mailboxId, where it stayed searchable forever.
 		expect(await api.listThreads(folder.mailboxId)).toHaveLength(0);
 		expect(
 			await api.listAllThreads({ query: subject, accountId: run.accountId }),

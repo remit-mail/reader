@@ -110,8 +110,8 @@ export const syncMailboxes = async (
 	const stop = stopWhenRemoved(accountService, account);
 	const folderQueue = new MailboxQueueService({
 		mailboxService,
+		messageService: client.message,
 		enqueue: standardMailboxManagement(queues.mailboxManagement),
-		logger: log,
 	});
 	const mailboxQueue: RemitFolderDeps["mailboxQueue"] = {
 		createMailbox: async (...args) => {
@@ -202,10 +202,7 @@ const syncMailboxesForAccount = async (
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
-	{
-		mailboxFreshnessMs: freshnessMs,
-		folderChangeOutlivesMs,
-	}: ProcessContext["config"],
+	{ mailboxFreshnessMs: freshnessMs }: ProcessContext["config"],
 	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
@@ -234,7 +231,6 @@ const syncMailboxesForAccount = async (
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
-			client.message,
 			log,
 		);
 
@@ -246,7 +242,6 @@ const syncMailboxesForAccount = async (
 			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
 			(renamed) =>
 				moveAppointmentLabels(client.accountSetting, account, renamed, log),
-			event.timestamp - folderChangeOutlivesMs,
 		);
 	})().finally(() => borrowed.release());
 

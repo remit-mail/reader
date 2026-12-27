@@ -22,19 +22,12 @@ OPTIONS:
   -m, --mailboxId <id>      Mailbox ID (required for some event types)
       --messageIds <ids>    Comma-separated message IDs (required for SYNC_MESSAGE_BODY)
       --fullSync            Force full sync, ignoring lastSyncUid (SYNC_MESSAGES only)
-      --path <path>         Mailbox path (required for MAILBOX_CREATE)
-      --oldPath <path>      Old mailbox path (required for MAILBOX_RENAME)
-      --newPath <path>      New mailbox path (required for MAILBOX_RENAME)
-      --subscribe           Subscribe to mailbox after creation (MAILBOX_CREATE only)
   -h, --help                Show this help message
 
 EVENT TYPES:
   SYNC_MAILBOXES     Sync all mailboxes for an account
   SYNC_MESSAGES      Sync messages in a specific mailbox
   SYNC_MESSAGE_BODY  Fetch and store message bodies in batch
-  MAILBOX_CREATE     Create a new mailbox
-  MAILBOX_RENAME     Rename a mailbox
-  MAILBOX_DELETE     Delete a mailbox
 
 EXAMPLES:
   # Sync all mailboxes for an account
@@ -48,15 +41,6 @@ EXAMPLES:
 
   # Sync message bodies for specific messages
   remit-worker -t SYNC_MESSAGE_BODY -a account-123 -m mailbox-456 --messageIds id1,id2,id3
-
-  # Create a new mailbox
-  remit-worker -t MAILBOX_CREATE -a account-123 -m mailbox-id --path Work/Projects --subscribe
-
-  # Rename a mailbox
-  remit-worker -t MAILBOX_RENAME -a account-123 -m mailbox-id --oldPath Work/Projects --newPath Archive/Projects
-
-  # Delete a mailbox
-  remit-worker -t MAILBOX_DELETE -a account-123 -m mailbox-id
 `;
 
 const { values } = parseArgs({
@@ -66,10 +50,6 @@ const { values } = parseArgs({
 		mailboxId: { type: "string", short: "m" },
 		messageIds: { type: "string" },
 		fullSync: { type: "boolean", default: false },
-		path: { type: "string" },
-		oldPath: { type: "string" },
-		newPath: { type: "string" },
-		subscribe: { type: "boolean", default: false },
 		help: { type: "boolean", short: "h", default: false },
 	},
 });
@@ -85,14 +65,7 @@ if (!values.type || !values.accountId) {
 	process.exit(0);
 }
 
-const validTypes = [
-	"SYNC_MAILBOXES",
-	"SYNC_MESSAGES",
-	"SYNC_MESSAGE_BODY",
-	"MAILBOX_CREATE",
-	"MAILBOX_RENAME",
-	"MAILBOX_DELETE",
-];
+const validTypes = ["SYNC_MAILBOXES", "SYNC_MESSAGES", "SYNC_MESSAGE_BODY"];
 if (!validTypes.includes(values.type)) {
 	console.error(
 		`Error: Invalid type "${values.type}". Must be one of: ${validTypes.join(", ")}\n`,
@@ -111,38 +84,6 @@ if (
 if (values.type === "SYNC_MESSAGE_BODY" && !values.messageIds) {
 	console.error(`Error: --messageIds is required for ${values.type}\n`);
 	process.exit(1);
-}
-
-// Validation for mailbox management events
-if (values.type === "MAILBOX_CREATE" && !values.path) {
-	console.error(`Error: --path is required for ${values.type}\n`);
-	process.exit(1);
-}
-
-if (
-	["MAILBOX_CREATE", "MAILBOX_RENAME", "MAILBOX_DELETE"].includes(
-		values.type,
-	) &&
-	!values.mailboxId
-) {
-	console.error(`Error: --mailboxId is required for ${values.type}\n`);
-	process.exit(1);
-}
-
-if (values.type === "MAILBOX_RENAME" && (!values.oldPath || !values.newPath)) {
-	console.error(
-		`Error: --oldPath and --newPath are required for ${values.type}\n`,
-	);
-	process.exit(1);
-}
-
-// The queue service records the intent on the folder row, and its event names the
-// folder that intent was recorded for.
-if (values.type === "MAILBOX_DELETE" && values.mailboxId) {
-	const { mailboxQueue } = await getClient();
-	await mailboxQueue.deleteMailbox(values.mailboxId, values.accountId, {});
-	console.log("Delete enqueued successfully");
-	process.exit(0);
 }
 
 // Build the event based on type
@@ -171,29 +112,6 @@ const buildEvent = () => {
 				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
 				mailboxId: values.mailboxId!,
 				messageIds: values.messageIds?.split(",").map((id) => id.trim()),
-			};
-		case "MAILBOX_CREATE":
-			return {
-				type: "MAILBOX_CREATE" as const,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				accountId: values.accountId!,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				mailboxId: values.mailboxId!,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				path: values.path!,
-				subscribe: values.subscribe,
-			};
-		case "MAILBOX_RENAME":
-			return {
-				type: "MAILBOX_RENAME" as const,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				accountId: values.accountId!,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				mailboxId: values.mailboxId!,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				oldPath: values.oldPath!,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				newPath: values.newPath!,
 			};
 		default:
 			throw new Error(`Unknown event type: ${values.type}`);

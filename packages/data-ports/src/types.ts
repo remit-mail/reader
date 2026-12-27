@@ -576,8 +576,7 @@ export type BodyPartUpsertInput = {
 
 /**
  * A mailbox row as an insert states it. `pendingPath` is absent: a create
- * records no rename target (folder-rename-and-delete.md T1), and the transition
- * is the only writer of it.
+ * records no rename target, and the transition is the only writer of it.
  */
 export type CreateMailboxInput = Omit<
 	MailboxItem,
@@ -595,7 +594,7 @@ export type CreateMailboxInput = Omit<
 	parentMailboxId?: MailboxItem["parentMailboxId"];
 	/** Total per RFC 032 (defaults to `normal`) — optional at the input boundary, callers rarely set it explicitly. */
 	cursorState?: MailboxItem["cursorState"];
-	/** Total per D1 (defaults to `synced`) — the insert paths that record an intent say so; the sweep's discovery insert does not have to. */
+	/** Defaults to `synced` — the insert paths that record an intent say so; the sweep's discovery insert does not have to. */
 	syncStatus?: MailboxItem["syncStatus"];
 };
 
@@ -603,62 +602,24 @@ export type CreateMailboxResult =
 	| { outcome: "Created"; mailbox: MailboxItem }
 	| { outcome: "PathTaken" };
 
-/**
- * Everything about a mailbox that is not its mutation state.
- *
- * `syncStatus` and `pendingPath` are omitted rather than merely discouraged
- * (docs/architecture/folder-rename-and-delete.md D3): where they are gone from
- * the only general-purpose writer, a folder state written without a predicate
- * is a type error rather than a convention someone has to remember. The two
- * doors are `transition` and `transitionSubtree`, and they are the whole set.
- */
+/** Everything about a mailbox except its waiting change, which only `transition` and `settleAt` write. */
 export type UpdateMailboxInput = Partial<
 	Omit<CreateMailboxInput, "accountId" | "syncStatus">
 >;
 
 /**
- * The state a mailbox transition expects to find, as the six states this design
- * defines rather than as the four enum values
- * (docs/architecture/folder-rename-and-delete.md D3). `from` becomes an
- * `IN (…)` term; `wherePendingPath` becomes an equality or an `IS NULL` term,
- * and is omitted only by a caller that genuinely does not care which of the two
- * states sharing a `syncStatus` it is looking at. `recordedBy` is the time in the
- * event of a change: a change that was recorded after it is another one (D10).
+ * One step of a folder change, written only while the folder is in one of the states
+ * of `from`. A `pendingPath` stays only on a folder that is `pending` or `failed`.
  */
-export type MailboxStatePredicate = {
+export type MailboxTransition = {
 	from: readonly MailboxItem["syncStatus"][];
-	wherePendingPath?: string | null;
-	recordedBy?: number;
-};
-
-/**
- * What a winning mailbox transition writes. `pendingPath` takes `null` to
- * clear, and is only honoured at all when the state being written is one that
- * may carry a rename target — a transition to `synced` or `deleting` drops it
- * whatever the caller passes, which is what makes the invariant hold by
- * construction rather than by convention.
- */
-export type MailboxTransitionWrite = {
-	fullPath?: string;
-	pendingPath?: string | null;
-	syncFailureReason?: string;
-};
-
-export type MailboxTransitionIntent = MailboxStatePredicate & {
 	to: MailboxItem["syncStatus"];
 	set?: MailboxTransitionWrite;
 };
 
-/**
- * A subtree intent recorded all-or-nothing (D6): every row of the subtree takes
- * `newPath` in place of the named folder's path as its `pendingPath`. It
- * carries no `wherePendingPath`: its accepted from-states are `synced` and the
- * two failed variants, and both failed variants are legal starting points.
- */
-export type MailboxSubtreeTransitionIntent = {
-	from: readonly MailboxItem["syncStatus"][];
-	to: MailboxItem["syncStatus"];
-	newPath: string;
+export type MailboxTransitionWrite = {
+	pendingPath?: string;
+	syncFailureReason?: string;
 };
 
 export type CreateMessageInput = Omit<

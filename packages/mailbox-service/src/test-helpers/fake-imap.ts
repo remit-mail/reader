@@ -805,11 +805,11 @@ export class FakeImapConnection implements IImapConnection {
 	});
 
 	readFolderIdentity = async (path: string): Promise<FolderIdentityRead> => {
-		this.server.run("STATUS", path);
-		const { uidValidity, messages } = this.server.folder(path);
-		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
+		const read = await this.readMailboxStatus(path);
+		if (read.outcome === "Refused") return read;
+		const { uidValidity, messages } = read.status;
 		if (uidValidity === 0) return { outcome: "Incomplete" };
-		return { outcome: "Read", uidValidity, messages: messages.size };
+		return { outcome: "Read", uidValidity, messages };
 	};
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {

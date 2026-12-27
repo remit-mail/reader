@@ -75,7 +75,7 @@ describe("an unsettled folder refused over REST", () => {
 	it("answers 422, not 409", () => {
 		// 409 already means "this folder is being changed right now, refresh".
 		// This means "the folder you are pointing at has not settled yet", which
-		// is different copy and a different remedy (D4).
+		// is different copy and a different remedy.
 		const error = caught(() =>
 			unwrapSettled(mailbox({ syncStatus: MailboxSyncStatus.pending })),
 		);

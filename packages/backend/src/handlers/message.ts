@@ -523,7 +523,7 @@ export const MessageBulkOperations = {
 		// Destination must belong to the same (caller-owned) account, and must be
 		// a folder the mail server has settled: the row records the destination
 		// before the move confirms, so binding to a folder that may never exist
-		// leaves the message pointing at nothing (D12, first row).
+		// leaves the message pointing at nothing.
 		const destination = await client.mailbox.get(
 			accountId,
 			destinationMailboxId,

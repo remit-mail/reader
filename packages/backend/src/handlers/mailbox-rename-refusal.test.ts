@@ -71,7 +71,7 @@ const refusedWith = (message: string) => (error: unknown) =>
 	(error as { statusCode?: number }).statusCode === 400 &&
 	(error as Error).message === message;
 
-describe("applyMailboxPatch — renames that can never succeed (D4, D5)", () => {
+describe("applyMailboxPatch — renames that can never succeed", () => {
 	it("refuses to rename the inbox", async () => {
 		const { client, renames } = clientOver(mailbox({ fullPath: "INBOX" }));
 
@@ -132,7 +132,7 @@ describe("applyMailboxPatch — renames that can never succeed (D4, D5)", () => 
 	}
 
 	it("refuses a target another rename is already on its way to", async () => {
-		// A path a rename is aiming at is as taken as one a folder sits at (D2).
+		// A path a rename is aiming at is as taken as one a folder sits at.
 		// Two renames onto one target both settle, both write it, and the sweep
 		// then reaps one row — with its mail — and inserts a duplicate.
 		const { client, renames } = clientOver(mailbox(), [
@@ -153,7 +153,7 @@ describe("applyMailboxPatch — renames that can never succeed (D4, D5)", () => 
 
 	it("lets a failed rename's stale target go to somebody else", async () => {
 		// `failed` keeps its target so the client can name what the rename was
-		// aiming at and offer a retry (T6), and nothing clears it until the user
+		// aiming at and offer a retry, and nothing clears it until the user
 		// retries or dismisses. Honouring that claim would tell everyone else the
 		// path is taken by a rename that is not happening, with nothing to wait
 		// for and no way to find out.
@@ -194,7 +194,7 @@ describe("applyMailboxPatch — renames that can never succeed (D4, D5)", () => 
 	});
 });
 
-describe("applyMailboxPatch — dismissing a failed intent (T10, T11)", () => {
+describe("applyMailboxPatch — dismissing a failed intent", () => {
 	it("reads a target equal to the confirmed path as a dismissal, not a rename", async () => {
 		const { client, renames, dismissals } = clientOver(
 			mailbox({

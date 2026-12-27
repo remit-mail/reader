@@ -60,8 +60,6 @@ export const imapWorkerConfigFromEnv = (
 		bodyProcessConcurrency: BODY_PROCESS_CONCURRENCY,
 		bodyProcessBytesInFlight: BODY_PROCESS_BYTES_IN_FLIGHT,
 		mailboxFreshnessMs: resolveMailboxFreshnessMs(env),
-		// The queue of folder changes and folder syncs is a FIFO queue.
-		folderChangeOutlivesMs: 0,
 		workerVersion: workerVersion(),
 	};
 };

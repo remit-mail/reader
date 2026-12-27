@@ -827,6 +827,17 @@ describe("mail that stayed without its text", () => {
 		return askedFor(world);
 	};
 
+	/** The folder that Remit asked for itself, as its job would make it. */
+	const makeWaitingFolders = async (world: World) => {
+		const { accountId } = world.account;
+		for (const row of await world.client.mailbox.listAllByAccount(accountId)) {
+			if (row.syncStatus !== "pending") continue;
+			world.imap.addFolder(row.fullPath);
+		}
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
+		await runQueuedFolderJobs(world);
+	};
+
 	const mailIn = async (world: World, path: string) => {
 		const { mailboxId } = await folderAt(world, path);
 		const [row] = await world.client.message.listAllByMailbox(mailboxId);
@@ -857,6 +868,7 @@ describe("mail that stayed without its text", () => {
 
 	it("is asked for again a day later when that request got lost", async (t) => {
 		const world = await settledWorld(t);
+		await makeWaitingFolders(world);
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		t.mock.timers.tick(DAY_MS + 1000);
 		world.queue.answer(async () => {

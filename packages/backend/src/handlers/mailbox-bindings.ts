@@ -66,7 +66,7 @@ const asList = (items: readonly string[]): string =>
 		: `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
 /**
- * Refuse a delete while any durable reference is bound to the folder (D16).
+ * Refuse a delete while any durable reference is bound to the folder.
  *
  * This is what makes the settled-target rule total: a binding is only created
  * against a settled folder and only removed by the user, so a `mailboxId` that

@@ -456,8 +456,8 @@ export const composeSyncServices = (
 		flagPushQueue: flagPushService,
 		mailboxQueue: new MailboxQueueService({
 			mailboxService: core.mailbox,
+			messageService: core.message,
 			enqueue: fifoMailboxManagement(queues.sync),
-			logger,
 		}),
 		messageMove,
 		spamReport: new SpamReportService({

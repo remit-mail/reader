@@ -189,32 +189,8 @@ const keptFolderReason = async (
 	return undefined;
 };
 
-const movingOut = async (deps: McpDeps, mailboxId: string): Promise<number> =>
-	(
-		await deps.client.message.listStrandedPlacements(
-			[mailboxId],
-			Date.now() + 1,
-		)
-	).filter((row) => row.originalMailboxId === mailboxId).length;
-
-// Moves out of the folder settle before it is deleted: the server must hold
-// that mail in Trash before DELETE removes the folder (imap-mutations R2: wait).
-const awaitMovedOut = async (
-	deps: McpDeps,
-	mailboxId: string,
-): Promise<number> => {
-	const { folders } = deps;
-	const deadline = Date.now() + folders.settleTimeoutMs;
-	for (;;) {
-		const pending = await movingOut(deps, mailboxId);
-		if (pending === 0 || Date.now() >= deadline) return pending;
-		await folders.sleep(folders.pollIntervalMs);
-	}
-};
-
 // Force never loses mail: the delete moves the mail that Remit has read in the
 // folder to Trash and deletes the folder only once the server reports it empty.
-// Moves already in flight settle first (imap-mutations R2: wait).
 const trashPathFor = async (
 	deps: McpDeps,
 	folder: MailboxItem,
@@ -225,7 +201,6 @@ const trashPathFor = async (
 		folder.accountId,
 		trash.value,
 	);
-	await awaitMovedOut(deps, folder.mailboxId);
 	return accept(fullPath);
 };
 

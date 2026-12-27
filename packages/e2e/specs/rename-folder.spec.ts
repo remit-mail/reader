@@ -2,12 +2,12 @@
  * Renaming a folder, measured on the mail server.
  *
  * The whole design turns on the row never claiming a path Dovecot does not
- * hold (`folder-rename-and-delete.md` D2), so a read model asserting its own
+ * hold, so a read model asserting its own
  * write proves nothing here: the bug this replaces was precisely a row and a
  * server that disagreed. Both ends are read — Dovecot's own LIST, and the
  * folder listing the client sees.
  *
- * The second test is the D14 sweep guard, which only becomes reachable once a
+ * The second test is the sweep guard, which only becomes reachable once a
  * rename records a target instead of a path. Between Dovecot executing RENAME
  * and the settle writing back, LIST returns a path no row is keyed to; the
  * sweep's insert branch has no state guard of its own, so without that guard it

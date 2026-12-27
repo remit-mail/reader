@@ -5,17 +5,6 @@ const stringField = (value: unknown, key: string): string => {
 };
 
 /**
- * Whether a failed DELETE, RENAME or STATUS leaves open that the folder is gone.
- *
- * It never confirms it: only the server's own listing does, and the caller reads
- * that next. A response code other than `NONEXISTENT` is a refusal and settles
- * the question. The text settles nothing, because a refusal can quote a folder
- * whose name reads like "gone".
- */
-export const mayBeAbsentUpstream = (error: unknown): boolean =>
-	["", "NONEXISTENT"].includes(stringField(error, "serverResponseCode"));
-
-/**
  * The folder is already on the server: a create has nothing left to do.
  *
  * Reading that as a failure marks the row `failed` and rethrows, and since folder
@@ -69,80 +58,7 @@ export const upstreamFailureReason = (error: unknown): string => {
 	return error instanceof Error ? error.message : String(error);
 };
 
-/**
- * The folder a rename was to move is gone: the server refused the RENAME as
- * non-existent, and its own listing holds neither the path being left nor the path
- * being aimed at. Trying again can't help, so the rename fails. The folder's row and
- * its mail are left to the next folder sync. The person reads the message.
- */
-export class FolderGoneUpstreamError extends Error {
-	name = "FolderGoneUpstreamError";
-	readonly cause: unknown;
-
-	constructor(cause: unknown) {
-		super("The mail server no longer has a folder with this name");
-		this.cause = cause;
-	}
-}
-
-/** The worker found a reason to keep a folder that was to be deleted (D13). */
-export class FolderKeptError extends Error {
-	name = "FolderKeptError";
-}
-
-/**
- * The folder is on the server and only the local write failed. It is rethrown
- * rather than marked `failed`: the row is still `pending`, so the redelivery
- * finds the folder there and settles it.
- */
-export class FolderCreateSettleError extends Error {
-	name = "FolderCreateSettleError";
-	readonly cause: unknown;
-
-	constructor(mailboxId: string, cause: unknown) {
-		super(
-			`Folder ${mailboxId} was created but the local settle did not finish`,
-		);
-		this.cause = cause;
-	}
-}
-
-/**
- * Something after the server RENAME failed — the local settle, not the
- * mutation. The rename landed, so this is never a refused rename: marking the
- * rows `failed` would offer a retry of work the server has already done, and
- * `fullPath` would go on naming a path the server no longer holds.
- *
- * It is rethrown rather than swallowed. The rows are still `pending` with their
- * targets recorded, so the redelivery's guard passes and the settle runs again;
- * swallowing it would ack the message and leave the subtree `pending` forever,
- * skipped by message sync with no route out.
- */
-export class FolderRenameSettleError extends Error {
-	name = "FolderRenameSettleError";
-	readonly cause: unknown;
-
-	constructor(mailboxId: string, cause: unknown) {
-		super(
-			`Folder ${mailboxId} was renamed but the local settle did not finish`,
-		);
-		this.cause = cause;
-	}
-}
-
-/**
- * The folder is gone from the server and only the local removal failed. It is
- * rethrown rather than marked `failed`: the row is still `deleting`, so the
- * redelivery's guard passes and the removal resumes where it stopped.
- */
-export class FolderDeleteSettleError extends Error {
-	name = "FolderDeleteSettleError";
-	readonly cause: unknown;
-
-	constructor(mailboxId: string, cause: unknown) {
-		super(
-			`Folder ${mailboxId} is gone from the mail server but the local removal did not finish`,
-		);
-		this.cause = cause;
-	}
+/** Trying the folder change again can't help. The person reads the message. */
+export class FolderChangeRefusedError extends Error {
+	name = "FolderChangeRefusedError";
 }

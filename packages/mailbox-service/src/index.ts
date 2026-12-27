@@ -212,16 +212,12 @@ export {
 	type MailboxCursorGuardDeps,
 	MailboxCursorPausedError,
 } from "./mailbox-cursor.js";
-export { folderInFlight } from "./mailbox-intent.js";
 export {
-	type CreateMailboxInput,
-	type DeleteMailboxInput,
-	type MailboxManagementLogger,
-	MailboxManagementService,
-	parseMailboxPath,
-	type RenameMailboxInput,
-	validateMailboxOperation,
-	validateMailboxPath,
+	createOnServer,
+	deleteOnServer,
+	type FolderChangeDeps,
+	type RenamedFolder,
+	renameOnServer,
 } from "./mailbox-management.js";
 export {
 	isFolderMutationInFlight,
@@ -232,13 +228,13 @@ export {
 	type EnqueueMailboxManagement,
 	type FolderDeleteRequest,
 	fifoMailboxManagement,
+	folderInFlight,
+	type MailboxDeleteEvent,
 	type MailboxManagementEvent,
 	type MailboxQueueConfig,
-	type MailboxQueueLogger,
 	MailboxQueueService,
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
-export type { RenamedFolder } from "./mailbox-rename-settle.js";
 export {
 	isReadToTheEnd,
 	MailboxSyncService,
@@ -246,11 +242,7 @@ export {
 } from "./mailbox-sync.js";
 export {
 	CUT_OFF,
-	FolderCreateSettleError,
-	FolderDeleteSettleError,
-	FolderGoneUpstreamError,
-	FolderKeptError,
-	FolderRenameSettleError,
+	FolderChangeRefusedError,
 	isFolderClosedUpstream,
 	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
