@@ -14,7 +14,6 @@ import type {
 	CalendarCollectionItem,
 	CalendarTaskItem,
 } from "@remit/data-ports";
-import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { base36uuid, deriveCalendarTaskId } from "@remit/data-ports/id";
 import { CalendarComponentSet } from "@remit/domain-enums";
 import type {
@@ -34,6 +33,7 @@ import {
 import {
 	answerRefusal,
 	collectionsForListing,
+	decidingAgain,
 	etagMatches,
 	readIfMatch,
 	readWindow,
@@ -105,17 +105,6 @@ const pickTaskUpdate = (
 	}
 	return patch;
 };
-
-/**
- * Runs an edit again for as long as what it had read was overtaken before it
- * landed. Nothing was written then. It ends, because each time another write
- * did land.
- */
-const untilAsRead = <T>(edit: () => Promise<T>): Promise<T> =>
-	edit().catch((error: unknown) => {
-		if (error instanceof CalendarOvertakenError) return untilAsRead(edit);
-		throw error;
-	});
 
 /** A task as it was read, and the calendar it is in. */
 interface ResolvedTask {
@@ -320,7 +309,7 @@ export const CalendarTaskOperations: Record<
 		context,
 		ctx: HandlerContext,
 	) => {
-		const created = await untilAsRead(() =>
+		const created = await decidingAgain(() =>
 			createCalendarTaskFor(
 				calendarDepsOf(ctx.client),
 				ctx.identity.accountConfigId,
@@ -367,7 +356,7 @@ export const CalendarTaskDetailOperations: Record<
 		context,
 		ctx: HandlerContext,
 	) => {
-		const updated = await untilAsRead(() =>
+		const updated = await decidingAgain(() =>
 			updateCalendarTaskFor(
 				calendarDepsOf(ctx.client),
 				ctx.identity.accountConfigId,
@@ -385,7 +374,7 @@ export const CalendarTaskDetailOperations: Record<
 		context,
 		ctx: HandlerContext,
 	) => {
-		const removed = await untilAsRead(() =>
+		const removed = await decidingAgain(() =>
 			deleteCalendarTaskFor(
 				calendarDepsOf(ctx.client),
 				ctx.identity.accountConfigId,

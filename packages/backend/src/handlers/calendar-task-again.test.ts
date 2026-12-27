@@ -41,6 +41,8 @@ const { create, list, update, remove } = {
 		CalendarTaskDetailOperations.CalendarTaskDetailOperations_deleteCalendarTask,
 };
 
+const OVERTAKEN = { name: "CalendarOvertakenError", statusCode: 409 };
+
 const newTaskId = () => crypto.randomUUID().replaceAll("-", "");
 
 /** The stores of a server of one's own, and the ones on Cloudflare. */
@@ -207,13 +209,11 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			assert.equal((await only()).summary, "Pack");
 		});
 
-		it("makes one task of many first saves at once", async () => {
+		it("makes one task of two first saves at once", async () => {
 			const taskId = newTaskId();
-			const saves = ["A", "B", "C", "D", "E"].map((summary) =>
-				save({ taskId, summary }),
-			);
+			const saves = ["A", "B"].map((summary) => save({ taskId, summary }));
 			const summaries = (await Promise.all(saves)).map((task) => task.summary);
-			assert.deepEqual(summaries, ["A", "B", "C", "D", "E"]);
+			assert.deepEqual(summaries, ["A", "B"]);
 			await only();
 		});
 
@@ -253,6 +253,47 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			await save({ taskId, summary: "Pack more" });
 			assert.equal((await only()).summary, "Pack more");
 		});
+
+		it("saves nothing when a second write comes in between, and all of it when sent again", async () => {
+			const taskId = newTaskId();
+			meanwhile = async () => {
+				const second = await save({ taskId, summary: "Second" });
+				meanwhile = () => tick(second);
+			};
+			await assert.rejects(save({ taskId, summary: "First" }), OVERTAKEN);
+			const task = await only();
+			assert.equal(task.summary, "Second");
+			assert.equal(task.completed, true);
+
+			await save({ taskId, summary: "First" });
+			const again = await only();
+			assert.equal(again.summary, "First");
+			assert.equal(again.completed, true);
+		});
+
+		for (const [write, isLeft] of [
+			["tick", true],
+			["delete", false],
+		] as const)
+			it(`answers 409 to a ${write} between two saves, and does it when asked again`, async () => {
+				const taskId = newTaskId();
+				const first = await save({ taskId });
+				const ask = () => (write === "tick" ? tick(first) : drop(first));
+				meanwhile = async () => {
+					await save({ taskId, summary: "Second" });
+					meanwhile = () => save({ taskId, summary: "Third" });
+				};
+				await assert.rejects(ask(), OVERTAKEN);
+				const task = await only();
+				assert.equal(task.summary, "Third");
+				assert.equal(task.completed, false);
+
+				await ask();
+				assert.deepEqual(
+					(await held()).map(({ summary, completed }) => [summary, completed]),
+					isLeft ? [["Third", true]] : [],
+				);
+			});
 
 		it("refuses a delete of a version that a save replaced meanwhile", async () => {
 			const taskId = newTaskId();

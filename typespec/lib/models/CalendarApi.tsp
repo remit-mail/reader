@@ -535,7 +535,7 @@ model CreateCalendarTaskInput {
   @doc("The calendar to put the task in. Left out, it goes into your own task calendar. Refused (400) for a calendar that is not for tasks (`VtodoOnly`).")
   calendarId?: UUID;
 
-  @doc("An id of your own for the new task: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same task to what you give now. A task that is done stays done. Left out, the task gets an id from the server. A task that was deleted since is made again.")
+  @doc("An id of your own for the new task: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same task to what you give now. A task that is done stays done. Left out, the task gets an id from the server. A task that was deleted since is made again. When other changes of the task land at the same moment, nothing is saved (409), and you can save again with the same id.")
   @minLength(32)
   @maxLength(32)
   @pattern("^[0-9a-f]+$")
