@@ -119,7 +119,7 @@ model OpenCalendarChangeList {
   items: OpenCalendarChange[];
 }
 
-@doc("A calendar change that is lost when its account goes, or the sign-in of that account.")
+@doc("A calendar change that is lost when its mail account goes, or the sign-in of that account, or everything of the user.")
 model AccountOpenChange {
   ...OmitProperties<OpenCalendarChange, "start">;
 
@@ -127,7 +127,7 @@ model AccountOpenChange {
   start: String64;
 }
 
-@doc("Every calendar change of one account that may not have reached the provider, oldest first.")
+@doc("Every calendar change of one mail account, or of all of them, that may not have reached the provider, oldest first.")
 model AccountOpenChangesResponse {
   items: AccountOpenChange[];
 

@@ -1,12 +1,12 @@
 import type {
 	AccountExportRequestResponse,
+	AccountOpenChangesResponse,
 	CreateExportResponse,
 	DeleteAccountConfigResponse,
 	DeleteMeInput,
 	QuarantineListResponse,
 	VipSuggestionsResponse,
 } from "@remit/api-openapi-types";
-import { markAccountConfigDeleted } from "@remit/data-ports/account-config";
 import { BadRequestError } from "@remit/data-ports/errors";
 import { logger } from "@remit/logger";
 import type { Context } from "openapi-backend";
@@ -16,6 +16,10 @@ import {
 	listQuarantineFor,
 	listVipSuggestionsFor,
 } from "../service/me-operations.js";
+import {
+	listAllOpenChangesFor,
+	removingSeenChanges,
+} from "../service/open-changes.js";
 import type { QueueName } from "../service/queues.js";
 import type {
 	HandlerContext,
@@ -54,7 +58,15 @@ export const MeOperations = {
 			);
 		}
 
-		await markAccountConfigDeleted(ctx.client.accountConfig, accountConfigId);
+		await removingSeenChanges(
+			ctx.client,
+			{ accountConfigId },
+			context.request.query.changesConfirmation as string | undefined,
+			(changeIds) =>
+				ctx.client.calendarStore.commit([
+					{ kind: "RemoveAccountConfig", accountConfigId, changeIds },
+				]),
+		);
 
 		await ctx.client.queues.accountFanout.send({
 			body: {
@@ -72,6 +84,11 @@ export const MeOperations = {
 			message: "Account deletion initiated",
 		};
 	},
+	MeOperations_listMyOpenChanges: async (
+		_context: Context,
+		ctx: HandlerContext,
+	): Promise<AccountOpenChangesResponse> =>
+		listAllOpenChangesFor(ctx.client, ctx.identity.accountConfigId),
 	MeOperations_createExport: async (
 		_context: Context,
 		ctx: HandlerContext<"accountFanout">,

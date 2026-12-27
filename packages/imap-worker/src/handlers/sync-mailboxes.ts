@@ -239,6 +239,8 @@ const syncMailboxesForAccount = async (
 			repairMailboxIds,
 			stop,
 			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
+			(renamed) =>
+				moveAppointmentLabels(client.accountSetting, account, renamed, log),
 			event.timestamp - folderChangeOutlivesMs,
 		);
 	})().finally(() => borrowed.release());
@@ -248,10 +250,6 @@ const syncMailboxesForAccount = async (
 	await stop();
 
 	log.info({ result }, "Mailbox sync complete");
-
-	for (const renamed of result.renamed) {
-		await moveAppointmentLabels(client.accountSetting, account, renamed, log);
-	}
 
 	// The folder list this account holds is now known, which is the one thing a
 	// configuration import could not know when it ran: every folder in a file is

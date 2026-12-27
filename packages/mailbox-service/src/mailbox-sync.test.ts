@@ -70,6 +70,7 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 		new Set(),
 		async () => {},
 		async () => {},
+		async () => {},
 		0,
 	);
 

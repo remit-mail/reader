@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import {
+	AccountRemovedError,
+	CalendarOvertakenError,
+} from "@remit/data-ports/errors";
+import {
+	connectedCalendarUrlSegment,
+	deriveCalendarId,
+} from "@remit/data-ports/id";
 import { randomId } from "../id.js";
 import * as appTables from "../schema-sets/app.js";
 import {
@@ -125,6 +132,91 @@ export const removedAccountConfigSuite = (open: OpenTestStores): void => {
 			for (const write of Object.values(writesOf(accountConfigId)))
 				assert.ok(await write());
 			assert.ok(await importOf(accountConfigId));
+		});
+
+		/** A mailbox with a connected calendar, and what stores a change in it. */
+		const connected = async (accountConfigId: string) => {
+			const { accountId } = await repos.account.create({
+				accountConfigId,
+				username: "person@example.com",
+				email: "person@example.com",
+				imapHost: "imap.example.com",
+				imapPort: 993,
+				imapTls: true,
+				imapStartTls: false,
+				isActive: true,
+				connectionState: "authenticated",
+				syncedServices: ["Mail", "Calendar"],
+			});
+			const urlSegment = connectedCalendarUrlSegment(accountId, "team");
+			await repos.calendarStore.commit([
+				{
+					kind: "ConnectCalendar",
+					calendar: {
+						accountConfigId,
+						accountId,
+						remoteCalendarId: "team",
+						displayName: "Team",
+						color: "Cal1",
+						timezone: "Europe/Amsterdam",
+						readOnly: false,
+						subscriptionEnabled: true,
+					},
+				},
+			]);
+			return async (changeId = randomId()): Promise<string> => {
+				await repos.calendarStore.commit([
+					{
+						kind: "PutChange",
+						change: {
+							calendarObjectId: randomId(),
+							calendarId: deriveCalendarId(accountConfigId, urlSegment),
+							resourceName: changeId,
+							accountConfigId,
+							recurrenceId: "",
+							changeId,
+							kind: "Put",
+							state: "Pending",
+							baseIcalData: "",
+							icalData: "BEGIN:VCALENDAR",
+							reason: "",
+						},
+					},
+				]);
+				return changeId;
+			};
+		};
+
+		test("one is only removed with the open changes that were seen, and gets no other after that", async () => {
+			const { calendarChange } = repos.calendarStore.repos;
+			const accountConfigId = await savedAccountConfig(stores.app.db);
+			const other = await savedAccountConfig(stores.app.db);
+			const [change, changeElsewhere] = [
+				await connected(accountConfigId),
+				await connected(accountConfigId),
+			];
+			const seen = [await change(), await changeElsewhere()];
+			const kept = await (await connected(other))();
+			const removeWith = (changeIds: string[]) =>
+				repos.calendarStore.commit([
+					{ kind: "RemoveAccountConfig", accountConfigId, changeIds },
+				]);
+
+			const before = await everything();
+			for (const changeIds of [[], seen.slice(1), [kept]])
+				await assert.rejects(removeWith(changeIds), CalendarOvertakenError);
+			assert.equal(await everything(), before);
+
+			await removeWith(seen);
+
+			assert.deepEqual(await calendarChange.list(accountConfigId), []);
+			const { deletedAt } = await repos.accountConfig.get(accountConfigId);
+			assert.ok(deletedAt);
+			assert.equal((await calendarChange.list(other)).length, 1);
+			assert.equal((await repos.accountConfig.get(other)).deletedAt, undefined);
+			const after = await everything();
+			await assert.rejects(change(), CalendarOvertakenError);
+			assert.equal(await everything(), after);
 		});
 
 		test("a calendar that is gone gets no address and no task", async () => {

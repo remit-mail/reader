@@ -222,7 +222,7 @@ model EmptyTrashConflict is FolderRoleConflict;
 @doc("""
   The same flat 409 body. Nothing was removed.
   
-  `code: "open_changes"` — the account has calendar changes that may not have reached the provider, and the request doesn't stand for exactly those. It has no confirmation, or a change was made or sent since. Read `listAccountOpenChanges` again and ask the user again. No `details`.
+  `code: "open_changes"` — there are calendar changes that may not have reached the provider, and the request doesn't stand for exactly those. It has no confirmation, or a change was made or sent since. Read `listAccountOpenChanges` again, or `listMyOpenChanges` for `deleteMe`, and ask the user again. No `details`.
   """)
 model OpenChangesConflict is ConflictError;
 
