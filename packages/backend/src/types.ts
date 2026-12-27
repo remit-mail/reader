@@ -1,4 +1,5 @@
 import type { Operations } from "@remit/api-openapi-types";
+import type { ConnectedApps } from "@remit/auth-service/connected-apps";
 import type { PeopleDirectory } from "@remit/auth-service/people";
 import type { Context } from "openapi-backend";
 import type { ApiConfig } from "./config/api-config.js";
@@ -29,6 +30,11 @@ export type PersonSettingsOperationIds = MatchPrefix<
 >;
 
 export type PeopleOperationIds = MatchPrefix<"PeopleOperations_", OperationIds>;
+
+export type ConnectedAppOperationIds = MatchPrefix<
+	"ConnectedAppOperations_",
+	OperationIds
+>;
 
 export type AccountOperationIds = MatchPrefix<
 	"AccountOperations_",
@@ -261,6 +267,7 @@ export interface HandlerContext<K extends QueueName = never> {
 	identity: UserIdentity;
 	operator?: boolean;
 	peopleDirectory?: PeopleDirectory | null;
+	connectedApps?: ConnectedApps | null;
 	config: ApiConfig;
 }
 

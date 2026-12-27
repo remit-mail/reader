@@ -1,3 +1,4 @@
+import type { ConnectedApps } from "@remit/auth-service/connected-apps";
 import type { PeopleDirectory } from "@remit/auth-service/people";
 import type {
 	APIGatewayProxyEvent,
@@ -19,6 +20,7 @@ export interface ApiEventHandlerOptions<K extends QueueName> {
 	localIdentity: HandlerIdentity;
 	client: () => Promise<RemitClient<K>>;
 	peopleDirectory: () => Promise<PeopleDirectory | null>;
+	connectedApps: () => Promise<ConnectedApps | null>;
 }
 
 export type ApiEventHandler = (
@@ -71,6 +73,7 @@ export const createApiEventHandler =
 			localIdentity,
 			client,
 			peopleDirectory,
+			connectedApps,
 		}: ApiEventHandlerOptions<NoInfer<K>>,
 	): ApiEventHandler =>
 	(event, context) =>
@@ -85,6 +88,7 @@ export const createApiEventHandler =
 						: getIdentityFromEvent(event, localIdentity),
 				operator: async () => true,
 				peopleDirectory,
+				connectedApps,
 			},
 			context.awsRequestId,
 		);

@@ -14,6 +14,8 @@ import {
 	openIdentityStore,
 	type PeopleAdmin,
 } from "@remit/auth-service";
+import { createConnectedApps } from "@remit/auth-service/connected-apps";
+import { describeScopes } from "@remit/auth-service/scopes";
 import {
 	createJwtVerifier,
 	resolveVerifierConfig,
@@ -1750,6 +1752,27 @@ describe("the token door", () => {
 		assert.equal((await api(bearer, labels)).status, 200);
 		assert.match(await appsPage(), new RegExp(`value="${clientId}"`));
 		await form("/apps", { client_id: clientId }, cookie);
+		await refusedWith(await api(bearer, labels), 401);
+	});
+
+	it("neither sees nor disconnects an app, and shuts when the web app disconnects it", async () => {
+		const { token: bearer, clientId } = await signIn();
+		for (const [method, path] of [
+			["GET", "/connected-apps"],
+			["DELETE", `/connected-apps/${clientId}`],
+		] as const) {
+			const refused = await api(bearer, path, { method });
+			const { code } = (await refusedWith(refused, 403)) as { code: string };
+			assert.equal(code, "forbidden");
+		}
+		const connectedApps = createConnectedApps(database.db);
+		const listed = await connectedApps.list(ownerId);
+		assert.deepEqual(
+			listed.find((app) => app.clientId === clientId)?.permissions,
+			describeScopes(PERMISSIONS.split(" ")),
+		);
+		assert.equal((await api(bearer, labels)).status, 200);
+		await connectedApps.disconnect(ownerId, clientId);
 		await refusedWith(await api(bearer, labels), 401);
 	});
 

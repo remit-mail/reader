@@ -8,11 +8,20 @@ import {
 	type Scope,
 } from "@better-auth/oauth-provider";
 import {
+	type ConnectedApps,
+	createConnectedApps,
+} from "@remit/auth-service/connected-apps";
+import {
 	ACCOUNT_DISABLED,
 	type AuditRecord,
 	CLIENT_IP_HEADER,
 	SIGN_IN_DISABLED,
 } from "@remit/auth-service/constants";
+import {
+	MCP_OPERATOR_SCOPE,
+	MCP_SCOPES,
+	OFFLINE_ACCESS_SCOPE,
+} from "@remit/auth-service/scopes";
 import {
 	type BetterAuthOptions,
 	type BetterAuthPlugin,
@@ -35,11 +44,6 @@ import { serializeSignedCookie } from "better-call";
 import { z } from "zod";
 import { approveDevice, denyDevice } from "./device-decision.js";
 import type { McpDatabase } from "./mcp-database.js";
-import {
-	MCP_OPERATOR_SCOPE,
-	MCP_SCOPES,
-	OFFLINE_ACCESS_SCOPE,
-} from "./scopes.js";
 import type { TokenVerifier } from "./token-verifier.js";
 
 export const AUTH_BASE_PATH = "/auth";
@@ -220,47 +224,10 @@ const hasResource = (fields: unknown): boolean =>
 	fields !== null &&
 	(fields as { resource?: unknown }).resource !== undefined;
 
-interface ConsentRow {
-	clientId: string;
-	scopes: string[];
-	createdAt: Date;
-}
-
-interface ClientRow {
-	name: string | null;
-}
-
-interface ConnectedApp {
-	clientId: string;
-	clientName: string;
-	scopes: string[];
-	connectedAt: Date;
-}
-
 const grantOf = (userId: string, clientId: string) => [
 	{ field: "userId", value: userId },
 	{ field: "clientId", value: clientId },
 ];
-
-const disconnect = async (
-	{ context: { adapter } }: GenericEndpointContext,
-	userId: string,
-	clientId: string,
-): Promise<void> => {
-	const grant = grantOf(userId, clientId);
-	const revoked = new Date();
-	await adapter.deleteMany({ model: "oauthConsent", where: grant });
-	await adapter.updateMany({
-		model: "oauthRefreshToken",
-		where: grant,
-		update: { revoked },
-	});
-	await adapter.updateMany({
-		model: "oauthAccessToken",
-		where: grant,
-		update: { revoked },
-	});
-};
 
 const refuseDisabled = async (
 	identity: McpIdentity,
@@ -386,6 +353,7 @@ const remitMcpBridge = (
 	origin: string,
 	oauthOptions: OAuthOptions<Scope[]>,
 	signInEnabled: boolean,
+	connectedApps: ConnectedApps,
 ) => {
 	const resource = mcpResource(origin);
 	return {
@@ -480,31 +448,10 @@ const remitMcpBridge = (
 			remitMcpConnectedApps: createAuthEndpoint(
 				CONNECTED_APPS_API_PATH,
 				{ method: "GET", use: [sessionMiddleware] },
-				async (ctx) => {
-					const consents = await ctx.context.adapter.findMany<ConsentRow>({
-						model: "oauthConsent",
-						where: [{ field: "userId", value: ctx.context.session.user.id }],
-					});
-					const apps = new Map<string, ConnectedApp>();
-					for (const consent of consents) {
-						const known = apps.get(consent.clientId);
-						if (known) {
-							known.scopes = [...new Set([...known.scopes, ...consent.scopes])];
-							continue;
-						}
-						const client = await ctx.context.adapter.findOne<ClientRow>({
-							model: "oauthClient",
-							where: [{ field: "clientId", value: consent.clientId }],
-						});
-						apps.set(consent.clientId, {
-							clientId: consent.clientId,
-							clientName: client?.name ?? consent.clientId,
-							scopes: consent.scopes,
-							connectedAt: consent.createdAt,
-						});
-					}
-					return ctx.json({ apps: [...apps.values()] });
-				},
+				async (ctx) =>
+					ctx.json({
+						apps: await connectedApps.list(ctx.context.session.user.id),
+					}),
 			),
 			remitMcpRevokeClient: createAuthEndpoint(
 				REVOKE_CLIENT_API_PATH,
@@ -514,8 +461,7 @@ const remitMcpBridge = (
 					body: z.object({ client_id: z.string().min(1) }),
 				},
 				async (ctx) => {
-					await disconnect(
-						ctx,
+					await connectedApps.disconnect(
 						ctx.context.session.user.id,
 						ctx.body.client_id,
 					);
@@ -621,7 +567,7 @@ const remitMcpBridge = (
 							grant?.clientId === ctx.body.client_id &&
 							grant?.resources?.includes(apiResource(origin))
 						) {
-							await disconnect(ctx, grant.userId, grant.clientId);
+							await connectedApps.disconnect(grant.userId, grant.clientId);
 						}
 					}),
 				},
@@ -827,6 +773,7 @@ const buildMcpAuthOptions = (
 				config.origin,
 				oauthOptions,
 				config.signInEnabled,
+				createConnectedApps(database.db),
 			),
 		],
 	} satisfies BetterAuthOptions;
