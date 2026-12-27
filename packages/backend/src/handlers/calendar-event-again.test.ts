@@ -931,6 +931,99 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			);
 		});
 
+		/** Every date the person sees in September, in all calendars. */
+		const shown = async (): Promise<string[]> => {
+			const { items } = (await ask(listEvents as never, {
+				query: { from: "2026-09-01T00:00:00Z", to: "2026-10-01T00:00:00Z" },
+			})) as unknown as { items: { start: string; summary: string }[] };
+			return items
+				.map(({ start, summary }) => `${start.slice(8, 10)} ${summary}`)
+				.sort();
+		};
+		const DAILY = { recurrenceRule: "FREQ=DAILY;COUNT=6" };
+		/** From the fourth date on it is a dinner without Cleo. */
+		const changeFollowing = (event: CalendarObjectItem) =>
+			ask(updateEvent as never, {
+				...addressed(event),
+				query: {
+					calendarId: event.calendarId,
+					scope: "Following",
+					recurrenceId: "2026-09-05T10:00:00Z",
+				},
+				requestBody: { summary: "Dinner", attendees: people(ANNA, BEN) },
+			});
+		const LUNCHES = ["02 Lunch", "03 Lunch", "04 Lunch"];
+		const DINNERS = ["05 Dinner", "06 Dinner", "07 Dinner"];
+
+		const assertRefused = async (attempt: Try): Promise<void> => {
+			const { statusCode, body } = await attempt();
+			const { code } = body as unknown as { code: string };
+			assert.deepEqual([statusCode, code], [400, "series_has_changed_dates"]);
+		};
+
+		it("refuses to save a series again after a change of this and following", async () => {
+			const eventId = anEventId();
+			const again = (more = {}) => create({ eventId, ...DAILY, ...more });
+			const work = await client.calendarCollection.createExclusive({
+				accountConfigId: caller.identity.accountConfigId,
+				urlSegment: "work",
+				displayName: "Work",
+				source: "UserCreated",
+			});
+			assert.ok(work);
+			const first = await again()();
+			const later = await changeFollowing(first);
+			await deliver();
+			mails = [];
+
+			await assertRefused(again());
+			await assertRefused(again({ recurrenceRule: "FREQ=DAILY;COUNT=10" }));
+			await assertRefused(again({ calendarId: work.calendarId }));
+			await assertRefused(again({ recurrenceRule: "" }));
+			await deliver();
+			assert.deepEqual(await shown(), [...LUNCHES, ...DINNERS]);
+			assert.deepEqual(mails, []);
+
+			await remove(await read(first))();
+			await assertRefused(again());
+			assert.deepEqual(await shown(), DINNERS);
+
+			await remove(later)();
+			await again()();
+			assert.equal((await shown()).length, 6);
+		});
+
+		it("refuses to save a series again when this and following changes during that save", async () => {
+			const eventId = anEventId();
+			const event = await create({ eventId, ...DAILY })();
+			const { calendarObject } = client;
+			let isCut = false;
+			const slow = {
+				...caller,
+				client: {
+					...caller.client,
+					calendarObject: Object.assign(Object.create(calendarObject), {
+						listByUidPrefix: async (
+							...asked: Parameters<typeof calendarObject.listByUidPrefix>
+						) => {
+							const found = await calendarObject.listByUidPrefix(...asked);
+							if (!isCut) {
+								isCut = true;
+								await changeFollowing(event);
+							}
+							return found;
+						},
+					}),
+				},
+			};
+
+			await assertRefused(
+				create({ eventId, ...DAILY, summary: "Brunch" }, slow),
+			);
+
+			assert.deepEqual(await shown(), [...LUNCHES, ...DINNERS]);
+		});
+
 		/** An event of somebody else, with the reader as its guest. */
 		const invitation = async (
 			series: string[] = [],
