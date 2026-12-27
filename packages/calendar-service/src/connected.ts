@@ -141,10 +141,10 @@ export const planConnectedEdit = async ({
 	if (!written) throw new Error("only an event that is there can be deleted");
 	const { resourceName } = written;
 	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
-	const samePart = open?.recurrenceId === recurrenceId;
-	const isPending = open?.state === CalendarChangeState.Pending;
-	const isReplaceable = isPending || isWaitingInvitation(resourceName);
-	if (open && write.kind === "PutObject" && !(samePart && isReplaceable)) {
+	// One that was put back is over, and only says so.
+	const pending = open?.state === CalendarChangeState.Pending ? open : null;
+	const samePart = pending?.recurrenceId === recurrenceId;
+	if (pending && write.kind === "PutObject" && !samePart) {
 		return calendarFailure(
 			"ChangeOpen",
 			"Another change of this event comes first.",
@@ -157,19 +157,14 @@ export const planConnectedEdit = async ({
 		? await partOf(startsFrom ?? object.icalData)
 		: { ok: true as const, value: "" };
 	if (!seen.ok) return seen;
-	// A change that waits for the person shows the provider's version, so that is
-	// what they saw. Unless the provider has none: then it stays a new event.
-	const startsAt =
-		open && samePart && (isPending || open.baseIcalData === "")
-			? open.baseIcalData
-			: seen.value;
+	const startsAt = pending && samePart ? pending.baseIcalData : seen.value;
 	const left =
 		kind === CalendarChangeKind.Put && write.kind === "PutObject"
 			? await partOf(write.object.icalData)
 			: { ok: true as const, value: "" };
 	if (!left.ok) return left;
 
-	const attempt = samePart ? open?.attempt : undefined;
+	const attempt = samePart ? pending?.attempt : undefined;
 	const change: PutCalendarChangeInput = {
 		calendarObjectId,
 		calendarId,

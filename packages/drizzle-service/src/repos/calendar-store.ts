@@ -16,6 +16,7 @@ import {
 import {
 	AccountAuthType,
 	AccountService,
+	CalendarChangeState,
 	CalendarSource,
 } from "@remit/domain-enums";
 import {
@@ -190,6 +191,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 		return and(
 			eq(calendarChangeTable.accountConfigId, accountConfigId),
 			eq(calendarChangeTable.calendarId, calendarId),
+			eq(calendarChangeTable.state, CalendarChangeState.Pending),
 		);
 	}
 
@@ -476,7 +478,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 										eq(calendarChangeTable.changeId, change.changeId),
 										eq(calendarChangeTable.updatedAt, change.updatedAt),
 									)
-								: undefined,
+								: eq(calendarChangeTable.state, CalendarChangeState.Pending),
 						),
 					);
 				return [

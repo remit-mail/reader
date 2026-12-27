@@ -13,7 +13,11 @@ import type {
 	ICalendarStore,
 } from "@remit/data-ports";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
-import { CalendarChangeState, CalendarInviteAnswer } from "@remit/domain-enums";
+import {
+	CalendarChangeState,
+	CalendarInviteAnswer,
+	CalendarSuggestionState,
+} from "@remit/domain-enums";
 import type { RemotePart, UnreadablePart } from "@remit/mail-oauth-service";
 
 const ANSWERS = Object.values(CalendarInviteAnswer);
@@ -129,6 +133,35 @@ export const seekInvitation = async (
 		},
 	};
 	return { kind: open ? "Overtaken" : "Move", event, part };
+};
+
+/** Lets the cards of an event show the answer that is on it, or ask again. */
+export const cardsAsIn = async (
+	{ repos }: Pick<ICalendarStore, "repos">,
+	{ accountConfigId, calendarObjectId }: CalendarChangeItem,
+	{ remoteCalendarId }: CalendarCollectionItem,
+	icalData: string,
+): Promise<CalendarWrite[]> => {
+	const cards = await repos.calendarSuggestion.listByAcceptedCalendarObjects(
+		accountConfigId,
+		[calendarObjectId],
+	);
+	const address = calendarAddressOf(remoteCalendarId);
+	const answer = icalData && (await answerOn(icalData, address));
+	return cards.map(({ suggestionId }) => ({
+		kind: "SettleSuggestion",
+		accountConfigId,
+		suggestionId,
+		settle: answer
+			? {
+					state: SUGGESTION_STATE_OF_ANSWER[answer],
+					acceptedCalendarObjectId: calendarObjectId,
+				}
+			: {
+					state: CalendarSuggestionState.Pending,
+					acceptedCalendarObjectId: "",
+				},
+	}));
 };
 
 /** Lets the cards that point to one event point to another, with its answer. */

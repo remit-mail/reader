@@ -94,10 +94,7 @@ export const removingSeenChanges = async (
 	confirmed: string | undefined,
 	remove: (changeIds: string[]) => Promise<unknown>,
 ): Promise<void> => {
-	const { changes, confirmation } = await openChangesOf(client, accounts);
-	if (changes.length > 0 && confirmed !== confirmation) {
-		throw openChangesRefusal();
-	}
+	const { changes } = await openChangesOf(client, accounts);
 	await remove(changes.map(({ changeId }) => changeId)).catch(
 		(error: unknown) => {
 			throw error instanceof CalendarOvertakenError

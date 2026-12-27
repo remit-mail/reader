@@ -72,6 +72,7 @@ import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { base36uuid, deriveCalendarObjectId } from "@remit/data-ports/id";
 import {
 	CalendarChangeKind,
+	CalendarChangeState,
 	CalendarComponentSet,
 	CalendarInviteMethod,
 	CalendarSource,
@@ -808,7 +809,7 @@ const findMadeBefore = async (
 			calendarObjectId,
 		);
 		if (object) return { ok: true, value: { collection, object } };
-		if (change) {
+		if (change?.state === CalendarChangeState.Pending) {
 			return refuseCalendar(
 				"ChangeOpen",
 				"The delete of this event comes first.",
