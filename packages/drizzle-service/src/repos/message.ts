@@ -2346,9 +2346,16 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const otherListing = alias(threadMessageTable, "other_listing");
 		return this.places().where(
 			and(
-				isWaiting,
-				// The plus keeps SQLite off the index of the folder, which has all its mail.
-				sql`+${messageTable.mailboxId} = ${mailboxId}`,
+				inArray(
+					messageTable.messageId,
+					this.db
+						.select({ messageId: messageTable.messageId })
+						.from(messageTable)
+						.where(
+							// The plus keeps SQLite off the index that has all mail of the folder.
+							and(isWaiting, sql`+${messageTable.mailboxId} = ${mailboxId}`),
+						),
+				),
 				gt(messageTable.uid, 0),
 				eq(threadMessageTable.mailboxId, mailboxId),
 				eq(threadMessageTable.isDeleted, true),

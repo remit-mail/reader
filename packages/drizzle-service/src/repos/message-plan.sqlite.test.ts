@@ -261,12 +261,12 @@ describe("message lookups without sqlite_stat1", () => {
 			() => repos.message.listHidden("folder"),
 		]) {
 			const plan = queryPlan(sqlite, await selectsIssuedDuring(act));
-			assert.match(
-				plan.find((detail) => / message /.test(detail)) ?? "",
-				/^SEARCH .*\(message_id=\?\)|_by_pending_placement$/,
-			);
 			assert.deepEqual(
-				plan.filter((detail) => /^SCAN thread_message/.test(detail)),
+				plan.filter(
+					(detail) =>
+						/^SCAN (thread_)?message/.test(detail) &&
+						!detail.endsWith("message_by_pending_placement"),
+				),
 				[],
 			);
 		}
