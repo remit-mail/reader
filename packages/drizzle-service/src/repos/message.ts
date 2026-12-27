@@ -1925,6 +1925,18 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return this.places().where(inList(messageTable.messageId, messageIds));
 	}
 
+	async placesIn(
+		accountConfigId: string,
+		mailboxId: string,
+	): Promise<MailPlace[]> {
+		return this.places().where(
+			and(
+				eq(threadMessageTable.accountConfigId, accountConfigId),
+				eq(threadMessageTable.mailboxId, mailboxId),
+			),
+		);
+	}
+
 	async takeWaiting(
 		mailboxIds: readonly string[],
 		since: number,
@@ -1993,10 +2005,11 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
-	async leaveToRounds({ messageId, listedIn }: MailPlace): Promise<void> {
+	async leaveToRounds(place: MailPlace): Promise<void> {
+		const { messageId, listedIn, isHidden } = place;
 		await this.relist(
 			messageId,
-			{ status: "active" },
+			{ status: "active", abandonedMutation: isHidden ? "delete" : "none" },
 			{ mailboxId: listedIn },
 			and(
 				eq(threadMessageTable.messageId, messageId),

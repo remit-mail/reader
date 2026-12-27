@@ -6,17 +6,12 @@ import {
 } from "@remit/backend/folder-role-appointments";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
-import type {
-	MailboxDeleteEvent,
-	MailboxRenameEvent,
-	MessageMoveEvent,
-} from "../events.js";
+import type { MailboxDeleteEvent, MailboxRenameEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import {
 	processMailboxManagement,
 	recordGivenUpChange,
 } from "./mailbox-management.js";
-import { handleMessageMove } from "./message-move.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 
 /** Without INBOX a sync takes the server for one that is failing. */
@@ -428,18 +423,13 @@ describe("a folder sync finishes a delete that already happened on the server", 
 
 	it("gives back the mail that was on its way out, as for any other folder", async () => {
 		const w = await world();
-		const { accountConfigId, accountId } = w.account;
 		const archive = await w.folder("Archive");
 		const work = await w.folder("Work");
 		const { messageId } = await w.message(work);
 		await w.client.message.update(messageId, { category: "newsletter" });
-		await w.client.messageMove.moveMessage(
-			accountConfigId,
-			messageId,
-			archive.mailboxId,
-			accountId,
-			work.mailboxId,
-		);
+		await w.client.moveMails(w.account.accountId, [messageId], {
+			to: archive.mailboxId,
+		});
 		await ask.delete(w, work.mailboxId);
 		w.imap.renameFolder("Work", "Projects");
 
@@ -459,23 +449,17 @@ describe("a folder sync finishes a delete that already happened on the server", 
 
 	it("leaves the mail that was on its way in to its move, which gives it back", async () => {
 		const w = await world();
-		const { accountConfigId, accountId } = w.account;
 		const archive = await w.folder("Archive");
 		const work = await w.folder("Work");
 		const { messageId, uid } = await w.message(archive);
-		await w.client.messageMove.moveMessage(
-			accountConfigId,
-			messageId,
-			work.mailboxId,
-			accountId,
-			archive.mailboxId,
-		);
-		const move = w.queued().at(-1) as unknown as MessageMoveEvent;
+		await w.client.moveMails(w.account.accountId, [messageId], {
+			to: work.mailboxId,
+		});
 		await ask.delete(w, work.mailboxId);
 		w.imap.removeFolder("Work");
 
 		await sync(w);
-		await handleMessageMove(move, w.ctx(), 1);
+		await w.runChanges();
 
 		assert.equal(await folder(w, work.mailboxId), undefined);
 		const row = await w.row(messageId);

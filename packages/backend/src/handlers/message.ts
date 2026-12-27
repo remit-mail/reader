@@ -427,41 +427,27 @@ export const MessageBulkOperations = {
 		if (!found) return { successCount: 0, failureCount: messageIds.length };
 		const [accountId, presentIds] = found;
 
-		// TrashService handles: Message + ThreadMessage updates + SQS events
-		const { refusedMessageIds, trashed, delayedMessageIds } =
-			await client.trash.deleteMessages(
-				accountConfigId,
-				presentIds,
-				accountId,
-				{
-					permanent,
+		const { moved, trashMailboxId } = permanent
+			? { moved: [], trashMailboxId: undefined }
+			: await client.trash.moveToTrash(
+					accountId,
+					presentIds,
 					expectedMailboxId,
-					onlyInTrash: confirmation !== undefined,
-				},
-			);
-
-		// A row whose placement changed under the batch is reported, not dropped, and
-		// so is a message that is gone. The response already carries per-row counts, which is the honest shape
-		// for a batch that partly applied — a 409 over it would deny the deletes
-		// that did happen, and silence leaves the client's optimistic removal to
-		// reappear with nothing said (imap-mutations R3).
+				);
+		// The caller hears of a message that stayed, because the app had hidden it.
 		const deleted = new Set(
-			presentIds.filter((id) => !refusedMessageIds.includes(id)),
+			permanent
+				? await client.trash.erase(accountId, presentIds, {
+						expectedMailboxId,
+						onlyInTrash: confirmation !== undefined,
+					})
+				: moved.map(({ messageId }) => messageId),
 		);
 		const successCount = messageIds.filter((id) => deleted.has(id)).length;
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(
-				ctx.config,
-				trashed.map(({ messageId, threadId = "", mailboxId }) => ({
-					messageId,
-					threadId,
-					from: mailboxId,
-				})),
-				trashed[0]?.trashMailboxId,
-			),
-			...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
+			...movedOutcomes(ctx.config, moved, trashMailboxId),
 		};
 	},
 

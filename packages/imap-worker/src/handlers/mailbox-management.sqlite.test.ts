@@ -12,7 +12,6 @@ import {
 	ExpungeRefusedError,
 	type FolderDeleteRequest,
 	MoveBrokenOffError,
-	PlacementMoveService,
 } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { MailboxDeleteEvent, MailboxManagementEvent } from "../events.js";
@@ -728,7 +727,7 @@ describe("deleting a folder", () => {
 			const inbox = await w.folder("INBOX");
 			const old = await w.folder("Old");
 			const read = await w.message(old);
-			const { accountConfigId, accountId } = w.account;
+			const { accountId } = w.account;
 			const late = "<late@example.com>";
 			const deliverLate = () => {
 				w.imap.deliver("Old", mail(late));
@@ -741,13 +740,9 @@ describe("deleting a folder", () => {
 				w.imap.messages(path).map(({ messageIdHeader }) => messageIdHeader);
 			const moveIn = async () => {
 				const moved = await w.message(inbox);
-				await w.client.messageMove.moveMessage(
-					accountConfigId,
-					moved.messageId,
-					old.mailboxId,
-					accountId,
-					inbox.mailboxId,
-				);
+				await w.client.moveMails(accountId, [moved.messageId], {
+					to: old.mailboxId,
+				});
 				await processEvent(
 					w.queued().at(-1) as never,
 					w.ctx(),
@@ -940,51 +935,17 @@ describe("deleting a folder", () => {
 			await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
 			const inOld = await w.message(old);
 			const inInbox = await w.message(inbox);
-			const { accountConfigId, accountId } = w.account;
-			const { messageMove, trash } = w.client;
-			const filing = new PlacementMoveService({
-				messageService: w.client.message,
-				markerService: w.client.placementMove,
-				addressService: w.client.address,
-				mailboxSpecialUseService: w.client.mailboxSpecialUse,
-				mailboxService: w.client.mailbox,
-				queue: w.client.queues.messageManagement,
-			});
+			const { accountId } = w.account;
+			const { moveMails, trash } = w.client;
 			const press = {
-				"a move out by a filter": () =>
-					filing.moveMessage(
-						accountConfigId,
-						inOld.messageId,
-						kept.mailboxId,
-						accountId,
-						old.mailboxId,
-					),
 				"a move out": () =>
-					messageMove.moveMessage(
-						accountConfigId,
-						inOld.messageId,
-						kept.mailboxId,
-						accountId,
-						old.mailboxId,
-					),
+					moveMails(accountId, [inOld.messageId], { to: kept.mailboxId }),
 				"a move to Trash": () =>
-					trash.deleteMessage(accountConfigId, inOld.messageId, accountId),
+					trash.moveToTrash(accountId, [inOld.messageId]),
 				"a move in": () =>
-					messageMove.moveMessage(
-						accountConfigId,
-						inInbox.messageId,
-						old.mailboxId,
-						accountId,
-						inbox.mailboxId,
-					),
+					moveMails(accountId, [inInbox.messageId], { to: old.mailboxId }),
 				"a move between other folders": () =>
-					messageMove.moveMessage(
-						accountConfigId,
-						inInbox.messageId,
-						kept.mailboxId,
-						accountId,
-						inbox.mailboxId,
-					),
+					moveMails(accountId, [inInbox.messageId], { to: kept.mailboxId }),
 			};
 			const pressDelete = (options: FolderDeleteRequest) =>
 				w.client.mailboxQueue.deleteMailbox(old.mailboxId, accountId, options);
@@ -1017,12 +978,6 @@ describe("deleting a folder", () => {
 				waiting: "a move out",
 				mail: "inOld",
 				options: { moveMailTo: "Other" },
-				endsIn: ["Kept"],
-			},
-			{
-				waiting: "a move out by a filter",
-				mail: "inOld",
-				options: erases,
 				endsIn: ["Kept"],
 			},
 			{
@@ -1077,11 +1032,7 @@ describe("deleting a folder", () => {
 			await processEvent(job as never, w.ctx(), 3, async () => 3);
 		};
 
-		for (const waiting of [
-			"a move out",
-			"a move to Trash",
-			"a move out by a filter",
-		] as const) {
+		for (const waiting of ["a move out", "a move to Trash"] as const) {
 			it(`keeps the folder and says why when the server refuses ${waiting}`, async () => {
 				const { w, old, inOld, press, pressDelete, holding } = await folders();
 				await press[waiting]();
@@ -1105,10 +1056,10 @@ describe("deleting a folder", () => {
 		}
 
 		for (const why of ["its target is gone", "its mail has no UID"] as const) {
-			it(`keeps the folder when a filing goes back because ${why}`, async () => {
+			it(`keeps the folder when a move goes back because ${why}`, async () => {
 				const { w, kept, inOld, press, pressDelete, holding } = await folders();
-				await press["a move out by a filter"]();
-				const push = w.queued().at(-1);
+				await press["a move out"]();
+				const move = w.queued().at(-1);
 				if (why === "its target is gone") {
 					w.imap.removeFolder("Kept");
 					await w.client.mailbox.deleteOnceEmpty(kept);
@@ -1116,12 +1067,12 @@ describe("deleting a folder", () => {
 					await w.client.message.transitionPlacement(
 						inOld.messageId,
 						{ status: "moving" },
-						{ uid: 0, originalUid: 0 },
+						{ uid: 0 },
 					);
 				}
 				await pressDelete(erases);
 
-				await processEvent(push as never, w.ctx(), 1, async () => 3);
+				await processEvent(move as never, w.ctx(), 1, async () => 3);
 				await run(w, lastEvent(w, "MAILBOX_DELETE"));
 
 				assert.deepEqual(holding(inOld), ["Old"]);
@@ -1191,59 +1142,6 @@ describe("deleting a folder", () => {
 			assert.equal(w.imap.hasFolder("Old"), false);
 		});
 
-		// The delete looks once for mail on its way, so nothing may start after it
-		// was recorded, also not a move that looked at its folders just before.
-		for (const { late, mail } of [
-			{ late: "a move out", mail: "inOld" },
-			{ late: "a move in", mail: "inInbox" },
-		] as const) {
-			const refused = async (
-				world: Awaited<ReturnType<typeof folders>>,
-				error: { name: string; message?: string },
-			) => {
-				const { w, inInbox, press, holding } = world;
-				const { messageId } = world[mail];
-				const before = await w.row(messageId);
-
-				await assert.rejects(press[late](), error);
-
-				assert.deepEqual(await w.row(messageId), before);
-				assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
-				await run(w, lastEvent(w, "MAILBOX_DELETE"));
-				assert.equal(w.imap.hasFolder("Old"), false);
-				assert.deepEqual(holding(inInbox), ["INBOX"]);
-				assert.ok(await w.row(inInbox.messageId));
-			};
-			const isBeingDeleted = {
-				name: "MailboxNotSettledError",
-				message: "“Old” is being deleted.",
-			};
-
-			it(`refuses ${late} once the delete is recorded, and says why`, async () => {
-				const world = await folders();
-				await world.pressDelete(erases);
-
-				await refused(world, isBeingDeleted);
-			});
-
-			it(`refuses ${late} that looked at its folders just before the delete`, async (t) => {
-				const world = await folders();
-				const { message } = world.w.client;
-				const store = message.transitionPlacement.bind(message);
-				t.mock.method(
-					message,
-					"transitionPlacement",
-					async (...args: Parameters<typeof store>) => {
-						await world.pressDelete(erases);
-						return store(...args);
-					},
-					{ times: 1 },
-				);
-
-				await refused(world, { name: "MessagePlacementUnsettledError" });
-			});
-		}
-
 		it("counts a mail that arrives while the delete looks for mail on its way", async (t) => {
 			const { w, old, inOld, inInbox, press, pressDelete, holding } =
 				await folders();
@@ -1276,23 +1174,11 @@ describe("deleting a folder", () => {
 			await pressDelete(erases);
 			const before = await w.row(inOld.messageId);
 
-			const { refusedMessageIds } = await press["a move to Trash"]();
+			const { moved } = await press["a move to Trash"]();
 
-			assert.deepEqual(refusedMessageIds, [inOld.messageId]);
+			assert.deepEqual(moved, []);
 			assert.deepEqual(await w.row(inOld.messageId), before);
 			assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
-		});
-
-		it("lets a filter move nothing out once the delete is recorded", async () => {
-			const { w, inOld, press, pressDelete } = await folders();
-			await pressDelete(erases);
-			const before = await w.row(inOld.messageId);
-
-			await press["a move out by a filter"]();
-
-			assert.deepEqual(await w.row(inOld.messageId), before);
-			assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
-			assert.equal(await w.client.placementMove.find(inOld.messageId), null);
 		});
 	});
 

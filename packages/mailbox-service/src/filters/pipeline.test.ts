@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	type AccountItem,
-	type CreateFilterInput,
 	FILTER_NO_ACTION,
 	type FilterItem,
 	filterRuleFromClauses,
@@ -51,15 +50,6 @@ const fromGithub: FilterMessage = {
 	fromName: "npm",
 	subject: "A new version of left-pad is available",
 	text: "body",
-	listId: "",
-	classifierScores: [],
-};
-
-const receipt: FilterMessage = {
-	from: "billing@stripe.com",
-	fromName: "Stripe",
-	subject: "Your receipt",
-	text: "Thanks for your payment",
 	listId: "",
 	classifierScores: [],
 };

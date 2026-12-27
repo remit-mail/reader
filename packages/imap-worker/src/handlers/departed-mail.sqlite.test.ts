@@ -7,13 +7,11 @@ import {
 	MailboxSpecialUse,
 	MailboxSyncStatus,
 	MessageCategory,
-	MessageMutation,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { eml, imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
 import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
-import { askFor, KINDS } from "../test-helpers/changes-of-place.js";
 import {
 	mail,
 	openStore,
@@ -21,9 +19,6 @@ import {
 	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
-import { handleMessageDelete } from "./message-delete.js";
-import { handleMessageMove } from "./message-move.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
 import { syncMessages } from "./sync-messages.js";
@@ -327,11 +322,14 @@ describe("a round that misses a mail", () => {
 		await w.message(inbox);
 		const moving = await w.message(inbox);
 		await w.message(work);
-		await askFor("move", w, moving.messageId, inbox, work);
+		await w.client.moveMails(w.account.accountId, [moving.messageId], {
+			to: work.mailboxId,
+		});
 
 		await round(w, work, [moving.messageId]);
 
-		assert.equal((await w.row(moving.messageId))?.mailboxId, work.mailboxId);
+		const [listing] = await w.threadRows(moving.messageId);
+		assert.equal(listing?.mailboxId, work.mailboxId);
 	});
 
 	it("keeps a mail without a UID while its folder has a mail that can't be read", async () => {
@@ -574,127 +572,57 @@ describe("a mail that another program moved from the inbox to Junk", () => {
 	});
 });
 
-const runChange = (w: World, ctx = w.ctx(), attempt = 1): Promise<void> => {
-	const job = w
-		.queued()
-		.find(({ type }) =>
-			["MESSAGE_MOVE", "MESSAGE_DELETE", "PLACEMENT_MOVE_PUSH"].includes(
-				String(type),
-			),
-		) as never as { type: string };
-	switch (job.type) {
-		case "MESSAGE_MOVE":
-			return handleMessageMove(job as never, ctx, attempt);
-		case "MESSAGE_DELETE":
-			return handleMessageDelete(job as never, ctx, attempt);
-		default:
-			return handlePlacementMovePush(job as never, ctx, attempt);
+describe("a move whose mail another program took first", () => {
+	const arrange = async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const travel = await w.folder("Travel");
+		const message = await w.message(inbox);
+		await label(w, message);
+		await syncFolders(w);
+		w.queue.sent.length = 0;
+		await w.client.moveMails(w.account.accountId, [message.messageId], {
+			to: travel.mailboxId,
+		});
+		w.imap.expunge("INBOX", message.uid);
+		return { w, inbox, travel, message };
+	};
+
+	for (const gone of ["source", "target"] as const) {
+		it(`keeps its labels when the mail did arrive and the ${gone} folder is gone`, async () => {
+			const { w, inbox, travel, message } = await arrange();
+			const place = gone === "source" ? travel : await w.folder("Third");
+			w.imap.deliver(place.fullPath, mail(message.messageIdHeader));
+			await w.client.mailbox.deleteOnceEmpty(
+				await w.client.mailbox.get(
+					w.account.accountId,
+					(gone === "source" ? inbox : travel).mailboxId,
+				),
+			);
+
+			await w.runChanges();
+			await round(w, place);
+
+			const row = await w.row(message.messageId);
+			assert.equal(row?.mailboxId, place.mailboxId);
+			assert.equal(await labels(w, message), 1);
+		});
 	}
-};
 
-const NOT_DONE = {
-	"move to Trash": MessageMutation.delete,
-	"permanent delete": MessageMutation.delete,
-	move: MessageMutation.move,
-	filing: MessageMutation.none,
-};
+	it("keeps its labels when the mail did arrive while its folder is renumbered", async () => {
+		const { w, travel, message } = await arrange();
+		w.imap.deliver("Travel", mail(message.messageIdHeader));
+		w.imap.renumber("INBOX", 2);
 
-for (const kind of KINDS) {
-	describe(`a ${kind} that Remit gave up`, () => {
-		const arrange = async () => {
-			const w = await store.world();
-			const inbox = await w.folder("INBOX");
-			const travel = await w.folder("Travel");
-			const trash = await w.folder("Trash", {
-				specialUse: MailboxSpecialUse.Trash,
-			});
-			const message = await w.message(inbox);
-			await label(w, message);
-			const target = kind === "move to Trash" ? trash : travel;
-			await syncFolders(w);
-			w.queue.sent.length = 0;
-			await askFor(kind, w, message.messageId, inbox, target);
-			return { w, inbox, target, message };
-		};
+		await w.runChanges();
+		await w.syncQueued();
+		await syncFolders(w);
 
-		it("removes the mail when neither folder has it", async () => {
-			const { w, inbox, message } = await arrange();
-			w.imap.expunge("INBOX", message.uid);
-
-			await runChange(w);
-
-			const row = await w.row(message.messageId);
-			assert.equal(row?.mailboxId, inbox.mailboxId);
-			assert.equal(row?.abandonedMutation, NOT_DONE[kind]);
-			assert.ok(await w.undoneAt());
-			await w.syncQueued();
-			assert.equal(await w.row(message.messageId), undefined);
-		});
-
-		if (kind === "permanent delete") return;
-
-		it("keeps its labels when the mail did arrive, also when the old folder is read first", async () => {
-			const { w, inbox, target, message } = await arrange();
-			w.imap.expunge("INBOX", message.uid);
-			await runChange(w);
-			const uid = w.imap.deliver(
-				target.fullPath,
-				mail(message.messageIdHeader),
-			);
-			await round(w, inbox, [message.messageId]);
-			assert.equal(await w.row(message.messageId), undefined);
-
-			await w.syncQueued();
-
-			const row = await w.row(message.messageId);
-			assert.equal(row?.mailboxId, target.mailboxId);
-			assert.equal(row?.uid, uid);
-			assert.equal(await labels(w, message), 1);
-		});
-
-		for (const gone of ["source", "target"] as const) {
-			it(`keeps its labels when the mail did arrive and the ${gone} folder is gone`, async () => {
-				const { w, inbox, target, message } = await arrange();
-				const { accountId } = w.account;
-				w.imap.expunge("INBOX", message.uid);
-				const place = gone === "source" ? target : await w.folder("Third");
-				w.imap.deliver(place.fullPath, mail(message.messageIdHeader));
-				await w.client.mailbox.deleteOnceEmpty(
-					await w.client.mailbox.get(
-						accountId,
-						(gone === "source" ? inbox : target).mailboxId,
-					),
-				);
-
-				await runChange(w, w.ctx(), 2);
-				await round(w, place);
-
-				assert.equal(
-					(await w.row(message.messageId))?.mailboxId,
-					place.mailboxId,
-				);
-				assert.equal(await labels(w, message), 1);
-			});
-		}
-
-		it("keeps its labels when the mail did arrive while its folder is renumbered", async () => {
-			const { w, target, message } = await arrange();
-			w.imap.expunge("INBOX", message.uid);
-			w.imap.deliver(target.fullPath, mail(message.messageIdHeader));
-			w.imap.renumber("INBOX", 2);
-
-			await runChange(w, w.ctx(), 2);
-			await w.syncQueued();
-			await syncFolders(w);
-
-			assert.equal(
-				(await w.row(message.messageId))?.mailboxId,
-				target.mailboxId,
-			);
-			assert.equal(await labels(w, message), 1);
-		});
+		const row = await w.row(message.messageId);
+		assert.equal(row?.mailboxId, travel.mailboxId);
+		assert.equal(await labels(w, message), 1);
 	});
-}
+});
 
 describe("the labels of a mail", () => {
 	it("stay when the server renumbers its folder", async () => {

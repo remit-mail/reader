@@ -24,7 +24,6 @@ import {
 	type SeededMessage,
 	type World,
 } from "@remit/imap-worker/test-helpers/test-world";
-import { TrashService } from "@remit/mailbox-service";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
@@ -59,22 +58,11 @@ beforeEach(async () => {
 	work = await mine.folder("Work");
 	trash = await mine.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
 	handled = 0;
-	const { client, queue } = mine;
+	const { client } = mine;
 	deps = {
 		apiConfig: { publicOrigin: ORIGIN, providers: async () => [] } as never,
 		apiClient: testApi(client),
-		client: {
-			...client,
-			trash: new TrashService({
-				messageService: client.message,
-				mailboxService: client.mailbox,
-				mailboxSpecialUseService: client.mailboxSpecialUse,
-				threadMessageService: client.threadMessage,
-				addressService: client.address,
-				queue: queue.fifo,
-				moveSettleTimeoutMs: 0,
-			}),
-		},
+		client,
 		logger: silentLog,
 		operatorClient: () => undefined as never,
 		folders: { settleTimeoutMs: 100, pollIntervalMs: 10, sleep },

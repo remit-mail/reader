@@ -407,20 +407,13 @@ export const composeSyncServices = (
 		queue: queues.sync,
 		logger,
 	});
-	const placement = {
-		messageService: core.message,
-		mailboxService: core.mailbox,
-		mailboxSpecialUseService: core.mailboxSpecialUse,
-		threadMessageService: core.threadMessage,
-		addressService: core.address,
+	const changeMail = {
+		message: core.message,
+		mailbox: core.mailbox,
+		mailboxSpecialUse: core.mailboxSpecialUse,
 		queue: queues.sync,
-		logger,
 	};
-	const move: MoveMails = (...mails) =>
-		moveMails(
-			{ message: core.message, mailbox: core.mailbox, queue: queues.sync },
-			...mails,
-		);
+	const move: MoveMails = (...mails) => moveMails(changeMail, ...mails);
 	return {
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
@@ -435,7 +428,7 @@ export const composeSyncServices = (
 			logger,
 		}),
 		moveMails: move,
-		trash: new TrashService(placement),
+		trash: new TrashService(changeMail),
 		spamReport: new SpamReportService({
 			messageService: core.message,
 			addressService: core.address,

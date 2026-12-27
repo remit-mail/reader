@@ -55,8 +55,6 @@ const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
 			return standard(queues.mailboxManagement);
-		case "MESSAGE_DELETE":
-		case "EMPTY_TRASH":
 		case "APPEND_SENT_MESSAGE":
 			return standard(queues.messageManagement);
 	}

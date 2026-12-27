@@ -109,7 +109,6 @@ const eraseHidden = async (
 			connection,
 			batch,
 		);
-		for (const place of left) await message.leaveToRounds(place);
 		if (isRenumbered) {
 			await mailbox.update(accountId, mailboxId, {
 				cursorState: MailboxCursorState.cursor_invalid,
@@ -121,6 +120,11 @@ const eraseHidden = async (
 		);
 		const gone = new Set(leavesForGood ? unmarked : []);
 		const removed = own.filter(({ uid }) => erased.includes(uid));
+		// Another program took these before we could.
+		const taken = own.filter((place) => !removed.includes(place));
+		for (const place of [...left, ...taken]) {
+			await message.leaveToRounds(place);
+		}
 		await message.deleteErased(
 			mailboxId,
 			removed.filter(({ uid }) => gone.has(uid)),

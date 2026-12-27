@@ -355,11 +355,6 @@ export {
 	settledFolder,
 	withinOneAccount,
 } from "./ownership.js";
-export type {
-	MessageMoveConfig,
-	MessageMoveLogger,
-	MessageMoveQueueEvent,
-} from "./placement-change.js";
 export {
 	awaitsMoveBetween,
 	awaitsOwnErase,
@@ -403,12 +398,6 @@ export {
 	type RemitRootLogger,
 	remitRootName,
 } from "./remit-root.js";
-export {
-	type RestoreSourcePlacementDeps,
-	type RestoreSourcePlacementInput,
-	type RestoreSourcePlacementOutcome,
-	restoreSourcePlacement,
-} from "./restore-source-placement.js";
 export { backfillSearchText } from "./search-text-backfill.js";
 export {
 	outcomesOf,
@@ -450,18 +439,14 @@ export {
 	SyncWarningService,
 } from "./sync-warning.js";
 export {
-	buildThreadMessageTrashUpdate,
-	type ThreadMessageRowState,
-} from "./thread-message-rows.js";
-export {
 	confirmationOf,
-	type DeleteMessagesOutcome,
-	type DeleteOptions,
+	type EraseOptions,
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
 	TrashChangedError,
 	type TrashContents,
+	type TrashDeps,
 	TrashService,
 	UnconfirmedTrashMailboxError,
 } from "./trash.js";

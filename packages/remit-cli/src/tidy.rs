@@ -242,7 +242,6 @@ struct Report {
     busy: usize,
     /// Mail that an undo didn't move, and that can still go back.
     unfinished: usize,
-    delayed: usize,
     gone: usize,
     reasons: Vec<String>,
     /// Mail of which nobody knows whether the server did it.
@@ -722,7 +721,6 @@ fn count_in(
     report: &mut Report,
 ) {
     report.accepted += number(answer.success_count);
-    report.delayed += answer.delayed_message_ids.map_or(0, |ids| ids.len());
     if let Order::Erase { .. } = order {
         if answer.failure_count > 0 {
             report.not_erased += number(answer.failure_count);
@@ -748,10 +746,6 @@ fn finish(
     left: Option<Vec<Found>>,
     later: &str,
 ) -> Result<(), Failure> {
-    if report.delayed > 0 {
-        let delayed = count(report.delayed);
-        eprintln!("The mail server gets this later, in about an hour: {delayed}");
-    }
     let mut lines = report.reasons;
     if report.unsure > 0 {
         lines.push(format!("Not sure: {}", count(report.unsure)));

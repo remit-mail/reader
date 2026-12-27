@@ -211,9 +211,10 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("the places of a mail and of a folder's hidden mail read no other mail", async () => {
+	test("the places of a mail and of a folder's mail read no other mail", async () => {
 		for (const act of [
 			() => repos.message.placesOf(["message"]),
+			() => repos.message.placesIn("config", "folder"),
 			() => repos.message.listHidden("folder"),
 		]) {
 			const plan = queryPlan(sqlite, await selectsIssuedDuring(act));

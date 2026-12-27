@@ -11,7 +11,6 @@ import type {
 import type {
 	FlagPushEvent,
 	MailboxManagementEvent,
-	MessageMoveQueueEvent,
 	SendMessageEvent,
 	SyncMessageBodyEvent,
 } from "@remit/mailbox-service";
@@ -21,7 +20,6 @@ export type SyncQueueEvent =
 	| SyncMailboxesEvent
 	| FlagPushEvent
 	| MailboxManagementEvent
-	| MessageMoveQueueEvent
 	| MoveMailEvent
 	| EraseMailEvent;
 

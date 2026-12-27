@@ -9,17 +9,15 @@ import {
 } from "@remit/domain-enums";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
+import { eml, imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import { type EmitEvent, emitFrom } from "../emit.js";
 import type {
-	MessageMoveEvent,
 	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
 } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
-import { handleMessageMove } from "./message-move.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
 import { syncMessages } from "./sync-messages.js";
@@ -1032,24 +1030,18 @@ describe("mail that stayed without its text", () => {
 
 	it("is asked for once when its move was given back and the mail is gone", async (t) => {
 		const world = await settledWorld(t);
-		const { accountConfigId, accountId } = world.account;
 		const { messageId, mailboxId, uid } = await mailIn(world, "INBOX");
 		const archive = await folderAt(world, "Archive");
-		await world.client.messageMove.moveMessage(
-			accountConfigId,
-			messageId,
-			archive.mailboxId,
-			accountId,
-			mailboxId,
-		);
-		const move = world.queued().find(({ type }) => type === "MESSAGE_MOVE");
+		await world.client.moveMails(world.account.accountId, [messageId], {
+			to: archive.mailboxId,
+		});
+		const { config } = world.ctx();
+		const { attempts } = config;
+		world.imap.failNext.MOVE = imapError("NOPERM", "Permission denied");
+		await world.runChanges({
+			config: { ...config, attempts: { ...attempts, messageMove: 1 } },
+		});
 		world.imap.expunge("INBOX", uid);
-		await handleMessageMove(
-			move as unknown as MessageMoveEvent,
-			world.ctx(),
-			1,
-		);
-		const { attempts } = world.ctx().config;
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		t.mock.timers.tick(DAY_MS + 1000);
 		const jobsForIt = async () =>
