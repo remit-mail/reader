@@ -751,6 +751,30 @@ describe("a person's change that waits", () => {
 		assert.deepEqual(queuedOf("PUSH_CALENDAR_CHANGE"), []);
 	});
 
+	it("is put back by the migration when an older version left it, and Google's version comes in", async () => {
+		const attempt = { writeId: "write-1", version: "7", icalData: "sent" };
+		await changeInRemit("event", MINE, {
+			icalData: MINE,
+			attempt: attempt as unknown as PutCalendarChangeInput["attempt"],
+		});
+		provider.put("event", planning("event", "SUMMARY:Theirs"));
+
+		store.runMigration("app", "20261227213000_put_calendar_changes_back");
+
+		const change = await changeOf("event");
+		assert.deepEqual(
+			[change?.state, change?.reason, change?.attempt],
+			[
+				CalendarChangeState.PutBack,
+				"Remit was updated while this change was on its way.",
+				undefined,
+			],
+		);
+		await run(job());
+		assert.deepEqual(readsInFull(), [true, true]);
+		assert.deepEqual(await summaries(), ["Theirs"]);
+	});
+
 	for (const [read, deleteThere] of [
 		["the changes", () => provider.cancel("event")],
 		[

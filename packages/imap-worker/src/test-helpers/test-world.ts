@@ -134,7 +134,7 @@ export const openStore = async (
 		accountConfigId?: string,
 		account?: Partial<CreateAccountInput>,
 	) => Promise<World>;
-	runMailMigration: (name: string) => void;
+	runMigration: (set: "app" | "mail", name: string) => void;
 	close: () => void;
 }> => {
 	const directory = mkdtempSync(join(tmpdir(), "imap-worker-world-"));
@@ -178,10 +178,10 @@ export const openStore = async (
 			setClient(worldClient);
 			return createWorld(worldClient, queue, accountConfigId, account);
 		},
-		runMailMigration: (name) => {
-			const mailStore = openSqlite({ filename: files.mail, mode: "open" });
-			applyMigration(mailStore, "mail", name);
-			mailStore.close();
+		runMigration: (set, name) => {
+			const database = openSqlite({ filename: files[set], mode: "open" });
+			applyMigration(database, set, name);
+			database.close();
 		},
 		close: () => {
 			_resetForTest();
