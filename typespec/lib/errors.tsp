@@ -59,7 +59,11 @@ model RequestValidationDetail {
   `unknown_occurrence`, `unmovable_recurrence_rule` and `unsplittable_series`.
   Subscribing to a calendar answers `invalid_subscription_url`, `subscription_unreachable`, or
   `subscription_too_large` with the largest feed the host takes, in megabytes,
-  in `details.maxMegabytes`. The outbox answers `mail_sync_off` to a
+  in `details.maxMegabytes`. `subscription_unreachable` says why in
+  `details.reason`: `http_status` when the address answered with an error, with
+  the status in `details.httpStatus`, `unreachable`, `timeout`, `not_a_calendar`
+  or `several_calendars`. An older server sends no `details` with it, and a newer
+  one may send another reason. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the
   account in `details.accountId`, and `forward_original_missing` to a send of a
   forward that does not have its whole original in it, with the id of the original in

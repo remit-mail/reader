@@ -333,11 +333,13 @@ const createSubscribedCalendarFor = async (
 
 	const feed = await readCalendarFeed(url.value, fetcher, maxFeedBytes);
 	if (!feed.ok) {
-		const message = `the calendar was not created: ${feed.reason}`;
-		const { maxMegabytes } = feed;
-		return maxMegabytes === undefined
-			? refuseCalendar("SubscriptionUnreachable", message)
-			: refuseCalendar("SubscriptionTooLarge", message, { maxMegabytes });
+		return refuseCalendar(
+			"maxMegabytes" in feed.details
+				? "SubscriptionTooLarge"
+				: "SubscriptionUnreachable",
+			`the calendar was not created: ${feed.reason}`,
+			feed.details,
+		);
 	}
 
 	const { repos } = deps.calendarStore;

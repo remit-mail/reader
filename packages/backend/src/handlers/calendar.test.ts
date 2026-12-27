@@ -1041,12 +1041,14 @@ describe("a subscribed calendar", () => {
 		const created = await subscribe(account, serving("nope", 401));
 
 		assert.ok(!created.ok);
-		assert.equal(created.error.code, "SubscriptionUnreachable");
-		assert.equal(
-			created.error.message,
-			"the calendar was not created: the feed answered HTTP 401",
-		);
-		assert.equal(created.error.message.includes("private-0ddba11"), false);
+		assert.deepEqual(badRequest(created.error), {
+			statusCode: 400,
+			body: {
+				code: "subscription_unreachable",
+				message: "the calendar was not created: the feed answered HTTP 401",
+				details: { reason: "http_status", httpStatus: "401" },
+			},
+		});
 		assert.deepEqual(await account.collections(), []);
 	});
 
