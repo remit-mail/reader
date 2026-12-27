@@ -33,6 +33,7 @@ export type SidebarClient = Pick<
 	| "label"
 	| "labelMailbox"
 	| "mailbox"
+	| "mailboxSpecialUse"
 	| "placementMove"
 	| "threadMessage"
 >;
@@ -71,10 +72,10 @@ const labelRows = async (
 	if (labels.length === 0) return [];
 	// A deleted account's folders are not listed, but its mail counts until it is
 	// purged, as it does in the label's own list.
-	const [mailboxes, mappings] = await Promise.all([
-		client.mailbox.listSummariesByAccounts(
-			accounts.map(({ accountId }) => accountId),
-		),
+	const accountIds = accounts.map(({ accountId }) => accountId);
+	const [mailboxes, trashMailboxIds, mappings] = await Promise.all([
+		client.mailbox.listSummariesByAccounts(accountIds),
+		client.mailboxSpecialUse.findTrashMailboxIds(accountIds, settings),
 		client.labelMailbox.listByLabels(labels.map(({ labelId }) => labelId)),
 	]);
 	const foldersByLabel = new Map<string, string[]>(
@@ -89,7 +90,7 @@ const labelRows = async (
 			labelId,
 			folderMailboxIds,
 		})),
-		searchableMailboxIds(mailboxes, settings),
+		searchableMailboxIds({ mailboxes, settings, trashMailboxIds }),
 	);
 	return joinLabelFolders(
 		labels,

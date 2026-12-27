@@ -65,7 +65,8 @@ const mailSources = (
 	accounts: AccountItem[],
 	mailboxes: MailboxItem[],
 	settings: AccountSettingItem[] = [],
-): MailSources => ({ accounts, mailboxes, settings });
+	trashMailboxIds: string[] = [],
+): MailSources => ({ accounts, mailboxes, settings, trashMailboxIds });
 
 describe("inboxMailboxMapOf", () => {
 	test("separates the INBOX scope from the wider starred scope", () => {
@@ -102,9 +103,11 @@ describe("inboxMailboxMapOf", () => {
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-all", "a1", "[Gmail]/All Mail", ["All"]),
 				mailbox("m-junk", "a1", "[Gmail]/Spam", ["Junk"]),
-				mailbox("m-trash", "a1", "[Gmail]/Trash", ["Trash"]),
+				mailbox("m-trash", "a1", "[Gmail]/Trash"),
 				mailbox("m-sent", "a1", "[Gmail]/Sent Mail", ["Sent"]),
 			],
+			[],
+			["m-trash"],
 		);
 
 		const { starredMailboxIds, mailboxIdToAccountId } =
@@ -140,8 +143,10 @@ describe("inboxMailboxMapOf", () => {
 				mailbox("m-junk", "a1", "[Gmail]/Spam", ["Junk"]),
 				mailbox("m-drafts", "a1", "[Gmail]/Drafts", ["Drafts"]),
 				mailbox("m-custom", "a1", "Projects/Remit"),
-				mailbox("m-trash", "a1", "[Gmail]/Trash", ["Trash"]),
+				mailbox("m-trash", "a1", "[Gmail]/Trash"),
 			],
+			[],
+			["m-trash"],
 		);
 
 		const { searchMailboxIds } = inboxMailboxMapOf(sources);
@@ -159,23 +164,6 @@ describe("inboxMailboxMapOf", () => {
 			],
 			"Spam and Drafts are in scope; Trash is not",
 		);
-	});
-
-	// Trash is matched by path too, for servers that do not advertise the
-	// special-use attribute.
-	test("Trash is excluded without a special-use attribute", () => {
-		const sources = mailSources(
-			[account("a1")],
-			[
-				mailbox("m-inbox", "a1", "INBOX"),
-				mailbox("m-trash", "a1", "[Gmail]/Trash"),
-				// Whole path, never a prefix — a user's own folder is real mail.
-				mailbox("m-trash-talk", "a1", "Trash talk"),
-			],
-		);
-
-		const { searchMailboxIds } = inboxMailboxMapOf(sources);
-		assert.deepEqual([...searchMailboxIds].sort(), ["m-inbox", "m-trash-talk"]);
 	});
 
 	// A row is keyed by (threadId, messageId), both mailbox-independent, so
@@ -475,21 +463,18 @@ describe("executeUnifiedThreadListing", () => {
 				],
 			},
 			mailbox: {
-				listAllByAccount: async (accountId: string) =>
-					accountId === "a1"
-						? [
-								mailbox("m-inbox", "a1", "INBOX"),
-								mailbox("m-archive", "a1", "Archive"),
-							]
-						: [
-								mailbox("m2-inbox", "a2", "INBOX"),
-								mailbox("m2-archive", "a2", "Archive"),
-								mailbox("m2-trash", "a2", "Trash", ["Trash"]),
-							],
+				listSummariesByAccounts: async (accountIds: string[]) =>
+					[
+						mailbox("m-inbox", "a1", "INBOX"),
+						mailbox("m-archive", "a1", "Archive"),
+						mailbox("m2-inbox", "a2", "INBOX"),
+						mailbox("m2-archive", "a2", "Archive"),
+						mailbox("m2-trash", "a2", "Trash"),
+					].filter(({ accountId }) => accountIds.includes(accountId)),
 			},
 			accountSetting: { listByAccountConfig: async () => [] },
 			mailboxSpecialUse: {
-				findTrashMailboxIds: async () => [],
+				findTrashMailboxIds: async () => ["m2-trash"],
 			},
 			message: { get: async () => [] },
 			address: { getAddress: async () => [] },
@@ -660,9 +645,10 @@ describe("executeUnifiedThreadListing", () => {
 		const client = {
 			...buildListingClient(calls, 7),
 			mailbox: {
-				listAllByAccount: async (accountId: string) => [
-					mailbox(`${accountId}-junk`, accountId, "Junk", ["Junk"]),
-				],
+				listSummariesByAccounts: async (accountIds: string[]) =>
+					accountIds.map((accountId) =>
+						mailbox(`${accountId}-junk`, accountId, "Junk", ["Junk"]),
+					),
 			},
 			accountSetting: {
 				listByAccountConfig: async () => [mutedSetting("AccountMuted", "a1")],

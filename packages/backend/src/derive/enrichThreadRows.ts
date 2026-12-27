@@ -137,6 +137,8 @@ export interface KnownToCaller {
 	/** Covers the mailbox of every row. */
 	accountIdByMailboxId?: ReadonlyMap<string, string>;
 	settings?: AccountSettingItem[];
+	/** Covers the account of every row. */
+	trashMailboxIds?: readonly string[];
 }
 
 const resolveMailboxAccounts = async (
@@ -213,11 +215,13 @@ export const enrichThreadRows = async (
 				client.accountSetting.listByAccountConfig(accountConfigId),
 		]);
 	const accountIds = plan.mailboxIds.flatMap((id) => owners.get(id) ?? []);
-	const linkTo = await messageLinker(
-		client,
+	const linkTo = messageLinker(
 		publicOrigin,
-		[...new Set(accountIds)],
-		settings,
+		known.trashMailboxIds ??
+			(await client.mailboxSpecialUse.findTrashMailboxIds(
+				[...new Set(accountIds)],
+				settings,
+			)),
 	);
 
 	const labelById = new Map(labels.map((label) => [label.labelId, label]));

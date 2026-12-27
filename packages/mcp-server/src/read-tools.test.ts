@@ -100,7 +100,7 @@ before(async () => {
 	});
 	home = await anotherAccount("home@example.com");
 	workInbox = await seedMailbox(store, work, "INBOX");
-	workTrash = await seedMailbox(store, work, "Trash", { specialUse: "Trash" });
+	workTrash = await seedMailbox(store, work, "Trash");
 	imap = new FakeImapServer();
 	imap.addFolder("INBOX");
 });
