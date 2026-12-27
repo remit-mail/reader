@@ -44,6 +44,7 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { requestSearch } from "./departed-message.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
 import { giveBackDelete } from "./give-back-delete.js";
+import { keepFolder } from "./keep-folder.js";
 import {
 	emitMailboxResync,
 	emitMoveResync,
@@ -257,6 +258,9 @@ export const handleMessageDelete = async (
 		reason: string,
 		next: "TellApp" | "Search" = "TellApp",
 	): Promise<void> => {
+		if (operation !== "permanent_delete") {
+			await keepFolder(mailboxService, accountId, mailboxId);
+		}
 		const outcome = await giveBackDelete(ctx.client, {
 			accountId,
 			accountConfigId: account.accountConfigId,

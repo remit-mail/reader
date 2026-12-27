@@ -6,6 +6,7 @@ import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settl
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import {
 	MailboxCursorState,
+	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -266,10 +267,22 @@ export const redriveStrandedPlacements = async (
 			.filter((mailbox) => isCursorRebuildNeeded(mailbox.cursorState))
 			.map((mailbox) => mailbox.mailboxId),
 	);
+	const untouchedSince = now - STRANDED_PLACEMENT_AFTER_MILLIS;
 	const untouched = await client.message.listStrandedPlacements(
 		mailboxes.map((mailbox) => mailbox.mailboxId),
-		now - STRANDED_PLACEMENT_AFTER_MILLIS,
+		untouchedSince,
 	);
+	// A copy into a folder that is gone holds its original until its job gives it up.
+	const gone = await client.mailbox.findBySyncStatus(
+		accountId,
+		MailboxSyncStatus.gone,
+	);
+	const copiesIntoGone = (
+		await client.message.listStrandedPlacements(
+			gone.map((mailbox) => mailbox.mailboxId),
+			untouchedSince,
+		)
+	).filter(isStrandedCopy);
 
 	let redriven = 0;
 	const lostUndos = untouched.filter(lostItsSource);
@@ -284,7 +297,7 @@ export const redriveStrandedPlacements = async (
 		if (junk) paused.add(junk.mailboxId);
 	}
 
-	const stranded = untouched.filter(
+	const stranded = [...untouched, ...copiesIntoGone].filter(
 		(row) =>
 			!lostItsSource(row) &&
 			!paused.has(row.mailboxId) &&

@@ -23,6 +23,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { showCopyNotMade } from "./copy-not-made.js";
+import { keepFolder } from "./keep-folder.js";
 import { emitMoveResync } from "./message-move.js";
 import { ownUidOf } from "./second-row.js";
 
@@ -125,6 +126,10 @@ export const handleMessageCopy = async (
 	};
 	const finishGivingUp = async (): Promise<boolean> => {
 		await showCopyNotMade(messageService, sourceMessageId);
+		const [original] = await messageService.get([sourceMessageId]);
+		if (original) {
+			await keepFolder(mailboxService, accountId, original.mailboxId);
+		}
 		const isRemoved = await messageService.deleteIfPlacement(
 			newMessageId,
 			copyPlacement,

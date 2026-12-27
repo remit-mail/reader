@@ -1473,7 +1473,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						this.db
 							.select({ mailboxId: mailboxTable.mailboxId })
 							.from(mailboxTable)
-							.where(and(eq(mailboxTable.accountId, accountId), isFolderHere)),
+							.where(eq(mailboxTable.accountId, accountId)),
 					),
 				),
 			);

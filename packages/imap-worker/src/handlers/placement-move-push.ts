@@ -21,6 +21,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { requestSearch } from "./departed-message.js";
+import { keepFolder } from "./keep-folder.js";
 import {
 	buildThreadMessageMoveUpdate,
 	emitMailboxResync,
@@ -263,6 +264,7 @@ export const handlePlacementMovePush = async (
 		gone: "source" | "destination",
 	): Promise<void> => {
 		const isToBeSearched = gone === "destination" && uid === 0;
+		await keepFolder(mailboxService, accountId, marker.sourceMailboxId);
 		await restoreSourcePlacement(
 			{ messageService },
 			{
@@ -393,6 +395,7 @@ export const handlePlacementMovePush = async (
 	 * names no abandoned mutation, because the user asked for none.
 	 */
 	const giveBack = async (): Promise<void> => {
+		await keepFolder(mailboxService, accountId, marker.sourceMailboxId);
 		await restoreSourcePlacement(
 			{ messageService },
 			{
@@ -514,6 +517,7 @@ export const handlePlacementMovePush = async (
 					// Redelivery budget exhausted: resolve into exactly one of the two
 					// terminal outcomes (epic invariant 3) instead of dead-lettering
 					// with no diagnosis.
+					await keepFolder(mailboxService, accountId, marker.sourceMailboxId);
 					const { outcome } = await resolveExhaustedPlacementMoveFailure(
 						{ markerService, messageService, log },
 						{

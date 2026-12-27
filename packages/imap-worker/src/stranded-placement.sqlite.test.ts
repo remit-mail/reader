@@ -915,6 +915,19 @@ describe("a uid-0 copy whose event is gone", () => {
 		assert.deepEqual(a.w.imap.uids(a.notifications.fullPath), [second?.uid]);
 	});
 
+	it("gives up a copy into a folder that is gone", async () => {
+		const a = await arrange();
+		const copyId = await strandCopy(a);
+		a.w.imap.removeFolder(a.notifications.fullPath);
+		await a.w.client.mailbox.deleteOnceEmpty(a.notifications);
+
+		await redriveCopy(a);
+
+		assert.equal(await a.w.row(copyId), undefined);
+		const original = await a.w.row(a.message.messageId);
+		assert.equal(original?.abandonedMutation, MessageMutation.copy);
+	});
+
 	it("removes a copy whose source was deleted", async () => {
 		const a = await arrange();
 		const copyId = await strandCopy(a);
