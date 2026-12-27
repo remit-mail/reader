@@ -793,6 +793,39 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			});
 		});
 
+		it("tells a guest who is taken off from a date on once that the series ends before it", async () => {
+			await afterEveryError(async (failing, check) => {
+				const event = await create(WEEKLY)();
+				await deliver();
+				mails = [];
+				const takeOffCleo: Try = async () =>
+					ask(updateEvent as never, {
+						...addressed(await read(event)),
+						query: {
+							calendarId,
+							scope: "Following",
+							recurrenceId: "2026-09-16T10:00:00Z",
+						},
+						requestBody: { attendees: people(ANNA, BEN) },
+					});
+
+				await failing(takeOffCleo);
+				await takeOffCleo();
+				const parts = await events();
+				assert.equal(parts.length, 2);
+				// A series that was split is refused. Saving a part again sends what is left.
+				for (const part of parts) await update(part, { summary: "Lunch" })();
+
+				await check([
+					`Request ${ANNA}`,
+					`Request ${ANNA}`,
+					`Request ${BEN}`,
+					`Request ${BEN}`,
+					`Request ${CLEO}`,
+				]);
+			});
+		});
+
 		it("keeps the mails about a date that was taken out in the Outbox, and sends them at the next save of the series", async () => {
 			const event = await create(WEEKLY)();
 			await deliver();

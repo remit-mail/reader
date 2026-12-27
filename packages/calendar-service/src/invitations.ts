@@ -446,8 +446,8 @@ interface StoredResource {
 
 /**
  * The messages an update owes: the revision to every guest of each resource
- * it wrote, a cancellation to each guest it removed, and the reader's reply to
- * the organizer when they answered as a guest.
+ * it wrote, a cancellation to each guest who is on none of them any more, and the
+ * reader's reply to the organizer when they answered as a guest.
  */
 export const planUpdateSends = async <A extends Account>(
 	planned: PlannedEventUpdate<A>,
@@ -460,26 +460,28 @@ export const planUpdateSends = async <A extends Account>(
 	recurrenceId: string,
 ): Promise<SchedulingSends<A> | null> => {
 	if (planned.organized && planned.organizer) {
+		// After a split, a guest who was taken off is still on the earlier dates.
+		const listed = await Promise.all(
+			written.map(({ icalData }) => guestsOfStored(icalData)),
+		);
 		const fanOut = planGuestFanOut(
 			planned.previousGuests.map((guest) => guest.email),
-			planned.guests.map((guest) => guest.email),
+			listed.flat(),
 		);
-		const plans: SchedulingSendPlan[] = [];
-		for (const resource of written) {
-			const current = new Set(await guestsOfStored(resource.icalData));
-			plans.push(
-				...requests(
-					fanOut.request
-						.filter((email) => current.has(email))
-						.map(personAmong(planned.guests)),
-					resource,
-					collectionTimezone,
-				),
-			);
-		}
-		for (const person of fanOut.cancel.map(
-			personAmong(planned.previousGuests),
-		)) {
+		const personOf = personAmong([
+			...planned.guests,
+			...planned.previousGuests,
+		]);
+		const plans: SchedulingSendPlan[] = written.flatMap((resource, index) =>
+			requests(
+				fanOut.request
+					.filter((email) => listed[index]?.includes(email))
+					.map(personOf),
+				resource,
+				collectionTimezone,
+			),
+		);
+		for (const person of fanOut.cancel.map(personOf)) {
 			plans.push({
 				method: CalendarInviteMethod.Cancel,
 				calendarObjectId: original.calendarObjectId,
