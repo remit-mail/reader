@@ -5,7 +5,7 @@ import {
 	provisionDefaultCalendar,
 	refreshCalendarSubscription,
 } from "@remit/calendar-service";
-import { storeEvent } from "@remit/calendar-service/memory-store";
+import { storeEvent } from "@remit/calendar-service/store-event";
 import type {
 	CalendarCollectionItem,
 	CalendarCommitReport,

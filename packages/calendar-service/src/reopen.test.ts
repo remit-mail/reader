@@ -10,11 +10,12 @@ import {
 } from "@remit/domain-enums";
 import { acceptCalendarSuggestion } from "./accept.js";
 import { ical } from "./fixtures.js";
-import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { deleteCalendarObjectWrite, provisionDefaultCalendar } from "./put.js";
 import { answersOvertakenBy, planReopen } from "./reopen.js";
 import { followingUidOf, followingUidPrefix } from "./scope.js";
+import { storeEvent } from "./store-event.js";
 import { recordCalendarSuggestion } from "./suggest.js";
+import { TestCalendarStore } from "./test-store.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
 const ATTENDEE = "user@example.test";
@@ -46,34 +47,37 @@ const invitation = (
 	);
 
 const provisioned = async (): Promise<{
-	store: MemoryCalendarStore;
+	store: TestCalendarStore;
 	calendarId: string;
 }> => {
-	const store = new MemoryCalendarStore();
+	const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 	const collection = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
 	return { store, calendarId: collection.calendarId };
 };
 
 const recorded = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	uid: string,
 	messageId: string,
 	options: { method?: "REQUEST" | "CANCEL"; sequence?: number } = {},
 ): Promise<CalendarSuggestionItem> => {
-	const result = await recordCalendarSuggestion(store.calendarSuggestion, {
-		accountConfigId: ACCOUNT_CONFIG_ID,
-		messageId,
-		bodyPartId: "body-part-1",
-		source: CalendarSuggestionSource.IcalendarPart,
-		icalData: invitation(uid, options),
-		timezone: "UTC",
-	});
+	const result = await recordCalendarSuggestion(
+		store.repos.calendarSuggestion,
+		{
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			messageId,
+			bodyPartId: "body-part-1",
+			source: CalendarSuggestionSource.IcalendarPart,
+			icalData: invitation(uid, options),
+			timezone: "UTC",
+		},
+	);
 	assert.ok(result.ok);
 	return result.value.suggestion;
 };
 
 const answered = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	calendarId: string,
 	suggestion: CalendarSuggestionItem,
 	answer: CalendarInviteAnswerValue,
@@ -89,37 +93,45 @@ const answered = async (
 	return result.value.suggestion;
 };
 
-const reopen = (
-	store: MemoryCalendarStore,
-	suggestion: CalendarSuggestionItem,
-) => planReopen(store, { accountConfigId: ACCOUNT_CONFIG_ID, suggestion });
+const reopen = (store: TestCalendarStore, suggestion: CalendarSuggestionItem) =>
+	planReopen(store, { accountConfigId: ACCOUNT_CONFIG_ID, suggestion });
 
 const reopened = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	suggestion: CalendarSuggestionItem,
 ): Promise<CalendarSuggestionItem> => {
 	const result = await reopen(store, suggestion);
 	assert.ok(result.ok, JSON.stringify(result));
 	await store.commit(result.value);
-	return store.calendarSuggestion.get(
+	return store.repos.calendarSuggestion.get(
 		ACCOUNT_CONFIG_ID,
 		suggestion.suggestionId,
 	);
 };
 
 const answerOf = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	suggestion: CalendarSuggestionItem,
 ) => {
 	const [answered] = await answersOvertakenBy(
-		store.calendarSuggestion,
+		store.repos.calendarSuggestion,
 		ACCOUNT_CONFIG_ID,
 		[suggestion],
 	);
 	return answered?.answerOvertakenBy;
 };
 
-const secondCalendar = (store: MemoryCalendarStore) =>
+const occurrencesOf = (
+	store: TestCalendarStore,
+	calendarId: string,
+	calendarObjectId: string,
+) => store.repos.calendarEventIndex.listForObject(calendarId, calendarObjectId);
+
+const sequenceOf = async (store: TestCalendarStore, calendarId: string) =>
+	(await store.repos.calendarCollection.get(ACCOUNT_CONFIG_ID, calendarId))
+		.syncSequence;
+
+const secondCalendar = (store: TestCalendarStore) =>
 	store.repos.calendarCollection.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		urlSegment: "personal",
@@ -140,20 +152,22 @@ describe("planReopen", () => {
 				answer,
 			);
 			const written = card.acceptedCalendarObjectId;
-			const sequenceBefore = store.collections.get(calendarId)?.syncSequence;
+			const sequenceBefore = await sequenceOf(store, calendarId);
 
 			const back = await reopened(store, card);
 
 			assert.equal(back.state, CalendarSuggestionState.Pending);
 			assert.equal(back.acceptedCalendarObjectId, "");
-			assert.equal(store.objects.has(written), false);
-			assert.equal(store.occurrences.get(written)?.length ?? 0, 0);
-			assert.ok(
-				(store.collections.get(calendarId)?.syncSequence ?? 0) >
-					(sequenceBefore ?? 0),
-			);
+			assert.equal((await store.objects()).has(written), false);
+			assert.deepEqual(await occurrencesOf(store, calendarId, written), []);
+			assert.ok((await sequenceOf(store, calendarId)) > sequenceBefore);
 			assert.equal(
-				store.suggestions.get(card.suggestionId)?.state,
+				(
+					await store.repos.calendarSuggestion.get(
+						ACCOUNT_CONFIG_ID,
+						card.suggestionId,
+					)
+				).state,
 				CalendarSuggestionState.Pending,
 			);
 		});
@@ -176,8 +190,8 @@ describe("planReopen", () => {
 		);
 
 		assert.equal(again.state, CalendarSuggestionState.Tentative);
-		assert.equal(store.objects.size, 1);
-		assert.ok(store.objects.has(again.acceptedCalendarObjectId));
+		assert.equal((await store.objects()).size, 1);
+		assert.ok((await store.objects()).has(again.acceptedCalendarObjectId));
 	});
 
 	it("removes the remainder a this-and-following edit split off, so a re-add does not duplicate", async () => {
@@ -189,7 +203,7 @@ describe("planReopen", () => {
 			await recorded(store, uid, "message-1"),
 			CalendarInviteAnswer.Accepted,
 		);
-		const head = store.objects.get(card.acceptedCalendarObjectId);
+		const head = (await store.objects()).get(card.acceptedCalendarObjectId);
 		assert.ok(head);
 		const tailUid = followingUidOf(uid, "split-1@reader.remit");
 		const tail = await storeEvent(store, {
@@ -207,14 +221,17 @@ describe("planReopen", () => {
 				`UID:${followingUidOf(tailUid, "split-2@reader.remit")}`,
 			),
 		});
-		assert.equal(store.objects.size, 3);
+		assert.equal((await store.objects()).size, 3);
 
 		const back = await reopened(store, card);
-		assert.equal(store.objects.size, 0);
-		assert.equal(store.occurrences.get(tail.calendarObjectId)?.length ?? 0, 0);
+		assert.equal((await store.objects()).size, 0);
+		assert.deepEqual(
+			await occurrencesOf(store, calendarId, tail.calendarObjectId),
+			[],
+		);
 
 		await answered(store, calendarId, back, CalendarInviteAnswer.Accepted);
-		assert.equal(store.objects.size, 1);
+		assert.equal((await store.objects()).size, 1);
 	});
 
 	for (const second of [
@@ -244,16 +261,24 @@ describe("planReopen", () => {
 
 			assert.equal(firstBack.state, CalendarSuggestionState.Pending);
 			assert.equal(firstBack.acceptedCalendarObjectId, "");
-			assert.ok(store.objects.has(event), "the other answer still holds it");
+			assert.ok(
+				(await store.objects()).has(event),
+				"the other answer still holds it",
+			);
 			assert.equal(
-				store.suggestions.get(other.suggestionId)?.acceptedCalendarObjectId,
+				(
+					await store.repos.calendarSuggestion.get(
+						ACCOUNT_CONFIG_ID,
+						other.suggestionId,
+					)
+				).acceptedCalendarObjectId,
 				event,
 			);
 
 			const otherBack = await reopened(store, other);
 
 			assert.equal(otherBack.state, CalendarSuggestionState.Pending);
-			assert.equal(store.objects.has(event), false);
+			assert.equal((await store.objects()).has(event), false);
 		});
 	}
 
@@ -277,7 +302,9 @@ describe("planReopen", () => {
 			first.acceptedCalendarObjectId,
 			second.acceptedCalendarObjectId,
 		);
-		const personalHead = store.objects.get(second.acceptedCalendarObjectId);
+		const personalHead = (await store.objects()).get(
+			second.acceptedCalendarObjectId,
+		);
 		assert.ok(personalHead);
 		const personalTail = await storeEvent(store, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
@@ -291,9 +318,12 @@ describe("planReopen", () => {
 
 		await reopened(store, first);
 
-		assert.equal(store.objects.has(first.acceptedCalendarObjectId), false);
-		assert.ok(store.objects.has(second.acceptedCalendarObjectId));
-		assert.ok(store.objects.has(personalTail.calendarObjectId));
+		assert.equal(
+			(await store.objects()).has(first.acceptedCalendarObjectId),
+			false,
+		);
+		assert.ok((await store.objects()).has(second.acceptedCalendarObjectId));
+		assert.ok((await store.objects()).has(personalTail.calendarObjectId));
 	});
 
 	it("leaves a remainder split off before split UIDs were derived", async () => {
@@ -305,7 +335,7 @@ describe("planReopen", () => {
 			await recorded(store, uid, "message-1"),
 			CalendarInviteAnswer.Accepted,
 		);
-		const head = store.objects.get(card.acceptedCalendarObjectId);
+		const head = (await store.objects()).get(card.acceptedCalendarObjectId);
 		assert.ok(head);
 		const legacy = await storeEvent(store, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
@@ -319,8 +349,11 @@ describe("planReopen", () => {
 
 		await reopened(store, card);
 
-		assert.equal(store.objects.has(card.acceptedCalendarObjectId), false);
-		assert.ok(store.objects.has(legacy.calendarObjectId));
+		assert.equal(
+			(await store.objects()).has(card.acceptedCalendarObjectId),
+			false,
+		);
+		assert.ok((await store.objects()).has(legacy.calendarObjectId));
 	});
 
 	it("refuses to take back a request's answer once its cancellation was answered into the same event", async () => {
@@ -347,7 +380,7 @@ describe("planReopen", () => {
 
 		assert.equal(refused.ok, false);
 		assert.equal(!refused.ok && refused.error.code, "AnswerOvertaken");
-		assert.ok(store.objects.has(cancel.acceptedCalendarObjectId));
+		assert.ok((await store.objects()).has(cancel.acceptedCalendarObjectId));
 		assert.equal(
 			await answerOf(store, request),
 			CalendarAnswerOvertaken.Cancellation,
@@ -388,7 +421,7 @@ describe("planReopen", () => {
 		await reopened(store, card);
 
 		assert.deepEqual(
-			[...store.objects.keys()],
+			[...(await store.objects()).keys()],
 			[other.acceptedCalendarObjectId],
 		);
 	});
@@ -402,21 +435,18 @@ describe("planReopen", () => {
 			CalendarInviteAnswer.Accepted,
 		);
 		const pending = await recorded(store, "invite-1@example.test", "message-1");
-		const declined = await store.calendarSuggestion.settle(
+		const declined = await store.repos.calendarSuggestion.settle(
 			ACCOUNT_CONFIG_ID,
 			pending.suggestionId,
 			{ state: CalendarSuggestionState.Declined, acceptedCalendarObjectId: "" },
 		);
-		const sequenceBefore = store.collections.get(calendarId)?.syncSequence;
+		const sequenceBefore = await sequenceOf(store, calendarId);
 
 		const back = await reopened(store, declined);
 
 		assert.equal(back.state, CalendarSuggestionState.Pending);
-		assert.ok(store.objects.has(kept.acceptedCalendarObjectId));
-		assert.equal(
-			store.collections.get(calendarId)?.syncSequence,
-			sequenceBefore,
-		);
+		assert.ok((await store.objects()).has(kept.acceptedCalendarObjectId));
+		assert.equal(await sequenceOf(store, calendarId), sequenceBefore);
 	});
 
 	it("still reopens when the event was already deleted from the calendar", async () => {
@@ -491,7 +521,7 @@ describe("answersOvertakenBy", () => {
 				calendarObjectIds: string[],
 			) => {
 				reads.push(calendarObjectIds);
-				return store.calendarSuggestion.listByAcceptedCalendarObjects(
+				return store.repos.calendarSuggestion.listByAcceptedCalendarObjects(
 					accountConfigId,
 					calendarObjectIds,
 				);

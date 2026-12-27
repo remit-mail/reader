@@ -11,9 +11,9 @@ import { acceptCalendarSuggestion } from "./accept.js";
 import type { CalendarEventFields } from "./build.js";
 import { correctCalendarSuggestion } from "./correct.js";
 import { ical } from "./fixtures.js";
-import { MemoryCalendarStore } from "./memory-store.js";
 import { provisionDefaultCalendar } from "./put.js";
 import { recordCalendarSuggestion } from "./suggest.js";
+import { TestCalendarStore } from "./test-store.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
 const ATTENDEE = "user@example.test";
@@ -49,16 +49,19 @@ const invitation = ({
 	);
 
 const pendingIn = async (icalData: string) => {
-	const store = new MemoryCalendarStore();
+	const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 	const collection = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
-	const recorded = await recordCalendarSuggestion(store.calendarSuggestion, {
-		accountConfigId: ACCOUNT_CONFIG_ID,
-		messageId: "message-1",
-		bodyPartId: "body-part-1",
-		source: CalendarSuggestionSource.IcalendarPart,
-		icalData,
-		timezone: "UTC",
-	});
+	const recorded = await recordCalendarSuggestion(
+		store.repos.calendarSuggestion,
+		{
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			messageId: "message-1",
+			bodyPartId: "body-part-1",
+			source: CalendarSuggestionSource.IcalendarPart,
+			icalData,
+			timezone: "UTC",
+		},
+	);
 	assert.ok(recorded.ok);
 	return {
 		store,
@@ -68,7 +71,7 @@ const pendingIn = async (icalData: string) => {
 };
 
 const acceptCorrected = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	calendarId: string,
 	suggestion: CalendarSuggestionItem,
 	patch: Partial<CalendarEventFields>,
@@ -107,7 +110,7 @@ describe("correctCalendarSuggestion", () => {
 		assert.match(object.icalData, /X-EXAMPLE-TICKET:AB-5120/);
 		assert.match(object.icalData, /PARTSTAT=ACCEPTED/);
 
-		const settled = await store.calendarSuggestion.get(
+		const settled = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			suggestion.suggestionId,
 		);
@@ -152,8 +155,8 @@ describe("correctCalendarSuggestion", () => {
 		});
 
 		assert.equal(refused.ok, false);
-		assert.equal(store.objects.size, 0);
-		const untouched = await store.calendarSuggestion.get(
+		assert.equal((await store.objects()).size, 0);
+		const untouched = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			suggestion.suggestionId,
 		);
@@ -168,6 +171,6 @@ describe("correctCalendarSuggestion", () => {
 		});
 
 		assert.equal(refused.ok, false);
-		assert.equal(store.objects.size, 0);
+		assert.equal((await store.objects()).size, 0);
 	});
 });
