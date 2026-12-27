@@ -44,6 +44,7 @@ import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
+import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -565,7 +566,7 @@ describe("an erase that was cut off", () => {
 		const { message } = a.w.client;
 		t.mock.method(
 			message,
-			"deleteMany",
+			"deleteErased",
 			async () => {
 				throw dropped;
 			},
@@ -577,7 +578,7 @@ describe("an erase that was cut off", () => {
 
 		await handleEmptyTrash(event, a.w.ctx());
 
-		assert.equal(await search(), 2);
+		assert.equal(await search(), 1);
 		assert.deepEqual(await message.listAllByMailbox(a.trash.mailboxId), []);
 		const copies = await message.listAllByMailbox(a.inbox.mailboxId);
 		assert.equal(copies.length, 1);
@@ -621,6 +622,113 @@ describe("an erase that was cut off", () => {
 		assert.equal(await search(), 1);
 		assert.equal(await a.w.row(a.message.messageId), undefined);
 		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("clears the rest when the search is cut off too, by its next delivery or by a later round", async (t) => {
+		const a = await arrange();
+		const late = await a.w.message(a.trash);
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.imap.empty("Trash");
+		await handleEmptyTrash(event, a.w.ctx());
+		const { message } = a.w.client;
+		const remove = message.deleteIfPlacement.bind(message);
+		const cutOffAfterOne = () => {
+			let removed = 0;
+			return t.mock.method(
+				message,
+				"deleteIfPlacement",
+				async (...args: Parameters<typeof remove>) => {
+					removed += 1;
+					if (removed > 1) throw dropped;
+					return remove(...args);
+				},
+			);
+		};
+		const left = async () =>
+			(await message.listAllByMailbox(a.trash.mailboxId)).length;
+		const search = lastQueued<PlacementMovePushEvent>(a);
+
+		const first = cutOffAfterOne();
+		await assert.rejects(
+			handlePlacementMovePush(search, a.w.ctx(), 1),
+			dropped,
+		);
+		first.mock.restore();
+		assert.equal(await left(), 2);
+		const second = cutOffAfterOne();
+		await assert.rejects(
+			handlePlacementMovePush(search, a.w.ctx(), 2),
+			dropped,
+		);
+		second.mock.restore();
+		assert.equal(await left(), 1);
+
+		// Nobody delivers that search again. A round of the folder looks twice.
+		for (const isSecondLook of [false, true]) {
+			await syncMessages(
+				{
+					type: "SYNC_MESSAGES",
+					eventId: "round",
+					timestamp: Date.now(),
+					accountId: a.w.account.accountId,
+					mailboxId: a.trash.mailboxId,
+					isSecondLook,
+				},
+				a.w.ctx(),
+			);
+		}
+		await handlePlacementMovePush(lastQueued(a), a.w.ctx(), 1);
+		assert.equal(await left(), 0);
+		assert.equal(await a.w.row(late.messageId), undefined);
+	});
+
+	it("clears it also where the server doesn't show every mail", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		await a.w.folder("[Gmail]/Drafts");
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.imap.empty("Trash");
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		await search();
+		assert.equal(await a.w.row(a.message.messageId), undefined);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("removes only the rows that still stand in Trash when two deliveries overlap", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		await label(a, a.message);
+		const event = await press(a);
+		const copy = a.w.imap.deliver("INBOX", mail(a.message.messageIdHeader));
+		const scope = a.w.scope();
+		const connection = await scope.getConnection();
+		const erase = connection.deleteMessages;
+		connection.deleteMessages = async (uids) => {
+			connection.deleteMessages = erase;
+			const answer = await erase(uids);
+			await handleEmptyTrash(event, a.w.ctx());
+			await search();
+			await a.w.sync(a.inbox.mailboxId);
+			return answer;
+		};
+
+		await handleEmptyTrash(
+			event,
+			a.w.ctx({ pool: a.w.connectVia(() => scope) }),
+		);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.deepEqual([row?.mailboxId, row?.uid], [a.inbox.mailboxId, copy]);
+		assert.deepEqual(
+			await a.w.client.message.listAllByMailbox(a.trash.mailboxId),
+			[],
+		);
 	});
 
 	it("keeps a mail that a second delivery followed to its new folder while the first one still ran", async () => {

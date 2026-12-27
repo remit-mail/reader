@@ -18,6 +18,7 @@ import {
 	isFolderMutationInFlight,
 	isGivenBack,
 	MailboxCursorPausedError,
+	mayBeErased,
 	type SoughtMail,
 	soughtMailsOf,
 	unlistedRowsOf,
@@ -74,7 +75,8 @@ const FOLLOWS_PER_SEARCH = 300;
  * very mail, in an event that says which mails had the first one. The app is told
  * after the second. When the server can hold mail that it doesn't show, only a mail
  * that the person moved or deleted goes. A row with labels stays while another row
- * lists a copy, unless the person asked to erase this very mail for good. So does a
+ * lists a copy, unless the person asked to erase this very mail for good, also in
+ * an Empty Trash that was cut off. So does a
  * row with an answer to its invitation, unless the person moved or deleted the mail.
  * In every other case the row stays, marked `abandoned`: a move or delete shows as
  * not done, and no later sync round asks for the mail again. A cause that passes,
@@ -279,13 +281,14 @@ const search = async (
 			// of their folder binds it by content.
 			count.inDoubt += 1;
 			await keep(row);
-		} else if (!where.isAllShown && !isAsked(row)) {
+		} else if (!where.isAllShown && !isAsked(row) && !mayBeErased(row)) {
 			count.inDoubt += 1;
 			await keep(row);
 		} else if (!where.isCertain && !soughtBefore) {
 			unproven.push(row.uid);
 		} else if (
 			!(isErase && isOwn(row)) &&
+			!mayBeErased(row) &&
 			((await hasLabels(ctx, row)) ||
 				(!isAsked(row) && (await hasAnswer(ctx, account, row)))) &&
 			(await isCopyListed(ctx, account, row))
