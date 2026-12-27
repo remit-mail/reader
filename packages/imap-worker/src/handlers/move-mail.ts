@@ -150,8 +150,13 @@ const listBack = async (
 	{ messageId, mailboxId, listedIn }: MailPlace,
 ): Promise<void> => {
 	const { accountId } = account;
+	const trash = await ctx.client.mailboxSpecialUse.findTrashMailbox(accountId);
 	await keepFolder(ctx.client.mailbox, accountId, mailboxId);
-	await ctx.client.message.listBack(messageId, listedIn, "move");
+	await ctx.client.message.listBack(
+		messageId,
+		listedIn,
+		trash?.mailboxId === listedIn ? "delete" : "move",
+	);
 	await tellChangeUndone(ctx.client, account);
 	await emitMoveResync(emitFrom(ctx), {
 		accountId,

@@ -285,6 +285,19 @@ describe("one way to move a mail", () => {
 		assert.equal(await rowsOf(s, s.archive), 1);
 	});
 
+	it("sends the job again when an earlier call stopped before it did", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await s.w.client.message.listIn(
+			m.messageId,
+			s.inbox.mailboxId,
+			s.archive.mailboxId,
+		);
+		await s.move(m, s.archive);
+		await s.settle();
+		assert.equal(await s.place(m), "Archive/1 listed in Archive");
+	});
+
 	it("lists the mail where it was, unmarked, when nothing could be queued", async () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
