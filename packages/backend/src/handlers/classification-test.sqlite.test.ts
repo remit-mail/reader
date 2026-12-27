@@ -45,7 +45,7 @@ import { handleError } from "../error.js";
 import { formatResponse } from "../response.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { QueueName } from "../service/queues.js";
-import { captureStdout, restoreStdout } from "../stdout-capture-fixture.js";
+import { restoreStdout } from "../stdout-capture-fixture.js";
 import type { HandlerContext } from "../types.js";
 import { UserSettingsOperations } from "./user-settings.js";
 

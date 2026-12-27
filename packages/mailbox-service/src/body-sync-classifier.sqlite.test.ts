@@ -17,7 +17,6 @@ import {
 	AccountAuthType,
 	AccountSettingName,
 	ClassificationLabel,
-	ClassificationPresetId,
 	FilterScope,
 	MessageClassificationState,
 	OutsideClassificationAnswer,
