@@ -9,6 +9,8 @@ import type {
 	IMessageRepository,
 	IThreadMessageRepository,
 	MailboxItem,
+	PlacementPredicate,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	ThreadMessageItem,
 } from "@remit/data-ports";
@@ -34,6 +36,7 @@ import {
 import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
 import { addressBytesOf, ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
+import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import {
 	identifySightings,
 	type MovedRow,
@@ -46,12 +49,8 @@ import {
 	sightedMailOf,
 } from "./mail-identity.js";
 import { guardMailboxCursor, isCursorRebuildNeeded } from "./mailbox-cursor.js";
-import {
-	type CursorRebuildSnapshot,
-	matchCursorRebuild,
-} from "./mailbox-cursor-rebuild.js";
+import { matchCursorRebuild, RebuildSide } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
 	advanceChangeCursor,
@@ -351,13 +350,6 @@ export class MessageSyncService {
 		 * follow what the server says.
 		 */
 		private messageFlagService?: IMessageFlagRepository,
-		/**
-		 * The set of messages already set aside (issue #72). Message sync never
-		 * writes a record — only the body path can attribute a failure to the
-		 * message — but it reads the set so a uid the body path quarantined is
-		 * not re-fetched on every round.
-		 */
-		private quarantineService?: QuarantineService,
 	) {
 		this.log = logger ?? noopLogger;
 	}
@@ -446,10 +438,6 @@ export class MessageSyncService {
 			});
 		}
 
-		// One read per round, not per message (issue #72). The list is small by
-		// design — a growing one is a bug being reported, not a page to paginate.
-		const quarantined = await this.quarantineService?.load(accountConfigId);
-
 		const allUids = await connection.search(["ALL"]);
 		const uids = selectUidsToSync(allUids, lastSyncUid, highWaterMarkUid);
 		const unseenCount = status.unseen;
@@ -501,15 +489,10 @@ export class MessageSyncService {
 			"Starting message sync batch (newest first)",
 		);
 
-		// Process only the first batch. A quarantined UID is not fetched again,
-		// but it stays in `batchUids` so the watermark still advances over it.
-		// Filtering it out of the selection instead would hold the watermark below
-		// a message that is already durably resolved, which is the stall by another
-		// route.
+		// Process only the first batch.
 		const { batch, messages } = await this.fetchRound(
 			mailboxId,
 			uids.slice(0, batchSize).map((uid) => ({ uid })),
-			(uid) => quarantined?.has(mailboxId, box.uidvalidity, uid) ?? false,
 		);
 		const batchUids = batch.map(({ uid }) => uid);
 
@@ -532,9 +515,7 @@ export class MessageSyncService {
 		// 23 and loses 22 for good. A failure is the one thing a watermark is
 		// built to stop below.
 		const unusableUids = batchUids.filter(
-			(uid) =>
-				!applicable.some((msg) => msg.uid === uid) &&
-				!quarantined?.has(mailboxId, box.uidvalidity, uid),
+			(uid) => !applicable.some((msg) => msg.uid === uid),
 		);
 		if (unusableUids.length > 0) {
 			this.log.warn(
@@ -693,19 +674,19 @@ export class MessageSyncService {
 	 *   and take the mail for one it already knew.
 	 * - Row that a server message could be, without proof → left without a UID.
 	 *   The sync of that message settles it by content.
-	 * - Row with no counterpart → expunged; removed through `deleteIfPlacement`
-	 *   on the uid the rebuild read (#1283 — the exact same "gone upstream"
-	 *   outcome as a body-sync retry exhaustion finding a stale row), so a row
-	 *   a move re-pointed in the meantime is left alone. A row on its way to
-	 *   another folder stays, without a UID: its handler asks that folder.
+	 * - Row with no counterpart → left without a UID too. One folder never says
+	 *   that a mail is gone, so the round that has read all else has it searched
+	 *   for in every folder. A row on its way to another folder is left to its
+	 *   handler, which asks that folder.
 	 *
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
 	 * starts in between is neither undone nor left with a UID of the old axis.
 	 *
 	 * Idempotent by construction: re-entering mid-rebuild (crash recovery —
 	 * the mailbox was left `rebuilding`) simply redoes the same match/rewrite
-	 * pass, which converges on the same result. `cursorState` is stamped
-	 * `rebuilding` before any write and only cleared to `normal` after the
+	 * pass, which converges on the same result. A row that lost its UID before the
+	 * stop is read again too, or a row that looks the same would seem to be the only
+	 * one. `cursorState` is stamped `rebuilding` before any write and only cleared to `normal` after the
 	 * watermarks are rebuilt, so a crash anywhere in between leaves the
 	 * mailbox paused rather than falling back to the stale axis.
 	 */
@@ -727,45 +708,63 @@ export class MessageSyncService {
 		// seeding it would close the mailbox over a message it never stored.
 		const status = await connection.getMailboxStatus(mailboxPath);
 		const allUids = await connection.search(["ALL"]);
-		const snapshots = await connection.fetchEnvelopeSnapshots(allUids);
-		const serverSnapshots: CursorRebuildSnapshot[] = snapshots.map(
-			(snapshot) => ({
-				...sightedMailOf(snapshot),
-				internalDate: snapshot.internalDate.getTime(),
-			}),
-		);
+		const mails = new RebuildSide();
+		// The snapshot FETCH can drop a mail, and a UID nobody accounts for would be
+		// lost once the mod-sequence is seeded. So that one is left for sync as well.
+		const leftUids: number[] = [];
+		for (let start = 0; start < allUids.length; start += ENVELOPES_PER_FETCH) {
+			const asked = allUids.slice(start, start + ENVELOPES_PER_FETCH);
+			const snapshots = await connection.fetchEnvelopeSnapshots(asked);
+			mails.add(
+				snapshots.map((snapshot) => ({
+					...sightedMailOf(snapshot),
+					internalDate: snapshot.internalDate.getTime(),
+				})),
+			);
+			const served = new Set(snapshots.map(({ uid }) => uid));
+			leftUids.push(...asked.filter((uid) => !served.has(uid)));
+		}
 
-		const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
-			serverSnapshots,
-			await this.messageService.listRowsToRebuild(mailboxId),
-		);
-		// A mail the snapshot left out could be any of the rows that found none.
-		const everyMailSeen =
-			snapshots.filter(hasEnvelope).length === allUids.length;
+		const rows = new RebuildSide();
+		const rowIds: string[] = [];
+		const isListed: boolean[] = [];
+		let continuationToken: string | undefined;
+		do {
+			const page = await this.messageService.listRowsToRebuild(mailboxId, {
+				continuationToken,
+			});
+			rows.add(page.items);
+			for (const row of page.items) {
+				rowIds.push(row.messageId);
+				isListed.push(row.isListed);
+			}
+			continuationToken = page.continuationToken;
+		} while (continuationToken);
 
-		await this.messageService.renumberUids(mailboxId, [
-			...matched.filter((row) => row.uid !== row.newUid),
-			...inDoubt.map((row) => ({ ...row, newUid: 0 })),
-		]);
-		await this.messageService.deleteManyIfPlacement(
-			mailboxId,
-			everyMailSeen ? gone : [],
-		);
-		// What is left of these is on its way out of the folder, and the mail server
-		// must not be asked for it by a UID that names another mail now.
-		await this.messageService.renumberUids(
-			mailboxId,
-			gone.map((row) => ({ ...row, newUid: 0 })),
-		);
+		// The listing can leave a mail out, and a folder can show only its newest
+		// mail. So a row without a mail stays, without a UID that could name another
+		// mail, and is searched for in every folder (`unlistedRowsOf`).
+		const mailOf = matchCursorRebuild(mails, rows);
+		const isKnown = new Uint8Array(mails.uids.length);
+		const renumbered: { messageId: string; uid: number; newUid: number }[] = [];
+		for (const [at, messageId] of rowIds.entries()) {
+			const uid = rows.uids[at] ?? 0;
+			// A row without a UID can also wait as `abandoned`. Sync binds it to its mail
+			// and clears that. Here it only counts as one that looks the same.
+			if (uid === 0) continue;
+			const mail = mailOf[at] ?? -1;
+			if (mail >= 0 && isListed[at]) isKnown[mail] = 1;
+			const newUid = mails.uids[mail] ?? 0;
+			if (uid !== newUid) renumbered.push({ messageId, uid, newUid });
+		}
+		await this.messageService.renumberUids(mailboxId, renumbered);
+		for (const [at, uid] of mails.uids.entries()) {
+			if (!isKnown[at]) leftUids.push(uid);
+		}
 
-		// The snapshot FETCH can drop a row, and a UID nobody accounts for would be
-		// lost once the mod-sequence is seeded. So that one is left as well.
-		const snapshotUids = new Set(serverSnapshots.map(({ uid }) => uid));
-		const leftUids = [
-			...newUids,
-			...allUids.filter((uid) => !snapshotUids.has(uid)),
-		];
-		const complete = leftUids.length === 0;
+		const isListedWhole =
+			allUids.length >= Math.max(box.messages.total, status.messages);
+		const complete = leftUids.length === 0 && isListedWhole;
 		const highestUid = highestOf(allUids);
 		const lowestUid = allUids.reduce(
 			(lowest, uid) => Math.min(lowest, uid),
@@ -776,7 +775,9 @@ export class MessageSyncService {
 			cursorState: MailboxCursorState.normal,
 			uidValidity: box.uidvalidity,
 			highWaterMarkUid: highestUid,
-			lastSyncUid: complete ? lowestUid : highestOf(leftUids) + 1,
+			lastSyncUid: complete
+				? lowestUid
+				: highestOf(isListedWhole ? leftUids : allUids) + 1,
 			highestModseq: complete ? status.highestModseq : "0",
 			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
@@ -789,10 +790,9 @@ export class MessageSyncService {
 			{
 				mailboxId,
 				mailboxPath,
-				matched: matched.length,
+				rows: rowIds.length,
+				matched: mailOf.filter((mail, at) => mail >= 0 && rows.uids[at]).length,
 				left: leftUids.length,
-				inDoubt: inDoubt.length,
-				gone: gone.length,
 			},
 			"Mailbox cursor rebuild complete; returned to normal",
 		);
@@ -852,13 +852,9 @@ export class MessageSyncService {
 
 		const ordered = dropAppliedPrefix(orderByModseq(changed.changes), cursor);
 
-		// A quarantined UID stays in `batch`, so the cursor still advances over
-		// it; only the work of re-applying it is skipped.
-		const quarantined = await this.quarantineService?.load(accountConfigId);
 		const { batch, messages } = await this.fetchRound(
 			mailboxId,
 			ordered.slice(0, batchSize),
-			(uid) => quarantined?.has(mailboxId, box.uidvalidity, uid) ?? false,
 		);
 		const applicable = messages.filter(hasEnvelope);
 
@@ -868,11 +864,7 @@ export class MessageSyncService {
 		const servedUids = new Set(messages.map((msg) => msg.uid));
 		const unservedUids = batch
 			.map(({ uid }) => uid)
-			.filter(
-				(uid) =>
-					!servedUids.has(uid) &&
-					!quarantined?.has(mailboxId, box.uidvalidity, uid),
-			);
+			.filter((uid) => !servedUids.has(uid));
 		const droppedUids =
 			unservedUids.length > 0
 				? await connection.search([["UID", unservedUids.join(",")]])
@@ -882,11 +874,10 @@ export class MessageSyncService {
 		// retried; it is never set aside. On this path the message is usually one
 		// already stored — it demonstrably had a sender, a date and a Message-ID
 		// when it was first saved — so an envelope-less row is the FETCH glitching
-		// (#408), not the message being defective. Quarantining it would filter
-		// that UID out of every later round, stopping its flag sync until a
-		// purge, and tell the user a message they can open and read "arrived
-		// without a sender". A transient glitch heals on the retry; a persistent
-		// one trips the stalled-cursor alert, which is what that alert is for.
+		// (#408), not the message being defective. Quarantining it would tell the
+		// user a message they can open and read "arrived without a sender". A
+		// transient glitch heals on the retry; a persistent one trips the
+		// stalled-cursor alert, which is what that alert is for.
 		const unusableUids = [...droppedUids, ...envelopeLessUidsOf(messages)];
 		if (unusableUids.length > 0) {
 			this.log.warn(
@@ -1145,6 +1136,7 @@ export class MessageSyncService {
 		known: "Rewrite" | "FlagsOnly",
 	): Promise<BatchOutcome> {
 		const { uid } = msg;
+		const here = { mailboxId: round.mailbox.mailboxId, uid };
 		const landed = (messageId: string, saved: boolean): BatchOutcome => {
 			if (!saved) return { kind: "waiting", uid };
 			const rows = [{ messageId, uid }];
@@ -1156,15 +1148,38 @@ export class MessageSyncService {
 				return { kind: "waiting", uid };
 			case "Left":
 				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
-			case "ListedElsewhere":
-				await this.applyFlagsTo(round, identity.messageId, msg.flags);
-				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
+			case "ListedElsewhere": {
+				const { messageId, status, mailboxId, uid: from } = identity.row;
+				// While a move of our own is on its way, the row has its new folder and
+				// still the UID of this one. The new folder can give out the same number,
+				// so only the status says that the move has settled.
+				const at = { status, mailboxId, uid: from };
+				const applied = await this.applyFlagsTo(
+					round,
+					messageId,
+					at,
+					msg.flags,
+				);
+				return applied === "Elsewhere"
+					? { kind: "waiting", uid }
+					: { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
+			}
 			case "Known": {
 				const written: SyncedMessage[] = [];
 				const bodyless: SyncedMessage[] = [];
 				let waiting = false;
 				for (const { messageId, status, bodyStorageKey } of identity.rows) {
-					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
+					const applied = await this.applyFlagsTo(
+						round,
+						messageId,
+						here,
+						msg.flags,
+					);
+					if (applied === "Elsewhere") {
+						waiting = true;
+						continue;
+					}
+					const listed = applied === "Applied";
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
@@ -1188,8 +1203,14 @@ export class MessageSyncService {
 					kind: "Move",
 					from: { status, mailboxId, uid: from },
 				});
-				if (saved) await this.applyFlagsTo(round, messageId, msg.flags);
-				return landed(messageId, saved);
+				if (!saved) return landed(messageId, false);
+				const applied = await this.applyFlagsTo(
+					round,
+					messageId,
+					here,
+					msg.flags,
+				);
+				return landed(messageId, applied !== "Elsewhere");
 			}
 			case "NewMail":
 				return landed(
@@ -1201,19 +1222,25 @@ export class MessageSyncService {
 		}
 	}
 
-	/** Give a stored row the server's flags. Resolves `false` when nothing lists the row yet. */
+	/**
+	 * Give a stored row the server's flags, while it stands `at` the place they
+	 * were read for. The mail of a row that is `Elsewhere` waits for the next
+	 * round: when its move fails, the row is back and still has to get them.
+	 */
 	private async applyFlagsTo(
 		round: SyncRound,
 		messageId: string,
+		at: PlacementPredicate,
 		flags: string[],
-	): Promise<boolean> {
+	): Promise<"Applied" | "Unlisted" | "Elsewhere"> {
 		const listing = await this.threadMessageService.findByMessageId(
 			round.accountConfigId,
 			messageId,
 		);
-		if (!listing) return false;
-		await this.applyServerFlags(listing, flags);
-		return true;
+		if (!listing) return "Unlisted";
+		return (await this.applyServerFlags(listing, at, flags))
+			? "Applied"
+			: "Elsewhere";
 	}
 
 	/**
@@ -1227,8 +1254,9 @@ export class MessageSyncService {
 	 */
 	private async applyServerFlags(
 		existing: ThreadMessageItem,
+		at: PlacementPredicate,
 		flags: string[],
-	): Promise<void> {
+	): Promise<boolean> {
 		const isRead = flags.includes(MessageSystemFlag.Seen);
 		const hasStars = flags.includes(MessageSystemFlag.Flagged);
 
@@ -1265,34 +1293,16 @@ export class MessageSyncService {
 			}
 		}
 
-		// The flags first, the list row second — the same order the local flip
-		// path uses. A crash between the two leaves the pair inconsistent
-		// exactly as a crashed local flip would, and the round's watermark has
-		// not moved, so the next round re-fetches the message and re-applies
-		// both writes (each is idempotent).
-		await this.mirrorFlags(existing.messageId, flags);
-
-		if (Object.keys(updates).length === 0) return;
-
-		await this.threadMessageService.update(
-			existing.accountConfigId,
-			existing.threadMessageId,
-			updates,
-			{
-				// The CURRENT values of every sort-key attribute: ElectroDB uses
-				// them for the conditional check on the existing row and to
-				// recompute the new keys. Passing the new value here would fail
-				// that check and silently drop the update (see FlagQueueService).
-				composites: {
-					sentDate: existing.sentDate,
-					mailboxId: existing.mailboxId,
-					isRead: existing.isRead,
-					isDeleted: existing.isDeleted,
-					hasStars: existing.hasStars,
-					hasAttachment: existing.hasAttachment,
-				},
-			},
+		const changes = Object.keys(updates).length > 0;
+		const isStored = await this.mirrorFlags(
+			existing.messageId,
+			at,
+			flags,
+			changes
+				? { threadMessageId: existing.threadMessageId, ...updates }
+				: undefined,
 		);
+		if (!isStored || !changes) return isStored;
 
 		this.log.info(
 			{
@@ -1302,6 +1312,7 @@ export class MessageSyncService {
 			},
 			"Applied server flag state from CHANGEDSINCE",
 		);
+		return true;
 	}
 
 	private async hasPendingPush(
@@ -1315,8 +1326,9 @@ export class MessageSyncService {
 
 	/**
 	 * Bring the MessageFlag records in line with the server for the read
-	 * and star state and the RFC 5788 keywords $Junk / $NotJunk. A pending local
-	 * push wins over the server's known-stale answer.
+	 * and star state and the RFC 5788 keywords $Junk / $NotJunk, and the list with
+	 * them. A pending local push wins over the server's known-stale answer.
+	 * Resolves `false`, with nothing written, when the row no longer stands `at`.
 	 *
 	 * This mailbox is never remit-only — Apple Mail or another IMAP client is
 	 * routinely connected too — so a keyword is message state, nothing more. It
@@ -1325,20 +1337,30 @@ export class MessageSyncService {
 	 */
 	private async mirrorFlags(
 		messageId: string,
+		at: PlacementPredicate,
 		serverFlags: string[],
-	): Promise<void> {
-		if (!this.messageFlagService) return;
-		const held = await this.messageFlagService.getFlags(messageId);
-		for (const flagName of MIRRORED_FLAGS) {
-			const present = serverFlags.includes(flagName);
-			if (held.some((flag) => flag.flagName === flagName) === present) continue;
-			if (await this.hasPendingPush(messageId, flagName)) continue;
-			if (present) {
-				await this.messageFlagService.addFlag(messageId, flagName);
-			} else {
-				await this.messageFlagService.removeFlag(messageId, flagName);
+		listing?: ServerFlagsWrite["listing"],
+	): Promise<boolean> {
+		const added: string[] = [];
+		const removed: string[] = [];
+		if (this.messageFlagService) {
+			const held = await this.messageFlagService.getFlags(messageId);
+			for (const flagName of MIRRORED_FLAGS) {
+				const present = serverFlags.includes(flagName);
+				if (held.some((flag) => flag.flagName === flagName) === present)
+					continue;
+				if (await this.hasPendingPush(messageId, flagName)) continue;
+				(present ? added : removed).push(flagName);
 			}
 		}
+		if (added.length + removed.length === 0 && !listing) return true;
+		return this.messageService.saveServerFlags({
+			messageId,
+			at,
+			added,
+			removed,
+			listing,
+		});
 	}
 
 	/**
@@ -1401,7 +1423,6 @@ export class MessageSyncService {
 	private async fetchRound<T extends { uid: number }>(
 		mailboxId: string,
 		selected: T[],
-		isSkipped: (uid: number) => boolean = () => false,
 	): Promise<{ batch: T[]; messages: ImapMessage[] }> {
 		const messages: ImapMessage[] = [];
 		let addressBytes = 0;
@@ -1409,9 +1430,7 @@ export class MessageSyncService {
 			const uids = selected
 				.slice(start, start + MESSAGES_PER_FETCH)
 				.map(({ uid }) => uid);
-			const wanted = uids.filter((uid) => !isSkipped(uid));
-			if (wanted.length === 0) continue;
-			const rows = await this.connection.fetchMessages(wanted);
+			const rows = await this.connection.fetchMessages(uids);
 			const served = new Map(rows.map((row) => [row.uid, row]));
 			for (const [index, uid] of uids.entries()) {
 				const message = served.get(uid);
@@ -1502,6 +1521,11 @@ export class MessageSyncService {
 		// Every write is idempotent and keyed on a derived id, so a save that fails
 		// part-way is repaired by the next round repeating it: the UID's watermark
 		// only moves once the save returns.
+		const addresses = await this.harvestAddresses(
+			accountConfigId,
+			envelope,
+			sighting,
+		);
 		const stored = await this.messageService.saveSighted({
 			message: {
 				messageId,
@@ -1519,16 +1543,18 @@ export class MessageSyncService {
 				messageIdValue: envelope.messageId,
 			},
 			references: messageReferencesOf(envelope, msg.references),
-			addresses: await this.harvestAddresses(
-				accountConfigId,
-				envelope,
-				sighting,
-			),
+			addresses,
 			bodyParts,
 		});
-		if (!stored) return false;
-
-		await this.mirrorFlags(messageId, msg.flags);
+		if (!stored) {
+			// The removal of a Remit account clears the address book after the folders,
+			// so only addresses of a mail whose folder is gone can come too late for it.
+			await this.addressService.takeBackWhenRemoved(
+				accountConfigId,
+				addresses.map(({ addressId }) => addressId),
+			);
+			return false;
+		}
 
 		// Withholding reads the pointer, so it is re-derived whenever the
 		// pointer could have changed the answer: a save into Junk, and a
@@ -1541,6 +1567,9 @@ export class MessageSyncService {
 				roles.configJunkRoles,
 			);
 		}
+
+		const here = { mailboxId, uid: msg.uid };
+		if (!(await this.mirrorFlags(messageId, here, msg.flags))) return false;
 
 		await this.createThreadForMessage(
 			this.threadMessageService,

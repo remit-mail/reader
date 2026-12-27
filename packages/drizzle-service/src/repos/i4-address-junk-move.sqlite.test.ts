@@ -130,7 +130,7 @@ describe("reconciling one message's addresses at the moment it moves", () => {
 
 	before(async () => {
 		({ db, immediate, sqlite, exec, close } = await createTestDb());
-		repo = new AddressRepo(db as never);
+		repo = new AddressRepo(db, db);
 		specialUse = createSqliteRepositories(
 			sharedDatabases({ db, immediate }),
 			NODE_SQLITE_LIMITS,

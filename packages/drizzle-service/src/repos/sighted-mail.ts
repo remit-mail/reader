@@ -4,7 +4,8 @@ import {
 	eq,
 	getTableColumns,
 	type InferInsertModel,
-	type SQL,
+	is,
+	SQL,
 	sql,
 } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -47,6 +48,24 @@ export const insertWhere = <T extends SQLiteTable>(
 		.select(
 			sql`select ${picked} from json_each(${JSON.stringify(cells)}) where ${guard}`,
 		);
+};
+
+/** The same for one row whose values the statement can look up itself. */
+export const insertRowWhere = <T extends SQLiteTable>(
+	db: RepositoryDb,
+	table: T,
+	row: {
+		[K in keyof InferInsertModel<T>]: InferInsertModel<T>[K] | SQL;
+	},
+	guard: SQL,
+) => {
+	const cells = Object.entries(getTableColumns(table)).map(([name, column]) => {
+		const value: unknown = Reflect.get(row, name) ?? column.default ?? null;
+		return is(value, SQL) ? value : sql.param(value, column);
+	});
+	return db
+		.insert(table)
+		.select(sql`select ${sql.join(cells, sql`, `)} where ${guard}`);
 };
 
 /**

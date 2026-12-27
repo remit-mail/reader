@@ -140,6 +140,49 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.equal(waiting.updatedAt, 2000);
 	});
 
+	test("every later change of a folder has a later time, whatever the clock says", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+		const accountId = await savedAccount(db);
+		const [parent, child] = await Promise.all(
+			["Work", "Work/Clients"].map(async (path) =>
+				mailboxCreated(await repo.create(makeMailboxInput(accountId, path))),
+			),
+		);
+		t.mock.timers.setTime(5000);
+		await repo.update(accountId, child.mailboxId, { messageCount: 1 });
+		t.mock.timers.setTime(2000);
+		const rename = async () => {
+			const written = await repo.transitionSubtree(
+				accountId,
+				parent.mailboxId,
+				{
+					from: [MailboxSyncStatus.synced, MailboxSyncStatus.failed],
+					to: MailboxSyncStatus.pending,
+					newPath: "Projects",
+				},
+			);
+			return (written ?? []).map(({ updatedAt }) => updatedAt);
+		};
+		const end = (mailboxId: string, recordedBy: number) =>
+			repo.transition(accountId, mailboxId, {
+				from: [MailboxSyncStatus.pending],
+				recordedBy,
+				to: MailboxSyncStatus.failed,
+			});
+
+		const first = await rename();
+		assert.deepEqual(first, [5001, 5001]);
+		t.mock.timers.setTime(9000);
+		await repo.update(accountId, parent.mailboxId, { messageCount: 2 });
+		assert.ok(await end(child.mailboxId, 5001));
+		assert.ok(await end(parent.mailboxId, 5001));
+
+		const [second] = await rename();
+		assert.ok(second > 5001);
+		assert.equal(await end(parent.mailboxId, 5001), null);
+		assert.ok(await end(parent.mailboxId, second));
+	});
+
 	test("highestModseq round-trips a value above 2^53 without loss (reader#9)", async () => {
 		const accountId = await savedAccount(db);
 		const modseq = "18446744073709551615";

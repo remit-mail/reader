@@ -118,6 +118,7 @@ const bodySync = (
 			messageLabelService: store.messageLabel,
 			logger: silentLog,
 		},
+		Number.POSITIVE_INFINITY,
 		silentLog,
 		{
 			mailboxSpecialUseService: store.mailboxSpecialUse,

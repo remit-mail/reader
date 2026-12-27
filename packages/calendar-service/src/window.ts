@@ -166,10 +166,13 @@ const instanceOf = (
 	organizedElsewhere,
 });
 
+/** A stored occurrence of an event that a window leaves out. */
+type LeftOut = CalendarEventIndexItem & Pick<CalendarInstance, "icalUid">;
+
 /** What a window holds, and the stored rows of the events it leaves out. */
 interface WindowRead {
 	instances: CalendarInstance[];
-	leftOut: CalendarEventIndexItem[];
+	leftOut: LeftOut[];
 }
 
 /**
@@ -219,7 +222,7 @@ const readWindow = async (
 	const lookbackFrom = toUtcIso(fromMs - LOOKBACK_MS);
 
 	const instances: CalendarInstance[] = [];
-	const leftOut: CalendarEventIndexItem[] = [];
+	const leftOut: LeftOut[] = [];
 	const work = new CalendarWork(VIEW_WORK);
 	// The reader's own calendars come first, so a feed never spends their share.
 	const ownFirst = [
@@ -265,21 +268,21 @@ const readWindow = async (
 			collection,
 			[...listed, ...live],
 		);
-		const byId = new Map<string, ReadableObject | null>();
 		for (const object of drawn) {
-			const { calendarObjectId } = object;
+			const { calendarObjectId, icalUid } = object;
 			if (liveIds.has(calendarObjectId)) continue;
-			const eventWork = new CalendarWork(undefined, work);
 			const own = rowsOf.get(calendarObjectId) ?? [];
-			byId.set(
-				calendarObjectId,
-				await readObject(collection, object, self, eventWork, own.length),
+			const read = await readObject(
+				collection,
+				object,
+				self,
+				new CalendarWork(undefined, work),
+				own.length,
 			);
-		}
-		for (const row of rows) {
-			const read = byId.get(row.calendarObjectId);
-			if (read) instances.push(instanceOf(collection, read, row));
-			if (read === null) leftOut.push(row);
+			for (const row of own) {
+				if (read) instances.push(instanceOf(collection, read, row));
+				else leftOut.push({ ...row, icalUid });
+			}
 		}
 
 		for (const object of drawn) {
@@ -298,7 +301,7 @@ const readWindow = async (
 				}));
 			if (!occurrences) {
 				for (const row of rowsOf.get(object.calendarObjectId) ?? []) {
-					leftOut.push(row);
+					leftOut.push({ ...row, icalUid: object.icalUid });
 				}
 				continue;
 			}
@@ -391,6 +394,11 @@ export interface BusySpan {
 	endMs: number;
 }
 
+/** The time one occurrence takes, with the UID of its event. */
+export interface BusyEvent extends BusySpan {
+	icalUid: string;
+}
+
 const takesTime = (
 	occurrence: Pick<CalendarInstance, "transparency" | "status">,
 ): boolean =>
@@ -413,33 +421,33 @@ export const isBusy = (instance: CalendarInstance): boolean =>
  * reporting them separately invites a caller to offer the zero-length gap
  * between them as free.
  */
-export const mergeBusySpans = (spans: BusySpan[]): BusySpan[] => {
+export const mergeBusySpans = (spans: readonly BusySpan[]): BusySpan[] => {
 	const sorted = [...spans].sort((left, right) => left.startMs - right.startMs);
 	const merged: BusySpan[] = [];
-	for (const span of sorted) {
-		if (span.endMs <= span.startMs) continue;
+	for (const { startMs, endMs } of sorted) {
+		if (endMs <= startMs) continue;
 		const last = merged[merged.length - 1];
-		if (last && span.startMs <= last.endMs) {
-			last.endMs = Math.max(last.endMs, span.endMs);
+		if (last && startMs <= last.endMs) {
+			last.endMs = Math.max(last.endMs, endMs);
 			continue;
 		}
-		merged.push({ ...span });
+		merged.push({ startMs, endMs });
 	}
 	return merged;
 };
 
 /**
- * The busy stretches in a window, merged across every collection given, and
- * clipped to the window so a span never claims time outside what was asked
- * for. An event the window leaves out still takes the time its stored rows say:
+ * The time each event in a window takes, across every collection given, and
+ * clipped to the window so none claims time outside what was asked for. An
+ * event the window leaves out still takes the time its stored rows say:
  * offering that time as free is worse than holding on to it.
  */
-export const listBusySpans = async (
+export const listBusyEvents = async (
 	repositories: CalendarWindowRepositories,
 	collections: CalendarCollectionItem[],
 	window: CalendarWindow,
 	self: ReadonlySet<string>,
-): Promise<BusySpan[]> => {
+): Promise<BusyEvent[]> => {
 	const fromMs = Date.parse(window.from);
 	const toMs = Date.parse(window.to);
 	const { instances, leftOut } = await readWindow(
@@ -448,12 +456,11 @@ export const listBusySpans = async (
 		window,
 		self,
 	);
-	return mergeBusySpans(
-		[...instances.filter(isBusy), ...leftOut.filter(takesTime)].map(
-			({ startAt, endAt }) => ({
-				startMs: Math.max(Date.parse(startAt), fromMs),
-				endMs: Math.min(Date.parse(endAt), toMs),
-			}),
-		),
-	);
+	return [...instances.filter(isBusy), ...leftOut.filter(takesTime)]
+		.map(({ icalUid, startAt, endAt }) => ({
+			icalUid,
+			startMs: Math.max(Date.parse(startAt), fromMs),
+			endMs: Math.min(Date.parse(endAt), toMs),
+		}))
+		.filter(({ startMs, endMs }) => endMs > startMs);
 };

@@ -12,6 +12,7 @@ import type {
 	ConfigImportReport,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -318,6 +319,7 @@ describe("a provider that only the host knows", () => {
 	it("never takes the place of an app password", async () => {
 		const sub = randomUUID();
 		const accountConfigId = deriveAccountConfigId(sub);
+		await ensureAccountConfig(client.accountConfig, accountConfigId);
 		const addAccount = () =>
 			client.account.create({
 				accountConfigId,

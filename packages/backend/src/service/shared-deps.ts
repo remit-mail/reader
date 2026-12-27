@@ -1,3 +1,4 @@
+import { getHeapStatistics } from "node:v8";
 import type {
 	FifoQueueProducer,
 	QueueProducer,
@@ -107,5 +108,6 @@ export const buildSharedDeps = (
 		classificationDefault,
 		spamPipeline,
 		providers,
+		maxMailTextBytes: Math.floor(getHeapStatistics().heap_size_limit / 16),
 	};
 };

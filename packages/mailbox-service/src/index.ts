@@ -83,6 +83,7 @@ export { type DateFacet, sentDateRange } from "./date-facet.js";
 export {
 	departedOf,
 	MIN_CUT_OFF,
+	stillUnlistedOf,
 	unlistedRowsOf,
 } from "./departed-rows.js";
 export {
@@ -125,7 +126,9 @@ export {
 	readMails,
 	type SearchedFolder,
 	type SoughtMail,
+	type StrayRow,
 	soughtMailsOf,
+	strayRowsOf,
 } from "./find-mail.js";
 export {
 	type FlagPushConfig,
@@ -226,11 +229,6 @@ export {
 	type MailboxCursorGuardDeps,
 	MailboxCursorPausedError,
 } from "./mailbox-cursor.js";
-export {
-	type CursorRebuildMatchResult,
-	type CursorRebuildSnapshot,
-	matchCursorRebuild,
-} from "./mailbox-cursor-rebuild.js";
 export { folderInFlight } from "./mailbox-intent.js";
 export {
 	type CreateMailboxInput,
@@ -257,11 +255,13 @@ export {
 	MailboxQueueService,
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
+export type { RenamedFolder } from "./mailbox-rename-settle.js";
 export {
 	MailboxSyncService,
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	CUT_OFF,
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,

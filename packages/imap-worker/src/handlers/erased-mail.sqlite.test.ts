@@ -364,7 +364,10 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		a.w.imap.renumber("INBOX", 2);
 		await a.w.sync(a.folder.mailboxId);
 		await a.w.sync(a.folder.mailboxId);
-		await assertReturns(a, a.folders.Archive);
+		assert.deepEqual(await syncWithBodies(a.w, a.folders.Archive), [
+			a.messageId,
+		]);
+		assert.deepEqual(await leftOf(a.w, a.messageId), EVERYTHING);
 	});
 
 	it("when another program takes it out of Trash while Trash is emptied", async () => {
@@ -428,22 +431,17 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		});
 	}
 
-	for (const [what, path, remove] of [
-		["Trash is emptied", "Trash", emptyTrash],
-		["its folder is deleted", "Old", deleteFolder],
-	] as const) {
-		it(`when ${what} and the server didn't show it there`, async () => {
-			const a = await arrange(path);
-			const { w, folder, messageId, uid } = a;
-			const newUid = w.imap.deliver(path, mail("<other@example.com>"));
-			await w.client.message.renumberUids(folder.mailboxId, [
-				{ messageId, uid, newUid },
-			]);
-			moveElsewhere(a, path, "Archive");
-			await remove(a);
-			await assertReturns(a, a.folders.Archive);
-		});
-	}
+	it("when its folder is deleted and the server didn't show it there", async () => {
+		const a = await arrange("Old");
+		const { w, folder, messageId, uid } = a;
+		const newUid = w.imap.deliver("Old", mail("<other@example.com>"));
+		await w.client.message.renumberUids(folder.mailboxId, [
+			{ messageId, uid, newUid },
+		]);
+		moveElsewhere(a, "Old", "Archive");
+		await deleteFolder(a);
+		await assertReturns(a, a.folders.Archive);
+	});
 
 	it("when mail comes and goes in the folder while it is deleted", async () => {
 		const a = await arrange("Old");

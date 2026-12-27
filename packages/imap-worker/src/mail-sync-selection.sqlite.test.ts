@@ -21,6 +21,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savingAccountConfig,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import type { Logger } from "@remit/logger";
@@ -63,7 +64,7 @@ beforeEach(() => {
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
-	accounts = repos.account;
+	accounts = savingAccountConfig(store.db, repos.account, "create");
 	mailboxes = repos.mailbox;
 	messages = repos.message;
 	locks = new MailboxLockRepo(store.db);

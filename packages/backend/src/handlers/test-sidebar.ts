@@ -5,6 +5,7 @@ import type {
 	SidebarLabelRow,
 } from "@remit/api-openapi-types";
 import type { AccountItem, CreateMailboxInput } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { encodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
@@ -114,7 +115,10 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				continuationToken ? { continuationToken } : {},
 			);
 
-		const seedAccount = (accountConfigId: string): Promise<AccountItem> => {
+		const seedAccount = async (
+			accountConfigId: string,
+		): Promise<AccountItem> => {
+			await ensureAccountConfig(repos.accountConfig, accountConfigId);
 			const name = `${base36uuid()}@example.com`;
 			return repos.account.create({
 				accountConfigId,
@@ -407,6 +411,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			const config = deriveAccountConfigId(sub);
 			const times = <T>(count: number, seed: (i: number) => Promise<T>) =>
 				Promise.all(Array.from({ length: count }, (_, i) => seed(i)));
+			await ensureAccountConfig(repos.accountConfig, config);
 			const labelIds = await times(501, (i) => seedLabel(config, `label ${i}`));
 			const folders = (
 				await times(2, async () => {

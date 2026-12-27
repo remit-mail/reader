@@ -24,6 +24,7 @@ import {
 	inArray,
 	isNull,
 	lt,
+	lte,
 	not,
 	notInArray,
 	or,
@@ -77,6 +78,9 @@ const stateTerms = (expected: MailboxStatePredicate): SQL[] => {
 	const terms: SQL[] = [
 		inArray(mailboxTable.syncStatus, [...expected.from]),
 	] as SQL[];
+	if (expected.recordedBy !== undefined) {
+		terms.push(lte(mailboxTable.updatedAt, expected.recordedBy));
+	}
 	if (expected.wherePendingPath === undefined) return terms;
 	terms.push(
 		expected.wherePendingPath === null
@@ -102,7 +106,7 @@ const KEEPS_A_RENAME_TARGET: readonly MailboxItem["syncStatus"][] = [
 const transitionSet = (
 	to: MailboxItem["syncStatus"],
 	write: MailboxTransitionWrite | undefined,
-): Partial<typeof mailboxTable.$inferInsert> => ({
+) => ({
 	syncStatus: to,
 	...(write?.fullPath !== undefined ? { fullPath: write.fullPath } : {}),
 	...(KEEPS_A_RENAME_TARGET.includes(to)
@@ -111,16 +115,16 @@ const transitionSet = (
 			: {}
 		: { pendingPath: null }),
 	syncFailureReason: to === "failed" ? (write?.syncFailureReason ?? "") : "",
-	updatedAt: Date.now(),
 });
 
 /**
- * While a delete is recorded, `updatedAt` stays the moment it was recorded: the
- * worker knows by it which delete the folder waits for (D10). A sync that began
- * before the delete can still write its counters here.
+ * While a change is recorded, `updatedAt` stays the moment it was recorded: the
+ * worker knows by it which change the folder waits for (D10). A sync that began
+ * before the change can still write its counters here. The time never goes back,
+ * so every change that is recorded later has a later one.
  */
 const touchedAt = (now: number): SQL =>
-	sql`CASE WHEN ${mailboxTable.syncStatus} = 'deleting' THEN ${mailboxTable.updatedAt} ELSE ${now} END`;
+	sql`CASE WHEN ${mailboxTable.syncStatus} IN ('pending', 'deleting') THEN ${mailboxTable.updatedAt} ELSE max(${now}, ${mailboxTable.updatedAt}) END`;
 
 export function rowToMailbox(
 	row: typeof mailboxTable.$inferSelect,
@@ -379,7 +383,10 @@ export class MailboxRepo implements IMailboxRepository {
 	): Promise<MailboxItem | null> {
 		const [row] = await this.db
 			.update(mailboxTable)
-			.set(transitionSet(intent.to, intent.set))
+			.set({
+				...transitionSet(intent.to, intent.set),
+				updatedAt: sql`max(${Date.now()}, ${mailboxTable.updatedAt} + 1)`,
+			})
 			.where(
 				and(
 					eq(mailboxTable.accountId, accountId),
@@ -414,11 +421,17 @@ export class MailboxRepo implements IMailboxRepository {
 
 		// One statement, so a subtree is never half-renamed: every row takes its
 		// rebased target together, and only while none of them is outside a
-		// from-state. Lengths are SQL's, counted the way `substr` counts.
+		// from-state. They all take one time, because the event of the change
+		// carries one. Lengths are SQL's, counted the way `substr` counts.
+		const latest = this.db
+			.select({ at: sql`max(${mailboxTable.updatedAt})` })
+			.from(mailboxTable)
+			.where(inSubtree);
 		const written = await this.db
 			.update(mailboxTable)
 			.set({
 				...transitionSet(intent.to, undefined),
+				updatedAt: sql`max(${Date.now()}, (${latest}) + 1)`,
 				pendingPath: sql`${intent.newPath} || substr(${mailboxTable.fullPath}, length(${root.fullPath}) + 1)`,
 			})
 			.where(

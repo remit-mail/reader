@@ -180,7 +180,7 @@ export class QuarantineService {
 	 */
 	async record(
 		context: QuarantineContext,
-		uid: number,
+		{ messageId, uid }: Pick<MessageItem, "messageId" | "uid">,
 		failure: QuarantineFailure,
 		shape: QuarantineMessageShape = EMPTY_SHAPE,
 	): Promise<void> {
@@ -214,6 +214,7 @@ export class QuarantineService {
 
 		this.log.warn(
 			{
+				messageId,
 				mailboxId: context.mailboxId,
 				mailboxPath: context.mailboxPath,
 				uid,

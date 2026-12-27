@@ -263,6 +263,7 @@ export type {
 	MailboxSummary,
 	MailboxTransitionIntent,
 	MailboxTransitionWrite,
+	MailWithoutFolder,
 	MessageBodyOrigin,
 	MessageData,
 	MessageDescription,
@@ -305,6 +306,7 @@ export type {
 	SearchOptions,
 	SenderSignerStandingItem,
 	SentDateRange,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	SpamLabelPlacementValue,
 	SpamReason,
@@ -330,6 +332,5 @@ export type {
 	UpdateOutboxMessageInput,
 	UpdateThreadMessageInput,
 	UpsertAccountSettingInput,
-	WhichPlacements,
 	WithMailboxLockResult,
 } from "./types.js";

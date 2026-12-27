@@ -78,6 +78,7 @@ const accountRepository = {
 		email: ACCOUNT_EMAIL,
 		syncedServices: accountSyncedServices,
 	}),
+	listAllByAccountConfig: async () => [{ accountId: ACCOUNT_ID }],
 } as unknown as IAccountRepository;
 
 let installedStorage: StorageService | null = null;
@@ -151,6 +152,8 @@ const updateDraft: OutboxHandler =
 	OutboxDetailOperations.OutboxDetailOperations_updateOutboxMessage;
 const deleteDraft: OutboxHandler =
 	OutboxDetailOperations.OutboxDetailOperations_deleteOutboxMessage;
+const listMessages: OutboxHandler =
+	OutboxOperations.OutboxOperations_listOutboxMessages;
 const getMessage: OutboxHandler =
 	OutboxDetailOperations.OutboxDetailOperations_getOutboxMessage;
 
@@ -912,5 +915,38 @@ describe("a create without anybody in To", () => {
 			assert.equal(sent.statusCode, 200);
 		}
 		assert.equal(queue.sent.length, 2);
+	});
+});
+
+describe("the list of the mail with some statuses (#2041)", () => {
+	it("holds the mail with one status, with two, or all of it", async () => {
+		await installClient();
+		const [draft, queued, failed] = await Promise.all(
+			(["draft", "queued", "failed"] as const).map(async (status) => {
+				const { outboxMessageId } = await client.outboxMessage.create({
+					accountId: ACCOUNT_ID,
+					accountConfigId: ACCOUNT_CONFIG_ID,
+					fromAddress: ACCOUNT_EMAIL,
+					toAddresses: ["to@example.com"],
+					messageIdValue: `${status}@example.com`,
+					status,
+				});
+				return outboxMessageId;
+			}),
+		);
+		const listed = async (query: Record<string, unknown>) => {
+			const { items } = (await listMessages(
+				requestContext({ query }),
+				caller(),
+			)) as { items: { outboxMessageId: string }[] };
+			return items.map((item) => item.outboxMessageId).sort();
+		};
+
+		assert.deepEqual(await listed({ status: "draft" }), [draft]);
+		assert.deepEqual(
+			await listed({ status: ["queued", "failed"] }),
+			[queued, failed].sort(),
+		);
+		assert.deepEqual(await listed({}), [draft, queued, failed].sort());
 	});
 });

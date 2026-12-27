@@ -126,6 +126,17 @@ const inputOf = ({ inputSchema }: Tool) => {
 		.meta({ ...inputSchema });
 };
 
+/** An answer without the fields that an assistant has no use for. */
+const withoutAppOnly = (tool: Tool, answer: unknown): unknown => {
+	const appOnly = operationOf(tool)["x-remit-app-only"];
+	if (!Array.isArray(appOnly)) return answer;
+	return Object.fromEntries(
+		Object.entries(Object(answer)).filter(
+			([field]) => !appOnly.includes(field),
+		),
+	);
+};
+
 const requestOf = ({ binding }: Tool, given: Record<string, unknown>) => {
 	const args = { ...given, ...binding.fixedInputs };
 	const pick = (names: readonly string[]) =>
@@ -178,7 +189,7 @@ export const registerContractTools = (
 					...requestOf(tool, args),
 					throwOnError: true,
 				});
-				return asJson(data ?? null);
+				return asJson(withoutAppOnly(tool, data ?? null));
 			},
 		);
 	}

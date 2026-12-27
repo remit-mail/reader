@@ -102,6 +102,12 @@ export interface AccountMail {
 	bodyStorageKey?: string;
 }
 
+/** A mail that no folder leads to, and whether it says itself that it is of the account that was asked for. */
+export interface MailWithoutFolder {
+	messageId: string;
+	isOfAccount: boolean;
+}
+
 /** A mail whose text is not stored, and where the mail server has it. */
 export interface MailWithoutText {
 	messageId: string;
@@ -502,6 +508,18 @@ export interface SightedMailWrite {
 	bodyParts: BodyPartUpsertInput[];
 }
 
+/** The flags that a sync read from the server, as changes to what is stored. */
+export interface ServerFlagsWrite {
+	messageId: string;
+	/** Where the row stood when sync read them. */
+	at: PlacementPredicate;
+	added: string[];
+	removed: string[];
+	/** What changes in the list. */
+	listing?: Pick<ThreadMessageItem, "threadMessageId"> &
+		Pick<UpdateThreadMessageInput, "isRead" | "hasStars" | "star">;
+}
+
 /** Where a row stands, and nothing about its mail. */
 export type RowPlacement = Pick<
 	MessageItem,
@@ -512,12 +530,6 @@ export type RowPlacement = Pick<
 	| "syncStatus"
 	| "abandonedMutation"
 >;
-
-/**
- * `Settled` leaves out the rows that a move, a delete or a search gave up on with
- * an answer (`abandoned`).
- */
-export type WhichPlacements = "All" | "Settled";
 
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<
@@ -609,11 +621,13 @@ export type UpdateMailboxInput = Partial<
  * (docs/architecture/folder-rename-and-delete.md D3). `from` becomes an
  * `IN (…)` term; `wherePendingPath` becomes an equality or an `IS NULL` term,
  * and is omitted only by a caller that genuinely does not care which of the two
- * states sharing a `syncStatus` it is looking at.
+ * states sharing a `syncStatus` it is looking at. `recordedBy` is the time in the
+ * event of a change: a change that was recorded after it is another one (D10).
  */
 export type MailboxStatePredicate = {
 	from: readonly MailboxItem["syncStatus"][];
 	wherePendingPath?: string | null;
+	recordedBy?: number;
 };
 
 /**

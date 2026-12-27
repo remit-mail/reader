@@ -22,6 +22,7 @@ import {
 } from "../schema.js";
 import { composeSqliteRepositories } from "../sqlite-repositories.js";
 import { failedWith } from "../test-error.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
@@ -99,6 +100,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 			const opened = await open();
 			db = opened.stores.app.db;
 			close = opened.close;
+			await savedAccountConfig(db, ACCOUNT_CONFIG_ID);
 			store = composeSqliteRepositories(
 				opened.stores,
 				messageObjectsInMemory(),

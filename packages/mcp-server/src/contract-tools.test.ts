@@ -130,6 +130,35 @@ describe("the arguments of a contract tool", () => {
 	});
 });
 
+describe("list_calendar_free_busy", () => {
+	it("gives an assistant the busy times without the list that is for the app", async () => {
+		const calendar = await answerOf("create_calendar", {
+			displayName: "Busy",
+			urlSegment: "busy",
+		});
+		await answerOf("create_calendar_event", {
+			calendarId: calendar.calendarId,
+			summary: "Dentist",
+			start: "2027-02-01T12:00:00Z",
+			end: "2027-02-01T13:00:00Z",
+		});
+		assert.deepEqual(
+			await answerOf("list_calendar_free_busy", {
+				from: "2027-02-01T00:00:00Z",
+				to: "2027-02-02T00:00:00Z",
+			}),
+			{
+				items: [
+					{
+						start: "2027-02-01T12:00:00+00:00",
+						end: "2027-02-01T13:00:00+00:00",
+					},
+				],
+			},
+		);
+	});
+});
+
 describe("update_account", () => {
 	it("takes no answer about the classification service from an assistant", async () => {
 		const sent: unknown[] = [];

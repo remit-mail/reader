@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { randomId } from "../id.js";
 import { accountTable } from "../schema/i4-account-config.js";
-import { savedAccount } from "../test-sqlite.js";
+import { savedAccount, savingAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { AccountSettingRepo } from "./i4-account-setting.js";
 
@@ -19,7 +19,12 @@ export const accountSettingRepoSuite = (open: OpenTestStores): void => {
 			const opened = await open();
 			close = opened.close;
 			db = opened.stores.app.db;
-			repo = new AccountSettingRepo(db);
+			repo = savingAccountConfig(
+				db,
+				new AccountSettingRepo(db),
+				"upsert",
+				"claimDailyCount",
+			);
 		});
 
 		after(async () => {

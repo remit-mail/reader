@@ -4,6 +4,7 @@ import { provisionDefaultCalendar } from "@remit/calendar-service";
 import type { ICalendarStore } from "@remit/data-ports";
 import type { RepositoryDb } from "../db.js";
 import { composeSqliteRepositories } from "../sqlite-repositories.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { CalendarCollectionRepo } from "./calendar-collection.js";
 import { messageObjectsInMemory } from "./message-objects.js";
@@ -20,6 +21,7 @@ export const calendarDefaultSuite = (open: OpenTestStores): void => {
 			const opened = await open();
 			db = opened.stores.app.db;
 			close = opened.close;
+			await savedAccountConfig(db, ACCOUNT_CONFIG_ID);
 			store = composeSqliteRepositories(
 				opened.stores,
 				messageObjectsInMemory(),

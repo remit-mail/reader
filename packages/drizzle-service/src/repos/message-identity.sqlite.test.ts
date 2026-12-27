@@ -122,23 +122,16 @@ describe("finding the row of a sighted mail", () => {
 			);
 		await giveBack("answered", "abandoned");
 		await giveBack("unanswered", "failed");
-		const placed = async (which: "All" | "Settled") =>
-			(
-				await repos.message.listActivePlacements(
-					folders.inbox,
-					[20, 21, 22],
-					which,
-				)
-			)
-				.map(({ messageId }) => messageId)
-				.sort();
 
-		assert.deepEqual(await placed("All"), [
-			"answered",
+		const placed = await repos.message.listActivePlacements(
+			folders.inbox,
+			[20, 21, 22],
+		);
+
+		assert.deepEqual(placed.map(({ messageId }) => messageId).sort(), [
 			"unanswered",
 			"untouched",
 		]);
-		assert.deepEqual(await placed("Settled"), ["unanswered", "untouched"]);
 	});
 
 	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {
