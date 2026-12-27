@@ -14,7 +14,7 @@ import type {
 	CalendarCollectionItem,
 	CalendarTaskItem,
 } from "@remit/data-ports";
-import { base36uuid } from "@remit/data-ports/id";
+import { base36uuid, deriveCalendarTaskId } from "@remit/data-ports/id";
 import { CalendarComponentSet } from "@remit/domain-enums";
 import type {
 	CalendarTaskDetailOperationIds,
@@ -33,6 +33,7 @@ import {
 import {
 	answerRefusal,
 	collectionsForListing,
+	decidingAgain,
 	etagMatches,
 	readIfMatch,
 	readWindow,
@@ -105,6 +106,41 @@ const pickTaskUpdate = (
 	return patch;
 };
 
+/** A task as it was read, and the calendar it is in. */
+interface ResolvedTask {
+	collection: CalendarCollectionItem;
+	task: CalendarTaskItem;
+}
+
+const rewriteTask = async (
+	deps: CalendarDeps,
+	{ collection, task }: ResolvedTask,
+	patch: Partial<CalendarTaskFields>,
+	now: Date,
+): Promise<CalendarOutcome<CalendarTaskItem>> => {
+	const rewritten = await updateTaskCalendar(
+		task.icalData,
+		patch,
+		collection.timezone,
+		now,
+	);
+	if (!rewritten.ok) return rewritten;
+	const row = await prepareCalendarTask(
+		collection,
+		task.resourceName,
+		rewritten.value,
+	);
+	if (!row.ok) return row;
+	return { ok: true, value: await deps.calendarTask.replace(task, row.value) };
+};
+
+/**
+ * Creates a task. A `taskId` that an earlier try made a task under is an edit of
+ * that task, so the last text counts and there is one task. The input can't say
+ * that a task is done, so one that is stays done.
+ *
+ * It looks in one calendar only, because a person has one for tasks.
+ */
 export const createCalendarTaskFor = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
@@ -118,27 +154,44 @@ export const createCalendarTaskFor = async (
 		input.calendarId ?? "",
 	);
 	if (!collection.ok) return collection;
-	const id = newId();
+	const fields = {
+		summary: input.summary,
+		description: input.description ?? "",
+		due: input.due,
+		allDay: input.allDay ?? false,
+		timeZone: input.timeZone ?? "",
+	};
+	const id = input.taskId ?? newId();
+	const resourceName = `${id}.ics`;
+	const { calendarId } = collection.value;
+	const before =
+		input.taskId === undefined
+			? null
+			: await deps.calendarTask.find(
+					calendarId,
+					deriveCalendarTaskId(calendarId, resourceName),
+				);
+	if (before) {
+		return rewriteTask(
+			deps,
+			{ collection: collection.value, task: before },
+			fields,
+			now,
+		);
+	}
 	const built = buildTaskCalendar(
-		{
-			summary: input.summary,
-			description: input.description ?? "",
-			due: input.due,
-			allDay: input.allDay ?? false,
-			timeZone: input.timeZone ?? "",
-			completed: false,
-		},
+		{ ...fields, completed: false },
 		`${id}@reader.remit`,
 		now,
 	);
 	if (!built.ok) return built;
 	const row = await prepareCalendarTask(
 		collection.value,
-		`${id}.ics`,
+		resourceName,
 		built.value,
 	);
 	if (!row.ok) return row;
-	return { ok: true, value: await deps.calendarTask.put(row.value) };
+	return { ok: true, value: await deps.calendarTask.create(row.value) };
 };
 
 interface TaskRequest {
@@ -151,12 +204,7 @@ const resolveTask = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 	request: TaskRequest,
-): Promise<
-	CalendarOutcome<{
-		collection: CalendarCollectionItem;
-		task: CalendarTaskItem;
-	}>
-> => {
+): Promise<CalendarOutcome<ResolvedTask>> => {
 	const collection = await taskCalendarFor(
 		deps,
 		accountConfigId,
@@ -191,21 +239,18 @@ export const updateCalendarTaskFor = async (
 ): Promise<CalendarOutcome<CalendarTaskItem>> => {
 	const resolved = await resolveTask(deps, accountConfigId, request);
 	if (!resolved.ok) return resolved;
-	const { collection, task } = resolved.value;
-	const rewritten = await updateTaskCalendar(
-		task.icalData,
-		patch,
-		collection.timezone,
-		now,
-	);
-	if (!rewritten.ok) return rewritten;
-	const row = await prepareCalendarTask(
-		collection,
-		task.resourceName,
-		rewritten.value,
-	);
-	if (!row.ok) return row;
-	return { ok: true, value: await deps.calendarTask.put(row.value) };
+	return rewriteTask(deps, resolved.value, patch, now);
+};
+
+const deleteCalendarTaskFor = async (
+	deps: CalendarDeps,
+	accountConfigId: string,
+	request: TaskRequest,
+): Promise<CalendarOutcome<null>> => {
+	const resolved = await resolveTask(deps, accountConfigId, request);
+	if (!resolved.ok) return resolved;
+	await deps.calendarTask.delete(resolved.value.task);
+	return { ok: true, value: null };
 };
 
 const taskRequestOf = (
@@ -264,10 +309,12 @@ export const CalendarTaskOperations: Record<
 		context,
 		ctx: HandlerContext,
 	) => {
-		const created = await createCalendarTaskFor(
-			calendarDepsOf(ctx.client),
-			ctx.identity.accountConfigId,
-			context.request.requestBody as CreateCalendarTaskInput,
+		const created = await decidingAgain(() =>
+			createCalendarTaskFor(
+				calendarDepsOf(ctx.client),
+				ctx.identity.accountConfigId,
+				context.request.requestBody as CreateCalendarTaskInput,
+			),
 		);
 		if (!created.ok) return answerRefusal(created.error);
 		return toTaskResponse(created.value);
@@ -309,12 +356,14 @@ export const CalendarTaskDetailOperations: Record<
 		context,
 		ctx: HandlerContext,
 	) => {
-		const updated = await updateCalendarTaskFor(
-			calendarDepsOf(ctx.client),
-			ctx.identity.accountConfigId,
-			taskRequestOf(context),
-			pickTaskUpdate(
-				context.request.requestBody as Partial<UpdateCalendarTaskInput>,
+		const updated = await decidingAgain(() =>
+			updateCalendarTaskFor(
+				calendarDepsOf(ctx.client),
+				ctx.identity.accountConfigId,
+				taskRequestOf(context),
+				pickTaskUpdate(
+					context.request.requestBody as Partial<UpdateCalendarTaskInput>,
+				),
 			),
 		);
 		if (!updated.ok) return answerRefusal(updated.error);
@@ -325,17 +374,14 @@ export const CalendarTaskDetailOperations: Record<
 		context,
 		ctx: HandlerContext,
 	) => {
-		const deps = calendarDepsOf(ctx.client);
-		const resolved = await resolveTask(
-			deps,
-			ctx.identity.accountConfigId,
-			taskRequestOf(context),
+		const removed = await decidingAgain(() =>
+			deleteCalendarTaskFor(
+				calendarDepsOf(ctx.client),
+				ctx.identity.accountConfigId,
+				taskRequestOf(context),
+			),
 		);
-		if (!resolved.ok) return answerRefusal(resolved.error);
-		await deps.calendarTask.delete(
-			resolved.value.collection.calendarId,
-			resolved.value.task.calendarTaskId,
-		);
+		if (!removed.ok) return answerRefusal(removed.error);
 		return { statusCode: 204 };
 	},
 };
