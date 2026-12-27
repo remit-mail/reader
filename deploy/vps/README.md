@@ -115,7 +115,7 @@ It ends with an error when the app doesn't answer afterwards.
 Every command that doesn't manage the server goes to the remit command line, the
 program people also install on their own computer: `remit inbox`, `remit
 accounts`, `remit config export` and more. The [docs
-page](https://remit-mail.github.io/reader/getting-started/command-line/) explains
+page](https://remit.email/reader/getting-started/command-line/) explains
 how to use it.
 
 `remit` downloads the program the first time somebody uses it, into
