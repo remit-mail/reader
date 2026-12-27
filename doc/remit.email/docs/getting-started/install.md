@@ -5,6 +5,8 @@ description: One command on a Linux box with a container engine.
 
 # Install
 
+Do you have a domain name? Then follow [Remit on your own domain](../own-domain/). It has every step from the domain to the sign-in page. This page is the short version, for people who know Docker.
+
 You need a Linux box (amd64) with Docker 25 or newer, or Podman 5.8.2 or newer, and the Compose v2 plugin, version 2.30 or newer. Point the installer at the URL you will load the app from:
 
 ```
@@ -30,15 +32,14 @@ Every auth and CORS origin derives from `--origin`, so a wrong origin surfaces l
 | `acme` | Public Let's Encrypt. Needs public DNS and ports 80/443 reachable. |
 | `tunnel` | TLS at Cloudflare's edge, over a connection the box opens outbound. No public IP needed. |
 
-The [VPS deployment guide](../../operations/deployment/) sets up each mode step by step.
+[Remit on your own domain](../own-domain/) sets up `tunnel` and `acme` step by step. The [README of the deployment](https://github.com/remit-mail/reader/blob/main/deploy/vps/README.md#tls) has the details of the other modes.
 
 ## After the install
 
 The first sign-up on the printed URL creates your account. Then [add your mailbox](../first-account/), and close sign-up:
 
 ```bash
-sed -i 's/^SELF_SIGN_UP_ENABLED=.*/SELF_SIGN_UP_ENABLED=false/' .env
-remit restart
+remit sign-up off
 ```
 
 ## Back up the key

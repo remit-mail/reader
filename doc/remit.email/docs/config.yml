@@ -4,6 +4,7 @@ nav:
   - section: Getting started
     items:
       - getting-started/install.md
+      - getting-started/own-domain.md
       - getting-started/first-account.md
       - getting-started/updating.md
       - getting-started/command-line.md

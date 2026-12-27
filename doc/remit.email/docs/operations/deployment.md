@@ -5,7 +5,7 @@ description: One VPS today, driven by the remit wrapper; the contracts keep othe
 
 # Deployment
 
-The supported target is one VPS: Docker Compose on a single amd64 box, sized for 2 vCPU and 4 GB. The images live at `ghcr.io/remit-mail/reader/*` and pull anonymously: no registry login to set up. The [install page](../../getting-started/install/) gets you there in one command; the full reference, TLS setup and Podman notes included, is `deploy/vps/README.md` in the repository.
+The supported target is one VPS: Docker Compose on a single amd64 box, sized for 2 vCPU and 4 GB. The images live at `ghcr.io/remit-mail/reader/*` and pull anonymously: no registry login to set up. The [install page](../../getting-started/install/) gets you there in one command, and [Remit on your own domain](../../getting-started/own-domain/) takes you there from a domain name. The full reference, with every TLS mode and the Podman notes, is `deploy/vps/README.md` in the repository.
 
 ## The remit wrapper
 

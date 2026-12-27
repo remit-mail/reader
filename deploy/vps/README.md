@@ -328,26 +328,17 @@ in `.env` to the host's `tailscaled` socket (usually
 
 ### `tunnel`
 
-For a box behind a router you do not control. In the Cloudflare dashboard,
-create a tunnel, copy its token to a file on the box, point the hostname at the
-tunnel and route it to `http://caddy:80`. That mapping lives at Cloudflare; no
-file on the box names it. Then one run sets the rest up:
+For a box behind a router you do not control. The steps, at Cloudflare and on
+the box, are in [Remit on your own
+domain](../../doc/remit.email/docs/getting-started/own-domain.md). The hostname
+is routed to `http://caddy:80`. That mapping lives at Cloudflare; no file on the
+box names it.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
-  | bash -s -- \
-      --tls-mode tunnel \
-      --origin https://mail.example.com \
-      --tunnel-token-file ./tunnel.token
+`--tunnel-token-file` reads the token from a file into `.env`, and
+`$REMIT_TUNNEL_TOKEN` takes it from the environment. No option takes the token
+itself.
 
-rm ./tunnel.token
-```
-
-The token is read from that file into `.env`, never from an argument.
-`$REMIT_TUNNEL_TOKEN` does the same job for an environment that already carries
-it.
-
-That run writes:
+An install with `--tls-mode tunnel` writes:
 
 ```
 TLS_MODE=tunnel
