@@ -2,11 +2,7 @@ import type { IMessageRepository } from "@remit/data-ports";
 import { buildBodyPartKey, type StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import {
-	isGivenBack,
-	isPlacementUnsettled,
-	uidMailboxIdOf,
-} from "./placement-settled.js";
+import { uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -36,7 +32,7 @@ export interface ResolveExhaustedBodySyncInput {
 export interface ResolveExhaustedBodySyncResult {
 	/**
 	 * Outcome 1 (EXPECTED): the mail left this folder. Its row stays, and the caller
-	 * asks for the search of every folder.
+	 * asks for a sync of the folder.
 	 */
 	departedMessageIds: string[];
 	/** Outcome 2 (BROKEN): message exists but is unfetchable/unparseable. */

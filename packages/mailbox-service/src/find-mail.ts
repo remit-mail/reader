@@ -273,14 +273,9 @@ export const strayRowsOf = async (
  * Each hit is held against the row by envelope, and by content when that leaves
  * doubt. Read-only (EXAMINE, not SELECT) — a verification probe, never a write.
  *
- * `Absent` lets a caller remove the row, so it needs proof. A search by
- * Message-ID gives it, and so does a folder of which every mail was read. The
- * arrival day can change when a mail is filed again, and whether a server finds a
- * mail by the text of its Date differs per server. So a search never says that a
- * mail without a Message-ID is absent. When the folder was read, such a mail is
- * held against every mail with its Date. A mail without a Date is known by its
- * arrival day, which may differ, so it is absent only when a search by its
- * Message-ID finds nothing.
+ * `Absent` needs proof, and only a search by Message-ID gives it. The arrival day
+ * can change when a mail is filed again, and whether a server finds a mail by the
+ * text of its Date differs per server.
  *
  * A mail that another row lists is that row's, and is never the answer. For a fresh
  * copy, neither is the mail of a row whose move out of the folder still waits: that

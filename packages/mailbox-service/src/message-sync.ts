@@ -672,9 +672,8 @@ export class MessageSyncService {
 	 * - Row that a server message could be, without proof → left without a UID.
 	 *   The sync of that message settles it by content.
 	 * - Row with no counterpart → left without a UID too. One folder never says
-	 *   that a mail is gone, so its row goes once every folder it can have moved to
-	 *   is read. A row on its way to another folder is left to its
-	 *   handler, which asks that folder.
+	 *   that a mail is gone, so the rounds that have read all else settle it. A row on
+	 *   its way to another folder is left to its handler, which asks that folder.
 	 *
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
 	 * starts in between is neither undone nor left with a UID of the old axis.

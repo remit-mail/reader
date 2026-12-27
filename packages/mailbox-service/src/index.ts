@@ -116,7 +116,6 @@ export {
 	type MailFinder,
 	type MailSearch,
 	mailFinderFor,
-	readMails,
 	type SearchedFolder,
 	type StrayRow,
 	strayRowsOf,
