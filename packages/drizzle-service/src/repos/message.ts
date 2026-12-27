@@ -39,6 +39,7 @@ import {
 	lt,
 	ne,
 	not,
+	notExists,
 	notInArray,
 	or,
 	type SQL,
@@ -1043,9 +1044,27 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				eq(messageLabelTable.messageId, messageId),
 				which,
 			)}) = ${labels.length}`;
+		// The listing leads to the account of an invitation.
+		const answer = this.db
+			.select({ suggestionId: calendarSuggestionTable.suggestionId })
+			.from(calendarSuggestionTable)
+			.where(
+				and(
+					inArray(
+						calendarSuggestionTable.accountConfigId,
+						this.db
+							.select({ accountConfigId: threadMessageTable.accountConfigId })
+							.from(threadMessageTable)
+							.where(eq(threadMessageTable.messageId, messageId)),
+					),
+					eq(calendarSuggestionTable.messageId, messageId),
+					ne(calendarSuggestionTable.state, CalendarSuggestionState.Pending),
+				),
+			);
 		const guard = and(
 			placed,
 			this.isPlaced(copy.messageId, copy.expected),
+			notExists(answer),
 			hasAsManyAsRead(),
 			hasAsManyAsRead(
 				inList(
