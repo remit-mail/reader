@@ -42,6 +42,7 @@ import {
 	connectProvider,
 	type ListedProvider,
 } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -49,7 +50,6 @@ import {
 import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import { outsideClassificationName } from "@remit/mailbox-service/classifier";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
-import { microsoftPlugin } from "@remit/provider-microsoft";
 import {
 	createSecretsService,
 	deserializeEncryptedPayload,
@@ -189,7 +189,7 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		calendarStore: repos.calendarStore,
 		secrets,
-		providers: async () => [connectProvider(microsoftPlugin), ASKS],
+		providers: async () => [{ provider: madeUpProvider() }, ASKS],
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		mailTransports: { imap: nodeTransport, smtp: directSmtpSocket },
 		outboxQueue: new OutboxQueueService({
@@ -1041,7 +1041,7 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 	it("stores no answer when the account changes at the same time", async (t) => {
 		const accountId = await seed(AccountAuthType.Oauth);
 		await setService(SERVICE);
-		changeOnceRead(t, { provider: "microsoft" });
+		changeOnceRead(t, { provider: "example" });
 
 		const response = await patch(accountId, {
 			outsideClassification: "Allowed",

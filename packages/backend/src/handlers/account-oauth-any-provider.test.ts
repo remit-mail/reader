@@ -26,6 +26,7 @@ import {
 	type ListedProvider,
 	RefreshTokenError,
 } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import { resolveConnectionCredentials } from "@remit/mailbox-service";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
@@ -42,6 +43,7 @@ let refreshToken: string;
 let ended: Set<string>;
 let email: string;
 
+const giving = madeUpProvider().signIn;
 const example: ListedProvider = {
 	client: {
 		clientId: "example-client",
@@ -49,22 +51,14 @@ const example: ListedProvider = {
 		redirectUri: `${WEB_ORIGIN}/api/accounts/oauth/example/callback`,
 		services: [Mail, Calendar],
 	},
-	provider: {
-		key: "example",
-		name: "Example",
-		look: { logo: "<svg/>", description: "Example mail.", pages: [] },
-		outsideClassificationNeedsConsent: false,
+	provider: madeUpProvider({
 		signIn: {
-			authorizationUrl: ({ state, services }) =>
-				`https://example.test/authorize?${new URLSearchParams({ state, scope: services.join(" ") })}`,
-			redeem: async (_code, services) => ({
-				providerAccountId: "example-person-1",
+			...giving,
+			redeem: async (code, services) => ({
+				...(await giving.redeem(code, services)),
 				email,
 				refreshToken,
-				grantedScopes: [...services],
 			}),
-			servicesGranted: (scopes) =>
-				[Mail, Calendar].filter((service) => scopes.includes(service)),
 			refresh: async (token, service) => {
 				if (ended.has(token)) {
 					throw new RefreshTokenError({
@@ -72,31 +66,13 @@ const example: ListedProvider = {
 						code: "ended",
 					});
 				}
-				return {
-					accessToken: `access for ${token}`,
-					expiresAt: Math.floor(Date.now() / 1000) + 3600,
-					grantedScopes: [service],
-				};
+				return giving.refresh(token, service);
 			},
-			sameMailbox: (a, b) => a === b,
 		},
-		mail: {
-			imap: {
-				host: "imap.example.test",
-				port: 993,
-				tls: true,
-				startTls: false,
-			},
-			smtp: {
-				host: "smtp.example.test",
-				port: 465,
-				tls: true,
-				startTls: false,
-			},
-			savesSentCopy: false,
-		},
+		// So an app password there doesn't take its sign-in.
+		mailServer: undefined,
 		calendar: {} as AccountProvider["calendar"],
-	},
+	}),
 };
 const withoutClient: ListedProvider = {
 	provider: { ...example.provider, key: "clientless", name: "Clientless" },
