@@ -403,10 +403,12 @@ export {
 	isGivenBack,
 	isGivenUp,
 	isPlacementUnsettled,
+	isRefused,
 	lacksSource,
 	mayBeErased,
 	type PlacementBinding,
 	placementBindingOf,
+	REFUSED_SYNC_STATUS,
 	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";

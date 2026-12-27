@@ -46,14 +46,30 @@ export const isGivenBack = (
 		message.syncStatus === MessageSyncStatus.failed);
 
 /**
- * Whether a row that was given back has its answer: the server refused, the mail is
- * still in its folder, or a search ended in doubt. No sync asks for it again.
+ * Whether the search for a row that was given back ended in doubt. No sync asks for
+ * it again.
  */
 export const isGivenUp = (
 	message: Pick<MessageItem, "status" | "syncStatus">,
 ): boolean =>
 	message.status === MessageStatus.active &&
 	message.syncStatus === MessageSyncStatus.abandoned;
+
+/**
+ * The `syncStatus` of a row whose move or delete was refused. It is the one of an
+ * ordinary mail, because the row is one: its mail is in the folder, and when another
+ * program takes it later, a sync and the search treat it like any other. Only
+ * `abandonedMutation` says that the change was not made.
+ */
+export const REFUSED_SYNC_STATUS = MessageSyncStatus.pending;
+
+export const isRefused = (
+	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
+): boolean =>
+	message.status === MessageStatus.active &&
+	message.syncStatus === REFUSED_SYNC_STATUS &&
+	(message.abandonedMutation === MessageMutation.move ||
+		message.abandonedMutation === MessageMutation.delete);
 
 /**
  * Whether a permanent delete of this one message is what the row waits for.

@@ -4,7 +4,10 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { restoreSourcePlacement } from "@remit/mailbox-service";
+import {
+	REFUSED_SYNC_STATUS,
+	restoreSourcePlacement,
+} from "@remit/mailbox-service";
 
 /**
  * Says on the original that a copy of it was not made.
@@ -36,7 +39,7 @@ export const showCopyNotMade = async (
 			messageId,
 			{
 				status: MessageStatus.active,
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: [MessageSyncStatus.abandoned, REFUSED_SYNC_STATUS],
 			},
 			mark,
 		));

@@ -356,6 +356,7 @@ const search = async (
 			if (
 				!isSourceGone &&
 				!isOwn(row) &&
+				isGivenBack(row) &&
 				row.abandonedMutation === MessageMutation.delete
 			) {
 				// Only the job of that delete knows whether it was for good. When its search

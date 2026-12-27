@@ -12,9 +12,11 @@ import {
 	isCursorRebuildNeeded,
 	isGivenBack,
 	isMessageGoneFromOpenMailbox,
+	isRefused,
 	MailboxCursorPausedError,
 	type MailFinder,
 	mailFinderFor,
+	REFUSED_SYNC_STATUS,
 	restoreSourcePlacement,
 	type SearchedFolder,
 } from "@remit/mailbox-service";
@@ -264,14 +266,19 @@ export const handleMessageMove = async (
 	}
 
 	// An earlier attempt gave the row back and may have stopped before it asked for
-	// the search. Asking twice does no harm.
+	// the search, or told the app. Doing either twice does no harm.
 	if (
-		isGivenBack(message) &&
 		message.abandonedMutation === MessageMutation.move &&
 		message.mailboxId === sourceMailboxId
 	) {
-		await requestSearch(emit, account, messageId);
-		return;
+		if (isGivenBack(message)) {
+			await requestSearch(emit, account, messageId);
+			return;
+		}
+		if (isRefused(message)) {
+			await tellChangeUndone(ctx.client, account);
+			return;
+		}
 	}
 
 	// This move already settled — `updateUid` cleared `status: moving` once the
@@ -377,7 +384,7 @@ export const handleMessageMove = async (
 
 	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
 		await handBackToSource(
-			MessageSyncStatus.abandoned,
+			REFUSED_SYNC_STATUS,
 			{ alert: "message_move_unknown_schema_version" },
 			"event was minted under an unknown contract",
 		);
@@ -489,7 +496,7 @@ export const handleMessageMove = async (
 					// as a success. Counted here or it is invisible.
 					metrics.imapFailure("MESSAGE_MOVE_EXHAUSTED", "other", 1);
 					await handBackToSource(
-						MessageSyncStatus.abandoned,
+						REFUSED_SYNC_STATUS,
 						{ alert: "message_move_failed" },
 						"the server did not move the message; it is still at its source",
 					);
@@ -547,12 +554,12 @@ export const handleMessageMove = async (
 
 				// Settling `moved` on an unproven sighting points the row at mail a
 				// later permanent delete would expunge. The row goes back on the source
-				// pair carrying `abandoned`: that is the set the source's own cursor
+				// pair as refused: that is the set the source's own cursor
 				// rebuild walks and adjudicates by envelope, which is the reconcile path
 				// (R2) the destination — not paused, no rebuild coming — does not have.
 				if (placement.kind === "unproven") {
 					await handBackToSource(
-						MessageSyncStatus.abandoned,
+						REFUSED_SYNC_STATUS,
 						{ alert: "message_move_paused_placement_unproven" },
 						placement.reason,
 					);

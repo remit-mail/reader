@@ -19,12 +19,12 @@ export interface RestoreSourcePlacementInput {
 	/**
 	 * What the row records about the mutation that will now never happen.
 	 * `synced` where the row is a faithful projection of the source again and
-	 * nothing was refused. `abandoned` where a mutation gave up on an answer, and
+	 * nothing was refused. `REFUSED_SYNC_STATUS` where the change was refused, and
 	 * `failed` where no search has said yet where the mail is (imap-mutations R3).
 	 */
 	syncStatus: MessageItem["syncStatus"];
 	/**
-	 * Which mutation gave up, for the row to carry alongside `abandoned` or `failed`. The
+	 * Which mutation gave up, for the row to carry alongside either of those. The
 	 * hand-back is about to set `status` back to `active`, and `status` was the
 	 * only field naming it — without this the client can see that something was
 	 * abandoned and not what, which is how a move that handed back was reported
