@@ -355,15 +355,6 @@ describe("a move to Trash", () => {
 		assert.equal(a.w.imap.uids("Trash", a.messageIdHeader).length, 1);
 	});
 
-	it("acks without connecting when the source mailbox was deleted", async () => {
-		const a = await arrange();
-		await client().mailbox.delete(a.w.account.accountId, a.inboxId);
-
-		await run(a);
-
-		assert.equal(a.w.imap.connections, 0);
-	});
-
 	it("refuses an event minted under an unknown contract and hands the row back", async () => {
 		const a = await arrange();
 

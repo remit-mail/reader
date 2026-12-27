@@ -539,7 +539,7 @@ restore_owner_mode() {
 	# shellcheck disable=SC2086 # "uid gid [mode]" is split into fields on purpose
 	set -- $2
 	[ -n "${1:-}" ] && [ -n "${2:-}" ] || return 0
-	chown "$1:$2" "$_rom_path" 2>/dev/null || true
+	chown -h "$1:$2" "$_rom_path" 2>/dev/null || true
 	if [ -n "${3:-}" ]; then
 		chmod "$3" "$_rom_path" 2>/dev/null || true
 	fi
@@ -680,6 +680,7 @@ app_answers() {
 no_update_runs() {
 	have flock || return 0
 	flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
+	require_readable_record breadcrumb
 	if cut_off_run; then
 		(lock_acquire && finish_cut_off_run)
 	fi
@@ -1212,6 +1213,10 @@ fsync_path() {
 # shared "$1.tmp" the second writer's rm -f and mv land in the middle of the
 # first one's write, and the update that was interrupted is the one that had
 # something to lose.
+#
+# The updater writes as root, also in the folder a person's own shell keeps its
+# record in, so the file goes to whoever owns that folder. Only the owner: the
+# mode stays 0600.
 atomic_write() {
 	_aw_tmp="$1.$$.tmp"
 	rm -f "$_aw_tmp"
@@ -1222,6 +1227,8 @@ atomic_write() {
 		rm -f "$_aw_tmp"
 		return 1
 	}
+	_aw_own=$(owner_mode_of "$(dirname "$1")")
+	restore_owner_mode "$_aw_tmp" "${_aw_own% *}"
 	mv "$_aw_tmp" "$1"
 }
 
@@ -3426,6 +3433,21 @@ cut_off_run() {
 	[ "$(breadcrumb_get resumable || true)" = "yes" ]
 }
 
+# A record that can't be read is not the same as no record, and neither is a
+# folder that can't be opened. Takes the files that the command looks at. sudo
+# drops REMIT_DIR, and doesn't always find remit by its name.
+require_readable_record() {
+	_rrr=yes
+	if [ -d "$STATE_DIR" ] && [ ! -x "$STATE_DIR" ]; then _rrr=no; fi
+	for _rrr_file in "$@"; do
+		if [ -e "$STATE_DIR/$_rrr_file" ] && [ ! -r "$STATE_DIR/$_rrr_file" ]; then _rrr=no; fi
+	done
+	[ "$_rrr" = "no" ] || return 0
+	_rrr_dir=""
+	if [ "$REMIT_DIR" != "$DEFAULT_DIR" ]; then _rrr_dir="REMIT_DIR=$REMIT_DIR "; fi
+	die "the record of the last update, in $STATE_DIR, can't be read by this user, so nothing was done. Run 'sudo $_rrr_dir$0 $TYPED' instead."
+}
+
 # With set -e on, as `update --recover` has it: a step that fails ends the update
 # there, and its record stays for the next command. This one goes on only after
 # an outcome that needs no person, or when a service is all that something holds
@@ -3525,6 +3547,7 @@ cmd_update() {
 	# command rather than guessing, because guessing wrong is exactly the false
 	# "nothing to recover" that sent the operator looking.
 	if [ "$_mode" = "recover" ]; then
+		require_readable_record breadcrumb
 		_record=0
 		state_dir_is_record || _record=$?
 		if [ "$_record" = "2" ]; then
@@ -3559,6 +3582,7 @@ cmd_update() {
 		fi
 	fi
 
+	require_readable_record breadcrumb run.json
 	do_check || true
 
 	if [ "$_mode" = "check" ]; then
@@ -3672,6 +3696,7 @@ read_update_record() {
 	_rec=0
 	state_dir_is_record || _rec=$?
 	if [ "$_rec" = "0" ]; then
+		require_readable_record check.json run.json
 		[ ! -f "$STATE_DIR/check.json" ] || UPDATE_CHECK_JSON=$(cat "$STATE_DIR/check.json")
 		[ ! -f "$STATE_DIR/run.json" ] || UPDATE_RUN_JSON=$(cat "$STATE_DIR/run.json")
 		return 0
@@ -4553,6 +4578,7 @@ main() {
 		usage >&2
 		exit 2
 	}
+	TYPED=$*
 	_cmd=$1
 	shift
 	case "$_cmd" in

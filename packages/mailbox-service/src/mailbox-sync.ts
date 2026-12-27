@@ -135,12 +135,16 @@ export class MailboxSyncService {
 	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
 	 *   before each new folder is stored, because its clean-up may be over by then.
+	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
+	 *   longer has, or only keeps for its subfolders. While the row is there, it
+	 *   leads to the mail that waits in it.
 	 */
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
 		repairMailboxIds: ReadonlySet<string>,
 		stopWhenRemoved: () => Promise<void>,
+		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
 			created: 0,
@@ -213,6 +217,7 @@ export class MailboxSyncService {
 					// documented. The state check goes before the delete, through the
 					// same predicate the rest of the sweep asks.
 					if (existing && !isFolderMutationInFlight(existing)) {
+						await beforeRemoval(existing);
 						// Remove special-use entries alongside the non-selectable row.
 						await this.specialUseService.deleteByMailboxId(existing.mailboxId);
 						await this.mailboxService.delete(
@@ -324,6 +329,7 @@ export class MailboxSyncService {
 			) {
 				continue;
 			}
+			await beforeRemoval(existing);
 			await this.mailboxService.delete(account.accountId, existing.mailboxId);
 			this.log.info(
 				{

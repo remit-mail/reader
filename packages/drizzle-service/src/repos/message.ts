@@ -439,7 +439,14 @@ export const strandedPlacementCondition = (
 		or(
 			and(
 				eq(messageTable.status, "moving"),
-				inList(messageTable.originalMailboxId, mailboxIds),
+				or(
+					inList(messageTable.originalMailboxId, mailboxIds),
+					// Without its source folder, only the destination says whose move it is.
+					and(
+						inList(messageTable.mailboxId, mailboxIds),
+						sql`not exists (select 1 from ${mailboxTable} where ${mailboxTable.mailboxId} = ${messageTable.originalMailboxId})`,
+					),
+				),
 				isNotNull(messageTable.originalUid),
 			),
 			and(
@@ -1412,6 +1419,33 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			claimed.push(...won.map(toMessageItem));
 		}
 		return claimed;
+	}
+
+	async deleteErased(
+		mailboxId: string,
+		rows: Parameters<IMessageRepository["deleteErased"]>[1],
+		mail: RemovedMail,
+	): Promise<void> {
+		for (const batch of chunk(rows, MAIL_DELETE_BATCH_SIZE)) {
+			const standing = this.db
+				.select({ messageId: messageTable.messageId })
+				.from(messageTable)
+				.where(
+					and(
+						standsIn(mailboxId),
+						pairInList(
+							messageTable.messageId,
+							messageTable.uid,
+							batch.map(({ messageId, uid }) => [messageId, uid] as const),
+						),
+					),
+				);
+			await this.removeMessages(
+				batch.map(({ messageId }) => messageId),
+				mail,
+				(column) => inArray(column, standing),
+			);
+		}
 	}
 
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {

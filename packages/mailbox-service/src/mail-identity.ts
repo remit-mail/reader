@@ -205,11 +205,16 @@ export const resolveSighting = (
 		? alike.filter((row) => row.folderIsGone)
 		: alike;
 
-	if (candidates.some(isPlacementUnsettled)) return { kind: "NotYet" };
-
 	const departed = candidates.filter((row) =>
 		departures.departed.has(row.messageId),
 	);
+	if (
+		candidates.some(
+			(row) => isPlacementUnsettled(row) && !departed.includes(row),
+		)
+	) {
+		return { kind: "NotYet" };
+	}
 	const held = candidates.filter((row) => departures.held.has(row.messageId));
 
 	const [moved, ...others] = isValidMessageId(mail.messageIdHeader)

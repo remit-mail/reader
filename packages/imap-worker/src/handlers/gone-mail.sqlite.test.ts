@@ -5,6 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type { MailboxItem } from "@remit/data-ports";
 import {
 	CalendarInviteMethod,
@@ -12,6 +13,8 @@ import {
 	CalendarSuggestionState,
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MessageCategory,
+	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
 	ZoneCertainty,
@@ -71,6 +74,8 @@ const arrange = async (): Promise<Arranged> => {
 			} else if (event.type === "MESSAGE_DELETE") {
 				await handleMessageDelete(event as never as MessageDeleteEvent, ctx, 1);
 			} else if (event.type === "PLACEMENT_MOVE_PUSH") {
+				// A search stands in for the jobs that were sent in an earlier millisecond.
+				await setTimeout(2);
 				await handlePlacementMovePush(
 					event as never as PlacementMovePushEvent,
 					ctx,
@@ -442,11 +447,10 @@ describe("a mail that left its folder without Remit", () => {
 		await secondRound(w, inbox);
 		await push(w, 1);
 
-		const first = Array.from({ length: 50 }, (_, at) => at + 1).join(",");
 		assert.deepEqual(
 			w.imap.commands("SEARCH").filter((line) => line.includes("BEFORE")),
 			[
-				`SEARCH ${allMail.fullPath} [["UID","${first}"],["BEFORE","2024-03-09T00:00:00.000Z"]]`,
+				`SEARCH ${allMail.fullPath} [["SEQ","1:50"],["BEFORE","2024-03-09T00:00:00.000Z"]]`,
 			],
 		);
 	});
@@ -708,6 +712,60 @@ describe("a mail that left its folder without Remit", () => {
 		assert.ok(await w.row(messageId));
 	});
 
+	it("is told to the app after its second look, also when other mail has its answer first", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		await crowd(w, await w.folder("Projects"));
+		const deleted = await w.message(inbox);
+		const moved = await w.message(inbox);
+		w.imap.empty("INBOX");
+		w.imap.deliver("Projects", mail(moved.messageIdHeader));
+		await w.client.message.transitionPlacement(
+			deleted.messageId,
+			{ status: MessageStatus.active },
+			{
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.delete,
+			},
+		);
+		await requestSearch(emitFrom(w.ctx()), w.account, deleted.messageId);
+
+		await push(w, 1);
+		assert.notEqual((await w.row(moved.messageId))?.mailboxId, inbox.mailboxId);
+		assert.ok(await w.row(deleted.messageId));
+		assert.equal(await w.undoneAt(), undefined);
+
+		await push(w, 2);
+		assert.equal(await w.row(deleted.messageId), undefined);
+		assert.ok(await w.undoneAt());
+	});
+
+	it("is searched for by its own job when the search for another mail leaves it out", async () => {
+		const { w, inbox, drain } = await arrange();
+		const deleted = [await w.message(inbox), await w.message(inbox)];
+		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
+			w.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
+		}
+		for (const { messageId, uid } of deleted) {
+			w.imap.expunge("INBOX", uid);
+			await w.client.message.transitionPlacement(
+				messageId,
+				{ status: MessageStatus.active },
+				{
+					syncStatus: MessageSyncStatus.abandoned,
+					abandonedMutation: MessageMutation.delete,
+				},
+			);
+			await requestSearch(emitFrom(w.ctx()), w.account, messageId);
+		}
+
+		await drain();
+
+		for (const { messageId } of deleted) {
+			assert.equal(await w.row(messageId), undefined);
+		}
+	});
+
 	it("asks the account once for a folder that was emptied", async () => {
 		const { w, inbox, drain } = await arrange();
 		for (let mails = 0; mails < 30; mails += 1) await w.message(inbox);
@@ -910,6 +968,39 @@ describe("a mail without a Message-ID that left its folder without Remit", () =>
 		assert.ok(readings.length <= 2, `the Archive was read ${readings.length}×`);
 	});
 
+	it("is searched for after a delete, also when its category was written meanwhile", async () => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const erased = [
+			await w.unnamedMessage(inbox, "first"),
+			await w.unnamedMessage(inbox, "second"),
+		];
+		w.imap.empty("INBOX");
+		for (const { messageId } of erased) {
+			await w.client.messageMove.deleteMessage(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+			);
+		}
+		// Each write comes right after the search for that mail was sent.
+		w.queue.answer(async () => {
+			const { type, messageId } = w.queued().at(-1) as Record<string, string>;
+			if (type !== "PLACEMENT_MOVE_PUSH") return {};
+			await setTimeout(2);
+			await w.client.message.update(messageId, {
+				category: MessageCategory.newsletter,
+			});
+			return {};
+		});
+
+		await drain();
+
+		for (const { messageId } of erased) {
+			assert.equal(await w.row(messageId), undefined);
+		}
+	});
+
 	it("is searched for once when many deletes end in doubt", async () => {
 		const { w, inbox, archive, drain } = await arrange();
 		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
@@ -941,5 +1032,43 @@ describe("a mail without a Message-ID that left its folder without Remit", () =>
 				MessageSyncStatus.abandoned,
 			);
 		}
+	});
+
+	it("is searched for once by each group of deletes, also when a host keeps a lock until its release", async (t) => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const { mailboxLock } = w.client;
+		const tryAcquireLock = mailboxLock.tryAcquireLock.bind(mailboxLock);
+		t.mock.method(
+			mailboxLock,
+			"tryAcquireLock",
+			async (...lock: Parameters<typeof tryAcquireLock>) => {
+				const [mailboxId, eventName, accountId] = lock;
+				const held = await mailboxLock.get(accountId, mailboxId, eventName);
+				return held ? false : tryAcquireLock(...lock);
+			},
+		);
+		w.imap.log.length = 0;
+
+		for (const group of ["first", "second"]) {
+			const erased: SeededMessage[] = [];
+			for (let mails = 0; mails < 3; mails += 1) {
+				erased.push(await w.unnamedMessage(inbox, `${group} ${mails}`));
+			}
+			w.imap.empty("INBOX");
+			for (const { messageId } of erased) {
+				await w.client.messageMove.deleteMessage(
+					w.account.accountConfigId,
+					messageId,
+					w.account.accountId,
+				);
+			}
+			w.imap.justBefore.set("EXAMINE Archive", () => {
+				w.imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+			});
+			await drain();
+		}
+
+		assert.equal(w.imap.commands("LIST").length, 2);
 	});
 });
