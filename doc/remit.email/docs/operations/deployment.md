@@ -46,4 +46,4 @@ Every service writes one JSON object per line to stdout. `level`, `time`, `servi
 
 ## Other targets
 
-Portability is deliberate. Storage sits behind the `@remit/data-ports` contract with a conformance suite, and the queue speaks the SQS wire protocol, so the same services run against any adapter and any queue: a VPS today, AWS, or a European provider. Reader ships the SQLite adapter; an adapter for another engine lives in the repository that deploys it. Nothing in the self-host image touches a cloud SDK, and a check on the produced bundle proves it. See the [architecture overview](../../architecture/overview/).
+Portability is deliberate. Storage sits behind the `@remit/data-ports` contract with a conformance suite, and the queue speaks the SQS wire protocol, so the same services run against any adapter and any queue. Reader ships the SQLite adapter; an adapter for another engine lives in the repository that deploys it. Nothing in the self-host image touches a cloud SDK, and a check on the produced bundle proves it. See the [architecture overview](../../architecture/overview/).
