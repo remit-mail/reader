@@ -50,8 +50,7 @@ pub fn commands() -> [Command; 3] {
             .about("Put back what the last `remit move` or `remit trash` moved")
             .arg(flag("json", JSON))
             .after_help(
-                "It waits while the mail server still works on that move. Mail that has moved \
-                 again since stays where it is. Erased mail never comes back. \
+                "Mail that has moved again since stays where it is. Erased mail never comes back. \
                  `remit messages move` and `remit messages delete` can't be undone here.",
             ),
     ]
