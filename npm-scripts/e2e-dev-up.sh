@@ -25,9 +25,15 @@ mkdir -p "$STORAGE_LOCAL_PATH"
 echo "e2e-dev: starting both dovecots, both mailpits and the Microsoft token stand-in"
 e2e_dev_compose up -d --wait --wait-timeout 120
 
-echo "e2e-dev: starting the stand-in for Google"
-e2e_dev_start google env PORT="$E2E_GOOGLE_PORT" \
-	npm --prefix "$REPO_ROOT" start -w @remit/fake-google
+# CI also runs this stack without the providers (npm-scripts/remove-providers.mjs).
+# The services that answer no URL.
+quiet=(imap-worker smtp-worker account-worker)
+if [ -d "$REPO_ROOT/packages/fake-google" ]; then
+	echo "e2e-dev: starting the stand-in for Google"
+	e2e_dev_start google env PORT="$E2E_GOOGLE_PORT" \
+		npm --prefix "$REPO_ROOT" start -w @remit/fake-google
+	quiet+=(google)
+fi
 
 echo "e2e-dev: starting the queue"
 e2e_dev_start queue npm --prefix "$REPO_ROOT" run start -w @remit/queue-sidecar
@@ -57,7 +63,7 @@ e2e_dev_wait_for backend "http://127.0.0.1:${SERVER_PORT}/health" 90
 e2e_dev_start backend-people env SERVER_PORT="$E2E_PEOPLE_SERVER_PORT" \
 	SELF_SIGN_UP_ENABLED=false npm --prefix "$REPO_ROOT" run serve -w @remit/backend
 e2e_dev_wait_for backend-people "http://127.0.0.1:${E2E_PEOPLE_SERVER_PORT}/health" 90
-e2e_dev_require_running google imap-worker smtp-worker account-worker
+e2e_dev_require_running "${quiet[@]}"
 
 # The connector starts while the web client builds, so the two share the wait.
 echo "e2e-dev: starting the assistant connector and the web client"
