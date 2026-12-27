@@ -372,7 +372,6 @@ describe("a folder that another mail program deleted", () => {
 		assert.deepEqual(a.searches(), []);
 
 		await lookAgain(other);
-		assert.deepEqual(await w.client.mailboxLock.listByAccount(accountId), []);
 		await a.round();
 		assert.deepEqual(await a.hidden(), []);
 	});

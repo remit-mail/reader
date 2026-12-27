@@ -10,10 +10,13 @@ import { requestSearch } from "./departed-message.js";
 
 type Client = Pick<RemitClient, "mailbox" | "mailboxLock" | "message">;
 
-/** The entry in the lock store that says that a search for the mail of a gone folder has yet to end. */
+/**
+ * The entry in the lock store that says that a search for the mail of a gone folder was
+ * asked for. No search releases it, because one can go on in several jobs. It goes
+ * with the row of the folder, or when its time is over and mail is left to search for.
+ */
 export const SEARCH_PENDING = "GONE_FOLDER_SEARCH_PENDING";
 
-/** Only for a search that never came to its end. */
 const SEARCH_PENDING_TTL_SECONDS = 60 * 60;
 
 /** The folders that the mail server no longer has and whose mail still has a row. */
@@ -24,20 +27,13 @@ export const listGoneFolders = (
 	mailbox.findBySyncStatus(accountId, MailboxSyncStatus.gone);
 
 /** A mail of this folder that no search has settled yet. */
-export const mailToSearchIn = async (
+const mailToSearchIn = async (
 	{ message }: Pick<RemitClient, "message">,
 	mailboxId: string,
 ): Promise<RowPlacement | undefined> =>
 	(
 		await message.listActivePlacements(mailboxId, "Any", "Asked", { limit: 1 })
 	)[0];
-
-export const endGoneFolderSearch = (
-	{ mailboxLock }: Pick<RemitClient, "mailboxLock">,
-	{ accountId }: AccountItem,
-	mailboxId: string,
-): Promise<void> =>
-	mailboxLock.releaseLock(accountId, mailboxId, SEARCH_PENDING, mailboxId);
 
 /**
  * Whether a sync has nothing to read in this folder first. It can't read one that the
@@ -80,7 +76,12 @@ export const searchGoneFolders = async (
 			SEARCH_PENDING,
 		);
 		if (last && last.ttl < Math.floor(Date.now() / 1000)) {
-			await endGoneFolderSearch(client, account, mailboxId);
+			await client.mailboxLock.releaseLock(
+				accountId,
+				mailboxId,
+				SEARCH_PENDING,
+				mailboxId,
+			);
 		}
 		const isFirst = await client.mailboxLock.tryAcquireLock(
 			mailboxId,

@@ -43,11 +43,7 @@ import {
 	type Whereabouts,
 	whereaboutsOf,
 } from "./departed-message.js";
-import {
-	endGoneFolderSearch,
-	listGoneFolders,
-	mailToSearchIn,
-} from "./gone-folders.js";
+import { listGoneFolders } from "./gone-folders.js";
 import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
@@ -325,20 +321,7 @@ const search = async (
 		}
 		await addDeparted(some);
 	}
-	const endSearch = async () => {
-		if (!isSourceGone) return;
-		// The other parts of a second look may still have their mail to settle.
-		const areOthersWaiting =
-			soughtBefore &&
-			!isMoreLeft &&
-			(await mailToSearchIn(ctx.client, mailboxId));
-		if (!areOthersWaiting)
-			await endGoneFolderSearch(ctx.client, account, mailboxId);
-	};
-	if (rows.size === 0) {
-		await endSearch();
-		return true;
-	}
+	if (rows.size === 0) return true;
 
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0 };
 	const keep = (row: RowPlacement) =>
@@ -476,14 +459,12 @@ const search = async (
 	}
 	if (isSourceGone) {
 		// No round of the folder can find the rest. A search that wrote nothing would
-		// only be repeated, so the next folder sync asks for that one.
+		// only be repeated, so a later folder sync asks for that one.
 		const written = Object.values(count).some((some) => some > 0);
 		if (isMoreLeft && written && unproven.length === 0) {
 			await requestSearch(emitFrom(ctx), account, messageId, {
 				departedFrom: mailboxId,
 			});
-		} else if (unproven.length === 0) {
-			await endSearch();
 		}
 	} else if (isMoreLeft && isAnswered) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
