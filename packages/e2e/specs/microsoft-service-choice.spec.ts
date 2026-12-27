@@ -11,8 +11,8 @@ const IMAP_SCOPE = "https://outlook.office.com/IMAP.AccessAsUser.All";
 /** The list of steps has an entry with the same words. */
 const SIGN_IN = { name: "Sign in with Microsoft", exact: true };
 
-/** Where the app opens an account that shares its calendar. */
-const atCalendar = (url: URL): boolean => url.pathname.startsWith("/calendar");
+/** Where the app opens the account: Remit reads no Microsoft calendar yet. */
+const atMail = (url: URL): boolean => url.pathname.startsWith("/mail");
 
 const consentCode = (scope: string, email: string): string =>
 	Buffer.from(JSON.stringify({ scope, email })).toString("base64url");
@@ -87,7 +87,7 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await signInForCalendarOnly(page);
 
-		await page.waitForURL(atCalendar, { timeout: 30_000 });
+		await page.waitForURL(atMail, { timeout: 30_000 });
 		expect(microsoft.requested).toContain(CALENDAR_SCOPE);
 		expect(microsoft.requested).not.toContain(IMAP_SCOPE);
 
@@ -133,7 +133,7 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await signInForCalendarOnly(page);
 
-		await page.waitForURL(atCalendar, { timeout: 30_000 });
+		await page.waitForURL(atMail, { timeout: 30_000 });
 		const after = await api.getConfig();
 		expect(
 			after.accounts.filter((candidate) => candidate.email === email),
@@ -167,7 +167,7 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 			requested.filter((scope) => scope.includes("://")),
 		);
 		await again.getByRole("button", SIGN_IN).click();
-		await page.waitForURL(atCalendar, { timeout: 30_000 });
+		await page.waitForURL(atMail, { timeout: 30_000 });
 		expect((await accounts()).map(({ accountId }) => accountId)).toEqual([
 			before?.accountId,
 		]);

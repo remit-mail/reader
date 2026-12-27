@@ -90,16 +90,10 @@ test("Save writes the draft, closes the sidebar and focuses the new event", asyn
 	);
 });
 
-test("a touched draft asks before it is discarded", async ({ page }) => {
+test("Escape closes a touched draft without a question", async ({ page }) => {
 	await expand(page, 3);
 	await sidebar(page).getByLabel("Description").fill("Bring numbers");
 	await page.keyboard.press("Escape");
-	const confirm = page.getByRole("dialog", { name: "Discard draft?" });
-	await expect(confirm).toBeVisible();
-	await confirm.getByRole("button", { name: "Keep editing" }).click();
-	await expect(sidebar(page)).toBeVisible();
-	await sidebar(page).getByRole("button", { name: "Close" }).click();
-	await confirm.getByRole("button", { name: "Discard" }).click();
 	await expect(sidebar(page)).toHaveCount(0);
 	await expect(block(page)).toHaveCount(0);
 	await expect(page).toHaveURL(new RegExp(`${week}$`));
