@@ -13,6 +13,7 @@ export const createConnectionScopeWithCredentials = (
 		imapHost: string;
 		imapPort: number;
 		imapTls: boolean;
+		imapStartTls: boolean;
 	},
 	credentials: MailCredentials,
 ): ConnectionScope =>
@@ -20,6 +21,7 @@ export const createConnectionScopeWithCredentials = (
 		host: account.imapHost,
 		port: account.imapPort,
 		tls: account.imapTls,
+		startTls: account.imapStartTls,
 		user: account.username,
 		credentials,
 		transport: nodeTransport(),

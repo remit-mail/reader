@@ -168,7 +168,7 @@ const arrange = async (
 		smtpHost: "smtp.example.invalid",
 		smtpPort: 587,
 		smtpTls: false,
-		smtpStartTls: true,
+		smtpStartTls: false,
 		isActive: true,
 		connectionState: ConnectionState.Authenticated,
 		...options.account,
@@ -1491,6 +1491,26 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		assert.equal(row.status, OutboxMessageStatus.failed);
 		assert.match(String(row.lastError), /ECONNREFUSED/);
 		assert.deepEqual(w.failures, ["network"]);
+	});
+
+	it("settles at `failed` at once without the STARTTLS an account needs, and sends once on Retry", async () => {
+		const a = await arrange(w, { account: { smtpStartTls: true } });
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.match(String(row.lastError), /doesn't offer STARTTLS/);
+		assert.deepEqual([w.smtp.authCommands, mailsTaken(w)], [[], 0]);
+
+		await w.repos.account.update(a.accountId, { smtpStartTls: false });
+		await w.repos.outboxMessage.update(a.accountConfigId, a.outboxMessageId, {
+			status: OutboxMessageStatus.queued,
+		});
+		await handleSendMessage(a.event, w.ctx, 1);
+		await handleSendMessage(a.event, w.ctx, 2);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		assert.equal(mailsTaken(w), 1);
 	});
 
 	it("retries a connection the server drops before DATA, then settles it `failed`", async () => {

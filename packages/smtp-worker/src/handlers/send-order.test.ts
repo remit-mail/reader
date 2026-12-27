@@ -95,7 +95,7 @@ const openWorld = async () => {
 		smtpHost: "smtp.example.invalid",
 		smtpPort: 587,
 		smtpTls: false,
-		smtpStartTls: true,
+		smtpStartTls: false,
 		isActive: true,
 		connectionState: ConnectionState.Authenticated,
 	});

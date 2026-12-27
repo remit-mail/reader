@@ -61,6 +61,7 @@ const account: PoolAccount = {
 	imapHost: "imap.example.com",
 	imapPort: 993,
 	imapTls: true,
+	imapStartTls: false,
 };
 
 const credentials: MailCredentials = { kind: "password", password: "secret" };
@@ -106,20 +107,25 @@ describe("a connection pool of two that opens on overflow", () => {
 		assert.strictEqual(scopes[0].disconnectCount, 0, "never disconnected");
 	});
 
-	test("an account that moved to another server gets a new connection", async () => {
-		const opened: string[] = [];
-		const pool = createConnectionPool(LAMBDA, ({ imapHost }) => {
-			opened.push(imapHost);
+	test("an account with another server or security gets a new connection", async () => {
+		const accounts = [
+			account,
+			{ ...account, imapHost: "imap.example.net" },
+			{ ...account, imapStartTls: true },
+		];
+		const opened: PoolAccount[] = [];
+		const pool = createConnectionPool(LAMBDA, (opening) => {
+			opened.push(opening);
 			return makeFakeScope();
 		});
 
-		for (const imapHost of ["imap.example.com", "imap.example.net"]) {
-			const borrowed = pool.borrow({ ...account, imapHost }, credentials);
+		for (const one of accounts) {
+			const borrowed = pool.borrow(one, credentials);
 			await borrowed.getConnection();
 			await borrowed.release();
 		}
 
-		assert.deepStrictEqual(opened, ["imap.example.com", "imap.example.net"]);
+		assert.deepStrictEqual(opened, accounts);
 	});
 
 	test("dead connection triggers reconnect and replaces the cache entry", async () => {

@@ -102,6 +102,10 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					socket.write("250-fake\r\n250 AUTH PLAIN LOGIN XOAUTH2\r\n");
 					return;
 				}
+				if (command.startsWith("STAR")) {
+					socket.write("502 5.5.1 Error: command not implemented\r\n");
+					return;
+				}
 				if (command.startsWith("AUTH")) {
 					authCommands.push(line.trim());
 					socket.write(opts.authResponse ?? "235 2.7.0 Accepted\r\n");

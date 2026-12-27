@@ -29,6 +29,7 @@ export const createConnectionWithCredentials = (
 		imapHost: string;
 		imapPort: number;
 		imapTls: boolean;
+		imapStartTls: boolean;
 		username: string;
 	},
 	credentials: MailCredentials,
@@ -38,6 +39,7 @@ export const createConnectionWithCredentials = (
 		host: account.imapHost,
 		port: account.imapPort,
 		tls: account.imapTls,
+		startTls: account.imapStartTls,
 		transport,
 		user: account.username,
 		credentials,

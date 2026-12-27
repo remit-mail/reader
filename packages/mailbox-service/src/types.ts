@@ -111,6 +111,8 @@ export interface ImapConnectionConfig {
 	user: string;
 	credentials: MailCredentials;
 	tls: boolean;
+	/** Without `tls`: never sign in before STARTTLS has encrypted the connection. */
+	startTls: boolean;
 	transport: ImapTransport;
 	tlsOptions?: {
 		rejectUnauthorized?: boolean;

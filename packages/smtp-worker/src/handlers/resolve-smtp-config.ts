@@ -74,6 +74,7 @@ export const resolveSmtpConfig = async (
 				host: smtpHost,
 				port: smtpPort,
 				secure: account.smtpTls ?? false,
+				startTls: account.smtpStartTls,
 				user: smtpUser,
 				credentials: {
 					kind: "accessToken",
@@ -100,6 +101,7 @@ export const resolveSmtpConfig = async (
 			host: smtpHost,
 			port: smtpPort,
 			secure: account.smtpTls ?? false,
+			startTls: account.smtpStartTls,
 			user: smtpUser,
 			credentials: { kind: "password", password: smtpPassword },
 		},

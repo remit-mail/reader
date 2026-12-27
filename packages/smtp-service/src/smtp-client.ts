@@ -44,12 +44,25 @@ export class SmtpConnectionError extends Error {
 	}
 }
 
+/** The server doesn't have the STARTTLS that the account needs. Asking again gets the same answer. */
+export class StartTlsMissingError extends SmtpConnectionError {
+	constructor(cause: unknown) {
+		super(
+			"network",
+			"The outgoing mail server doesn't offer STARTTLS, so this account did not sign in. Choose another security for that server in Settings → Accounts, such as TLS.",
+			cause,
+		);
+	}
+}
+
 export type SmtpGetSocket = SMTPTransportGetSocket;
 
 export interface SmtpServerConfig {
 	host: string;
 	port: number;
 	secure: boolean; // true for TLS (465), false for STARTTLS (587)
+	/** Without `secure`: never sign in before STARTTLS has encrypted the connection. */
+	startTls: boolean;
 	credentials: SmtpCredentials;
 	user: string;
 	tls?: {
@@ -164,6 +177,8 @@ const withLogin = async <T>(
 		host: config.host,
 		port: config.port,
 		secure: config.secure,
+		// False still switches to encryption when the server offers it.
+		requireTLS: !config.secure && config.startTls,
 		tls: config.tls,
 		connectionTimeout: timeout,
 		greetingTimeout: timeout,
@@ -217,11 +232,36 @@ const withLogin = async <T>(
 	});
 };
 
+/**
+ * nodemailer asks for a required STARTTLS also when the server doesn't offer it.
+ * A server that doesn't know EHLO can't offer it.
+ */
+const isStartTlsMissing = ({
+	command,
+	responseCode = 0,
+}: SmtpFailure): boolean =>
+	command === "STARTTLS"
+		? responseCode >= 500
+		: command === "EHLO" && (responseCode === 500 || responseCode === 502);
+
 const classifySmtpError = (
+	{ startTls }: SmtpConfig,
 	error: SmtpFailure,
 	afterData = false,
 ): SmtpConnectionError | null => {
 	const smtpCode = error.responseCode;
+
+	if (startTls && isStartTlsMissing(error)) {
+		return new StartTlsMissingError(error);
+	}
+
+	if (startTls && error.command === "STARTTLS" && smtpCode !== undefined) {
+		return new SmtpConnectionError(
+			"network",
+			`The outgoing mail server can't switch to encryption right now: ${error.response?.trim()}`,
+			error,
+		);
+	}
 
 	// 4xx is "try again later" (RFC 4954), whatever the credentials are.
 	if (
@@ -349,7 +389,7 @@ export const sendMail = async (
 		}))
 		.catch((error: SmtpFailure) => {
 			if (stopped) throw stopped.error;
-			const classified = classifySmtpError(error, afterData);
+			const classified = classifySmtpError(config, error, afterData);
 			if (classified) {
 				throw classified;
 			}
@@ -391,6 +431,6 @@ export const verifySmtpConnection = async (
 		(): TestResult => ({ success: true }),
 		(error: SmtpFailure): TestResult => ({
 			success: false,
-			error: (classifySmtpError(error) ?? error).message,
+			error: (classifySmtpError(config, error) ?? error).message,
 		}),
 	);

@@ -139,6 +139,7 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 		user: "alice@example.com",
 		credentials: { kind: "password", password: "s3cr3t" },
 		tls: false,
+		startTls: false,
 		transport: nodeTransport(),
 	});
 	await connection.connect();

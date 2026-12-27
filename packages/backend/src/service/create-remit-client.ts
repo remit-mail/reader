@@ -325,6 +325,7 @@ export const passwordConnectionScope =
 			host: account.imapHost,
 			port: account.imapPort,
 			tls: account.imapTls,
+			startTls: account.imapStartTls,
 			transport,
 		});
 	};

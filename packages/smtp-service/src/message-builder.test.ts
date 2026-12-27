@@ -464,6 +464,7 @@ describe("a file goes into the message in slices", () => {
 				host: "127.0.0.1",
 				port: server.port,
 				secure: false,
+				startTls: false,
 				user: "user@example.com",
 				credentials: { kind: "password", password: "secret" },
 				getSocket: directSmtpSocket,
