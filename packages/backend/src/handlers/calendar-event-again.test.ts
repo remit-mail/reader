@@ -854,31 +854,41 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			});
 		});
 
-		it("keeps the mails about a date that was taken out in the Outbox, and sends them at the next save of the series", async () => {
-			const event = await create(WEEKLY)();
-			await deliver();
-			mails = [];
-			const removeDate: Try = () =>
-				ask(deleteEvent as never, {
-					...addressed(event),
-					query: {
-						calendarId,
-						scope: "This",
-						recurrenceId: "2026-09-09T10:00:00Z",
-					},
-				});
+		for (const [what, scope] of [
+			["a date that was", "This"],
+			["later dates that were", "Following"],
+		]) {
+			it(`keeps the mails about ${what} taken out in the Outbox, and sends them at the next save of the series`, async () => {
+				const event = await create(WEEKLY)();
+				await deliver();
+				mails = [];
+				const removeDates: Try = () =>
+					ask(deleteEvent as never, {
+						...addressed(event),
+						query: { calendarId, scope, recurrenceId: "2026-09-09T10:00:00Z" },
+					});
 
-			await savedWithoutReaching(2, removeDate);
-			assert.deepEqual(await outbox(), [`${BEN} failed`]);
-			await update(await read(event), LUNCH)();
-			await deliver();
+				await savedWithoutReaching(2, removeDates);
+				assert.deepEqual(await outbox(), [`${BEN} failed`]);
+				const left = await read(event);
+				await update(left, { summary: "Lunch" })();
+				await deliver();
 
-			assert.deepEqual(mails.sort(), [
-				`Request ${ANNA}`,
-				`Request ${BEN}`,
-				`Request ${CLEO}`,
-			]);
-		});
+				assert.deepEqual(mails.sort(), [
+					`Request ${ANNA}`,
+					`Request ${BEN}`,
+					`Request ${CLEO}`,
+				]);
+				// Else a guest's calendar can take it for the invitation it has already.
+				const raised = event.sequence + 1;
+				assert.deepEqual(
+					[...lastPart.values()].map(({ sequence }) => sequence),
+					[raised, raised, raised],
+				);
+				const saved = await read(event);
+				assert.deepEqual([saved.sequence, saved.etag], [raised, left.etag]);
+			});
+		}
 
 		it("leaves a mail that may have arrived to the person, whatever its last send said", async () => {
 			const event = await invited();

@@ -80,6 +80,7 @@ export {
 	type SchedulingSends,
 	sendingAccountFor,
 	sendsMail,
+	shapeScheduledDelete,
 	shapeScheduledUpdate,
 } from "./invitations.js";
 export {
