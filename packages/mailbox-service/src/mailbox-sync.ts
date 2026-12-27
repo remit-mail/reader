@@ -808,9 +808,7 @@ export class MailboxSyncService {
 			"Updating mailbox",
 		);
 
-		// Update mailbox with fresh status. ElectroDB rejects empty sets, so we
-		// pass undefined when no flags are present rather than [].
-		await this.mailboxService.update(accountId, existing.mailboxId, {
+		const input = {
 			hierarchyDelimiter: mailboxInfo.delimiter,
 			// Only a folder that was never identified (0) gets its value here. The
 			// rebuild stores any other new one.
@@ -822,9 +820,15 @@ export class MailboxSyncService {
 			// `deletedCount` is absent too: only message sync counts it.
 			messageCount: status.messages,
 			unseenCount: status.unseen,
-			specialUse: parsed.specialUse.length > 0 ? parsed.specialUse : undefined,
+			specialUse: parsed.specialUse,
 			statusRefused: false,
-		});
+		};
+		await this.mailboxService.update(
+			accountId,
+			existing.mailboxId,
+			input,
+			parsed.specialUse.length === 0 ? ["specialUse"] : undefined,
+		);
 		return { updated: true, unsynced: true };
 	};
 

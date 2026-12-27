@@ -335,6 +335,26 @@ describe("a lookalike of a flagged folder", () => {
 	});
 });
 
+describe("a folder whose role the server takes away", () => {
+	it("loses the role everywhere and is unchanged in the sweep after that", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Sent", { attributes: ["\\Sent"] });
+		await sweep();
+		const sent = await byPath("Sent");
+		assert.deepEqual(sent.specialUse, [MailboxSpecialUse.Sent]);
+		imap.folder("Sent").attributes = [];
+
+		await sweep();
+
+		assert.equal((await row(sent)).specialUse, undefined);
+		assert.deepEqual(
+			await store.mailboxSpecialUse.listByMailboxId(sent.mailboxId),
+			[],
+		);
+		assert.equal((await sweep()).updated, 0);
+	});
+});
+
 describe("a folder leaving mid-sweep", () => {
 	const statusFailingFor = (
 		path: string,
