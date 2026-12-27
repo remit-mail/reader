@@ -54,19 +54,19 @@ describe("message objects follow the last row that references them", () => {
 	let failDeletesAfter = Number.POSITIVE_INFINITY;
 	let repos: SqliteRepositories;
 	let deleteCalls: number[] = [];
+	let onDelete = async () => {};
 
 	before(async () => {
 		({ db, immediate, close } = await createTestDb());
 		directory = mkdtempSync(join(tmpdir(), "message-objects-"));
 		storage = createFilesystemStorageService(directory);
 		const counted: Pick<StorageService, "deleteKeys"> = {
-			deleteKeys: (keys) => {
+			deleteKeys: async (keys) => {
 				deleteCalls.push(keys.length);
-				if (failDeletesAfter <= 0) {
-					return Promise.reject(new Error("storage went away"));
-				}
+				if (failDeletesAfter <= 0) throw new Error("storage went away");
 				failDeletesAfter -= 1;
-				return storage.deleteKeys(keys);
+				await onDelete();
+				await storage.deleteKeys(keys);
 			},
 		};
 		repos = createSqliteRepositories(
@@ -297,5 +297,159 @@ describe("message objects follow the last row that references them", () => {
 
 		assert.equal(deleteCalls.length, 3);
 		await gone(rows);
+	});
+
+	/** Its raw file is stored and its row names none, as after a mail that can't be read. */
+	const quarantined = async (
+		accountId: string,
+		mailboxId: string,
+		uid: number,
+		messageId = randomId(),
+	) => {
+		const { uri } = await storage.storeMessageBody({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			accountId,
+			messageId,
+			content: Buffer.from(`body of ${messageId}`),
+		});
+		await repos.message.saveSighted(
+			withOnePart({
+				messageId,
+				mailboxId,
+				uid,
+				sequenceNumber: uid,
+				rfc822Size: 10,
+				internalDate: 1700000000000,
+			}),
+		);
+		await repos.threadMessage.create({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			threadId: randomId(),
+			messageId,
+			mailboxId,
+			uid,
+			referenceOrder: 0,
+			internalDate: 1700000000000,
+			sentDate: 1700000000000,
+			isRead: false,
+			isDeleted: false,
+			hasAttachment: false,
+			hasStars: false,
+		});
+		return { messageId, uri };
+	};
+
+	test("the file of a mail without a key goes with that mail alone", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		const removed = await quarantined(accountId, inbox.mailboxId, 1);
+		const kept = await quarantined(accountId, inbox.mailboxId, 2);
+
+		await repos.message.deleteIfPlacement(
+			removed.messageId,
+			{ uid: 3 },
+			"MayReturn",
+		);
+		assert.ok(await storage.exists(removed.uri));
+
+		await repos.message.deleteIfPlacement(
+			removed.messageId,
+			{ uid: 1 },
+			"MayReturn",
+		);
+		assert.equal(await storage.exists(removed.uri), false);
+		assert.ok(await storage.exists(kept.uri));
+	});
+
+	test("a source that came back without a key leaves the file its copy uses", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		const source = await message(accountId, inbox.mailboxId, 1);
+		const copy = await message(accountId, inbox.mailboxId, 2, {
+			from: source.messageId,
+		});
+		await repos.message.delete(source.messageId, "MayReturn");
+		await quarantined(accountId, inbox.mailboxId, 3, source.messageId);
+
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(copy.bodyStorageKey));
+
+		await repos.message.delete(copy.messageId, "MayReturn");
+		assert.equal(await storage.exists(copy.bodyStorageKey), false);
+	});
+
+	test("a copy from before the storage moved keeps the file its source uses", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		const source = await message(accountId, inbox.mailboxId, 1);
+		const copy = await message(accountId, inbox.mailboxId, 2, {
+			from: source.messageId,
+		});
+		await repos.message.update(copy.messageId, {
+			bodyStorageKey: copy.bodyStorageKey.replace(
+				directory,
+				"/srv/accounts/earlier",
+			),
+		});
+
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(source.bodyStorageKey));
+
+		await quarantined(accountId, inbox.mailboxId, 3, source.messageId);
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(source.bodyStorageKey));
+
+		await repos.message.delete(copy.messageId, "MayReturn");
+		assert.equal(await storage.exists(source.bodyStorageKey), false);
+	});
+
+	test("the file of a mail in a hidden folder goes with the mail", async () => {
+		const accountId = randomId();
+		const old = await folder(accountId, "Old");
+		const { messageId, uri } = await quarantined(accountId, old.mailboxId, 1);
+		await repos.mailbox.deleteOnceEmpty(old);
+		assert.deepEqual(await repos.mailbox.listAllByAccount(accountId), []);
+		assert.ok(await storage.exists(uri));
+
+		await repos.message.delete(messageId, "MayReturn");
+		assert.equal(await storage.exists(uri), false);
+	});
+
+	test("a file goes only once its row is gone", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		const { messageId, uri } = await quarantined(accountId, inbox.mailboxId, 1);
+		const rowsAtDelete: number[] = [];
+		onDelete = async () => {
+			rowsAtDelete.push((await repos.message.get([messageId])).length);
+		};
+
+		await repos.message.deleteIfPlacement(messageId, { uid: 1 }, "MayReturn");
+		onDelete = async () => {};
+		assert.deepEqual(rowsAtDelete, [0]);
+		assert.equal(await storage.exists(uri), false);
+	});
+
+	test("a copy keeps the file of its source when one storage is inside another", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		await message(accountId, inbox.mailboxId, 1);
+		const source = await message(accountId, inbox.mailboxId, 2);
+		const copy = await message(accountId, inbox.mailboxId, 3, {
+			from: source.messageId,
+		});
+		const inner = source.bodyStorageKey.replace(
+			directory,
+			join(directory, "accounts", "zz"),
+		);
+		for (const { messageId } of [source, copy]) {
+			await repos.message.update(messageId, { bodyStorageKey: inner });
+		}
+
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(source.bodyStorageKey));
+
+		await repos.message.delete(copy.messageId, "MayReturn");
+		assert.equal(await storage.exists(source.bodyStorageKey), false);
 	});
 });
