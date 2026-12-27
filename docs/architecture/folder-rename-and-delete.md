@@ -144,7 +144,7 @@ These are two steps on the server, and mail that arrives later is in neither ([i
 
 **A delete that agrees to no mail takes no mail.** Without `permanent` and `moveMailTo` only an empty folder goes. One that holds mail stays, and the delete settles as `failed` with the number of mails. So does the delete of a folder that Remit has never read. An app that moves the mail out by itself ends with such a delete.
 
-**A `confirmation` is compared when the delete is recorded.** It is the number of mails that the person saw. When the folder holds more by then, nobody can tell which ones the person meant. So the answer is 409, nothing is recorded, and the person is asked again. After that the number plays no part.
+**A `confirmation` is compared when the delete is recorded.** It is the number of mails that the person saw. When the folder holds more by then, nobody can tell which ones the person meant. So the answer is 409, nothing is recorded, and the person is asked again. After that the number plays no part. A delete of only an empty folder is not compared: the count here can be old, and the worker asks the server.
 
 A server that refuses the move settles the delete as `failed`. On a server with MOVE, a connection that drops during it is a failed attempt (D7), and the next one moves what is left of that mail. On a server without MOVE the move is a copy and then an erase, and when it stops between the two a second attempt would copy the same mail again. A retry must not create a duplicate ([imap-mutations.md](imap-mutations.md)), so there a lost connection or a refused erase is final too: the delete settles as `failed`, the reason says that some mail can be in both folders, and the person asks again.
 

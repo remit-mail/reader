@@ -269,4 +269,21 @@ describe("delete_label", () => {
 		assert.equal(await labelExists(labelId), false);
 		assert.equal(await filterExists(filterId), false);
 	});
+
+	it("with force keeps the label, its filter and the folder when new mail arrived there", async () => {
+		const { labelId, folder } = await createLabel("Newsletters");
+		const filterId = await createFilter(labelId);
+		await mine.message(folder);
+		mine.imap.deliver(folder.fullPath, mail("<late@example.com>"));
+
+		const answer = await callToolJson("delete_label", { labelId, force: true });
+
+		assert.equal(answer.deleted, false);
+		assert.equal(answer.keptFolder, folder.fullPath);
+		assert.match(String(answer.message), /New mail arrived.*was kept too/);
+		assert.equal(mine.imap.messages("Trash").length, 1);
+		assert.equal(mine.imap.messages(folder.fullPath).length, 1);
+		assert.equal(await labelExists(labelId), true);
+		assert.equal(await filterExists(filterId), true);
+	});
 });

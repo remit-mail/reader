@@ -128,6 +128,9 @@ const renameOutcome = (watched: Watched, requested: string): CallToolResult => {
 	}
 };
 
+export const KEPT_WITH_NEW_MAIL =
+	"New mail arrived in this folder while it was deleted, so it stays with only that mail. The mail from before is in Trash.";
+
 const deleteOutcome = (watched: Watched): CallToolResult => {
 	if (watched.state === "Gone") return asJson({ deleted: true });
 	const { folder } = watched;
@@ -146,8 +149,7 @@ const deleteOutcome = (watched: Watched): CallToolResult => {
 			return asJson({
 				...folderState(folder),
 				deleted: false,
-				message:
-					"New mail arrived in this folder while it was deleted, so it stays with only that mail. The mail from before is in Trash.",
+				message: KEPT_WITH_NEW_MAIL,
 			});
 		default:
 			return toolError(

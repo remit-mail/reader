@@ -357,7 +357,7 @@ export const MailboxDetailOperations = {
 				accountId,
 				mailboxId,
 				permanent,
-				confirmation,
+				confirmation: permanent ? confirmation : undefined,
 			}),
 		);
 		return { statusCode: 204 };
