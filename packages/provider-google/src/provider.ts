@@ -12,6 +12,7 @@ import {
 	type SignInGrant,
 } from "@remit/mail-oauth-service";
 import { googleCaller } from "./call.js";
+import { GOOGLE_LOOK } from "./look.js";
 import { sameGoogleMailbox } from "./mailbox.js";
 import { googleCalendarReader } from "./read.js";
 import { givenScopes, googleScopes, googleServicesGranted } from "./scopes.js";
@@ -99,6 +100,7 @@ const connect = (
 	return {
 		key: "google",
 		name: "Google",
+		look: GOOGLE_LOOK,
 		outsideClassificationNeedsConsent: true,
 		signIn: {
 			authorizationUrl: ({ state, services, email }) => {
@@ -154,6 +156,7 @@ const connect = (
 		},
 		mailServer: {
 			imapHosts: [imap.host, "imap.googlemail.com"],
+			trustedAuthservIds: ["mx.google.com"],
 			// After 30 days: https://support.google.com/mail/answer/7015314
 			spamCheckKeepsOutOf: [
 				CanonicalMailboxRole.Junk,

@@ -9,6 +9,7 @@ import {
 	type SignInClient,
 } from "@remit/mail-oauth-service";
 import { classifyMicrosoftError } from "./errors.js";
+import { MICROSOFT_LOOK } from "./look.js";
 import {
 	givenScopes,
 	MICROSOFT_SCOPES,
@@ -70,6 +71,7 @@ const connect = (
 	return {
 		key: "microsoft",
 		name: "Microsoft",
+		look: MICROSOFT_LOOK,
 		outsideClassificationNeedsConsent: false,
 		signIn: {
 			authorizationUrl: ({ state, email }) => {
@@ -112,6 +114,10 @@ const connect = (
 		},
 		mailServer: {
 			imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
+			// It writes its header without a name, and doesn't document that it
+			// removes one a sender wrote:
+			// https://learn.microsoft.com/en-us/defender-office-365/message-headers-eop-mdo#authentication-results-message-header
+			trustedAuthservIds: [],
 			// Outlook.com empties Junk after 30 days as well, and the spam check goes
 			// on moving mail there.
 			spamCheckKeepsOutOf: [],

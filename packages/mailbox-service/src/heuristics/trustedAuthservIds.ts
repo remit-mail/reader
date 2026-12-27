@@ -1,11 +1,13 @@
+import { mailServerAt, type ProviderList } from "@remit/mail-oauth-service";
+
 const isUnder = (name: string, domain: string): boolean =>
 	name === domain || name.endsWith(`.${domain}`);
 
-const PROVIDERS: readonly {
+/** Mail servers that a person can only use with a password. */
+const PASSWORD_SERVERS: readonly {
 	hosts: readonly string[];
 	authservIds: readonly string[];
 }[] = [
-	{ hosts: ["gmail.com", "googlemail.com"], authservIds: ["mx.google.com"] },
 	{
 		hosts: ["mail.me.com"],
 		authservIds: [
@@ -27,14 +29,17 @@ const PROVIDERS: readonly {
  * per check.
  * Any other mail server has none: a server that writes no such header does not
  * remove a forged one either, so its own name proves nothing (RFC 8601, section
- * 7.1). Microsoft has none, because it writes its header without a name and does
- * not document that it removes one a sender wrote:
- * https://learn.microsoft.com/en-us/defender-office-365/message-headers-eop-mdo#authentication-results-message-header
+ * 7.1).
  */
-export const trustedAuthservIds = (imapHost: string): readonly string[] =>
-	PROVIDERS.find(({ hosts }) =>
+export const trustedAuthservIds = async (
+	providers: ProviderList,
+	imapHost: string,
+): Promise<readonly string[]> =>
+	(await mailServerAt(providers, imapHost))?.trustedAuthservIds ??
+	PASSWORD_SERVERS.find(({ hosts }) =>
 		hosts.some((host) => isUnder(imapHost.toLowerCase(), host)),
-	)?.authservIds ?? [];
+	)?.authservIds ??
+	[];
 
 export const isTrustedAs = (authservId: string, name: string): boolean =>
 	name.startsWith(".") ? authservId.endsWith(name) : authservId === name;

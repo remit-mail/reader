@@ -246,11 +246,12 @@ after(async () => {
 
 describe("the providers in the config", () => {
 	it("are those with a client, with what they can bring", async () => {
-		const { signInProviders } = await config();
+		const [google, ...others] = (await config()).signInProviders;
 
-		assert.deepEqual(signInProviders, [
-			{ key: "google", name: "Google", services: [Mail, Calendar] },
-		]);
+		assert.deepEqual(others, []);
+		assert.equal(google.key, "google");
+		assert.deepEqual(google.services, [Mail, Calendar]);
+		assert.ok(google.imapHosts.includes("imap.googlemail.com"));
 	});
 });
 

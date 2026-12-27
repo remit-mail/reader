@@ -611,7 +611,9 @@ describe("an erase that was cut off", () => {
 
 	it("clears it also where the server doesn't show every mail", async () => {
 		const a = await arrange();
-		await a.w.folder("[Gmail]/Drafts");
+		await a.w.folder("[Gmail]/Starred", {
+			flag: MailboxSpecialUse.Flagged,
+		});
 		const event = await press(a);
 		a.w.imap.failNext.EXPUNGE = dropped;
 		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);

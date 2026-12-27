@@ -192,12 +192,16 @@ const saveProvider = (
 		enabled,
 	);
 
+/** Gmail keeps the spam check out of its Junk folder, and another server doesn't. */
+const unlisted: ProviderList = async () => [];
+const gmail: ProviderList = async () => [connectProvider(googlePlugin)];
+
 const bodySync = (
 	classifier = true,
 	filters = false,
 	spamPipeline: SpamPipeline = DEFAULT_SPAM_PIPELINE,
 	placement = true,
-	spamProviders: ProviderList = async () => [],
+	spamProviders: ProviderList = gmail,
 ): BodySyncService => {
 	const { store } = world;
 	const placementMoveService = new PlacementMoveService({
@@ -538,7 +542,9 @@ describe("body sync with a saved classification provider", () => {
 		]);
 		const messageId = await arrive(SHOP);
 
-		await sync(bodySync(), [messageId]);
+		await sync(bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, unlisted), [
+			messageId,
+		]);
 
 		const row = await world.store.message.get(messageId);
 		assert.equal(row.mailboxId, world.junk.mailboxId);
@@ -939,6 +945,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 				filing !== "classifier",
 				DEFAULT_SPAM_PIPELINE,
 				filing !== "filter-only",
+				unlisted,
 			);
 			for (let i = 0; i < 4; i++) {
 				const messageId = await arrive(raw);
@@ -1210,8 +1217,6 @@ describe("body sync under the daily classification limit", () => {
 });
 
 describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
-	const gmail: ProviderList = async () => [connectProvider(googlePlugin)];
-
 	const answer = (label: keyof typeof ClassificationLabel) => {
 		world.reply = decision([[ClassificationLabel[label], 0.95]]);
 	};

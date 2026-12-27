@@ -234,7 +234,9 @@ const deleteFolder = async (
 
 /** The account files by label: All Mail keeps what leaves any other folder. */
 const fileByLabel = async ({ w, folders }: Arranged): Promise<MailboxItem> => {
-	const allMail = await w.folder("[Gmail]/All Mail");
+	const allMail = await w.folder("[Gmail]/All Mail", {
+		flag: MailboxSpecialUse.All,
+	});
 	await w.client.mailbox.update(w.account.accountId, folders.Trash.mailboxId, {
 		specialUse: [MailboxSpecialUse.Trash],
 	});
@@ -421,14 +423,6 @@ describe("a mail that comes back keeps its label and its answer", () => {
 			moveElsewhere(a, "Old", "Archive");
 		});
 		await deleteFolder(a, null, connection);
-		await assertReturns(a, a.folders.Archive);
-	});
-
-	it("when it is deleted permanently from a label and the server lists no view", async () => {
-		const a = await arrange("INBOX");
-		await a.w.folder("[Gmail]/Trash");
-		await deletePermanently(a);
-		a.w.imap.deliver("Archive", INVITATION);
 		await assertReturns(a, a.folders.Archive);
 	});
 

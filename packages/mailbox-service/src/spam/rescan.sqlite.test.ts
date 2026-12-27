@@ -14,6 +14,8 @@ import {
 	RescanFailureCode,
 	SpamAction,
 } from "@remit/domain-enums";
+import { connectProvider } from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
 import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { BodySyncService } from "../body-sync.js";
 import { ensureLabel } from "../classification-labels.js";
@@ -243,6 +245,10 @@ describe("rescan", () => {
 				signerDomain: "shop.example",
 			},
 		};
+		const spam = (): SpamConfig => ({
+			...spamConfigFor(world.store),
+			providers: async () => [connectProvider(googlePlugin)],
+		});
 		const accountOn = async (imapHost: string): Promise<void> => {
 			await world.store.account.update(world.account.accountId, { imapHost });
 			world.imap.host = imapHost;
@@ -257,6 +263,7 @@ describe("rescan", () => {
 				world.store,
 				world.storage,
 				recordingQueue(),
+				spam(),
 			).rescan(world.account, { messageIds: [messageId], move: false });
 			assert.equal(successful.length, 1);
 			return resultsOf(messageId);
@@ -264,7 +271,7 @@ describe("rescan", () => {
 
 		it("keeps a pass from Gmail after the account moved to another server", async () => {
 			await accountOn("imap.gmail.com");
-			const messageId = await arriveAndSync(FORGEABLE);
+			const messageId = await arriveAndSync(FORGEABLE, spam());
 			assert.deepEqual(await resultsOf(messageId), COUNTED);
 
 			await accountOn("imap.example.com");
@@ -274,7 +281,7 @@ describe("rescan", () => {
 
 		it("gives no pass from another server after the account moved to Gmail", async () => {
 			await accountOn("imap.example.com");
-			const messageId = await arriveAndSync(FORGEABLE);
+			const messageId = await arriveAndSync(FORGEABLE, spam());
 
 			await accountOn("imap.gmail.com");
 
@@ -293,6 +300,7 @@ describe("rescan", () => {
 			await accountOn("imap.gmail.com");
 			const messageId = await arriveAndSync(
 				from("deals@shop.example", "Half price"),
+				spam(),
 			);
 			await world.storage.storeMessageBody({
 				accountConfigId: world.account.accountConfigId,
@@ -309,7 +317,7 @@ describe("rescan", () => {
 
 		it("clears a pass stored without an origin", async () => {
 			await accountOn("imap.gmail.com");
-			const messageId = await arriveAndSync(FORGEABLE);
+			const messageId = await arriveAndSync(FORGEABLE, spam());
 			await world.store.message.update(messageId, {
 				authResult: { dmarc: "Pass" },
 			});

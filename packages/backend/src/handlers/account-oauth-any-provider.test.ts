@@ -52,6 +52,7 @@ const example: ListedProvider = {
 	provider: {
 		key: "example",
 		name: "Example",
+		look: { logo: "<svg/>", description: "Example mail.", pages: [] },
 		outsideClassificationNeedsConsent: false,
 		signIn: {
 			authorizationUrl: ({ state, services }) =>

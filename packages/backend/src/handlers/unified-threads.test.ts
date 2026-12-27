@@ -101,7 +101,7 @@ describe("inboxMailboxMapOf", () => {
 			[account("a1")],
 			[
 				mailbox("m-inbox", "a1", "INBOX"),
-				mailbox("m-all", "a1", "[Gmail]/All Mail", ["All"]),
+				mailbox("m-all", "a1", "[Google Mail]/Alle Nachrichten", ["All"]),
 				mailbox("m-junk", "a1", "[Gmail]/Spam", ["Junk"]),
 				mailbox("m-trash", "a1", "[Gmail]/Trash"),
 				mailbox("m-sent", "a1", "[Gmail]/Sent Mail", ["Sent"]),
@@ -175,7 +175,7 @@ describe("inboxMailboxMapOf", () => {
 			[account("a1")],
 			[
 				mailbox("m-inbox", "a1", "INBOX"),
-				mailbox("m-all", "a1", "[Gmail]/All Mail", ["All"]),
+				mailbox("m-all", "a1", "[Google Mail]/Alle Nachrichten", ["All"]),
 				mailbox("m-starred", "a1", "[Gmail]/Starred", ["Flagged"]),
 				mailbox("m-important", "a1", "[Gmail]/Important", ["Important"]),
 			],

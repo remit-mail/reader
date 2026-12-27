@@ -720,7 +720,7 @@ describe("a mail that lost its folder where folders are labels", () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const allMail = await w.folder("[Gmail]/All Mail", {
-			specialUse: MailboxSpecialUse.All,
+			flag: MailboxSpecialUse.All,
 		});
 		/** The server has every mail in All Mail as well. */
 		const receive = async (raw: Buffer) => {

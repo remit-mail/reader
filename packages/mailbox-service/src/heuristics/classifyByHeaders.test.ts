@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MessageCategory } from "@remit/domain-enums";
+import { connectProvider, type ProviderList } from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
 import { type ParsedMail, simpleParser } from "mailparser";
 import {
 	classifyByHeaders,
@@ -10,6 +12,8 @@ import {
 	extractProviderSpam,
 } from "./classifyByHeaders.js";
 import { trustedAuthservIds } from "./trustedAuthservIds.js";
+
+const GOOGLE: ProviderList = async () => [connectProvider(googlePlugin)];
 
 const buildEml = (lines: string[]): Buffer => Buffer.from(lines.join("\r\n"));
 
@@ -342,7 +346,7 @@ describe("which Authentication-Results count", () => {
 				"",
 				"body",
 			]),
-			trustedAuthservIds(imapHost),
+			await trustedAuthservIds(GOOGLE, imapHost),
 		);
 
 	const icloud = (dmarc: string): string[] => [

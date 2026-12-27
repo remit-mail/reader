@@ -109,6 +109,8 @@ export const unnamedMail = (body = "the one"): Buffer =>
 	);
 
 export interface FolderOptions {
+	/** The special use that the server says it has. */
+	flag?: MailboxSpecialUseValue;
 	specialUse?: MailboxSpecialUseValue;
 	uidValidity?: number;
 	cursorState?: MailboxItem["cursorState"];
@@ -267,7 +269,10 @@ const createWorld = async (
 		options: FolderOptions = {},
 	): Promise<MailboxItem> => {
 		const uidValidity = options.uidValidity ?? 1;
-		imap.addFolder(path, { uidValidity });
+		imap.addFolder(path, {
+			uidValidity,
+			attributes: options.flag && [`\\${options.flag}`],
+		});
 		const created = await client.mailbox.create({
 			accountId: account.accountId,
 			namespacePrefix: "",
@@ -285,6 +290,7 @@ const createWorld = async (
 			lastMessageSyncAt: 0,
 			statusRefused: false,
 			syncStatus: "synced",
+			specialUse: options.flag && [options.flag],
 		});
 		if (created.outcome !== "Created") {
 			throw new Error(`${path} could not be created: ${created.outcome}`);

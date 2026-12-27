@@ -79,10 +79,17 @@ export const isMailServerOf = (
 ): boolean =>
 	mailServer?.imapHosts.includes(imapHost.trim().toLowerCase()) ?? false;
 
+/** What the provider of this IMAP server says about it, when one is listed. */
+export const mailServerAt = async (
+	providers: ProviderList,
+	imapHost: string,
+): Promise<AccountProvider["mailServer"]> =>
+	(await providers()).find(({ provider }) => isMailServerOf(provider, imapHost))
+		?.provider.mailServer;
+
 /** Where the spam check may not put mail of an account on this IMAP server. */
 export const foldersSpamCheckKeepsOutOf = async (
 	providers: ProviderList,
 	imapHost: string,
 ): Promise<readonly FolderRole[]> =>
-	(await providers()).find(({ provider }) => isMailServerOf(provider, imapHost))
-		?.provider.mailServer?.spamCheckKeepsOutOf ?? [];
+	(await mailServerAt(providers, imapHost))?.spamCheckKeepsOutOf ?? [];

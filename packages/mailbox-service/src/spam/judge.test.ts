@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SpamRequest } from "@remit/data-ports";
 import { SpamAction, SpamKind, SpamReasonName } from "@remit/domain-enums";
+import { connectProvider, type ProviderList } from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
 import { simpleParser } from "mailparser";
 import * as tldts from "tldts";
 import { extractAuthResult } from "../heuristics/classifyByHeaders.js";
@@ -9,6 +11,8 @@ import { trustedAuthservIds } from "../heuristics/trustedAuthservIds.js";
 import { looksGenerated, skeleton } from "./domains.js";
 import { buildSpamRequest } from "./evidence.js";
 import { actionOf, judge } from "./judge.js";
+
+const GOOGLE: ProviderList = async () => [connectProvider(googlePlugin)];
 
 const request = (
 	overrides: {
@@ -82,7 +86,7 @@ describe("the inline judge", () => {
 		const parsed = await simpleParser(raw);
 		return buildSpamRequest(
 			parsed,
-			extractAuthResult(parsed, trustedAuthservIds(imapHost)),
+			extractAuthResult(parsed, await trustedAuthservIds(GOOGLE, imapHost)),
 			{
 				rcpt: [],
 				receivedAt: Date.parse("2026-11-13T10:00:00Z"),

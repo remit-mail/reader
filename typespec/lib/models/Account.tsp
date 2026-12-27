@@ -398,6 +398,26 @@ model SignInProvider {
 
   @doc("What the operator's client offers.")
   services: AccountService[];
+
+  look: ProviderLook;
+
+  @doc("The IMAP servers of the provider. An account on one of them can add this sign-in.")
+  imapHosts: string[];
+}
+
+@doc("How a provider looks to a person who is about to sign in.")
+model ProviderLook {
+  @doc("An SVG, to show as an image.")
+  logo: string;
+
+  @doc("What the provider brings, for example `Gmail and Google Calendar.`")
+  description: string;
+
+  @doc("What a person meets at the provider, in order.")
+  pages: string[];
+
+  @doc("Where a person takes Remit off the provider's list. Absent when it has no such page.")
+  connectedAppsUrl?: url;
 }
 
 @doc("The sign-in an account holds with a provider.")

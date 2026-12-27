@@ -47,6 +47,8 @@ export const signInProvidersOf = (
 			key: entry.provider.key,
 			name: entry.provider.name,
 			services: offeredServices(entry),
+			look: entry.provider.look,
+			imapHosts: entry.provider.mailServer?.imapHosts ?? [],
 		}))
 		.filter(({ services }) => services.length > 0);
 
