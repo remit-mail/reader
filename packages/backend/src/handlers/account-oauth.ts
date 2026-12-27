@@ -14,7 +14,7 @@ import {
 	type ListedProvider,
 	offeredServices,
 	orderServices,
-	providerByKey,
+	type ProviderList,
 	type SignInClient,
 	type SignInOutcome,
 	signInReturnUrl,
@@ -52,7 +52,6 @@ import {
 import type {
 	AccountSignInOperationIds,
 	HandlerContext,
-	MicrosoftOAuthOperationIds,
 	OAuthOperationIds,
 	OperationHandler,
 	PublicHandlerContext,
@@ -60,12 +59,18 @@ import type {
 	PublicOperationIds,
 } from "../types.js";
 
-/**
- * The provider a request is about, from `/accounts/oauth/{provider}/…`.
- * Microsoft's own operations have the same address, with the key written out.
- */
-const providerKeyOf = (context: Context): string =>
-	context.request.path.split("/accounts/oauth/")[1].split("/")[0];
+/** The provider a request is about. A key that isn't in the list gets a 404. */
+const listedProviderOf = async (
+	{ request }: Context,
+	providers: ProviderList,
+): Promise<ListedProvider> => {
+	const { provider: key } = request.params as { provider: string };
+	const listed = (await providers()).find(
+		({ provider }) => provider.key === key,
+	);
+	if (!listed) throw new NotFoundError(`Nobody can sign in with "${key}" here`);
+	return listed;
+};
 
 // ─── Web origin helper ───────────────────────────────────────────────────────
 
@@ -83,7 +88,11 @@ export const oauthCallback: PublicOperationHandler<
 	context: Context,
 	ctx: PublicHandlerContext<"sync" | "calendar" | "smtp">,
 ): Promise<APIGatewayProxyResult> => {
-	const providerKey = providerKeyOf(context);
+	const { provider, client } = await listedProviderOf(
+		context,
+		ctx.config.providers,
+	);
+	const providerKey = provider.key;
 	const qs = context.request.query as Record<string, string | undefined>;
 
 	// Marked raw so the response formatter forwards the Location header
@@ -119,29 +128,17 @@ export const oauthCallback: PublicOperationHandler<
 		return refuse("missing_params");
 	}
 
-	const loaded = await providerByKey(ctx.config.providers, providerKey)
-		.then(({ provider, client }) => {
-			if (client) return { provider, client };
-			throw new Error(`This instance has no ${provider.name} client`);
-		})
-		.catch((err: unknown) => {
-			logger.error(
-				{
-					alert: "oauth_callback_failed",
-					reason: "config_error",
-					provider: providerKey,
-					errorName: (err as { name?: string })?.name,
-					errorCode:
-						(err as { Code?: string })?.Code ??
-						(err as { code?: string })?.code,
-					error: err,
-				},
-				"OAuth callback: failed to load OAuth config",
-			);
-			return null;
-		});
-	if (loaded === null) return refuse("config_error");
-	const { provider, client } = loaded;
+	if (!client) {
+		logger.error(
+			{
+				alert: "oauth_callback_failed",
+				reason: "config_error",
+				provider: providerKey,
+			},
+			"OAuth callback: this instance has no client of the provider",
+		);
+		return refuse("config_error");
+	}
 
 	// Verify the HMAC-signed state
 	// A bad/expired/forged state is a security-relevant signal (CSRF
@@ -223,33 +220,13 @@ export const oauthCallback: PublicOperationHandler<
 	if (outcome.kind !== "Connected") return finish(outcome);
 
 	const { account, missing } = outcome;
-	if (servicesOfSignIn(account).includes(AccountService.Mail)) {
+	if (servicesOfSignIn(account, provider).includes(AccountService.Mail)) {
 		await triggerAccountSyncSafe(ctx.client, account.accountId);
 		await sendWaitingForPasswordSafe(ctx.client, account.accountId);
 	}
 	await triggerCalendarSyncSafe(ctx.client, account);
 	return finish({ kind: "Connected", accountId: account.accountId, missing });
 };
-
-export interface SignInNotConfigured {
-	statusCode: 501;
-	body: { code: "not_configured"; message: string };
-}
-
-/**
- * An instance without a client answers the start of a Microsoft sign-in with a
- * refusal the onboarding wizard can show. The app offers that one everywhere,
- * and any other provider only where it has a client.
- */
-const signInNotConfigured = ({
-	name,
-}: AccountProvider): SignInNotConfigured => ({
-	statusCode: 501,
-	body: {
-		code: "not_configured",
-		message: `${name} sign-in is not configured on this instance; connect the account with an app password instead.`,
-	},
-});
 
 /** The account a start is about, by its id or by its address. */
 const startedAccount = (
@@ -313,7 +290,7 @@ const startSignIn = async (
 	);
 	const services = orderServices([
 		...picked,
-		...(existing ? servicesOfSignIn(existing) : []),
+		...(existing ? servicesOfSignIn(existing, provider) : []),
 	]);
 
 	const nonce = randomBytes(16).toString("hex");
@@ -351,39 +328,19 @@ const startSignIn = async (
 	});
 };
 
-export const MicrosoftOAuthOperations = {
-	MicrosoftOAuthOperations_microsoftOAuthStart: async (
-		context: Context,
-		ctx: HandlerContext,
-	): Promise<RawApiResponse | SignInNotConfigured> => {
-		const { provider, client } = await providerByKey(
-			ctx.config.providers,
-			providerKeyOf(context),
-		);
-		if (!client) return signInNotConfigured(provider);
-		return startSignIn(context, ctx, { provider, client });
-	},
-} satisfies Record<
-	Exclude<MicrosoftOAuthOperationIds, PublicOperationIds>,
-	OperationHandler<MicrosoftOAuthOperationIds, QueueName>
->;
-
 export const OAuthOperations = {
 	OAuthOperations_oauthStart: async (
 		context: Context,
 		ctx: HandlerContext,
 	): Promise<RawApiResponse> => {
-		const key = providerKeyOf(context);
-		const listed = (await ctx.config.providers()).find(
-			({ provider }) => provider.key === key,
+		const { provider, client } = await listedProviderOf(
+			context,
+			ctx.config.providers,
 		);
-		if (!listed?.client) {
-			throw new NotFoundError(`Nobody can sign in with "${key}" here`);
+		if (!client) {
+			throw new NotFoundError(`Nobody can sign in with ${provider.name} here`);
 		}
-		return startSignIn(context, ctx, {
-			provider: listed.provider,
-			client: listed.client,
-		});
+		return startSignIn(context, ctx, { provider, client });
 	},
 } satisfies Record<
 	Exclude<OAuthOperationIds, PublicOperationIds>,

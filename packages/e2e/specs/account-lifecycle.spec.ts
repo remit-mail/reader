@@ -68,8 +68,11 @@ const addAccount = async (page: Page, imapUser: string): Promise<void> => {
 	const next = page.getByRole("button", { name: "Continue", exact: true });
 	await page.goto("/settings/accounts");
 	await page.getByRole("button", { name: "Add account" }).click();
-	await page.getByRole("button", { name: /^another mail account/i }).click();
-	await next.click();
+	// A server without any provider offers IMAP here, under another label.
+	await page
+		.getByRole("button", { name: /^(another mail account|IMAP)/i })
+		.click();
+	await page.getByRole("button", { name: /^Continue( with IMAP)?$/ }).click();
 	await page.getByLabel("Email address").fill(imapUser);
 	await next.click();
 	for (const [server, { host, port }] of [

@@ -58,7 +58,8 @@ type AccountInput = Parameters<SqliteRepositories["account"]["create"]>[0];
 const settingsOf = (tag: string): Omit<AccountInput, "accountConfigId"> => ({
 	username: `${tag}@example.com`,
 	email: `${tag}@example.com`,
-	authType: "oauthMicrosoft",
+	authType: "oauth",
+	provider: "microsoft",
 	syncedServices: ["Mail"],
 	grantedScopes: [`https://example.com/${tag}`],
 	passwordHash: `${tag}-password`,

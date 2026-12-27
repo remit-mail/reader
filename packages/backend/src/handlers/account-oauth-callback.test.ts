@@ -1,5 +1,5 @@
 /**
- * The browser Microsoft sends back, and where it ends up.
+ * The browser a provider sends back, and where it ends up.
  *
  * The callback answers a redirect, so the whole response is its Location
  * header: an answer that arrives without it is a blank page with the account
@@ -11,12 +11,24 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { AccountService } from "@remit/domain-enums";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import {
+	AccountAuthType,
+	AccountService,
+	ConnectionState,
+} from "@remit/domain-enums";
+import { noopLogger } from "@remit/logger";
+import {
+	createAccessTokenService,
+	type ProviderList,
+} from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
+import {
+	encryptRefreshToken,
+	resolveConnectionCredentials,
+} from "@remit/mailbox-service";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -26,7 +38,7 @@ import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 
 const CLIENT_SECRET = "callback-test-client-secret";
 const WEB_ORIGIN = "https://mail.example.com";
-const CALLBACK_PATH = "/accounts/oauth/microsoft/callback";
+const CALLBACK_PATH = "/accounts/oauth/example/callback";
 
 let handler: (
 	event: APIGatewayProxyEvent,
@@ -34,45 +46,40 @@ let handler: (
 ) => Promise<APIGatewayProxyResult>;
 let client: RemitClient;
 let cleanup: () => void;
-let tokenEndpoint: Server;
 let codesRedeemed = 0;
 
-const jwt = (claims: Record<string, unknown>): string =>
-	[
-		Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url"),
-		Buffer.from(JSON.stringify(claims), "utf8").toString("base64url"),
-		"signature-not-checked-here",
-	].join(".");
-
-/** Microsoft's token endpoint, close enough for the one call the callback makes. */
-const startTokenEndpoint = async (): Promise<string> => {
-	tokenEndpoint = createServer((_request, response) => {
-		codesRedeemed += 1;
-		response.writeHead(200, { "Content-Type": "application/json" });
-		response.end(
-			JSON.stringify({
-				access_token: "access-token",
-				refresh_token: "refresh-token",
-				id_token: jwt({ preferred_username: "matthijs@example.com" }),
-				scope:
-					"https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
-				expires_in: 3600,
-			}),
-		);
-	});
-	await new Promise<void>((resolve) => tokenEndpoint.listen(0, resolve));
-	const { port } = tokenEndpoint.address() as AddressInfo;
-	return `http://127.0.0.1:${port}/token`;
-};
+const made = madeUpProvider();
+/** It brings mail, and no calendar. */
+const providers: ProviderList = async () => [
+	{
+		client: {
+			clientId: "callback-test-client-id",
+			clientSecret: CLIENT_SECRET,
+			redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
+			services: Object.values(AccountService),
+		},
+		provider: {
+			...made,
+			signIn: {
+				...made.signIn,
+				redeem: (code, services) => {
+					codesRedeemed += 1;
+					return made.signIn.redeem(code, services);
+				},
+			},
+		},
+	},
+];
 
 const callback = (
 	query: Record<string, string>,
 	cookie?: string,
+	path = CALLBACK_PATH,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod: "GET",
-			path: CALLBACK_PATH,
+			path,
 			headers: { cookie },
 			queryStringParameters: query,
 			body: null,
@@ -91,6 +98,21 @@ const headerOf = (
 	return undefined;
 };
 
+const start = (sub: string, body: object): Promise<APIGatewayProxyResult> =>
+	handler(
+		{
+			httpMethod: "POST",
+			path: "/accounts/oauth/example/start",
+			headers: { "content-type": "application/json" },
+			queryStringParameters: null,
+			body: JSON.stringify(body),
+			requestContext: {
+				authorizer: { claims: { sub, email: `${sub}@example.com` } },
+			},
+		} as unknown as APIGatewayProxyEvent,
+		{ awsRequestId: `req-${randomUUID()}`, functionName: "test" },
+	);
+
 /** One browser: it keeps the cookies it gets and sends them back. */
 const openBrowser = () => {
 	const jar = new Map<string, string>();
@@ -105,21 +127,7 @@ const openBrowser = () => {
 	};
 	return {
 		start: async (sub: string, email?: string) => {
-			const response = keepCookie(
-				await handler(
-					{
-						httpMethod: "POST",
-						path: "/accounts/oauth/microsoft/start",
-						headers: { "content-type": "application/json" },
-						queryStringParameters: null,
-						body: JSON.stringify({ email }),
-						requestContext: {
-							authorizer: { claims: { sub, email: `${sub}@example.com` } },
-						},
-					} as unknown as APIGatewayProxyEvent,
-					{ awsRequestId: `req-${randomUUID()}`, functionName: "test" },
-				),
-			);
+			const response = keepCookie(await start(sub, { email }));
 			assert.equal(response.statusCode, 200, response.body);
 			const page = new URL(JSON.parse(response.body).authorizationUrl);
 			const state = page.searchParams.get("state");
@@ -148,7 +156,6 @@ const assertAsksToStartAgain = (response: APIGatewayProxyResult): void => {
 
 before(async () => {
 	_resetForTest();
-	const tokenEndpointUrl = await startTokenEndpoint();
 	// The self-host key that encrypts the stored refresh token.
 	process.env.FAKE_KMS_DATAKEY = "0".repeat(64);
 	// Static credentials so the best-effort sync enqueue fails against the local
@@ -167,17 +174,7 @@ before(async () => {
 				contentSigningSecret: "a-signing-secret-of-at-least-32-characters",
 			},
 			corsAllowedOrigins: [WEB_ORIGIN],
-			providers: async () => [
-				microsoftProvider({
-					client: {
-						clientId: "callback-test-client-id",
-						clientSecret: CLIENT_SECRET,
-						redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
-						services: Object.values(AccountService),
-					},
-					overrides: { tokenEndpoint: tokenEndpointUrl },
-				}),
-			],
+			providers,
 		}),
 	);
 });
@@ -185,10 +182,9 @@ before(async () => {
 after(async () => {
 	_resetForTest();
 	cleanup();
-	await new Promise<void>((resolve) => tokenEndpoint.close(() => resolve()));
 });
 
-describe("the Microsoft OAuth callback", () => {
+describe("the OAuth callback", () => {
 	it("sends the consenting browser on to the connected account", async () => {
 		const sub = randomUUID();
 		const browser = openBrowser();
@@ -203,15 +199,15 @@ describe("the Microsoft OAuth callback", () => {
 		assert.ok(connected, "the callback stored the account it redirects to");
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(connected.accountId)}`,
+			`${WEB_ORIGIN}/settings/accounts?provider=example&connected=${encodeURIComponent(connected.accountId)}`,
 		);
 	});
 
-	it("sets Microsoft's mail servers when an account is connected again", async () => {
+	it("sets the provider's mail servers when an account is connected again", async () => {
 		const sub = randomUUID();
 		const browser = openBrowser();
 		const consent = async () =>
-			browser.finish((await browser.start(sub, "matthijs@example.com")).state);
+			browser.finish((await browser.start(sub, "person@example.com")).state);
 		await consent();
 		const [first] = await accountsOf(sub);
 		assert.ok(first);
@@ -232,7 +228,7 @@ describe("the Microsoft OAuth callback", () => {
 		assert.equal(again?.smtpPort, first.smtpPort);
 	});
 
-	it("sends a refused consent back with the reason Microsoft gave", async () => {
+	it("sends a refused consent back with the reason the provider gave", async () => {
 		const response = await callback({
 			error: "access_denied",
 			error_description: "The person pressed Cancel.",
@@ -241,9 +237,97 @@ describe("the Microsoft OAuth callback", () => {
 		assert.equal(response.statusCode, 302, response.body);
 		assert.equal(
 			headerOf(response, "location"),
-			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
+			`${WEB_ORIGIN}/settings/accounts?provider=example&oauthError=access_denied`,
 		);
 	});
+});
+
+it("answers 404 to the callback of a provider that isn't listed", async () => {
+	const response = await callback(
+		{ code: "auth-code", state: "state" },
+		undefined,
+		"/accounts/oauth/unknown/callback",
+	);
+
+	assert.equal(response.statusCode, 404);
+});
+
+it("answers 400 to a start for a service that the provider doesn't bring", async () => {
+	const response = await start(randomUUID(), {
+		services: [AccountService.Mail, AccountService.Calendar],
+	});
+
+	assert.equal(response.statusCode, 400, response.body);
+	const { code, message } = JSON.parse(response.body);
+	assert.equal(code, "service_not_offered");
+	assert.match(message, /does not offer Calendar through Example/);
+});
+
+describe("an account from before its provider lost the calendar", () => {
+	const signedInBefore = async (
+		sub: string,
+		service: keyof typeof AccountService,
+	) => {
+		const { accountConfigId } = await ensureAccountConfig(
+			client.accountConfig,
+			deriveAccountConfigId(sub),
+		);
+		return client.account.create({
+			accountConfigId,
+			email: "Person@example.com",
+			username: "Person@example.com",
+			authType: AccountAuthType.Oauth,
+			provider: "example",
+			syncedServices: [AccountService[service]],
+			grantedScopes: [AccountService.Calendar],
+			oauthRefreshTokenHash: await encryptRefreshToken(
+				"token-from-before",
+				client.secrets,
+			),
+			imapHost: "imap.example.test",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			isActive: true,
+			connectionState: ConnectionState.Authenticated,
+		});
+	};
+
+	it("gets its mail token from the refresh token it has", async () => {
+		const account = await signedInBefore(randomUUID(), "Mail");
+
+		const resolution = await resolveConnectionCredentials(account, {
+			secrets: client.secrets,
+			tokenService: createAccessTokenService(providers, noopLogger),
+			accounts: client.account,
+		});
+
+		assert.equal(resolution.status, "resolved");
+		assert.deepEqual(resolution.credentials, {
+			kind: "accessToken",
+			accessToken: "access for token-from-before",
+		});
+	});
+
+	for (const service of ["Mail", "Calendar"] as const) {
+		it(`signs in again for its mail when it had ${service}`, async () => {
+			const sub = randomUUID();
+			const { accountId } = await signedInBefore(sub, service);
+			const browser = openBrowser();
+
+			const { state } = await browser.start(sub, "person@example.com");
+			const response = await browser.finish(state);
+
+			assert.equal(
+				headerOf(response, "location"),
+				`${WEB_ORIGIN}/settings/accounts?provider=example&connected=${encodeURIComponent(accountId)}`,
+			);
+			const [account, ...others] = await accountsOf(sub);
+			assert.equal(others.length, 0);
+			assert.equal(account?.accountId, accountId);
+			assert.deepEqual(account?.syncedServices, [AccountService.Mail]);
+		});
+	}
 });
 
 describe("the browser that finishes a sign-in", () => {

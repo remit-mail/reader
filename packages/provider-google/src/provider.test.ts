@@ -10,7 +10,7 @@ import {
 	type AccountServiceName,
 	RefreshTokenError,
 } from "@remit/mail-oauth-service";
-import { googleProvider } from "./provider.js";
+import { googlePlugin } from "./provider.js";
 
 const PERSON = "ada@example.com";
 const OTHER = "bob@example.com";
@@ -19,23 +19,30 @@ const EVENTS = "https://www.googleapis.com/auth/calendar.events";
 const MAIL = "https://mail.google.com/";
 const BOTH: AccountServiceName[] = ["Mail", "Calendar"];
 
+const CLIENT = {
+	clientId: "client-id.apps.googleusercontent.com",
+	clientSecret: "client-secret",
+	redirectUri: "https://remit.example/callback",
+	services: BOTH,
+};
+
 const providerAt = (
 	google: RunningFakeGoogle,
 	clientSecret = google.client.secret,
 ) =>
-	googleProvider({
-		client: {
+	googlePlugin.connect(
+		{
 			clientId: google.client.id,
 			clientSecret,
 			redirectUri: "https://remit.example/api/accounts/oauth/google/callback",
 			services: BOTH,
 		},
-		overrides: {
+		{
 			authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 			tokenEndpoint: `${google.origin}/token`,
 			calendarApi: `${google.origin}/calendar/v3`,
 		},
-	}).provider;
+	);
 
 /** A stand-in with two people, and the way through its sign-in page. */
 const started = async () => {
@@ -77,14 +84,7 @@ const failureOf = async (
 };
 
 describe("Google's sign-in page", () => {
-	const { signIn } = googleProvider({
-		client: {
-			clientId: "client-id",
-			clientSecret: "client-secret",
-			redirectUri: "https://remit.example/callback",
-			services: BOTH,
-		},
-	}).provider;
+	const { signIn } = googlePlugin.connect(CLIENT);
 	const pageFor = (services: AccountServiceName[], email?: string) =>
 		new URL(signIn.authorizationUrl({ state: "signed", services, email }));
 
@@ -96,7 +96,7 @@ describe("Google's sign-in page", () => {
 			"https://accounts.google.com/o/oauth2/v2/auth",
 		);
 		assert.deepEqual(Object.fromEntries(url.searchParams), {
-			client_id: "client-id",
+			client_id: CLIENT.clientId,
 			response_type: "code",
 			scope: `${LIST} ${EVENTS} openid email`,
 			redirect_uri: "https://remit.example/callback",
@@ -185,14 +185,7 @@ describe("who an ID token says it is", () => {
 				id_token: idToken,
 			}),
 		);
-		const { signIn } = googleProvider({
-			client: {
-				clientId: "client-id",
-				clientSecret: "client-secret",
-				redirectUri: "https://remit.example/callback",
-				services: BOTH,
-			},
-		}).provider;
+		const { signIn } = googlePlugin.connect(CLIENT);
 		return signIn.redeem("code", BOTH).finally(() => answer.mock.restore());
 	};
 
@@ -315,7 +308,7 @@ it("puts no secret, code or token in an error or an address", async () => {
 });
 
 describe("whether two addresses are one mailbox at Google", () => {
-	const { sameMailbox } = googleProvider({}).provider.signIn;
+	const { sameMailbox } = googlePlugin.connect(undefined).signIn;
 
 	for (const [a, b, same] of [
 		["a.da@gmail.com", "Ada@Gmail.com", true],
@@ -335,11 +328,26 @@ describe("whether two addresses are one mailbox at Google", () => {
 });
 
 it("knows its permissions without a client, and signs nobody in", async () => {
-	const { client, provider } = googleProvider({});
+	const provider = googlePlugin.connect(undefined);
 
-	assert.equal(client, undefined);
 	assert.equal(provider.key, "google");
 	assert.deepEqual(provider.signIn.servicesGranted([MAIL]), ["Mail"]);
 	const { error } = await failureOf(provider.signIn.refresh("stored", "Mail"));
 	assert.deepEqual(error, { kind: "config", code: "client_not_configured" });
+});
+
+it("refuses a client that can't be one of Google's, without its values", () => {
+	const { clientId, clientSecret } = CLIENT;
+	for (const wrong of [
+		{ clientId: clientSecret },
+		{ clientSecret: clientId },
+	]) {
+		assert.throws(
+			() => googlePlugin.connect({ ...CLIENT, ...wrong }),
+			({ message }: Error) =>
+				/Google client ID/.test(message) &&
+				!message.includes(clientId) &&
+				!message.includes(clientSecret),
+		);
+	}
 });

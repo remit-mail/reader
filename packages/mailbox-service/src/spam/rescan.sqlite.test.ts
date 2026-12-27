@@ -14,6 +14,7 @@ import {
 	RescanFailureCode,
 	SpamAction,
 } from "@remit/domain-enums";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { BodySyncService } from "../body-sync.js";
 import { ensureLabel } from "../classification-labels.js";
@@ -226,14 +227,14 @@ describe("rescan", () => {
 		const FORGEABLE = eml({
 			From: "Shop <deals@shop.example>",
 			"Authentication-Results":
-				"mx.google.com; dkim=pass header.i=@shop.example; dmarc=pass",
+				"mx.example.test; dkim=pass header.i=@shop.example; dmarc=pass",
 		});
 		const COUNTED = {
 			authResult: {
 				dmarc: "Pass",
 				dkim: "Pass",
 				bodyOrigin: {
-					imapHost: "imap.gmail.com",
+					imapHost: "imap.example.test",
 					checksumSha256: computeChecksum(FORGEABLE),
 				},
 			},
@@ -243,6 +244,10 @@ describe("rescan", () => {
 				signerDomain: "shop.example",
 			},
 		};
+		const spam = (): SpamConfig => ({
+			...spamConfigFor(world.store),
+			providers: async () => [{ provider: madeUpProvider() }],
+		});
 		const accountOn = async (imapHost: string): Promise<void> => {
 			await world.store.account.update(world.account.accountId, { imapHost });
 			world.imap.host = imapHost;
@@ -257,14 +262,15 @@ describe("rescan", () => {
 				world.store,
 				world.storage,
 				recordingQueue(),
+				spam(),
 			).rescan(world.account, { messageIds: [messageId], move: false });
 			assert.equal(successful.length, 1);
 			return resultsOf(messageId);
 		};
 
-		it("keeps a pass from Gmail after the account moved to another server", async () => {
-			await accountOn("imap.gmail.com");
-			const messageId = await arriveAndSync(FORGEABLE);
+		it("keeps a pass from the provider after the account moved to another server", async () => {
+			await accountOn("imap.example.test");
+			const messageId = await arriveAndSync(FORGEABLE, spam());
 			assert.deepEqual(await resultsOf(messageId), COUNTED);
 
 			await accountOn("imap.example.com");
@@ -272,11 +278,11 @@ describe("rescan", () => {
 			assert.deepEqual(await rescan(messageId), COUNTED);
 		});
 
-		it("gives no pass from another server after the account moved to Gmail", async () => {
+		it("gives no pass from another server after the account moved to the provider", async () => {
 			await accountOn("imap.example.com");
-			const messageId = await arriveAndSync(FORGEABLE);
+			const messageId = await arriveAndSync(FORGEABLE, spam());
 
-			await accountOn("imap.gmail.com");
+			await accountOn("imap.example.test");
 
 			assert.deepEqual(await rescan(messageId), {
 				authResult: {
@@ -290,9 +296,10 @@ describe("rescan", () => {
 		});
 
 		it("gives no pass when the row names the origin of other bytes", async () => {
-			await accountOn("imap.gmail.com");
+			await accountOn("imap.example.test");
 			const messageId = await arriveAndSync(
 				from("deals@shop.example", "Half price"),
+				spam(),
 			);
 			await world.storage.storeMessageBody({
 				accountConfigId: world.account.accountConfigId,
@@ -308,8 +315,8 @@ describe("rescan", () => {
 		});
 
 		it("clears a pass stored without an origin", async () => {
-			await accountOn("imap.gmail.com");
-			const messageId = await arriveAndSync(FORGEABLE);
+			await accountOn("imap.example.test");
+			const messageId = await arriveAndSync(FORGEABLE, spam());
 			await world.store.message.update(messageId, {
 				authResult: { dmarc: "Pass" },
 			});

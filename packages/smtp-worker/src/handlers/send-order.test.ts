@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -22,6 +21,7 @@ import {
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -725,7 +725,8 @@ describe("a mail that an older version left on queued", () => {
 describe("a person who signs in again in the middle of a send", () => {
 	const signIn = (refreshToken: string) =>
 		w.repos.account.update(w.account.accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "example",
 			connectionState: ConnectionState.NotAuthenticated,
 			oauthRefreshTokenHash: JSON.stringify(
 				serializeEncryptedPayload(sealed(refreshToken)),
@@ -774,7 +775,7 @@ describe("a person who signs in again in the middle of a send", () => {
 				outboxMessage: stepping(w.repos.outboxMessage),
 			},
 			messageManagement: stepping(w.ctx.messageManagement),
-			providers: providersFromEnv({}),
+			providers: async () => [{ provider: madeUpProvider() }],
 			tokenService: {
 				getAccessToken: counted(async ({ refreshToken }) => {
 					token = refreshToken;

@@ -5,14 +5,13 @@ import { expect, test } from "../src/fixtures.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 
 const DESKTOP = { width: 1512, height: 864 };
-const CALENDAR_SCOPE = "https://graph.microsoft.com/Calendars.Read";
-const IMAP_SCOPE = "https://outlook.office.com/IMAP.AccessAsUser.All";
+const MAIL_SCOPES = [
+	"https://outlook.office.com/IMAP.AccessAsUser.All",
+	"https://outlook.office.com/SMTP.Send",
+];
 
 /** The list of steps has an entry with the same words. */
 const SIGN_IN = { name: "Sign in with Microsoft", exact: true };
-
-/** Where the app opens the account: Remit reads no Microsoft calendar yet. */
-const atMail = (url: URL): boolean => url.pathname.startsWith("/mail");
 
 const consentCode = (scope: string, email: string): string =>
 	Buffer.from(JSON.stringify({ scope, email })).toString("base64url");
@@ -43,27 +42,22 @@ const answerMicrosoft = async (
 	return seen;
 };
 
-const signInForCalendarOnly = async (page: Page): Promise<void> => {
+const signIn = async (page: Page): Promise<void> => {
 	await page.goto("/settings/accounts");
 	await page.getByRole("button", { name: "Add account" }).first().click();
 	await page.getByRole("button", { name: /^Microsoft/ }).click();
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
-	await expect(
-		page.getByRole("group", { name: "What do you want to use in Remit?" }),
-	).toBeVisible();
-	await page.getByRole("checkbox", { name: /^Mail/ }).uncheck();
-	await expect(page.getByRole("checkbox", { name: /^Calendar/ })).toBeChecked();
 	await page.getByRole("button", SIGN_IN).click();
 };
 
-test.describe("Onboarding a Microsoft account for its calendar alone", () => {
+test.describe("Adding a Microsoft account", () => {
 	test.describe.configure({ mode: "serial" });
 	let run: IsolatedRun;
 	let api: ApiClient;
 	let context: BrowserContext;
 
 	test.beforeAll(async ({ browser }) => {
-		run = await provisionIsolatedRun("E2E Microsoft Services");
+		run = await provisionIsolatedRun("E2E Microsoft");
 		api = new ApiClient(run);
 		context = await browser.newContext({
 			storageState: run.storageState,
@@ -78,37 +72,41 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 	const email = `outlook-${Date.now()}@outlook.e2e`;
 
-	test("asks Microsoft for the calendar only and records the granted scope", async () => {
+	test("asks Microsoft for the mail and adds the account", async () => {
 		test.setTimeout(120_000);
 		const page = await context.newPage();
 		const microsoft = await answerMicrosoft(page, email, (requested) =>
 			requested.filter((scope) => scope.includes("://")),
 		);
 
-		await signInForCalendarOnly(page);
+		await signIn(page);
 
-		await page.waitForURL(atMail, { timeout: 30_000 });
-		expect(microsoft.requested).toContain(CALENDAR_SCOPE);
-		expect(microsoft.requested).not.toContain(IMAP_SCOPE);
+		await page.waitForURL("**/mail**", { timeout: 30_000 });
+		expect(microsoft.requested).toEqual([
+			...MAIL_SCOPES,
+			"offline_access",
+			"openid",
+			"email",
+		]);
 
 		const config = await api.getConfig();
 		const account = config.accounts.find(
 			(candidate) => candidate.email === email,
 		);
-		expect(account?.syncedServices).toEqual(["Calendar"]);
-		expect(account?.grantedScopes).toEqual([CALENDAR_SCOPE]);
+		expect(account?.syncedServices).toEqual(["Mail"]);
+		expect(account?.grantedScopes).toEqual(MAIL_SCOPES);
 	});
 
-	test("says Microsoft withheld the calendar and keeps no account", async () => {
+	test("says Microsoft withheld the mail and keeps no account", async () => {
 		test.setTimeout(120_000);
 		const page = await context.newPage();
 		const deniedEmail = `outlook-denied-${Date.now()}@outlook.e2e`;
 		await answerMicrosoft(page, deniedEmail, () => []);
 
-		await signInForCalendarOnly(page);
+		await signIn(page);
 
 		await expect(
-			page.getByText("Microsoft didn't share your calendar."),
+			page.getByText("Microsoft didn't share your mail."),
 		).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByText(`Choose ${deniedEmail}.`)).toBeVisible();
 		await expect(page.getByRole("button", SIGN_IN)).toBeEnabled();
@@ -131,9 +129,9 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 			requested.filter((scope) => scope.includes("://")),
 		);
 
-		await signInForCalendarOnly(page);
+		await signIn(page);
 
-		await page.waitForURL(atMail, { timeout: 30_000 });
+		await page.waitForURL("**/mail**", { timeout: 30_000 });
 		const after = await api.getConfig();
 		expect(
 			after.accounts.filter((candidate) => candidate.email === email),
@@ -141,35 +139,5 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 		expect(
 			after.accounts.find((candidate) => candidate.email === email)?.accountId,
 		).toBe(connected?.accountId);
-	});
-
-	test("a sign-in Microsoft refused the calendar is done again for that account", async () => {
-		test.setTimeout(120_000);
-		const page = await context.newPage();
-		const accounts = async () =>
-			(await api.getConfig()).accounts.filter(
-				(candidate) => candidate.email === email,
-			);
-		const [before] = await accounts();
-		await answerMicrosoft(page, email, () => []);
-
-		await signInForCalendarOnly(page);
-
-		const again = page.getByRole("dialog", { name: "Sign in again" });
-		await expect(
-			again.getByText("Microsoft didn't share your calendar."),
-		).toBeVisible({ timeout: 30_000 });
-		await expect(again.getByText(`Choose ${email}.`)).toBeVisible();
-		expect((await accounts())[0]?.grantedScopes).toEqual([CALENDAR_SCOPE]);
-
-		// This one names the account, on the route that is Microsoft's own.
-		await answerMicrosoft(page, email, (requested) =>
-			requested.filter((scope) => scope.includes("://")),
-		);
-		await again.getByRole("button", SIGN_IN).click();
-		await page.waitForURL(atMail, { timeout: 30_000 });
-		expect((await accounts()).map(({ accountId }) => accountId)).toEqual([
-			before?.accountId,
-		]);
 	});
 });

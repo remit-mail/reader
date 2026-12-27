@@ -406,7 +406,8 @@ const sourceFixture = (): ConfigFixture => ({
 			accountId: OAUTH_ACCOUNT_ID,
 			email: "work@example.com",
 			username: "work@example.com",
-			authType: "oauthMicrosoft",
+			authType: "oauth",
+			provider: "microsoft",
 			imapHost: "outlook.office365.com",
 			smtpEnabled: false,
 			smtpHost: "",
@@ -1442,7 +1443,8 @@ test("an import with no folders to wait for is complete the moment it lands", as
 			accountConfigId: TARGET_CONFIG_ID,
 			email: "work@example.com",
 			username: "work@example.com",
-			authType: "oauthMicrosoft",
+			authType: "oauth",
+			provider: "microsoft",
 			imapHost: "outlook.office365.com",
 		}),
 	);
@@ -2094,4 +2096,22 @@ test("a merge that stops part-way leaves the filters it did not reach waiting fo
 		),
 	);
 	assert.deepEqual(awaited, [[], ["INBOX.Two"]]);
+});
+
+test("an account from a file keeps no calendar that its provider doesn't have", async () => {
+	const store = emptyStore();
+	const file = await exportSource();
+
+	await apply(store, {
+		...file,
+		accounts: file.accounts.map((account) => ({
+			...account,
+			syncedServices: ["Mail", "Calendar"],
+		})),
+	});
+
+	const imported = (await accountsOf(store)).find(
+		({ provider }) => provider === "microsoft",
+	);
+	assert.deepEqual(imported?.syncedServices, ["Mail"]);
 });

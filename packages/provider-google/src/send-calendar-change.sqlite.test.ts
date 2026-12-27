@@ -21,19 +21,22 @@ import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import { AccountService, CalendarChangeState } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { putChange } from "@remit/imap-worker/calendar-change";
+import { type ProcessContext, processEvent } from "@remit/imap-worker/process";
+import { putChangeBack } from "@remit/imap-worker/send-calendar-change";
 import {
+	openStore,
+	type World,
+} from "@remit/imap-worker/test-helpers/test-world";
+import {
+	connectProvider,
 	type ListedProvider,
 	RefreshTokenError,
 	type RemoteWrite,
 	type RemoteWriteResult,
 } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { googleProvider } from "@remit/provider-google";
-import { putChange } from "../calendar-change.js";
-import type { ProcessContext } from "../context.js";
-import { processEvent } from "../processor.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
-import { putChangeBack } from "./send-calendar-change.js";
+import { googlePlugin } from "./provider.js";
 
 /**
  * A person's changes from the API to the stand-in for Google, over the real
@@ -76,15 +79,15 @@ let beforeCommit: (writes: readonly CalendarWrite[]) => Promise<unknown>;
 let tokens: ProcessContext["oauth"]["getAccessToken"];
 
 before(async () => {
-	store = await openStore();
+	store = await openStore(async () => [connectProvider(googlePlugin)]);
 });
 after(() => store.close());
 
 const nothing = async (): Promise<undefined> => undefined;
 
 const provider = (): ListedProvider => {
-	const listed = googleProvider({
-		overrides: { calendarApi: `${google.origin}/calendar/v3` },
+	const listed = connectProvider(googlePlugin, undefined, {
+		calendarApi: `${google.origin}/calendar/v3`,
 	});
 	const { calendar } = listed.provider;
 	assert.ok(calendar);

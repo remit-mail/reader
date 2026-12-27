@@ -4,7 +4,7 @@
  *
  * One hop further than the handler test: the app object imported from
  * `server.ts`, so what is asserted is the header express actually writes onto
- * the socket for Microsoft's returning browser. The handler answering 302 is
+ * the socket for the browser that a provider sends back. The handler answering 302 is
  * not the same claim as the browser being sent anywhere, and the difference
  * between the two was a blank page.
  *
@@ -16,6 +16,9 @@
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { after, before, describe, it } from "node:test";
+import type { ProviderPlugin } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
+import { providerPlugins } from "../src/config/provider-plugins.js";
 import {
 	_resetForTest,
 	type RemitClient,
@@ -28,7 +31,7 @@ let server: Server;
 let port: number;
 
 before(async () => {
-	// Microsoft's redirect carries no session, so the callback answers before it
+	// The provider's redirect carries no session, so the callback answers before it
 	// reads anything: no store is touched on this path.
 	setClient({} as unknown as RemitClient);
 
@@ -36,6 +39,11 @@ before(async () => {
 	process.env.CORS_ALLOWED_ORIGINS = WEB_ORIGIN;
 	process.env.SERVER_PORT = "0";
 
+	(providerPlugins as ProviderPlugin[]).push({
+		key: "example",
+		settings: "EXAMPLE",
+		connect: () => madeUpProvider(),
+	});
 	const imported = await import("./server.js");
 	server = imported.listener;
 	if (!server.listening) {
@@ -50,17 +58,17 @@ after(async () => {
 	_resetForTest();
 });
 
-describe("GET /accounts/oauth/microsoft/callback through the dev-server's own app", () => {
+describe("GET /accounts/oauth/example/callback through the dev-server's own app", () => {
 	it("answers the browser with somewhere to go", async () => {
 		const response = await fetch(
-			`http://127.0.0.1:${port}/accounts/oauth/microsoft/callback?error=access_denied`,
+			`http://127.0.0.1:${port}/accounts/oauth/example/callback?error=access_denied`,
 			{ redirect: "manual" },
 		);
 
 		assert.equal(response.status, 302);
 		assert.equal(
 			response.headers.get("location"),
-			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
+			`${WEB_ORIGIN}/settings/accounts?provider=example&oauthError=access_denied`,
 		);
 	});
 });
