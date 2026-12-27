@@ -237,7 +237,10 @@ export const recordCalendarSuggestion = async (
 		...projection.value,
 	});
 
-	if (await cancelledDateOf(input.icalData)) {
+	if (
+		suggestion.method === CalendarInviteMethod.Cancel &&
+		(await cancelledDateOf(input.icalData))
+	) {
 		return { ok: true, value: { suggestion, superseded: [] } };
 	}
 

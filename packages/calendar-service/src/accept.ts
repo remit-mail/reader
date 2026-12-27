@@ -23,6 +23,7 @@ import {
 import { attendeeLineOf, PARTSTAT_OF_ANSWER } from "./participation.js";
 import { prepareCalendarObject, readWrittenObject } from "./put.js";
 import { recurrenceSlotOf } from "./reply.js";
+import { parsedOrThrow } from "./scheduling.js";
 import { applyScopedDelete } from "./scope.js";
 import { cancelledDateOf, listInState, mailAddressOf } from "./suggest.js";
 
@@ -117,9 +118,8 @@ const withoutDate = async (
 	date: ParsedCalendar,
 	timezone: string,
 ): Promise<string> => {
-	const event = await parseCalendar(icalData);
-	if (!event.ok) return icalData;
-	const taken = await applyScopedDelete(event.value, timezone, {
+	const event = await parsedOrThrow(icalData);
+	const taken = await applyScopedDelete(event, timezone, {
 		scope: RecurrenceScope.This,
 		recurrenceId: recurrenceSlotOf(date.master, timezone),
 		followingUid: "",
