@@ -55,7 +55,7 @@ import {
 } from "./placement-settled.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
 
-/** Nothing starts into or out of a folder whose delete is recorded (D13). */
+/** Nothing starts into or out of a folder whose delete is recorded. */
 const refuseDeleting = (folders: readonly MailboxItem[]): void => {
 	for (const folder of folders) {
 		if (folder.syncStatus !== MailboxSyncStatus.deleting) continue;

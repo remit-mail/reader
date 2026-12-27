@@ -13,7 +13,9 @@ import {
 	FolderChangeRefusedError,
 	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
+	MAIL_ON_ITS_WAY,
 } from "./mailbox-upstream.js";
+import { hasMailOnTheWay } from "./placement-settled.js";
 import { recognisedUids } from "./recognised-mail.js";
 import type { IImapConnection, UidSet } from "./types.js";
 
@@ -31,7 +33,11 @@ export interface FolderChangeDeps {
 	mailboxes: IMailboxRepository;
 	messages: Pick<
 		IMessageRepository,
-		"listAllByMailbox" | "listIdentityCandidates" | "deleteErased"
+		| "listAllByMailbox"
+		| "listIdentityCandidates"
+		| "deleteErased"
+		| "hasPlacementOnTheWay"
+		| "listWaitingCopies"
 	>;
 	account: Pick<AccountItem, "accountConfigId" | "accountId">;
 }
@@ -134,7 +140,7 @@ export const deleteOnServer = async (
 	folder: MailboxItem,
 	{ uidValidity, lastUid, moveMailTo }: MailboxDeleteEvent,
 ): Promise<void> => {
-	const { connection, mailboxes } = deps;
+	const { connection, mailboxes, messages } = deps;
 	const { accountId, mailboxId, fullPath } = folder;
 	if (fullPath.toUpperCase() === "INBOX") {
 		throw new FolderChangeRefusedError("The inbox can't be deleted");
@@ -161,6 +167,11 @@ export const deleteOnServer = async (
 			to: MailboxSyncStatus.synced,
 		});
 		return;
+	}
+	// The row of a mail that still has to arrive would go with the folder, and its
+	// mail would stay on the server without one.
+	if (await hasMailOnTheWay(messages, accountId, mailboxId)) {
+		throw new FolderChangeRefusedError(MAIL_ON_ITS_WAY);
 	}
 	// DELETE takes a path and whatever the folder there holds, so the count just before
 	// it says both which folder that is and that it holds no mail.

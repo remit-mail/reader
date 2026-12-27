@@ -164,13 +164,7 @@ export interface RemitClientCore {
 	placementMove: IMessagePlacementMoveRepository;
 	junkRescue: IJunkRescueRepository;
 
-	// Pending flag-push markers (issue #1273). Present on both backends
-	// (`MessageFlagPushService` on DynamoDB, `MessageFlagPushRepo` on
-	// relationally). Used for read-time unseenCount prediction (epic #1281
-	// invariant 4), by the account-worker cascade delete, and by the periodic
-	// per-mailbox sync tick to re-arm a marker stuck `pending`. Unlike
-	// `placementMove`, this one IS written on both backends — `flagQueue`
-	// below writes through it regardless of `DATA_BACKEND`.
+	// The read and star changes that wait for the mail server.
 	flagPush: IMessageFlagPushRepository;
 
 	outboxAttachment: OutboxAttachmentService;

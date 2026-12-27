@@ -11,6 +11,7 @@ import type {
 } from "@remit/data-ports";
 import { ConflictError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
+import { MAIL_ON_ITS_WAY } from "./mailbox-upstream.js";
 import { hasMailOnTheWay } from "./placement-settled.js";
 
 interface FolderEvent {
@@ -182,9 +183,7 @@ export class MailboxQueueService {
 				from: [MailboxSyncStatus.deleting],
 				to: MailboxSyncStatus.synced,
 			});
-			throw new ConflictError(
-				"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment.",
-			);
+			throw new ConflictError(MAIL_ON_ITS_WAY);
 		}
 		await this.send({
 			type: "MAILBOX_DELETE",

@@ -53,13 +53,6 @@ const generateMailboxId = () => base36uuid();
 type DB = RepositoryDb;
 
 /**
- * Message subtrees removed per batch by {@link MailboxRepo.deleteMailboxWithMail},
- * matching `SUBTREE_BATCH_SIZE` in the account purge. On SQLite each batch holds
- * the file's write lock, so the bound is what keeps a large folder's delete from
- * parking every other writer behind it.
- */
-
-/**
  * The folders under `path`. A flat namespace nests nothing: with no delimiter
  * the prefix is the folder's own path, which would match every sibling
  * starting with it. Lengths are SQL's, so a path is measured the way `substr`
@@ -758,7 +751,7 @@ export class MailboxRepo implements IMailboxRepository {
 			);
 
 		// `filter` also carries a mailboxId and is deliberately not in that list:
-		// D16 refuses the delete while any filter or role appointment is bound, so
+		// the request refuses the delete while any filter or role appointment is bound, so
 		// there is nothing to unbind, and deleting a user's filters as a side
 		// effect of a folder delete is the outcome the design rules out.
 

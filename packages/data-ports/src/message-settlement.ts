@@ -42,8 +42,7 @@ export type MessageSettlementFields = Pick<
  * means that a copy the person asked for was not made.
  *
  * Two give-ups this deliberately does not name. `flag-push` never writes a
- * placement at all — its give-up lives on its own marker row and in an
- * operator alert. `placement-move-push` does restore the row when its push is
+ * placement at all — it puts the read or star state back. `placement-move-push` does restore the row when its push is
  * exhausted, and drops its marker with it, but leaves this field at `none`:
  * Remit's own classification move is not a mutation the user asked for, so a
  * per-message treatment for it would report a failure against an intent nobody

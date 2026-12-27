@@ -511,7 +511,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("leaves a filter bound to the folder alone", async () => {
-			// D16 refuses the delete while a binding stands, so there is nothing to
+			// The request refuses the delete while a binding stands, so there is nothing to
 			// unbind — and deleting a user's filters as a side effect of a folder
 			// delete is the outcome the design rules out. This is the test that
 			// stops a future refactor doing it.

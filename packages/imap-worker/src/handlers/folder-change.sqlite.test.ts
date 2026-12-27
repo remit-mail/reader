@@ -49,8 +49,8 @@ const arrange = async () => {
 
 const lastJob = () => w.queued().at(-1) as unknown as MailboxManagementEvent;
 
-const run = (job = lastJob(), receiveCount = 1) =>
-	processMailboxManagement(job, w.ctx(), receiveCount, async () => LAST_TRY);
+const run = (job = lastJob(), receiveCount = 1, ctx = w.ctx()) =>
+	processMailboxManagement(job, ctx, receiveCount, async () => LAST_TRY);
 
 const create = (path: string) =>
 	w.client.mailboxQueue.createMailbox(
@@ -334,7 +334,23 @@ describe("deleting a folder", () => {
 		assert.equal(held("Work").length, 1);
 	});
 
-	it("takes nothing after an answer that is incomplete or refused, or from another folder at its path", async () => {
+	it("takes nothing when the server lists fewer mails than it counts", async () => {
+		await arrange();
+		await erase();
+		const connection = w.imap.connection();
+		connection.search = async () => [];
+		const pool = w.connectVia(() => ({
+			getConnection: async () => connection,
+			disconnect: async () => {},
+		}));
+
+		await run(lastJob(), 1, w.ctx({ pool }));
+
+		await assertAsBefore(/did not list all mail/);
+		assert.equal(held("Work").length, 1);
+	});
+
+	it("takes nothing after an answer that is incomplete or refused", async () => {
 		for (const happens of [
 			() => {
 				w.imap.failNext.EXPUNGE = new Error("Connection reset");
@@ -444,6 +460,31 @@ describe("deleting a folder", () => {
 			assert.equal(kept?.mailboxId, target.mailboxId);
 			assert.equal(w.imap.messages("Kept").length, 1);
 		}
+	});
+
+	it("stays while a mail still has to arrive in it, also when the server has none there", async () => {
+		await arrange();
+		const target = await w.folder("Target");
+		await w.client.messageMove.moveMessage(
+			w.account.accountConfigId,
+			message.messageId,
+			target.mailboxId,
+			w.account.accountId,
+			work.mailboxId,
+		);
+		const move = w.queued().at(-1) as never;
+		await w.client.mailboxQueue.deleteMailbox(
+			target.mailboxId,
+			w.account.accountId,
+			{},
+		);
+
+		await run();
+		assert.match(`${(await shown("Target"))?.[2]}`, /still on its way/);
+		await processEvent(move, w.ctx(), 1, async () => LAST_TRY);
+
+		assert.equal(held("Target").length, 1);
+		assert.equal((await w.row(message.messageId))?.mailboxId, target.mailboxId);
 	});
 
 	it("erases nothing for a job from before the person chose to move the mail", async () => {

@@ -8,11 +8,9 @@ export const isNotFoundError = (error: unknown): boolean =>
  * Whether a folder mutation is in flight, so nothing else may touch the folder
  * over IMAP.
  *
- * It used to be spelled as a presence test — is the folder off the server —
- * and that is no longer what it asks. Under D2 `fullPath` is always a path the
- * server holds, rename target and all, so a rename-pending folder *is* on the
- * server; what the two states share is that a worker owns the folder until its
- * mutation settles. `pending` and `deleting` are written by the request itself,
+ * `fullPath` is always a path the server holds, so a rename-pending folder *is*
+ * on the server; what the two states share is that a worker owns the folder until
+ * its mutation settles. `pending` and `deleting` are written by the request itself,
  * before the event that resolves it is enqueued, so neither can be observed
  * unless a create or rename has yet to land or a delete has been asked for.
  *

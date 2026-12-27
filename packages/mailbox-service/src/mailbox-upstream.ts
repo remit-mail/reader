@@ -29,6 +29,9 @@ export const isMailboxPresentUpstream = (error: unknown): boolean => {
 export const CUT_OFF =
 	"The change was cut off before it was finished. Try again";
 
+export const MAIL_ON_ITS_WAY =
+	"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment.";
+
 const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT", "ALREADYEXISTS"]);
 
 export const isMailboxRefusedUpstream = (error: unknown): boolean =>
