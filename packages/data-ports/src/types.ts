@@ -148,6 +148,8 @@ export type IdentityCandidate = Pick<
 	> & {
 		/** The mail's own Date. Without one, `sentDate` is when the server got the mail. */
 		dateRaw?: string;
+		/** The folder that lists the mail, see {@link MailPlace}. */
+		listedIn?: string;
 		/** The folder of this row was removed or renamed elsewhere, so the row stands nowhere. */
 		folderIsGone: boolean;
 	};
@@ -509,6 +511,21 @@ export interface SightedMailWrite {
 	bodyParts: BodyPartUpsertInput[];
 }
 
+/**
+ * Where the mail server has a mail, and where the person sees it. The two differ while
+ * a move waits, and nothing else says so.
+ */
+export interface MailPlace {
+	messageId: string;
+	/** The folder and the number that the mail server has it at. */
+	mailboxId: string;
+	uid: number;
+	/** The folder that lists it. */
+	listedIn: string;
+	/** The person confirmed that it is erased from the folder that lists it. */
+	isHidden: boolean;
+}
+
 /** The flags that a sync read from the server, as changes to what is stored. */
 export interface ServerFlagsWrite {
 	messageId: string;
@@ -530,7 +547,10 @@ export type RowPlacement = Pick<
 	| "status"
 	| "syncStatus"
 	| "abandonedMutation"
->;
+> & {
+	/** The folder that lists the mail, see {@link MailPlace}. */
+	listedIn: string | null;
+};
 
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<
@@ -744,6 +764,12 @@ export type PlacementPredicate = {
 	 */
 	stayingMailboxIds?: readonly string[];
 };
+
+/** Why Remit moves a mail by itself. A person's own move has none. */
+export type MoveReason = Pick<
+	UpdateMessageInput,
+	"movedByRemit" | "filterMove" | "placementVerdict" | "placementDecidedAt"
+>;
 
 /**
  * What a winning transition writes. `originalMailboxId` and `originalUid` take

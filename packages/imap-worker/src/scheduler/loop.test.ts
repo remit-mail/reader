@@ -10,8 +10,8 @@ const RESULT: SchedulerTickResult = {
 	skipped: 0,
 	swept: 0,
 	sweepFailed: 0,
-	redriven: 0,
-	redriveFailed: 0,
+	notErased: 0,
+	lostChangesFailed: 0,
 };
 
 // Only the loop's own two calls matter here; the tick is a stub, so what it is

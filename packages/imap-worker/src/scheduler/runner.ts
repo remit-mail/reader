@@ -6,13 +6,12 @@ import { installNodeLogger } from "@remit/logger-lambda/node";
 import { backfillSearchText } from "@remit/mailbox-service";
 import { clearHeartbeats, createHeartbeat } from "@remit/sqs-client/heartbeat";
 
-import { lambdaEmitEvent } from "../lambda-context.js";
 import { sqsWorkerQueues, workerQueueUrlsFromEnv } from "../sqs-queues.js";
 import { getOfflineIntervalMs, getTickIntervalMs } from "./config.js";
 import { runSchedulerLoop } from "./loop.js";
 import {
 	buildAttachmentSweep,
-	redriveStrandedPlacements,
+	endLostChangesOf,
 	runSchedulerTick,
 } from "./tick.js";
 
@@ -91,16 +90,8 @@ const runLoop = async (): Promise<void> => {
 			tickIntervalMs,
 			offlineIntervalMs,
 			sweepAttachments: buildAttachmentSweep(client, log),
-			redriveStrandedPlacements: (stranded, now) =>
-				redriveStrandedPlacements(
-					{
-						client,
-						emit: lambdaEmitEvent(queues, client.mailboxLock),
-						log,
-					},
-					stranded,
-					now,
-				),
+			endLostChanges: (waiting, now) =>
+				endLostChangesOf({ client, queue: queues.mailboxes }, waiting, now),
 		},
 		heartbeat: createHeartbeat("tick"),
 		onHeartbeatError: onBeatError,

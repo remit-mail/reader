@@ -264,9 +264,13 @@ const removeRows = async (
 	await lease.renew();
 	// A move or delete of ours that gave up may still have arrived, and its folder
 	// then lists the mail again under the same id. So its labels wait for it.
-	const mayReturn = left.filter(isGivenBack);
-	const isGone = left.filter((row) => !isGivenBack(row));
 	const { mailboxId } = folder;
+	const mayHaveArrived = (row: RowPlacement): boolean =>
+		isGivenBack(row) ||
+		row.abandonedMutation !== "none" ||
+		row.listedIn !== mailboxId;
+	const mayReturn = left.filter(mayHaveArrived);
+	const isGone = left.filter((row) => !mayHaveArrived(row));
 	await ctx.client.message.deleteErased(mailboxId, mayReturn, "MayReturn");
 	await ctx.client.message.deleteErased(mailboxId, isGone, "Gone");
 	await tellChangeUndone(ctx.client, account);

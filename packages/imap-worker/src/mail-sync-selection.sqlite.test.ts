@@ -142,7 +142,7 @@ const seedSyncedAccount = async (): Promise<{
 const tick = async (): Promise<{ enqueued: number; accountIds: string[] }> => {
 	const queue = recordingQueue();
 	const result = await runSchedulerTick({
-		redriveStrandedPlacements: async () => 0,
+		endLostChanges: async () => 0,
 		accountService: accounts,
 		queue: queue.fifo,
 		log: silentLogger,

@@ -202,9 +202,30 @@ describe("message lookups without sqlite_stat1", () => {
 			),
 		);
 
-		assert.deepEqual(plan, [
-			"SCAN message USING INDEX message_by_pending_placement",
-		]);
+		assert.deepEqual(
+			[...new Set(plan)],
+			[
+				"SCAN message USING INDEX message_by_pending_placement",
+				"SEARCH thread_message EXISTS USING INDEX thread_message_by_message_id (message_id=?)",
+			],
+		);
+	});
+
+	test("the places of a mail and of a folder's hidden mail read no other mail", async () => {
+		for (const act of [
+			() => repos.message.placesOf(["message"]),
+			() => repos.message.listHidden("folder"),
+		]) {
+			const plan = queryPlan(sqlite, await selectsIssuedDuring(act));
+			assert.deepEqual(
+				plan.filter(
+					(detail) =>
+						/^SCAN (thread_)?message/.test(detail) &&
+						!detail.endsWith("message_by_pending_placement"),
+				),
+				[],
+			);
+		}
 	});
 
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {

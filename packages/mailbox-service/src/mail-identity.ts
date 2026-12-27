@@ -8,10 +8,7 @@ import {
 } from "@remit/data-ports/id";
 import { MessageStatus } from "@remit/domain-enums";
 import type { Departures } from "./external-move.js";
-import {
-	carriesForeignUid,
-	isPlacementUnsettled,
-} from "./placement-settled.js";
+import { carriesForeignUid } from "./placement-settled.js";
 import type { ImapAddress, ImapEnvelope, ImapMessage } from "./types.js";
 
 // Some IMAP servers (e.g. Hostnet) emit these literal placeholders in the
@@ -175,6 +172,12 @@ export type SightingVerdict =
 	| { kind: "NewMail" }
 	| { kind: "NotYet" };
 
+/** A server can show a mail in its new folder just before the old one lets go of it. */
+const isOnItsWayTo = (
+	{ mailboxId, listedIn }: IdentityCandidate,
+	folder: SightingFolder,
+): boolean => mailboxId !== listedIn && listedIn === folder.mailboxId;
+
 export const resolveSighting = (
 	mail: SightedMail,
 	rows: readonly IdentityCandidate[],
@@ -210,7 +213,9 @@ export const resolveSighting = (
 	);
 	if (
 		candidates.some(
-			(row) => isPlacementUnsettled(row) && !departed.includes(row),
+			(row) =>
+				(carriesForeignUid(row) || isOnItsWayTo(row, folder)) &&
+				!departed.includes(row),
 		)
 	) {
 		return { kind: "NotYet" };

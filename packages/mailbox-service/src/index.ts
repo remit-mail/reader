@@ -53,6 +53,14 @@ export {
 	resolveExhaustedBodySyncFailures,
 } from "./body-sync-terminal.js";
 export {
+	type ChangeMailDeps,
+	endLostChanges,
+	eraseMails,
+	type Move,
+	type MovedMail,
+	moveMails,
+} from "./change-mail.js";
+export {
 	CLASSIFICATION_LABEL_NAMES,
 	type ClassificationLabelDeps,
 	ensureClassificationLabels,
@@ -261,22 +269,10 @@ export {
 	type MessageCategoryValue,
 } from "./message-category.js";
 export {
-	confirmationOf,
-	type DeleteMessagesOutcome,
-	type DeleteOptions,
-	type MessageMoveConfig,
-	type MessageMoveLogger,
-	type MessageMoveQueueEvent,
 	MessageMoveService,
 	type MovedMessage,
 	type MoveMessagesOutcome,
 	type MoveOptions,
-	NoTrashMailboxError,
-	requireTrashMailbox,
-	StaleTrashAppointmentError,
-	TrashChangedError,
-	type TrashContents,
-	UnconfirmedTrashMailboxError,
 } from "./message-move.js";
 export { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 export {
@@ -363,6 +359,11 @@ export {
 	settledFolder,
 	withinOneAccount,
 } from "./ownership.js";
+export type {
+	MessageMoveConfig,
+	MessageMoveLogger,
+	MessageMoveQueueEvent,
+} from "./placement-change.js";
 export {
 	type PlacementMoveConfig,
 	type PlacementMoveLogger,
@@ -469,6 +470,18 @@ export {
 	buildThreadMessageTrashUpdate,
 	type ThreadMessageRowState,
 } from "./thread-message-rows.js";
+export {
+	confirmationOf,
+	type DeleteMessagesOutcome,
+	type DeleteOptions,
+	NoTrashMailboxError,
+	requireTrashMailbox,
+	StaleTrashAppointmentError,
+	TrashChangedError,
+	type TrashContents,
+	TrashService,
+	UnconfirmedTrashMailboxError,
+} from "./trash.js";
 export type {
 	FlatMailboxInfo,
 	IImapConnection,

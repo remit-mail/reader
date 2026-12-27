@@ -4,12 +4,12 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
-import { MessageStatus } from "@remit/domain-enums";
 import { isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
 	isFolderClosedUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
+import { carriesForeignUid } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 export interface ExternalMoveLogger {
@@ -85,9 +85,7 @@ export const confirmDepartures = async (
 	const departures: Departures = { departed: new Set(), held: new Set() };
 	const bySource = new Map<string, IdentityCandidate[]>();
 	for (const row of rows) {
-		const erasesNothing =
-			row.status === MessageStatus.deleting && row.folderIsGone;
-		if (row.status !== MessageStatus.active && !erasesNothing) continue;
+		if (carriesForeignUid(row)) continue;
 		if (row.uid === 0 || row.folderIsGone) {
 			departures.departed.add(row.messageId);
 			continue;
