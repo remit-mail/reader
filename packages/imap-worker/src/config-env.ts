@@ -28,11 +28,6 @@ export const imapWorkerConfigFromEnv = (
 	return {
 		attempts: {
 			body: attemptBudget("BODY_SYNC_MAX_ATTEMPTS", attempts.body, env),
-			placementMove: attemptBudget(
-				"PLACEMENT_MOVE_MAX_ATTEMPTS",
-				attempts.placementMove,
-				env,
-			),
 			flagPush: attemptBudget("FLAG_PUSH_MAX_ATTEMPTS", attempts.flagPush, env),
 			appendSent: attemptBudget(
 				"APPEND_SENT_MAX_ATTEMPTS",

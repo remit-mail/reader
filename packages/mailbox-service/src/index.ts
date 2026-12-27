@@ -361,19 +361,6 @@ export type {
 	MessageMoveQueueEvent,
 } from "./placement-change.js";
 export {
-	type PlacementMoveConfig,
-	type PlacementMoveLogger,
-	type PlacementMovePushEvent,
-	PlacementMoveService,
-} from "./placement-move.js";
-export {
-	type PlacementMoveTerminalOutcome,
-	type ResolveExhaustedPlacementMoveDeps,
-	type ResolveExhaustedPlacementMoveInput,
-	type ResolveExhaustedPlacementMoveResult,
-	resolveExhaustedPlacementMoveFailure,
-} from "./placement-move-terminal.js";
-export {
 	awaitsMoveBetween,
 	awaitsOwnErase,
 	carriesForeignUid,

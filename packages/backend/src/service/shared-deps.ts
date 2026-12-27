@@ -9,7 +9,6 @@ import type {
 	SyncCalendarEvent,
 } from "@remit/data-ports/calendar-events";
 import type { ProviderList } from "@remit/mail-oauth-service";
-import type { PlacementMovePushEvent } from "@remit/mailbox-service";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
 import {
 	createCachedDataKeyProvider,
@@ -32,7 +31,7 @@ import {
 } from "./create-remit-client.js";
 import type { CalendarQueue, QueueName, RemitClientQueues } from "./queues.js";
 
-export type SqsQueueUrls = Record<QueueName, string>;
+export type SqsQueueUrls = Record<QueueName | "messageManagement", string>;
 
 export const sqsQueueUrlsFromEnv = (): SqsQueueUrls => ({
 	sync: env.SQS_QUEUE_URL,
@@ -69,12 +68,8 @@ export const calendarJobsOn = ({
 });
 
 export const sqsQueues = (urls: SqsQueueUrls): RemitClientQueues => {
-	const messageManagement = createStandardQueueProducer<
-		PlacementMovePushEvent | PushCalendarChangeEvent
-	>({ queueUrl: urls.messageManagement });
 	return {
 		sync: createFifoQueueProducer({ queueUrl: urls.sync }),
-		messageManagement,
 		accountFanout: createStandardQueueProducer({
 			queueUrl: urls.accountFanout,
 		}),
@@ -82,7 +77,9 @@ export const sqsQueues = (urls: SqsQueueUrls): RemitClientQueues => {
 		body: createStandardQueueProducer({ queueUrl: urls.body }),
 		calendar: calendarJobsOn({
 			reads: createFifoQueueProducer({ queueUrl: urls.calendar }),
-			messageManagement,
+			messageManagement: createStandardQueueProducer({
+				queueUrl: urls.messageManagement,
+			}),
 		}),
 	};
 };

@@ -30,8 +30,8 @@ import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { emitMailboxResync } from "./emit-resync.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
-import { emitMailboxResync } from "./message-move.js";
 import { gatherRows } from "./second-row.js";
 
 type HandedBackAs = Pick<

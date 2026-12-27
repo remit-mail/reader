@@ -162,7 +162,7 @@ export const buildBodyPartResponses = (
 export const MessageOperations = {
 	MessageOperations_describeMessage: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+		ctx: HandlerContext<"sync" | "body">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { messageId } = context.request.params as { messageId: string };
@@ -317,7 +317,7 @@ export const MessageOperations = {
 
 	MessageOperations_getRawMessage: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement">,
+		ctx: HandlerContext<"sync">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { messageId } = context.request.params as { messageId: string };
@@ -326,7 +326,7 @@ export const MessageOperations = {
 
 	MessageOperations_getMessageText: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+		ctx: HandlerContext<"sync" | "body">,
 	) => {
 		const { messageId } = context.request.params as { messageId: string };
 		return getMessageTextFor(
@@ -349,7 +349,7 @@ export const MessageOperations = {
 
 	MessageOperations_createMessageDraft: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement" | "body" | "smtp">,
+		ctx: HandlerContext<"sync" | "body" | "smtp">,
 	) => {
 		const { messageId } = context.request.params as { messageId: string };
 		return createMessageDraftFor(
@@ -427,7 +427,7 @@ export const MessageBulkOperations = {
 		if (!found) return { successCount: 0, failureCount: messageIds.length };
 		const [accountId, presentIds] = found;
 
-		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
+		// TrashService handles: Message + ThreadMessage updates + SQS events
 		const { refusedMessageIds, trashed, delayedMessageIds } =
 			await client.trash.deleteMessages(
 				accountConfigId,

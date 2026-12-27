@@ -1,10 +1,8 @@
 import type { RemitClient } from "@remit/backend/client";
 import {
-	type ApplyOrganizeDeps,
 	applyOrganize,
 	backApplyFilter,
 	buildOrganizeMatchDeps,
-	buildOrganizeMoveService,
 	isFilterJob,
 	matchOrganize,
 	ORGANIZE_MATCH_LIMIT,
@@ -14,12 +12,12 @@ import {
 	scopeFromJob,
 } from "@remit/backend/organize";
 import type { Logger } from "@remit/logger";
+import { endLostChanges } from "@remit/mailbox-service";
 import type { OrganizeJobEvent } from "../events.js";
 
 export interface ProcessOrganizeJobDeps {
-	client: RemitClient<"messageManagement">;
+	client: RemitClient<"sync">;
 	matchDeps?: OrganizeMatchDeps;
-	moveService?: ApplyOrganizeDeps["moveService"];
 	matchLimit?: number;
 }
 
@@ -50,9 +48,8 @@ const rejectedOutcome = (rejected: OrganizeRejection): OrganizeOutcome => ({
  * selection continues past its own cap.
  */
 const runSnapshot = async (
-	client: RemitClient<"messageManagement">,
+	client: RemitClient<"sync">,
 	matchDeps: OrganizeMatchDeps,
-	moveService: ApplyOrganizeDeps["moveService"],
 	job: Awaited<ReturnType<RemitClient["organizeJobRequest"]["get"]>>,
 	matchLimit: number,
 ): Promise<OrganizeOutcome> => {
@@ -68,7 +65,7 @@ const runSnapshot = async (
 	);
 	if (match.rejected) return rejectedOutcome(match.rejected);
 	const { applied, failed, failures } = await applyOrganize(
-		{ client, moveService },
+		client,
 		job.accountConfigId,
 		match.messageIds,
 		predicate,
@@ -94,9 +91,8 @@ const runSnapshot = async (
  * Reuses the shared matcher (so the applied set equals what preview returned)
  * and the idempotent apply plumbing; `appliedByFilterId` is never written and no
  * Filter row is ever created. Both back-apply actions run here: the
- * additive label upsert and the exclusive folder move, the latter through the
- * same local-first placement mover body sync uses (`buildOrganizeMoveService`),
- * so a redelivered job re-applies both idempotently. It first finishes the moves
+ * additive label upsert and the exclusive folder move, so a
+ * redelivered job re-applies both idempotently. It first sends the moves again
  * that the run before it had started, because it no longer finds that mail.
  *
  * Two failures, two treatments (reader #463). A predicate this deployment's
@@ -124,17 +120,26 @@ export const processOrganizeJob = async (
 
 	try {
 		const matchDeps = deps.matchDeps ?? buildOrganizeMatchDeps(client);
-		const moveService = deps.moveService ?? buildOrganizeMoveService(client);
 		if (job.state !== "Pending") {
 			const accounts =
 				await client.account.listMailSourcesByAccountConfig(accountConfigId);
-			await moveService.finishStartedMoves(
-				accounts.map(({ accountId }) => accountId),
-			);
+			for (const { accountId } of accounts) {
+				const folders = await client.mailbox.listAllByAccount(accountId);
+				await endLostChanges(
+					{
+						message: client.message,
+						mailbox: client.mailbox,
+						queue: client.queues.sync,
+					},
+					accountId,
+					folders.map(({ mailboxId }) => mailboxId),
+					Date.now(),
+				);
+			}
 		}
 		const outcome = isFilterJob(job)
 			? await backApplyFilter(
-					{ client, matchDeps, moveService },
+					{ client, matchDeps },
 					accountConfigId,
 					job.filterId,
 					job.startPosition,
@@ -144,7 +149,6 @@ export const processOrganizeJob = async (
 			: await runSnapshot(
 					client,
 					matchDeps,
-					moveService,
 					job,
 					deps.matchLimit ?? ORGANIZE_MATCH_LIMIT,
 				);

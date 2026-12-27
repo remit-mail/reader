@@ -27,7 +27,6 @@ import type {
 	MessageFlagPushSchema,
 	MessageFlagSchema,
 	MessageLabelSchema,
-	MessagePlacementMoveSchema,
 	MessageRecordSchema,
 	OrganizeJobRequestSchema,
 	OutboxAttachmentSchema,
@@ -204,9 +203,6 @@ export type FilterClauses = Pick<
 	"matchOperator" | "literalClauses"
 >;
 export type FilterClauseItem = FilterClauses["literalClauses"][number];
-export type MessagePlacementMoveItem = z.infer<
-	typeof MessagePlacementMoveSchema
->;
 export type MessageFlagPushItem = z.infer<typeof MessageFlagPushSchema>;
 export type QuarantineItem = z.infer<typeof QuarantineSchema>;
 export type QuarantineMimeNodeItem = QuarantineItem["structure"][number];
@@ -801,11 +797,6 @@ export type PlacementTransitionInput = {
 export type CreateMessageFlagInput = Omit<
 	MessageFlagItem,
 	"messageFlagId" | "createdAt" | "updatedAt"
->;
-
-export type PutMessagePlacementMoveInput = Omit<
-	MessagePlacementMoveItem,
-	"state" | "createdAt" | "updatedAt"
 >;
 
 export type PutMessageFlagPushInput = Omit<

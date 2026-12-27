@@ -63,7 +63,7 @@ export const wholeText = async (
 
 /** The whole text of a message of `accountId`, and the description it came from. */
 export const readMessageText = async (
-	client: RemitClient<"sync" | "messageManagement" | "body">,
+	client: RemitClient<"sync" | "body">,
 	config: Pick<ApiConfig, "textMemoryBytes">,
 	accountConfigId: string,
 	accountId: string,
@@ -82,7 +82,7 @@ export const readMessageText = async (
 };
 
 export const getMessageTextFor = async (
-	client: RemitClient<"sync" | "messageManagement" | "body">,
+	client: RemitClient<"sync" | "body">,
 	config: Pick<ApiConfig, "publicOrigin" | "textMemoryBytes">,
 	accountConfigId: string,
 	messageId: string,

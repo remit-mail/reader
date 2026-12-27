@@ -20,7 +20,7 @@ import { emitFrom } from "../emit.js";
 import type { FlagPushEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { emitMailboxResync } from "./message-move.js";
+import { emitMailboxResync } from "./emit-resync.js";
 
 /**
  * How long a change may still go out. Meanwhile the person can have changed the
@@ -162,9 +162,7 @@ export const handleFlagPush = async (
 			},
 		);
 
-	// The message carries a move still in flight — `MessageMoveService`'s or
-	// `PlacementMoveService`'s local optimistic write, not yet confirmed by the
-	// server. A STORE resolved against this row addresses the destination
+	// The message carries a move still in flight, not yet confirmed by the server. A STORE resolved against this row addresses the destination
 	// folder at the SOURCE folder's uid: a different message (issue #496). This
 	// is the wait half of the wait-or-reconcile decision
 	// (docs/architecture/imap-mutations.md R2) — the push blocks until the move

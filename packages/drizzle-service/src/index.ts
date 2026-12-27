@@ -60,11 +60,6 @@ export {
 	type MessageFlagPushState,
 	type PutMessageFlagPushInput,
 } from "./repos/i4-message-flag-push.js";
-export {
-	type MessagePlacementMoveItem,
-	MessagePlacementMoveRepo,
-	type PutMessagePlacementMoveInput,
-} from "./repos/i4-message-placement-move.js";
 export * from "./repos/i4-organize-job-request.js";
 export { OutboxAttachmentRepo } from "./repos/i4-outbox-attachment.js";
 export * from "./repos/i4-outbox-message.js";

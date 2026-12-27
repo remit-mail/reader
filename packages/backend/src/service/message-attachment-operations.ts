@@ -113,7 +113,7 @@ export interface OpenedAttachment {
  * message is read as a message: its headers, its text and its own attachments.
  */
 export const openAttachmentFor = async (
-	client: RemitClient<"sync" | "messageManagement" | "body">,
+	client: RemitClient<"sync" | "body">,
 	config: ApiConfig,
 	accountConfigId: string,
 	messageId: string,

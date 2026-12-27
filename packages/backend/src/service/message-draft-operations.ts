@@ -42,7 +42,7 @@ import {
 } from "./outbox-operations.js";
 import { unwrap } from "./refusal.js";
 
-type DraftClient = RemitClient<"sync" | "messageManagement" | "body" | "smtp">;
+type DraftClient = RemitClient<"sync" | "body" | "smtp">;
 type Description = Awaited<ReturnType<DraftClient["message"]["describe"]>>;
 
 /** No browser says where the person is, so the quote names the zone it uses. */

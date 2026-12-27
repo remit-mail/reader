@@ -50,12 +50,12 @@ import type {
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { emitMailboxResync } from "./emit-resync.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { giveBackMailWaitingIn } from "./give-back-waiting.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
-import { emitMailboxResync } from "./message-move.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
 

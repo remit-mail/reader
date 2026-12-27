@@ -1748,8 +1748,7 @@ export class BodySyncService {
 
 	/**
 	 * Evaluate the account's active filters against a synced message (RFC 034),
-	 * BEFORE the single Message update — so a filter's `movedByRemit` flag joins
-	 * that same UpdateItem. Returns the actions to apply (labels + at most one
+	 * before the single Message update. Returns the actions to apply (labels + at most one
 	 * move); the caller applies them. A no-op returning no actions when no
 	 * {@link FilterConfig} is wired.
 	 *

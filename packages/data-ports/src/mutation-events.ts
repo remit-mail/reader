@@ -35,14 +35,6 @@ export interface MessageDeleteEventV3 extends MutationEventBase {
 	uidValidity?: number;
 }
 
-export interface MessageMoveEventV3 extends MutationEventBase {
-	type: "MESSAGE_MOVE";
-	messageId: string;
-	sourceMailboxId: string;
-	destinationMailboxId: string;
-	uid: number;
-}
-
 export interface EmptyTrashEvent extends MutationEvent {
 	/** The confirmed version erases only what was marked before the sweep runs. */
 	schemaVersion:

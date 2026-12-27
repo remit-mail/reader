@@ -45,7 +45,6 @@ import {
 	mailboxTable,
 } from "../schema/i4-mailbox.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
-import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
@@ -796,15 +795,6 @@ export class MailboxRepo implements IMailboxRepository {
 			rows.map(({ messageId }) => messageId),
 			"MayReturn",
 		);
-
-		await this.db
-			.delete(messagePlacementMoveTable)
-			.where(
-				or(
-					eq(messagePlacementMoveTable.sourceMailboxId, mailboxId),
-					eq(messagePlacementMoveTable.destinationMailboxId, mailboxId),
-				),
-			);
 
 		// `filter` also carries a mailboxId and is deliberately not in that list:
 		// D16 refuses the delete while any filter or role appointment is bound, so

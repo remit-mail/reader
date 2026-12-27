@@ -97,7 +97,7 @@ test.describe("Report spam", () => {
 		);
 
 		// The move landing is not the same thing as the $Junk keyword landing —
-		// they are two independent mutations (MessageMoveService + FlagPushService),
+		// they are two independent mutations (`moveMails` and FlagPushService),
 		// and the one mechanism this rework changed (the imap-worker's outbound
 		// flag-push guard) is proven only by checking the keyword itself.
 		const junkFlags = await waitFor(

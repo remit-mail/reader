@@ -45,7 +45,7 @@ export type ClientFanoutEvent =
 	| CalendarRefreshEvent;
 
 export interface AccountFanoutContext {
-	client: RemitClient<"messageManagement" | "accountFanout">;
+	client: RemitClient<"sync" | "accountFanout">;
 	/**
 	 * How many subscribed calendars of one person are downloaded before their turn
 	 * to be stored, 4 unless the host says otherwise.

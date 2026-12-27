@@ -28,9 +28,11 @@ import {
 	isRefused,
 	isStoredMailAt,
 	MailboxCursorPausedError,
+	type MailFinder,
 	mailFinderFor,
 	OtherMailMarkedError,
 	REFUSED_SYNC_STATUS,
+	type SearchedFolder,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -41,16 +43,87 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { emitMailboxResync, emitMoveResync } from "./emit-resync.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
 import { giveBackDelete } from "./give-back-delete.js";
 import { keepFolder } from "./keep-folder.js";
-import {
-	emitMailboxResync,
-	emitMoveResync,
-	type PausedPlacement,
-	probePausedPlacement,
-} from "./message-move.js";
 import { gatherRows, ownUidOf } from "./second-row.js";
+
+/**
+ * What the server says about a mutation that a paused cursor interrupted.
+ * `gone` is an answer both folders gave.
+ */
+type PausedPlacement =
+	| { kind: "at-source" }
+	| { kind: "gone" }
+	| { kind: "unproven"; reason: string };
+
+/**
+ * Ask the server which folder holds a message whose mutation a
+ * paused cursor interrupted (issue #1203).
+ *
+ * Reached only on a redelivery, where "the command never left" has stopped
+ * being provable: the earlier attempt's tagged OK can be lost with the
+ * connection, so restoring the source pair on that assumption would write a
+ * settled placement naming a folder the server has already moved the mail out
+ * of.
+ *
+ * The SOURCE is asked first and a hit ends it (#1122): where the mutation never
+ * ran, every hit at the destination is an older copy of the same mail — a sieve
+ * `fileinto` + `keep`, a multi-label store — and binding to it hands a later
+ * delete that copy's uid.
+ *
+ * The source's silence, however, is not the mirror image of its hit. Every
+ * caller here reaches this on a paused cursor, which means the source's
+ * UIDVALIDITY has moved and the folder may have been recreated holding nothing
+ * it held before — so "not at the source" is an answer about the folder, not
+ * about our mutation, and a hit at the destination is a sighting rather than a
+ * confirmation. That is `unproven`, and so is the row nothing can be searched by,
+ * where the server was never asked and its silence says nothing.
+ *
+ * Identity, not position, is what makes this askable at all: a paused cursor
+ * means the source's UIDVALIDITY has moved, so every stored uid for it names
+ * something else, but a search for the mail itself is independent of the axis and
+ * answers the same question the cursor rebuild matches rows by. For that reason
+ * the caller passes the UNGUARDED connection — a `guardConnectionCursor` wrap
+ * refuses to open the mailbox at all, and it is bound to the source's snapshot
+ * anyway, so opening the destination through it would trip that mailbox too.
+ */
+const probePausedPlacement = async (
+	connection: IImapConnection,
+	input: {
+		findMail: MailFinder;
+		source: SearchedFolder;
+		destination: SearchedFolder;
+	},
+): Promise<PausedPlacement> => {
+	const { findMail, source, destination } = input;
+
+	const atSource = await findMail(connection, source);
+	switch (atSource.kind) {
+		case "Found":
+			return { kind: "at-source" };
+		case "Unsearchable":
+			return {
+				kind: "unproven",
+				reason: "no Message-ID and no stored body to ask either folder with",
+			};
+		case "Unclear":
+			return {
+				kind: "unproven",
+				reason: "the source may hold this mail",
+			};
+	}
+
+	const atDestination = await findMail(connection, destination);
+	return atDestination.kind === "Absent"
+		? { kind: "gone" }
+		: {
+				kind: "unproven",
+				reason:
+					"the destination holds this mail but the source's uid axis has moved, so the sighting does not prove this mutation ran",
+			};
+};
 
 interface Folders {
 	source: MailboxItem;
@@ -679,7 +752,7 @@ export const handleMessageDelete = async (
 						operation === "move_to_trash" &&
 						(!destination || !destinationMailboxPath || !destinationMailboxId)
 					) {
-						// Defence in depth. `MessageMoveService` always sets both fields,
+						// Defence in depth. `TrashService` always sets both fields,
 						// so nothing mints such an event today; the guard exists so that
 						// a future producer that forgets one cannot reach the expunge.
 						await abandonDelete(

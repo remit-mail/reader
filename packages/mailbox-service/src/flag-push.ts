@@ -48,17 +48,14 @@ export type FlagPushOperationValue = "add" | "remove";
  * wake-up hint for it (issue #1273, epic #1281). The caller writes the local
  * state in between. The user's intent is durable the moment `flip` returns.
  *
- * Mirrors `PlacementMoveService` (#1289)'s marker lifecycle, scoped per
- * (`messageId`, `flagName`) instead of per `messageId` — a message can carry
+ * A marker is scoped per (`messageId`, `flagName`) — a message can carry
  * an independent pending read-state marker and pending star marker at once
  * (epic FAQ: "a flag flip replaces a pending flag flip", scoped per field).
  * `put` (not `create`) always resets the marker to `pending`, so a later flip
  * of the SAME field simply replaces the earlier marker — "later intent wins
  * locally".
  *
- * Unlike #1289's placement move (where an enqueue failure must propagate,
- * because nothing besides the marker+enqueue sequence has committed the
- * user's intent), the flag flip here is durable the instant the marker write
+ * The flag flip is durable the instant the marker write
  * lands — the enqueue is purely a latency optimization so the push does not
  * have to wait for the next periodic sync tick. An enqueue failure is
  * therefore swallowed on purpose: it must never fail the caller's request.

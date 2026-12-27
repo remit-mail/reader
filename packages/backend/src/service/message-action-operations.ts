@@ -51,7 +51,7 @@ export const emptyTrashFor = async (
 };
 
 export const getRawMessageFor = async (
-	client: RemitClient<"sync" | "messageManagement">,
+	client: RemitClient<"sync">,
 	accountConfigId: string,
 	messageId: string,
 ): Promise<RawMessageResponse> => {

@@ -112,7 +112,6 @@ export type {
 	IMessageFlagPushRepository,
 } from "./interfaces/message-flag-push.js";
 export type { IMessageLabelRepository } from "./interfaces/message-label.js";
-export type { IMessagePlacementMoveRepository } from "./interfaces/message-placement-move.js";
 export type { IOrganizeJobRequestRepository } from "./interfaces/organize-job-request.js";
 export type {
 	CreateOutboxAttachmentInput,
@@ -272,7 +271,6 @@ export type {
 	MessageFlagPushItem,
 	MessageItem,
 	MessageLabelItem,
-	MessagePlacementMoveItem,
 	MessageReferenceInput,
 	MessageReferenceItem,
 	MessageSpamVerdict,
@@ -293,7 +291,6 @@ export type {
 	PutDomainRegistrationInput,
 	PutLabelMailboxInput,
 	PutMessageFlagPushInput,
-	PutMessagePlacementMoveInput,
 	QuarantineItem,
 	QuarantineMimeNodeItem,
 	QuarantineUpsertInput,

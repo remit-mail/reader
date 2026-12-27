@@ -9,10 +9,9 @@ import {
 import type { Logger } from "@remit/logger";
 import { restoreSourcePlacement, uidMailboxIdOf } from "@remit/mailbox-service";
 import { tellChangeUndone } from "../change-undone.js";
-import { waitingChangeOf } from "../waiting-change.js";
 
 /**
- * Gives back the mail that a move, a delete or a filing was still to take out of a
+ * Gives back the mail that a move or a delete was still to take out of a
  * folder that the mail server no longer has. A job that is over, because the
  * account had to sign in or the server gave no answer, doesn't come back for it,
  * and the row of the folder is what leads to it. That the folder is gone also
@@ -22,10 +21,7 @@ import { waitingChangeOf } from "../waiting-change.js";
  * that is now, and a job that still comes finds the row given back.
  */
 export const giveBackMailWaitingIn = async (
-	client: Pick<
-		RemitClient,
-		"accountSetting" | "mailboxSpecialUse" | "message" | "placementMove"
-	>,
+	client: Pick<RemitClient, "accountSetting" | "mailboxSpecialUse" | "message">,
 	log: Logger,
 	account: AccountItem,
 	mailboxId: string,
@@ -44,7 +40,6 @@ export const giveBackMailWaitingIn = async (
 
 	for (const row of waiting) {
 		const { messageId, uid, status } = row;
-		const change = await waitingChangeOf(client, row, trashMailboxId);
 		const outcome = await restoreSourcePlacement(
 			{ messageService: client.message },
 			{
@@ -53,12 +48,14 @@ export const giveBackMailWaitingIn = async (
 				uid,
 				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation:
-					status === MessageStatus.deleting ? row.abandonedMutation : change,
+					status === MessageStatus.deleting
+						? row.abandonedMutation
+						: row.mailboxId === trashMailboxId
+							? MessageMutation.delete
+							: MessageMutation.move,
 				expected: { status, mailboxId: row.mailboxId, uid },
 			},
 		);
-		if (change === MessageMutation.none && outcome === "restored")
-			await client.placementMove.delete(messageId);
 		log.warn(
 			{
 				metric: "change_source_gone",

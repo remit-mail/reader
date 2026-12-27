@@ -26,7 +26,6 @@ export interface ResolveExhaustedFlagPushResult {
 /**
  * Resolve a FLAG_PUSH failure that has exhausted the delivering queue's
  * redelivery budget into exactly one of two terminal outcomes, mirroring
- * `resolveExhaustedPlacementMoveFailure` (#1289) and
  * `resolveExhaustedBodySyncFailures` (#1270) for the same failure taxonomy
  * (epic #1281 invariant 3) — no third, softer outcome.
  *

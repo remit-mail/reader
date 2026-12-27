@@ -68,13 +68,11 @@ export interface FlagQueueConfig {
  * intent durable — not the enqueue, which may fail freely (see
  * `FlagPushService`'s own doc) — and writing it first means a crash before
  * the local write leaves an unapplied local flip behind an already-durable
- * marker, never a flipped flag with no marker (review finding on #1292;
- * mirrors #1289's `PlacementMoveService.moveMessage` ordering). This class
- * therefore no longer touches
- * `Mailbox.unseenCount` at all: that field is a pure projection, recomputed
+ * marker, never a flipped flag with no marker (review finding on #1292).
+ * This class does not touch `Mailbox.unseenCount` at all: that field is a pure projection, recomputed
  * only from IMAP (`doc/rules/data-flow.md`); the displayed count is adjusted
- * at READ TIME from pending markers (`applyPendingMoveCountPrediction`,
- * `packages/backend/src/derive/pendingMoveCounts.ts`).
+ * at READ TIME from pending markers (`withPendingUnseenCounts`,
+ * `packages/backend/src/derive/pendingUnseenCounts.ts`).
  *
  * The service updates BOTH entities locally:
  * - ThreadMessage.isRead / hasStars / star: what the person sees, and what decides

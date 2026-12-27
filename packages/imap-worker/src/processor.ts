@@ -8,9 +8,7 @@ import { handleEraseMail } from "./handlers/erase-mail.js";
 import { handleFlagPush } from "./handlers/flag-push.js";
 import { processMailboxManagement } from "./handlers/mailbox-management.js";
 import { handleMessageDelete } from "./handlers/message-delete.js";
-import { handleMessageMove } from "./handlers/message-move.js";
 import { handleMoveMail } from "./handlers/move-mail.js";
-import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
 import { sendCalendarChange } from "./handlers/send-calendar-change.js";
 import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
@@ -76,10 +74,6 @@ const handleEvent = async (
 			return handleEraseMail(event, ctx, receiveCount);
 		case "MESSAGE_DELETE":
 			return handleMessageDelete(event, ctx, receiveCount);
-		case "MESSAGE_MOVE":
-			return handleMessageMove(event, ctx, receiveCount);
-		case "PLACEMENT_MOVE_PUSH":
-			return handlePlacementMovePush(event, ctx, receiveCount);
 		case "FLAG_PUSH":
 			return handleFlagPush(event, ctx, receiveCount);
 		case "EMPTY_TRASH":
