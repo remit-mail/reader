@@ -794,6 +794,28 @@ describe("deleting a folder", () => {
 						kept.mailboxId,
 						accountId,
 					),
+				"a second copy out, after the first moved on": async () => {
+					const copy = () =>
+						messageMove.copyMessage(
+							accountConfigId,
+							inOld.messageId,
+							kept.mailboxId,
+							accountId,
+						);
+					const runLast = () =>
+						processEvent(w.queued().at(-1) as never, w.ctx(), 1, async () => 3);
+					const firstId = await copy();
+					await runLast();
+					await messageMove.moveMessage(
+						accountConfigId,
+						firstId,
+						other.mailboxId,
+						accountId,
+						kept.mailboxId,
+					);
+					await runLast();
+					await copy();
+				},
 				"a move to Trash": () =>
 					messageMove.deleteMessage(
 						accountConfigId,
@@ -876,6 +898,12 @@ describe("deleting a folder", () => {
 				mail: "inOld",
 				options: erases,
 				endsIn: ["Old", "Kept"],
+			},
+			{
+				waiting: "a second copy out, after the first moved on",
+				mail: "inOld",
+				options: erases,
+				endsIn: ["Old", "Kept", "Other"],
 			},
 			{
 				waiting: "a move to Trash",

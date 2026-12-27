@@ -1,7 +1,7 @@
 import type { RemitClient } from "@remit/backend/client";
 import type { AccountItem, MessageItem } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
-import { deriveCopyMessageId } from "@remit/data-ports/id";
+import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import {
@@ -81,9 +81,10 @@ const copyRedriveFor = async (
 			[listing.sentDate],
 			[],
 		)
-	).find(
-		(row) =>
-			deriveCopyMessageId(row.messageId, copy.mailboxId) === copy.messageId,
+	).find((row) =>
+		deriveCopyMessageIds(row.messageId, copy.mailboxId).includes(
+			copy.messageId,
+		),
 	);
 	if (!source) return { kind: "unresolvable", reason: "source row missing" };
 	if (source.folderIsGone) {
