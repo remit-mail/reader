@@ -18,10 +18,10 @@
 #
 #   GOOGLE_OAUTH_CLIENT_ID=fake-google.apps.googleusercontent.com
 #   GOOGLE_OAUTH_CLIENT_SECRET=fake-google-secret
-#   GOOGLE_OAUTH_OVERRIDES='{"authorizationEndpoint":"http://127.0.0.1:18095/o/oauth2/v2/auth","tokenEndpoint":"http://fake-google:18095/token","calendarApi":"http://fake-google:18095/calendar/v3","imapServer":{"host":"fake-google","port":1143,"tls":false,"startTls":false},"smtpServer":{"host":"fake-google","port":1025,"tls":false,"startTls":false}}'
+#   GOOGLE_OAUTH_OVERRIDES='{"authorizationEndpoint":"http://127.0.0.1:18040/o/oauth2/v2/auth","tokenEndpoint":"http://fake-google:18040/token","calendarApi":"http://fake-google:18040/calendar/v3","imapServer":{"host":"fake-google","port":1143,"tls":false,"startTls":false},"smtpServer":{"host":"fake-google","port":1025,"tls":false,"startTls":false}}'
 #
-# The browser opens the sign-in page itself, so it needs port 18095 of the server
-# on its own machine: ssh -L 18095:127.0.0.1:18095 <server>
+# The browser opens the sign-in page itself, so it needs port 18040 of the server
+# on its own machine: ssh -L 18040:127.0.0.1:18040 <server>
 #
 # Fill a mailbox with made-up mail:
 #
@@ -78,14 +78,14 @@ services:
         CMD ["node", "node_modules/@remit/fake-google/dist/main.js"]
     environment:
       HOST: 0.0.0.0
-      PORT: "18095"
+      PORT: "18040"
       IMAP_PORT: "1143"
       SMTP_PORT: "1025"
       ACCOUNT: ${FAKE_GOOGLE_ACCOUNT:-ada@example.com}
       MAIL_STORE_HOST: dovecot
       MAIL_STORE_PASSWORD: ${E2E_IMAP_PASSWORD:?set E2E_IMAP_PASSWORD}
     ports:
-      - "127.0.0.1:18095:18095"
+      - "127.0.0.1:18040:18040"
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "1143"]
       interval: 30s
