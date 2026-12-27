@@ -663,7 +663,7 @@ export class FakeImapConnection implements IImapConnection {
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<{ isMarkedDeleted: boolean }> => {
+	): Promise<void> => {
 		const { selected } = this;
 		this.server.run(
 			"STORE",
@@ -676,7 +676,7 @@ export class FakeImapConnection implements IImapConnection {
 		const stored = folder.messages.get(uid);
 		const isChecked = flagName === "\\Seen" || flagName === "\\Flagged";
 		if (!stored) {
-			if (!isChecked) return { isMarkedDeleted: false };
+			if (!isChecked) return;
 			throw new MailLeftFolderError(`${selected}`, uid);
 		}
 		// As on Dovecot, a STORE that changes nothing leaves the mod-sequences alone.
@@ -685,7 +685,6 @@ export class FakeImapConnection implements IImapConnection {
 			else stored.flags.delete(flagName);
 			stored.modseq = this.server.bumpModseq(folder);
 		}
-		return { isMarkedDeleted: isChecked && stored.flags.has("\\Deleted") };
 	};
 
 	createMailbox = async (
@@ -796,11 +795,11 @@ export class FakeImapConnection implements IImapConnection {
 	});
 
 	readFolderIdentity = async (path: string): Promise<FolderIdentityRead> => {
-		this.server.run("STATUS", path);
-		const { uidValidity, messages } = this.server.folder(path);
-		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
+		const read = await this.readMailboxStatus(path);
+		if (read.outcome === "Refused") return read;
+		const { uidValidity, messages } = read.status;
 		if (uidValidity === 0) return { outcome: "Incomplete" };
-		return { outcome: "Read", uidValidity, messages: messages.size };
+		return { outcome: "Read", uidValidity, messages };
 	};
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {

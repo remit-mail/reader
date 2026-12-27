@@ -3,12 +3,13 @@ import type {
 	IMailboxLockRepository,
 	QueueProducer,
 } from "@remit/data-ports";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
 import type { ProcessContext, WorkerMetrics } from "./context.js";
 import type { FlagPushEvent, ImapEvent } from "./events.js";
 import type { WorkerQueues } from "./queues.js";
 
-/** A flag push is sent by `FlagPushService.wake`, and by nothing else. */
-type EmittedEvent = Exclude<ImapEvent, FlagPushEvent>;
+/** `FlagPushService` and `MailboxQueueService` send the others. */
+type EmittedEvent = Exclude<ImapEvent, FlagPushEvent | MailboxManagementEvent>;
 
 type EventInput = Omit<EmittedEvent, "eventId" | "timestamp">;
 
@@ -49,10 +50,6 @@ const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 		// SYNC_MESSAGE_BODY routes to the single standard body queue (#612).
 		case "SYNC_MESSAGE_BODY":
 			return standard(queues.body);
-		case "MAILBOX_CREATE":
-		case "MAILBOX_RENAME":
-		case "MAILBOX_DELETE":
-			return standard(queues.mailboxManagement);
 		case "MESSAGE_DELETE":
 		case "MESSAGE_MOVE":
 		case "EMPTY_TRASH":

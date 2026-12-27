@@ -1,6 +1,6 @@
 namespace RemitImap;
 
-@doc("Explicit state engine for a pending flag-push marker (issue #1273, epic #1281). Mirrors `MessagePlacementMoveState` (#1271) — recovery keys off this field, not control-flow inference: a redelivered event, or the periodic per-mailbox drain, drives a marker forward from whichever state it is actually in.")
+@doc("Not read any more. It goes with the column.")
 enum MessageFlagPushState {
   @doc("The local flag flip (MessageFlag + ThreadMessage) and the marker itself are durable; the IMAP push has not yet been successfully enqueued as a wake-up hint. Set in the SAME sequential step that creates the marker — before any SQS call. A marker stuck here means the enqueue hint failed or never ran; the periodic per-mailbox drain (or a retried API call) still finds and pushes it, since the marker — not the hint — is the queue.")
   pending: "pending",

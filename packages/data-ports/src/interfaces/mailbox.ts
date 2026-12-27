@@ -2,9 +2,8 @@ import type {
 	CreateMailboxInput,
 	CreateMailboxResult,
 	MailboxItem,
-	MailboxSubtreeTransitionIntent,
 	MailboxSummary,
-	MailboxTransitionIntent,
+	MailboxTransition,
 	ResultList,
 	UpdateMailboxInput,
 } from "../types.js";
@@ -59,46 +58,19 @@ export interface IMailboxRepository {
 		mailboxId: string,
 		comparedUidValidity: number,
 	): Promise<void>;
-	/**
-	 * Move one folder's mutation state from the state the caller read to the
-	 * state it decided on, as one conditional write
-	 * (docs/architecture/folder-rename-and-delete.md D3). The only writer of
-	 * `syncStatus` and `pendingPath` — so a folder state written without a
-	 * predicate is a type error rather than a convention.
-	 *
-	 * The predicate names one of the six states, not one of the four enum
-	 * values: `wherePendingPath` as a string requires equality, `null` requires
-	 * the column to be NULL, and omitting it predicates on `syncStatus` alone.
-	 * A create settle that leaves it out matches a row a rename has claimed and
-	 * strands it `synced` with a target on it, which is the seventh combination
-	 * the invariant forbids.
-	 *
-	 * Resolves with the written row when the predicate matched, and with `null`
-	 * when it did not — the row is absent, or somebody else won. The loser
-	 * re-reads and re-decides; it never blind-retries and never writes anyway.
-	 */
+	/** @returns The written row, or `null` when the folder is gone or in another state */
 	transition(
 		accountId: string,
 		mailboxId: string,
-		intent: MailboxTransitionIntent,
+		step: MailboxTransition,
 	): Promise<MailboxItem | null>;
 	/**
-	 * Record one intent across a folder and every descendant, all-or-nothing, in
-	 * one UPDATE (D6), guarded on no row of the subtree being outside a
-	 * from-state, so a concurrent single-row transition makes it write nothing
-	 * rather than being missed by a prior read.
+	 * A create or rename is done: the folder stands at `path` on the server, and all
+	 * that is in it moved along.
 	 *
-	 * Resolves with every written row, or with `null` when any row in the
-	 * subtree was not in an accepted from-state — in which case nothing was
-	 * written. The named folder comes first and its descendants follow, but a
-	 * caller wanting one row should find it by `mailboxId` rather than lean on
-	 * that. This serves the intent only: a settle is per-row (D15).
+	 * @returns `false`, with nothing written, when another folder has that path
 	 */
-	transitionSubtree(
-		accountId: string,
-		mailboxId: string,
-		intent: MailboxSubtreeTransitionIntent,
-	): Promise<MailboxItem[] | null>;
+	settleAt(folder: MailboxItem, path: string): Promise<boolean>;
 	delete(accountId: string, mailboxId: string): Promise<void>;
 	/**
 	 * Take away a folder that the mail server no longer has. Its row goes last: while
@@ -115,7 +87,7 @@ export interface IMailboxRepository {
 	): Promise<void>;
 	deleteMany(accountId: string, mailboxIds: string[]): Promise<void>;
 	/**
-	 * Remove a folder along with the mail it holds (D8): the messages through
+	 * Remove a folder along with the mail it holds: the messages through
 	 * `deleteMessageSubtree`, so the eleven per-message child tables go; then the
 	 * mailbox's own child rows; then, last, the mailbox row itself.
 	 *
@@ -128,8 +100,8 @@ export interface IMailboxRepository {
 	 *
 	 * Ordered, batched and resumable rather than one transaction — the caller
 	 * keeps the row `deleting` until this returns, so a redelivery re-enters and
-	 * continues. `filter` rows bound to this mailbox are never touched: D16
-	 * refuses the delete while any binding stands, so there is nothing to unbind
+	 * continues. `filter` rows bound to this mailbox are never touched: the
+	 * request refuses the delete while any binding stands, so there is nothing to unbind
 	 * and deleting a user's filters is not a folder delete's decision.
 	 *
 	 * Mail that was erased for good is gone before (`deleteErased`). What still

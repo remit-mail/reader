@@ -8,7 +8,6 @@ import type {
 	CreateMailboxInput,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
-	IMessageRepository,
 	MailboxItem,
 } from "@remit/data-ports";
 import {
@@ -20,15 +19,14 @@ import pMap from "p-map";
 import { isNoSelect, parseImapAttributes } from "./attribute-mapper.js";
 import { isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
+	listedPath,
+	type RenamedFolder,
+	settleFolder,
+} from "./mailbox-management.js";
+import {
 	isFolderMutationInFlight,
 	isMailboxMutationInFlight,
 } from "./mailbox-presence.js";
-import {
-	listedPath,
-	type RenamedFolder,
-	rowsOfRename,
-	settleRename,
-} from "./mailbox-rename-settle.js";
 import { CUT_OFF, isFolderUnlistedUpstream } from "./mailbox-upstream.js";
 import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
@@ -120,7 +118,8 @@ export interface MailboxSyncLogger {
 	error(obj: Record<string, unknown>, msg: string): void;
 }
 
-type MailOnTheWay = Pick<IMessageRepository, "hasPlacementOnTheWay">;
+/** No job of a folder change takes this long, so one that waits longer has no job. */
+const CHANGE_LOST_MS = 60 * 60 * 1000;
 
 /**
  * Service for synchronizing mailbox metadata between IMAP and the data backend.
@@ -128,7 +127,6 @@ type MailOnTheWay = Pick<IMessageRepository, "hasPlacementOnTheWay">;
 export class MailboxSyncService {
 	private mailboxService: IMailboxRepository;
 	private specialUseService: IMailboxSpecialUseRepository;
-	private messageService: MailOnTheWay;
 	private log: MailboxSyncLogger;
 
 	// Required, with no no-op default: the lines below are the only record that a
@@ -137,12 +135,10 @@ export class MailboxSyncService {
 	constructor(
 		mailboxService: IMailboxRepository,
 		specialUseService: IMailboxSpecialUseRepository,
-		messageService: MailOnTheWay,
 		logger: MailboxSyncLogger,
 	) {
 		this.mailboxService = mailboxService;
 		this.specialUseService = specialUseService;
-		this.messageService = messageService;
 		this.log = logger;
 	}
 
@@ -159,8 +155,6 @@ export class MailboxSyncService {
 	 * @param afterRename - Runs as soon as the rows of a rename that had already
 	 *   happened on the server have their new path, so it runs also when a later
 	 *   step fails the round
-	 * @param changesEndedBefore - No job is left for a rename or a delete that was
-	 *   recorded before this moment
 	 */
 	syncMailboxes = async (
 		account: SyncAccountInfo,
@@ -168,7 +162,6 @@ export class MailboxSyncService {
 		stopWhenRemoved: () => Promise<void>,
 		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 		afterRename: (renamed: RenamedFolder) => Promise<void>,
-		changesEndedBefore: number,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
 			created: 0,
@@ -188,44 +181,25 @@ export class MailboxSyncService {
 			namespaces,
 		);
 
-		const settledIds = await this.settleRecordedChanges(
-			account.accountId,
-			storedMailboxes,
-			remoteMailboxes,
-			connection,
-			afterRename,
-			changesEndedBefore,
+		const folders = new Set(
+			remoteMailboxes
+				.filter(({ attributes }) => !isNoSelect(attributes))
+				.map(({ fullPath }) => fullPath),
 		);
-		// Only those are read again. A folder that arrived since the LIST above
-		// would look like one the server doesn't have.
-		const existingMailboxes = [
-			...storedMailboxes.filter(({ mailboxId }) => !settledIds.has(mailboxId)),
-			...(await this.mailboxService.get(account.accountId, [...settledIds])),
-		];
+		const changed = storedMailboxes.filter(
+			({ syncStatus }) => syncStatus !== MailboxSyncStatus.synced,
+		);
+		for (const folder of changed) {
+			await this.settleChanges(folder, folders, afterRename);
+		}
+		// Only the folders from before the list. One that arrived since then would look
+		// like one the server doesn't have.
+		const existingMailboxes = await this.mailboxService.get(
+			account.accountId,
+			storedMailboxes.map(({ mailboxId }) => mailboxId),
+		);
 		const existingByPath = new Map(
 			existingMailboxes.map((m) => [m.fullPath, m]),
-		);
-		// The paths a rename is on its way to. `fullPath` stays the
-		// path the server held when the intent was recorded, so between the server
-		// executing RENAME and the settle, LIST returns a path no row is keyed to
-		// — and the insert branch below has no state guard at all. Without this it
-		// inserts a second row under a fresh mailboxId and initial-syncs the
-		// folder's mail into it, leaving the original as a permanent phantom still
-		// holding that folder's messages, filters and role appointments. No unique
-		// index on (accountId, fullPath) exists to catch it; #386 adds one.
-		//
-		// `pending` only. A failed rename keeps its target so the UI can name what
-		// it was aiming at (T6), and nothing clears it until the user retries or
-		// dismisses — so honouring a `failed` row's claim would let one stuck
-		// folder block the sweep from ever discovering a real folder another
-		// client later creates at that path.
-		const claimedByPendingRename = new Set(
-			existingMailboxes.flatMap((m) =>
-				m.syncStatus === MailboxSyncStatus.pending &&
-				m.pendingPath !== undefined
-					? [m.pendingPath]
-					: [],
-			),
 		);
 
 		// Track which paths we've seen from remote
@@ -313,7 +287,7 @@ export class MailboxSyncService {
 					if (swept.unsynced) {
 						result.unsyncedMailboxIds.push(existing.mailboxId);
 					}
-				} else if (!claimedByPendingRename.has(mailboxInfo.fullPath)) {
+				} else {
 					const created = await this.createMailbox(
 						account.accountId,
 						mailboxInfo,
@@ -413,129 +387,33 @@ export class MailboxSyncService {
 	};
 
 	/**
-	 * Bring the renames and deletes that are still on the rows in line with the
-	 * server, before the sweep reads those rows as folders.
-	 *
-	 * A rename whose folder is gone from its old path and stands at the new one has
-	 * happened, whatever its row says: the row follows, so its mail and all that
-	 * is bound to it stay. A waiting delete whose folder is gone has happened
-	 * too, and takes the folder's rows along. Any other change that no job is
-	 * left for ends here as failed. A delete that failed is over: the folder is
-	 * one like any other again, also when it is gone later. So does a delete of a
-	 * folder that mail is still on its way into or out of: our own delete leaves
-	 * such a folder alone, so another program took it.
-	 *
-	 * @returns The ids of the rows it wrote
+	 * Ends the changes that are over, before the list decides about their folders. A
+	 * rename or a create that the server shows has happened, also when its job heard
+	 * nothing. A change that waits for longer than its job can take ends here too.
 	 */
-	private settleRecordedChanges = async (
-		accountId: string,
-		stored: readonly MailboxItem[],
-		remote: readonly FlatMailboxInfo[],
-		connection: IImapConnection,
+	private settleChanges = async (
+		folder: MailboxItem,
+		folders: ReadonlySet<string>,
 		afterRename: (renamed: RenamedFolder) => Promise<void>,
-		changesEndedBefore: number,
-	): Promise<ReadonlySet<string>> => {
-		const listed = new Set(remote.map(({ fullPath }) => fullPath));
-		const folders = new Set(
-			remote
-				.filter(({ attributes }) => !isNoSelect(attributes))
-				.map(({ fullPath }) => fullPath),
-		);
-		const done = new Set<string>();
-
-		// A parent before its children, so a branch settles as the one rename it is.
-		const renames = stored
-			.filter(({ pendingPath }) => pendingPath !== undefined)
-			.sort((a, b) => a.fullPath.length - b.fullPath.length);
-		for (const row of renames) {
-			const { mailboxId, fullPath, pendingPath, hierarchyDelimiter } = row;
-			if (pendingPath === undefined || done.has(mailboxId)) continue;
-			const landed = listedPath(folders, row, pendingPath);
-			if (landed === undefined || listed.has(fullPath)) continue;
-			// Some servers answer to a folder's old name when only its capitals changed.
-			if (
-				landed.toLowerCase() !== fullPath.toLowerCase() &&
-				(await this.isOnServer(connection, fullPath))
-			) {
-				continue;
-			}
-			const recorded = await rowsOfRename(
-				this.mailboxService,
-				accountId,
-				{ oldPath: fullPath, newPath: pendingPath },
-				hierarchyDelimiter,
-				[MailboxSyncStatus.pending, MailboxSyncStatus.failed],
-			);
-			// A subfolder that the server still lists at its old path did not move.
-			const branch = recorded.filter((moved) => !listed.has(moved.fullPath));
-			// Two paths prove no identity, so message sync compares every mail with
-			// its row before the numbers count again.
-			for (const { mailboxId, uidValidity } of branch) {
-				await this.mailboxService.markCursorInvalid(
-					accountId,
-					mailboxId,
-					uidValidity,
-				);
-			}
-			const settled = await settleRename(
-				this.mailboxService,
-				this.log,
-				branch,
-				pendingPath,
-				landed,
-				hierarchyDelimiter,
-			);
-			for (const { mailboxId } of [row, ...branch]) done.add(mailboxId);
-			if (settled.some((moved) => moved.mailboxId === mailboxId)) {
-				await afterRename({
-					mailboxId,
-					oldPath: fullPath,
-					newPath: landed,
-					delimiter: hierarchyDelimiter,
-				});
+	): Promise<void> => {
+		const { accountId, mailboxId, fullPath, pendingPath, syncStatus } = folder;
+		const isRename = pendingPath !== undefined;
+		const isCreate = !isRename && folder.uidValidity === 0;
+		if (isCreate || (isRename && !folders.has(fullPath))) {
+			const landed = listedPath(folders, folder, pendingPath ?? fullPath);
+			if (landed) {
+				const renamed = await settleFolder(this.mailboxService, folder, landed);
+				if (renamed && isRename) await afterRename(renamed);
+				return;
 			}
 		}
-
-		for (const row of stored) {
-			const { mailboxId, fullPath, pendingPath, syncStatus, updatedAt } = row;
-			if (done.has(mailboxId)) continue;
-			const isDelete = syncStatus === MailboxSyncStatus.deleting;
-			const isRename =
-				syncStatus === MailboxSyncStatus.pending && pendingPath !== undefined;
-			if (!isDelete && !isRename) continue;
-			if (updatedAt >= changesEndedBefore) continue;
-			// A name that is still listed and can't be opened is a deleted folder.
-			const isDeleted =
-				isDelete &&
-				!folders.has(fullPath) &&
-				(listed.has(fullPath) ||
-					!(await this.isOnServer(connection, fullPath))) &&
-				!(await this.messageService.hasPlacementOnTheWay(mailboxId));
-			if (isDeleted) {
-				await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
-			} else {
-				await this.mailboxService.transition(accountId, mailboxId, {
-					from: [syncStatus],
-					wherePendingPath: pendingPath ?? null,
-					recordedBy: updatedAt,
-					to: MailboxSyncStatus.failed,
-					set: { syncFailureReason: CUT_OFF },
-				});
-			}
-			done.add(mailboxId);
-			this.log.info(
-				{
-					accountId,
-					mailboxId,
-					intent: isDelete ? "delete" : "rename",
-					from: syncStatus,
-					outcome: isDeleted ? "settled" : "refused",
-				},
-				"Ended a recorded folder change",
-			);
-		}
-
-		return done;
+		if (syncStatus === MailboxSyncStatus.failed) return;
+		if (folder.updatedAt > Date.now() - CHANGE_LOST_MS) return;
+		await this.mailboxService.transition(accountId, mailboxId, {
+			from: [syncStatus],
+			to: MailboxSyncStatus.failed,
+			set: { syncFailureReason: CUT_OFF },
+		});
 	};
 
 	/**

@@ -5,934 +5,278 @@ import type {
 	MailboxItem,
 	MessageItem,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import { isNoSelect } from "./attribute-mapper.js";
-import { isNotFoundError } from "./mailbox-presence.js";
 import type { MailboxDeleteEvent } from "./mailbox-queue.js";
 import {
-	type FolderRename,
-	listedPath,
-	type RenamedFolder,
-	rowsOfRename,
-	settleRename,
-} from "./mailbox-rename-settle.js";
-import {
-	FolderCreateSettleError,
-	FolderDeleteSettleError,
-	FolderGoneUpstreamError,
-	FolderKeptError,
-	FolderRenameSettleError,
+	FolderChangeRefusedError,
+	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
-	mayBeAbsentUpstream,
+	MAIL_ON_ITS_WAY,
 } from "./mailbox-upstream.js";
 import { recognisedUids } from "./recognised-mail.js";
 import type { IImapConnection, UidSet } from "./types.js";
 
-/** The folder a recorded delete names, and which of its mail goes. */
-export type FolderDelete = Pick<
-	MailboxDeleteEvent,
-	"timestamp" | "path" | "uidValidity" | "lastUid" | "moveMailTo"
->;
-
-const OUTDATED =
-	"This delete was held up and the folder still holds mail, so it was not deleted. Delete it again";
-
-const isWaitingForDelete = (row: MailboxItem, path: string): boolean =>
-	row.syncStatus === MailboxSyncStatus.deleting && row.fullPath === path;
-
-type AccountScope = Pick<AccountItem, "accountConfigId" | "accountId">;
-
-/** `GotMail`: the mail that was to go is gone, and the folder holds newer mail. */
-type IssuedDelete =
-	| { outcome: "Gone" }
-	| { outcome: "GotMail" }
-	| { outcome: "Kept"; reason: string };
-
-/**
- * Input for creating a mailbox
- */
-export interface CreateMailboxInput {
-	accountId: string;
-	path: string;
-	subscribe?: boolean;
-}
-
-/**
- * Input for renaming a mailbox
- */
-export interface RenameMailboxInput {
+/** A folder that moved on the server, and the path the server has it at now. */
+export interface RenamedFolder {
 	mailboxId: string;
+	oldPath: string;
 	newPath: string;
+	delimiter: string;
+}
+
+export interface FolderChangeDeps {
+	connection: IImapConnection;
+	mailboxes: IMailboxRepository;
+	messages: Pick<
+		IMessageRepository,
+		| "listAllByMailbox"
+		| "listIdentityCandidates"
+		| "deleteErased"
+		| "hasPlacementOnTheWay"
+	>;
+	account: Pick<AccountItem, "accountConfigId" | "accountId">;
 }
 
 /**
- * Input for deleting a mailbox
+ * The path at which the server lists a folder that was asked for as `path`. A server
+ * can put its own prefix before it: Dovecot can store `Projects` as `INBOX.Projects`.
  */
-export interface DeleteMailboxInput {
-	mailboxId: string;
-	force?: boolean;
-}
-
-/**
- * Logger interface for MailboxManagementService
- */
-export interface MailboxManagementLogger {
-	info(obj: Record<string, unknown>, msg: string): void;
-	error(obj: Record<string, unknown>, msg: string): void;
-}
-
-const noopLogger: MailboxManagementLogger = {
-	info: () => {},
-	error: () => {},
-};
-
-/**
- * Parse a mailbox path to extract name and parent path
- */
-export const parseMailboxPath = (
+export const listedPath = (
+	onServer: ReadonlySet<string>,
+	{ namespacePrefix }: Pick<MailboxItem, "namespacePrefix">,
 	path: string,
-	delimiter = "/",
-): { name: string; parent: string | null; depth: number } => {
-	const parts = path.split(delimiter);
-	return {
-		name: parts[parts.length - 1],
-		parent: parts.length > 1 ? parts.slice(0, -1).join(delimiter) : null,
-		depth: parts.length,
-	};
+): string | undefined => {
+	if (onServer.has(path)) return path;
+	const prefixed = `${namespacePrefix}${path}`;
+	return !path.startsWith(namespacePrefix) && onServer.has(prefixed)
+		? prefixed
+		: undefined;
 };
 
-/**
- * Validate mailbox path for invalid characters and operations
- */
-export const validateMailboxPath = (path: string): void => {
-	if (!path || path.trim().length === 0) {
-		throw new Error("Mailbox path cannot be empty");
-	}
+/** The folders of the server. A name that can't be opened is what a deleted folder leaves behind. */
+const foldersOn = async (
+	connection: IImapConnection,
+): Promise<ReadonlySet<string>> =>
+	new Set(
+		(await connection.listMailboxes())
+			.filter(({ attributes }) => !isNoSelect(attributes))
+			.map(({ fullPath }) => fullPath),
+	);
 
-	// Check for double delimiters
-	if (path.includes("//")) {
-		throw new Error("Mailbox path cannot contain empty hierarchy levels");
-	}
-
-	// Check for leading/trailing delimiters
-	if (path.startsWith("/") || path.endsWith("/")) {
-		throw new Error(
-			"Mailbox path cannot start or end with hierarchy delimiter",
-		);
-	}
-};
-
-/**
- * Validate that an operation can be performed on a mailbox path
- */
-export const validateMailboxOperation = (
-	operation: "delete" | "rename",
+/** The server has the folder at `path`. Another folder of Remit can have that path already. */
+export const settleFolder = async (
+	mailboxes: Pick<IMailboxRepository, "settleAt" | "transition">,
+	folder: MailboxItem,
 	path: string,
-): void => {
-	if (path.toUpperCase() !== "INBOX") return;
-	// A RENAME of INBOX moves its mail to the new name and leaves an empty INBOX
-	// behind — a bulk move wearing a rename's clothes, which strands the
-	// account's inbox appointment and voids the row's UID cursor. The API
-	// refuses it; this is the backstop for anything that reaches the worker
-	// another way.
-	throw new Error(
-		operation === "delete" ? "Cannot delete INBOX" : "Cannot rename INBOX",
+): Promise<RenamedFolder | undefined> => {
+	const { accountId, mailboxId, fullPath, hierarchyDelimiter } = folder;
+	if (await mailboxes.settleAt(folder, path)) {
+		return {
+			mailboxId,
+			oldPath: fullPath,
+			newPath: path,
+			delimiter: hierarchyDelimiter,
+		};
+	}
+	await mailboxes.transition(accountId, mailboxId, {
+		from: [MailboxSyncStatus.pending],
+		to: MailboxSyncStatus.failed,
+		set: { syncFailureReason: "There is already a folder with that name" },
+	});
+	return undefined;
+};
+
+export const createOnServer = async (
+	{ connection, mailboxes }: FolderChangeDeps,
+	folder: MailboxItem,
+	subscribe: boolean | undefined,
+): Promise<void> => {
+	const { accountId, mailboxId, fullPath } = folder;
+	const { path } = await connection
+		.createMailbox(fullPath)
+		.catch((error: unknown) => {
+			if (!isMailboxPresentUpstream(error)) throw error;
+			return { path: fullPath };
+		});
+	if (subscribe) await connection.subscribeMailbox(path);
+	const { uidvalidity, messages } = await connection.openBox(path, true);
+	await mailboxes.update(accountId, mailboxId, {
+		uidValidity: uidvalidity,
+		messageCount: messages.total,
+	});
+	await settleFolder(mailboxes, folder, path);
+};
+
+/** @returns Where the folder went */
+export const renameOnServer = async (
+	{ connection, mailboxes }: FolderChangeDeps,
+	folder: MailboxItem,
+): Promise<RenamedFolder | undefined> => {
+	const { fullPath, pendingPath = fullPath } = folder;
+	// An earlier try can have made it without hearing the answer.
+	const folders = await foldersOn(connection);
+	if (folders.has(fullPath)) {
+		const { newPath } = await connection.renameMailbox(fullPath, pendingPath);
+		return settleFolder(mailboxes, folder, newPath);
+	}
+	const landed = listedPath(folders, folder, pendingPath);
+	if (landed) return settleFolder(mailboxes, folder, landed);
+	throw new FolderChangeRefusedError(
+		"The mail server no longer has a folder with this name",
 	);
 };
 
 /**
- * Service for managing mailbox operations (create, rename, delete).
- *
- * Implements an optimistic local-first pattern:
- * 1. Updates are applied locally first
- * 2. Changes are queued for IMAP sync via SQS
- * 3. Worker processes queue and syncs to IMAP server
+ * Takes the mail that the person agreed to out of the folder, and then the folder
+ * off the server when it is empty. A folder that got new mail stays with that mail.
  */
-export class MailboxManagementService {
-	private log: MailboxManagementLogger;
-
-	constructor(
-		private mailboxService: IMailboxRepository,
-		private messageService: Pick<
-			IMessageRepository,
-			| "hasPlacementOnTheWay"
-			| "listAllByMailbox"
-			| "listIdentityCandidates"
-			| "deleteErased"
-		>,
-		logger?: MailboxManagementLogger,
-	) {
-		this.log = logger ?? noopLogger;
+export const deleteOnServer = async (
+	deps: FolderChangeDeps,
+	folder: MailboxItem,
+	{ uidValidity, lastUid, moveMailTo }: MailboxDeleteEvent,
+): Promise<void> => {
+	const { connection, mailboxes, messages } = deps;
+	const { accountId, mailboxId, fullPath } = folder;
+	if (fullPath.toUpperCase() === "INBOX") {
+		throw new FolderChangeRefusedError("The inbox can't be deleted");
 	}
 
-	/**
-	 * Settle a create: `pending` with **no** recorded rename target, which is the
-	 * state a create in flight is.
-	 *
-	 * The absence check is what the whole `wherePendingPath` predicate exists
-	 * for. A create whose acknowledgement was lost, redelivered against a row a
-	 * rename has since claimed, passes a `pending`-only guard; the CREATE
-	 * collides, ImapFlow reports the collision as `{created: false}` rather than
-	 * an error, and this write then strands the row `synced` with a rename
-	 * target on it — the seventh combination — leaving the rename's own settle
-	 * with nothing to match and the RENAME never running.
-	 *
-	 * A null means the row is gone or the intent moved on. The handlers'
-	 * #289-class terminal guards classify the NotFoundError as the user having
-	 * deleted the folder mid-sync.
-	 */
-	private settleCreate = async (
-		accountId: string,
-		mailboxId: string,
-		confirmedPath?: string,
-	): Promise<void> => {
-		const settled = await this.mailboxService.transition(accountId, mailboxId, {
-			from: [MailboxSyncStatus.pending],
-			wherePendingPath: null,
+	let mails = await countMail(connection, folder, uidValidity);
+	if (mails && lastUid !== undefined) {
+		await takeMail(deps, folder, {
+			uidValidity,
+			lastUid,
+			moveMailTo,
+			mails,
+		});
+		mails = await countMail(connection, folder, uidValidity);
+	}
+	if (mails && lastUid === undefined) {
+		throw new FolderChangeRefusedError(
+			`The folder still holds ${mails} ${mails === 1 ? "message" : "messages"} on the mail server, so it was not deleted`,
+		);
+	}
+	if (mails) {
+		await mailboxes.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.deleting],
 			to: MailboxSyncStatus.synced,
-			set: confirmedPath !== undefined ? { fullPath: confirmedPath } : {},
 		});
-		if (settled) return;
-		// Either the row is gone, or a rename claimed it while this create was in
-		// flight. Both resolve the job: the folder exists, and the rename is the
-		// live intent.
-		const current = await this.mailboxService
-			.get(accountId, mailboxId)
-			.catch((error: unknown) => {
-				if (isNotFoundError(error)) return undefined;
-				throw error;
-			});
-		if (!current) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
-		this.log.info(
-			{
-				accountId,
-				mailboxId,
-				intent: "create",
-				from: current.syncStatus,
-				outcome: "superseded",
-			},
-			"Folder create superseded",
+		return;
+	}
+	// The row of a mail that still has to arrive would go with the folder, and its
+	// mail would stay on the server without one.
+	if (await messages.hasPlacementOnTheWay(mailboxId)) {
+		throw new FolderChangeRefusedError(MAIL_ON_ITS_WAY);
+	}
+	// DELETE takes a path and whatever the folder there holds, so the count just before
+	// it says both which folder that is and that it holds no mail.
+	if (mails === 0) await connection.deleteMailbox(fullPath);
+	await mailboxes.deleteMailboxWithMail(accountId, mailboxId);
+};
+
+/**
+ * How many mails the folder holds on the server, or `undefined` when it is gone.
+ * Another folder can have its path, and only UIDVALIDITY tells the two apart.
+ */
+const countMail = async (
+	connection: IImapConnection,
+	folder: MailboxItem,
+	uidValidity: number,
+): Promise<number | undefined> => {
+	const read = await connection
+		.readFolderIdentity(folder.fullPath)
+		.catch((error: unknown) => {
+			if (isFolderUnlistedUpstream(error)) return undefined;
+			throw error;
+		});
+	if (!read) return undefined;
+	if (read.outcome !== "Read" || uidValidity === 0) {
+		throw new FolderChangeRefusedError(
+			"The mail server did not say which folder this is, so it was not deleted",
 		);
-	};
+	}
+	return read.uidValidity === uidValidity ? read.messages : undefined;
+};
 
-	/**
-	 * Sync a CREATE operation to IMAP.
-	 * Called by worker after dequeuing MAILBOX_CREATE event.
-	 *
-	 * @param accountId - Account that owns the mailbox (tenant scope)
-	 * @param mailboxId - ID of the mailbox to create
-	 * @param path - Path of the mailbox to create
-	 * @param getConnection - Factory to get IMAP connection
-	 * @param subscribe - Whether to subscribe after creation
-	 */
-	syncCreate = async (
-		accountId: string,
-		mailboxId: string,
-		path: string,
-		getConnection: () => Promise<IImapConnection>,
-		subscribe?: boolean,
-	): Promise<void> => {
-		const connection = await getConnection();
-
-		// Read after the wait for the connection, because that is the long part:
-		// the create can be given up, or its folder removed, while it waits.
-		const standing = await this.standingRow(
-			accountId,
-			mailboxId,
-			"create",
-			(row) =>
-				row.syncStatus === MailboxSyncStatus.pending &&
-				row.pendingPath === undefined,
+/** Erases or moves all mail up to `lastUid`, and then its rows. */
+const takeMail = async (
+	{ connection, mailboxes, messages, account }: FolderChangeDeps,
+	folder: MailboxItem,
+	{
+		uidValidity,
+		lastUid,
+		moveMailTo,
+		mails,
+	}: {
+		uidValidity: number;
+		lastUid: number;
+		moveMailTo: string | null;
+		mails: number;
+	},
+): Promise<void> => {
+	const { mailboxId, fullPath } = folder;
+	const box = await connection.openBox(fullPath, false, true);
+	// Another folder took the path. The count that comes next says so too.
+	if (box.uidvalidity !== uidValidity || lastUid === 0) return;
+	if ((await connection.search(["ALL"])).length < mails) {
+		throw new FolderChangeRefusedError(
+			"The mail server did not list all mail in this folder, so nothing was deleted. Try again",
 		);
-		if (!standing) return;
-
-		const result = await connection
-			.createMailbox(path)
-			.catch((error: unknown) => {
-				if (!isMailboxPresentUpstream(error)) throw error;
-				return { path, created: false };
-			});
-
-		// The server is free to materialize the requested path under a namespace
-		// prefix — a Dovecot INBOX namespace turns "Notifications" into
-		// "INBOX/Notifications". `mailboxCreate` reports the canonical path the
-		// server assigned; adopt it as this row's identity so the next mailbox
-		// reconcile matches it by fullPath and updates it in place, rather than
-		// inserting a fresh row for the prefixed path and deleting this one — which
-		// would strand every filter and placement that references this mailboxId.
-		// Fall back to the requested path when the result carries no usable path,
-		// so a thin result never blanks the row's fullPath to undefined.
-		const serverPath =
-			typeof result.path === "string" && result.path.length > 0
-				? result.path
-				: path;
-		const confirmedPath = serverPath !== path ? serverPath : undefined;
-
-		this.log.info(
-			{ mailboxId, created: result.created },
-			"Created mailbox on IMAP server",
-		);
-
-		if (subscribe) {
-			await connection.subscribeMailbox(serverPath);
-			this.log.info({ mailboxId }, "Subscribed to mailbox");
-		}
-
-		const holder =
-			confirmedPath === undefined
-				? null
-				: await this.mailboxService.findByPath(accountId, confirmedPath);
-		if (holder && holder.mailboxId !== mailboxId) {
-			await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
-			this.log.info(
-				{
-					accountId,
-					mailboxId,
-					intent: "create",
-					existingMailboxId: holder.mailboxId,
-					outcome: "already-exists",
-				},
-				"Folder already exists at the path the server resolved",
-			);
-			return;
-		}
-
-		const unsettled = (error: unknown): never => {
-			if (isNotFoundError(error)) throw error;
-			throw new FolderCreateSettleError(mailboxId, error);
-		};
-
-		// Refresh mailbox list to get UIDVALIDITY and other attributes
-		const mailboxes = await connection.listMailboxes();
-		const mailboxInfo = mailboxes.find((m) => m.fullPath === serverPath);
-
-		if (mailboxInfo) {
-			// Open the mailbox to get UIDVALIDITY and other status info
-			const status = await connection.openBox(serverPath, true);
-
-			// Two writes where there was one, and the settle is deliberately the
-			// second: counters are ordinary metadata and stay off the transition,
-			// whose whole point is that its write-set is the state. A crash in
-			// between leaves the row `pending` with fresh counters, and the row not
-			// yet settled is what keeps the queue message unacked — the redelivery
-			// re-issues CREATE, the server answers ALREADYEXISTS, and #339's
-			// classification settles it. Settling first would be the unsafe order.
-			await this.mailboxService
-				.update(accountId, mailboxId, {
-					uidValidity: status.uidvalidity,
-					messageCount: status.messages.total,
-				})
-				.then(() => this.settleCreate(accountId, mailboxId, confirmedPath))
-				.catch(unsettled);
-
-			await connection.closeBox();
-		} else {
-			// Mark as synced even if we couldn't get full info
-			await this.settleCreate(accountId, mailboxId, confirmedPath).catch(
-				unsettled,
+	}
+	const uids: UidSet = [`1:${lastUid}`];
+	const rows = (await messages.listAllByMailbox(mailboxId)).filter(
+		({ uid }) => uid > 0 && uid <= lastUid,
+	);
+	const gone = new Set<number>();
+	if (moveMailTo) {
+		if (!(await connection.moveOut(uids, moveMailTo))) {
+			throw new FolderChangeRefusedError(
+				`Moving the mail in “${fullPath}” to “${moveMailTo}” failed: the mail server refused it`,
 			);
 		}
-	};
-
-	/**
-	 * The folder's row while it still carries the intent an event was enqueued
-	 * for. Anything else resolves the job with no IMAP call — never a throw,
-	 * which would hold back every later job in the account's FIFO group (#339).
-	 */
-	private standingRow = async (
-		accountId: string,
-		mailboxId: string,
-		intent: "create" | "rename" | "delete",
-		isStanding: (row: MailboxItem) => boolean,
-	): Promise<MailboxItem | undefined> => {
-		const row = await this.mailboxService
-			.get(accountId, mailboxId)
-			.catch((error: unknown) => {
-				if (isNotFoundError(error)) return undefined;
-				throw error;
-			});
-		if (row && isStanding(row)) return row;
-		this.log.info(
-			{
-				accountId,
-				mailboxId,
-				intent,
-				from: row?.syncStatus,
-				outcome: row ? "superseded" : "already-settled",
-			},
-			"Skipping the folder change: the recorded intent has moved on",
-		);
-		return undefined;
-	};
-
-	/**
-	 * Sync a RENAME operation to IMAP and settle the rows that recorded it (T5).
-	 * Called by worker after dequeuing MAILBOX_RENAME event.
-	 *
-	 * Guarded on the intent, not on the event: the row must still be
-	 * `pending` with this event's target recorded, and by the request this event is
-	 * of, or the rename resolves with no RENAME at all. That is what stops a
-	 * redelivered MAILBOX_RENAME re-issuing a RENAME from a path that has already
-	 * moved, or running in the place of a newer one.
-	 *
-	 * @param accountId - Account that owns the mailbox (tenant scope)
-	 * @param mailboxId - ID of the mailbox to rename
-	 * @param rename - The paths the intent recorded, and when
-	 * @param getConnection - Factory to get IMAP connection
-	 * @returns Where the folder ended up, or nothing when the recorded intent had
-	 * moved on and no RENAME was issued
-	 */
-	syncRename = async (
-		accountId: string,
-		mailboxId: string,
-		{ oldPath, newPath, timestamp }: FolderRename,
-		getConnection: () => Promise<IImapConnection>,
-	): Promise<RenamedFolder | undefined> => {
-		// Read after the wait for the connection, as a create does.
-		const connection = await getConnection();
-		// `pending` alone covers a create in flight too, so the recorded target is
-		// half the comparison, as it is in the settling write.
-		const standing = await this.standingRow(
-			accountId,
-			mailboxId,
-			"rename",
-			(row) =>
-				row.syncStatus === MailboxSyncStatus.pending &&
-				row.fullPath === oldPath &&
-				row.pendingPath === newPath &&
-				row.updatedAt <= timestamp,
-		);
-		if (!standing) return undefined;
-
-		const delimiter = standing.hierarchyDelimiter;
-
-		const confirmed = await this.issueRename(
-			connection,
-			standing,
-			accountId,
-			mailboxId,
-			oldPath,
-			newPath,
-		);
-
-		this.log.info(
-			{ accountId, mailboxId, intent: "rename" },
-			"Renamed mailbox on IMAP server",
-		);
-
-		// The server has executed the rename. Nothing after this point may reach
-		// the caller's failure path: `failRename` would mark the rows refused for
-		// a rename that landed, and the folder would sit at `failed` offering a
-		// retry of something already done. A settle that cannot finish is wrapped
-		// so the caller can tell the two apart, and rethrown so SQS redelivers —
-		// the rows are still `pending` with their targets, so the redelivery's
-		// guard passes and the settle runs again.
-		const settled = await this.rowsOf(
-			accountId,
-			{ oldPath, newPath, timestamp },
-			delimiter,
-		)
-			.then((rows) =>
-				settleRename(
-					this.mailboxService,
-					this.log,
-					rows,
-					newPath,
-					confirmed,
-					delimiter,
-					timestamp,
-				),
-			)
-			.catch((error: unknown) => {
-				throw new FolderRenameSettleError(mailboxId, error);
-			});
-
-		if (!settled.some((row) => row.mailboxId === mailboxId)) return undefined;
-		return { mailboxId, oldPath, newPath: confirmed, delimiter };
-	};
-
-	/** The rows that wait for this rename, and not for a later one. */
-	private rowsOf = async (
-		accountId: string,
-		rename: FolderRename,
-		delimiter: string,
-	): Promise<MailboxItem[]> => {
-		const rows = await rowsOfRename(
-			this.mailboxService,
-			accountId,
-			rename,
-			delimiter,
-			[MailboxSyncStatus.pending],
-		);
-		return rows.filter((row) => row.updatedAt <= rename.timestamp);
-	};
-
-	/**
-	 * Issue the RENAME and read back the path it resolved to.
-	 *
-	 * A `NONEXISTENT` here has three readings. Either another client deleted or
-	 * renamed the folder; or this rename already landed and only its settle was
-	 * lost, in which case the folder is alive at the target; or the server is saying
-	 * something this code cannot classify. The listing tells the second one apart,
-	 * and every other reading is a rename that failed.
-	 *
-	 * `ALREADYEXISTS` can also be the answer to a rename that landed before. It
-	 * says that the target is there, so it never says that the folder is gone.
-	 */
-	private issueRename = async (
-		connection: IImapConnection,
-		standing: MailboxItem,
-		accountId: string,
-		mailboxId: string,
-		oldPath: string,
-		newPath: string,
-	): Promise<string> => {
-		const result = await connection
-			.renameMailbox(oldPath, newPath)
-			.catch(async (error: unknown) => {
-				const isTaken = isMailboxPresentUpstream(error);
-				if (!isTaken && !mayBeAbsentUpstream(error)) throw error;
-				// A listing that cannot be read decides nothing, so its error is what
-				// fails this attempt.
-				const listed = await connection.listMailboxes();
-				const onServer = new Set(listed.map((mailbox) => mailbox.fullPath));
-				if (listedPath(onServer, standing, oldPath)) throw error;
-				const landed = listedPath(onServer, standing, newPath);
-				if (landed !== undefined) {
-					this.log.info(
-						{ accountId, mailboxId, intent: "rename" },
-						"Source folder gone and the target is on the server: this rename already landed",
-					);
-					return { path: oldPath, newPath: landed };
-				}
-
-				if (isTaken) throw error;
-				throw new FolderGoneUpstreamError(error);
-			});
-
-		// ImapFlow's own normalization of the requested path — namespace prefix
-		// applied, special names resolved, delimiter joined. IMAP's RENAME reply
-		// carries no path, so this is not the server echoing a name back and it
-		// cannot detect a server that stored a different one; adopting it is still
-		// right, because it fixes the prefix and delimiter drift the requested
-		// string carries.
-		return typeof result?.newPath === "string" && result.newPath.length > 0
-			? result.newPath
-			: newPath;
-	};
-
-	/**
-	 * T6: the rename did not land, so every row that recorded it goes to
-	 * `failed`, keeping its target so the client can name what the rename was
-	 * aiming at and offer a retry. Nothing is restored — `fullPath` was never
-	 * written, which is the whole point of recording the target instead.
-	 */
-	failRename = async (
-		accountId: string,
-		mailboxId: string,
-		rename: FolderRename,
-		reason: string,
-	): Promise<void> => {
-		const { timestamp } = rename;
-		const root = await this.mailboxService
-			.get(accountId, mailboxId)
-			.catch((error: unknown) => {
-				if (isNotFoundError(error)) return undefined;
-				throw error;
-			});
-		const carrying = root
-			? await this.rowsOf(accountId, rename, root.hierarchyDelimiter)
-			: [];
-		if (carrying.length === 0) {
-			this.log.info(
-				{
-					accountId,
-					mailboxId,
-					intent: "rename",
-					from: root?.syncStatus,
-					outcome: "superseded",
-				},
-				"Refused rename recorded nothing: no row waits for it",
-			);
-			return;
-		}
-		for (const row of carrying) {
-			const failed = await this.mailboxService.transition(
-				accountId,
-				row.mailboxId,
-				{
-					from: [MailboxSyncStatus.pending],
-					wherePendingPath: row.pendingPath,
-					recordedBy: timestamp,
-					to: MailboxSyncStatus.failed,
-					set: { syncFailureReason: reason },
-				},
-			);
-			this.log.info(
-				{
-					accountId,
-					mailboxId: row.mailboxId,
-					intent: "rename",
-					from: MailboxSyncStatus.pending,
-					to: MailboxSyncStatus.failed,
-					outcome: failed ? "refused" : "superseded",
-				},
-				"Recorded a refused rename",
-			);
-		}
-	};
-
-	/**
-	 * Sync a DELETE operation to IMAP.
-	 * Called by worker after dequeuing MAILBOX_DELETE event.
-	 *
-	 * @param account - Account that owns the mailbox (tenant scope)
-	 * @param mailboxId - ID of the mailbox to delete
-	 * @param folder - The folder the delete was recorded for
-	 * @param getConnection - Factory to get IMAP connection
-	 */
-	syncDelete = async (
-		account: AccountScope,
-		mailboxId: string,
-		folder: FolderDelete,
-		getConnection: () => Promise<IImapConnection>,
-	): Promise<void> => {
-		const { accountId } = account;
-		const { path } = folder;
-		const standing = await this.standingRow(
-			accountId,
-			mailboxId,
-			"delete",
-			(row) => isWaitingForDelete(row, path),
-		);
-		if (!standing) return;
-
-		// Before anything is moved, and before a listing is read: a server may
-		// leave INBOX out of its listing, which must not read as gone.
-		validateMailboxOperation("delete", path);
-
-		const connection = await getConnection();
-
-		// Any step can find the folder already gone: another client deleted it, or
-		// this delete landed and only its settle was lost.
-		const issued = await this.issueDelete(
-			connection,
-			account,
-			standing,
+	} else {
+		const known = await leavingForGood(
+			{ connection, mailboxes, messages, account },
 			folder,
-		).catch(async (error: unknown): Promise<IssuedDelete> => {
-			if (!mayBeAbsentUpstream(error)) throw error;
-			// A listing that cannot be read confirms nothing.
-			const isGone = await this.isGoneUpstream(
-				connection,
-				standing,
-				path,
-			).catch(() => false);
-			if (!isGone) throw error;
-			return { outcome: "Gone" };
-		});
-		if (issued.outcome === "Kept") throw new FolderKeptError(issued.reason);
-		if (issued.outcome === "GotMail") {
-			await this.mailboxService.transition(accountId, mailboxId, {
-				from: [MailboxSyncStatus.deleting],
-				recordedBy: folder.timestamp,
-				to: MailboxSyncStatus.synced,
-			});
-			this.log.info(
-				{ accountId, mailboxId, intent: "delete" },
-				"The folder got new mail, so it stays with that mail",
-			);
-			return;
-		}
-
-		this.log.info(
-			{ accountId, mailboxId, intent: "delete" },
-			"The folder is gone from the IMAP server",
-		);
-
-		await this.settleDelete(accountId, mailboxId).catch((error: unknown) => {
-			throw new FolderDeleteSettleError(mailboxId, error);
-		});
-	};
-
-	/**
-	 * Take the mail that the person agreed to out of the folder, and then the folder
-	 * off the server when it is empty.
-	 *
-	 * DELETE takes a path, and whatever the folder there holds. So the last read
-	 * before it settles both which folder that is and that it holds no mail.
-	 */
-	private issueDelete = async (
-		connection: IImapConnection,
-		account: AccountScope,
-		standing: MailboxItem,
-		folder: FolderDelete,
-	): Promise<IssuedDelete> => {
-		const kept = (reason: string): IssuedDelete => ({
-			outcome: "Kept",
-			reason,
-		});
-		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
-		// could repair it. It also holds for a folder that is already gone: the next
-		// folder sync takes that one as any other that another program removed.
-		const isWaiting = await this.messageService.hasPlacementOnTheWay(
-			standing.mailboxId,
-		);
-		if (isWaiting) {
-			return kept(
-				"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment",
-			);
-		}
-		const { path, lastUid } = folder;
-		let found = await this.findFolder(connection, standing, folder);
-		if (
-			lastUid !== undefined &&
-			found.outcome === "Present" &&
-			found.messages > 0
-		) {
-			const refusal = await this.takeMail(connection, account, standing, {
-				...folder,
-				lastUid,
-				messages: found.messages,
-			});
-			// A server can refuse to delete the open folder.
-			await connection.closeBox();
-			if (refusal) return kept(refusal);
-			found = await this.findFolder(connection, standing, folder);
-		}
-
-		if (found.outcome === "Gone") return { outcome: "Gone" };
-		if (found.outcome === "Unknown") {
-			return kept(
-				"The mail server did not say which folder this is, so it was not deleted",
-			);
-		}
-		const { messages } = found;
-		if (messages === 0) {
-			await connection.deleteMailbox(path);
-			return { outcome: "Gone" };
-		}
-		if (lastUid !== undefined) return { outcome: "GotMail" };
-		return kept(
-			`The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`,
-		);
-	};
-
-	/**
-	 * Erase or move all mail up to `lastUid`, and the mail that Remit had moved into
-	 * the folder since it read that UID. Then its rows go.
-	 *
-	 * @returns Why nothing was taken, when the folder has to stay
-	 */
-	private takeMail = async (
-		connection: IImapConnection,
-		account: AccountScope,
-		standing: MailboxItem,
-		folder: FolderDelete & { lastUid: number; messages: number },
-	): Promise<string | undefined> => {
-		const { mailboxId } = standing;
-		const { path, uidValidity, timestamp, lastUid, moveMailTo, messages } =
-			folder;
-		const box = await connection.openBox(path, false, true);
-		// Another folder took the path. The STATUS that comes next says so too.
-		if (box.uidvalidity !== uidValidity) return undefined;
-		const listed = await connection.search(["ALL"]);
-		if (listed.length < messages) {
-			return "The mail server did not list all mail in this folder, so nothing was deleted. Try again";
-		}
-
-		const stored = await this.messageService.listAllByMailbox(mailboxId);
-		const rows = stored.filter(
-			({ uid, updatedAt }) =>
-				uid > 0 && (uid <= lastUid || updatedAt <= timestamp),
-		);
-		const uids: UidSet = [
-			...(lastUid > 0 ? [`1:${lastUid}` as const] : []),
-			...rows.map(({ uid }) => uid).filter((uid) => uid > lastUid),
-		];
-		if (uids.length === 0) return undefined;
-
-		const leavingForGood = moveMailTo
-			? new Set<number>()
-			: await this.leavingForGood(connection, account, standing, rows);
-		if (!(await this.isAwaitedDelete(standing, folder))) return OUTDATED;
-		let erased: readonly number[] = [];
-		if (!moveMailTo) {
-			erased = (await connection.deleteMessages(uids)).unmarked;
-		} else if (!(await connection.moveOut(uids, moveMailTo))) {
-			return `Moving the mail in “${path}” to “${moveMailTo}” failed: the mail server refused it`;
-		}
-		const gone = new Set(erased.filter((uid) => leavingForGood.has(uid)));
-		await this.messageService.deleteErased(
-			mailboxId,
-			rows.filter(({ uid }) => gone.has(uid)),
-			"Gone",
-		);
-		await this.messageService.deleteErased(
-			mailboxId,
-			rows.filter(({ uid }) => !gone.has(uid)),
-			"MayReturn",
-		);
-		return undefined;
-	};
-
-	/**
-	 * The UIDs of the mail that is gone for good once it is erased, unless somebody
-	 * marked it `\Deleted` before. A client that moves by COPY plus `\Deleted` leaves
-	 * a marked original behind, so a marked mail can be in another folder.
-	 */
-	private leavingForGood = async (
-		connection: IImapConnection,
-		account: AccountScope,
-		standing: MailboxItem,
-		rows: readonly MessageItem[],
-	): Promise<Set<number>> => {
-		const folders = await this.mailboxService.listAllByAccount(
-			standing.accountId,
-		);
-		if (!isGoneOnceErasedFrom(standing, folders)) return new Set();
-		const { recognised } = await recognisedUids(
-			this.messageService,
-			account,
-			connection,
 			rows,
 		);
-		return recognised;
-	};
-
-	/**
-	 * Whether this is the delete the folder waits for, and not one from before
-	 * it. Read directly before mail leaves the folder, because the row can change
-	 * while the delete runs.
-	 */
-	private isAwaitedDelete = async (
-		{ accountId, mailboxId }: MailboxItem,
-		{ path, timestamp }: FolderDelete,
-	): Promise<boolean> => {
-		const row = await this.standingRow(
-			accountId,
+		for (const uid of (await connection.deleteMessages(uids)).unmarked) {
+			if (known.has(uid)) gone.add(uid);
+		}
+	}
+	for (const [fate, isGone] of [
+		["Gone", true],
+		["MayReturn", false],
+	] as const) {
+		await messages.deleteErased(
 			mailboxId,
-			"delete",
-			(row) => isWaitingForDelete(row, path) && row.updatedAt === timestamp,
+			rows.filter(({ uid }) => gone.has(uid) === isGone),
+			fate,
 		);
-		return row !== undefined;
-	};
+	}
+	// A server can refuse to delete the open folder.
+	await connection.closeBox();
+};
 
-	/**
-	 * Whether the path still names the folder the delete was recorded for.
-	 * Another client can create a new one there between a DELETE that landed and
-	 * the redelivery that finishes its settle, and only UIDVALIDITY tells the two
-	 * apart. 0 is not a UIDVALIDITY: the folder was never identified.
-	 */
-	private findFolder = async (
-		connection: IImapConnection,
-		standing: MailboxItem,
-		{ path, uidValidity }: FolderDelete,
-	): Promise<
-		| { outcome: "Present"; messages: number }
-		| { outcome: "Gone" }
-		| { outcome: "Unknown" }
-	> => {
-		const read = await connection.readFolderIdentity(path);
-		if (read.outcome === "Refused") {
-			const gone = await this.isGoneUpstream(connection, standing, path);
-			return { outcome: gone ? "Gone" : "Unknown" };
-		}
-		if (read.outcome === "Incomplete" || uidValidity === 0) {
-			return { outcome: "Unknown" };
-		}
-		if (read.uidValidity === uidValidity) {
-			return { outcome: "Present", messages: read.messages };
-		}
-		this.log.info(
-			{
-				mailboxId: standing.mailboxId,
-				intent: "delete",
-				recorded: uidValidity,
-				served: read.uidValidity,
-			},
-			"Another folder has taken the path, left it alone",
-		);
-		return { outcome: "Gone" };
-	};
-
-	/**
-	 * Whether the server's own listing holds no folder at the path. This is the
-	 * only evidence that removes a folder's local mail without a confirmed DELETE,
-	 * so a listing that cannot be read throws. A `\Noselect` entry is the name a
-	 * deleted folder with children leaves behind, not the folder.
-	 */
-	private isGoneUpstream = async (
-		connection: IImapConnection,
-		standing: MailboxItem,
-		path: string,
-	): Promise<boolean> => {
-		const listed = await connection.listMailboxes();
-		const folders = listed.filter(({ attributes }) => !isNoSelect(attributes));
-		const held = listedPath(
-			new Set(folders.map(({ fullPath }) => fullPath)),
-			standing,
-			path,
-		);
-		return held === undefined;
-	};
-
-	/**
-	 * The confirmed delete takes the folder's local mail with it.
-	 * Removing the row alone leaves every `message` and `thread_message` row
-	 * keyed to a dead mailboxId — out of every reader.
-	 *
-	 * The removal is batched and the mailbox row goes last, so the row stays
-	 * `deleting` throughout and an SQS redelivery re-enters the handler, passes
-	 * the guard above, and resumes where it stopped.
-	 */
-	settleDelete = async (
-		accountId: string,
-		mailboxId: string,
-	): Promise<void> => {
-		await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
-		this.log.info(
-			{
-				accountId,
-				mailboxId,
-				intent: "delete",
-				from: MailboxSyncStatus.deleting,
-				outcome: "settled",
-			},
-			"Removed folder and its mail",
-		);
-	};
-
-	/**
-	 * T9: the server refused the delete. Nothing is unwound — DELETE is
-	 * all-or-nothing, so `fullPath` is still what the server holds, and no rename
-	 * target is written, which is how the client tells a failed delete from a
-	 * failed rename. A folder that waits for a later delete goes on waiting.
-	 */
-	failDelete = async (
-		accountId: string,
-		mailboxId: string,
-		{ timestamp }: Pick<FolderDelete, "timestamp">,
-		reason: string,
-	): Promise<void> => {
-		const failed = await this.mailboxService.transition(accountId, mailboxId, {
-			from: [MailboxSyncStatus.deleting],
-			recordedBy: timestamp,
-			to: MailboxSyncStatus.failed,
-			set: { syncFailureReason: reason },
-		});
-		this.log.info(
-			{
-				accountId,
-				mailboxId,
-				intent: "delete",
-				from: MailboxSyncStatus.deleting,
-				to: MailboxSyncStatus.failed,
-				outcome: failed ? "refused" : "superseded",
-			},
-			"Recorded a refused delete",
-		);
-	};
-}
+/**
+ * The UIDs of the mail that is gone for good once it is erased, unless somebody
+ * marked it `\Deleted` before. A client that moves by COPY plus `\Deleted` leaves
+ * a marked original behind, so a marked mail can be in another folder.
+ */
+const leavingForGood = async (
+	{ connection, mailboxes, messages, account }: FolderChangeDeps,
+	folder: MailboxItem,
+	rows: readonly MessageItem[],
+): Promise<ReadonlySet<number>> => {
+	const folders = await mailboxes.listAllByAccount(folder.accountId);
+	if (!isGoneOnceErasedFrom(folder, folders)) return new Set();
+	const { recognised } = await recognisedUids(
+		messages,
+		account,
+		connection,
+		rows,
+	);
+	return recognised;
+};

@@ -26,7 +26,7 @@ describe("isFolderMutationInFlight", () => {
 	it("does not read failed as a folder to leave alone", () => {
 		// `failed` means the folder exists at `fullPath` and the last rename or
 		// delete intent did not land — so it holds the user's mail and syncing it
-		// is right. D7 upholds that by leaving no row at all for a create the
+		// is right. The next sync upholds that by leaving no row for a create the
 		// server refused. Reading it as in-flight would stop syncing a live folder
 		// permanently and silently.
 		assert.equal(

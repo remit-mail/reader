@@ -467,7 +467,7 @@ model DescribeMessageResponse {
   @doc("Envelope data")
   envelope: EnvelopeResponse;
 
-  @doc("Message flags")
+  @doc("The flags that the mail server has. A read or star change that is still on its way isn't in them yet.")
   flags: string[];
 
   @doc("The parts the mail is made of, in the order of the mail. Each part exposes `contentUrl` for fetching its bytes.")

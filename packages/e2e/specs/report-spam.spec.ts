@@ -174,7 +174,7 @@ test.describe("Report spam", () => {
 
 	// Not about report-spam itself — this is the real guard. The imap-worker's
 	// outbound flag-push handler is shared by every read/star flip in the
-	// product (flag-queue.ts -> FlagPushService.flip -> FLAG_PUSH), and this
+	// product (flag-queue.ts -> FlagPushService.record -> FLAG_PUSH), and this
 	// rework changed the one guard that gates it. Nothing else in the suite
 	// asserts that outbound flag push reaches the server at all, which is
 	// exactly why a change that silently disabled it for every ordinary

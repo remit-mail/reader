@@ -1,4 +1,5 @@
 import type {
+	IMessageFlagPushRepository,
 	IMessageFlagRepository,
 	IMessageRepository,
 	IThreadMessageRepository,
@@ -17,6 +18,10 @@ type StarColorValue = (typeof StarColor)[keyof typeof StarColor];
 type FlippedFlag =
 	| typeof MessageSystemFlag.Seen
 	| typeof MessageSystemFlag.Flagged;
+
+/** Whether the app shows this flag at a mail. A keyword such as `$Junk` shows nowhere. */
+const isShown = (flagName: string): boolean =>
+	flagName === MessageSystemFlag.Seen || flagName === MessageSystemFlag.Flagged;
 
 /**
  * Logger interface
@@ -56,38 +61,22 @@ export interface FlagQueueConfig {
 	messageFlagService: IMessageFlagRepository;
 	messageService: IMessageRepository;
 	threadMessageService: IThreadMessageRepository;
+	markerService: IMessageFlagPushRepository;
 	flagPushService: FlagPushService;
 	logger?: FlagQueueLogger;
 }
 
 /**
- * Service for marking messages as read/unread/starred, local-first with a
- * durable pending-flag marker (issue #1273, epic #1281).
- *
- * Every flip below follows the SAME sequence: persist the pending marker
- * FIRST via {@link FlagPushService.flip} (the durable record IMAP still owes
- * this push), THEN apply locally (MessageFlag + ThreadMessage), THEN wake the
- * worker ({@link FlagPushService.wake}). The marker write is what makes the user's
- * intent durable — not the enqueue, which may fail freely (see
- * `FlagPushService`'s own doc) — and writing it first means a crash before
- * the local write leaves an unapplied local flip behind an already-durable
- * marker, never a flipped flag with no marker (review finding on #1292;
- * mirrors #1289's `PlacementMoveService.moveMessage` ordering). This class
- * therefore no longer touches
- * `Mailbox.unseenCount` at all: that field is a pure projection, recomputed
- * only from IMAP (`doc/rules/data-flow.md`); the displayed count is adjusted
- * at READ TIME from pending markers (`applyPendingMoveCountPrediction`,
- * `packages/backend/src/derive/pendingMoveCounts.ts`).
- *
- * The service updates BOTH entities locally:
- * - ThreadMessage.isRead / hasStars / star: what the person sees, and what decides
- *   whether a flip changes anything
- * - MessageFlag: the flags the API returns
+ * Marks a mail as read, unread or starred: the change is recorded for the mail
+ * server, then shown in the app, then sent. The list row has what the person sees,
+ * and `message_flag` has what the server said last. The unread count of a folder
+ * stays the server's own, and `applyPendingMoveCountPrediction` adds what still waits.
  */
 export class FlagQueueService {
 	private messageFlagService: IMessageFlagRepository;
 	private messageService: IMessageRepository;
 	private threadMessageService: IThreadMessageRepository;
+	private markerService: IMessageFlagPushRepository;
 	private flagPushService: FlagPushService;
 	private log: FlagQueueLogger;
 
@@ -96,143 +85,34 @@ export class FlagQueueService {
 			messageFlagService,
 			messageService,
 			threadMessageService,
+			markerService,
 			flagPushService,
 		} = config;
 		this.messageFlagService = messageFlagService;
 		this.messageService = messageService;
 		this.threadMessageService = threadMessageService;
+		this.markerService = markerService;
 		this.flagPushService = flagPushService;
 		this.log = config.logger ?? noopLogger;
 	}
 
-	/**
-	 * Update ThreadMessage.isRead for ALL ThreadMessages matching this messageId.
-	 *
-	 * A message can exist in multiple mailboxes (e.g., inbox and archive), so we
-	 * must update all instances to keep the isRead status consistent.
-	 *
-	 * The `composites` map carries the CURRENT values of every attribute that
-	 * participates in a sort key. ElectroDB uses them for the conditional check
-	 * on the existing row and combines them with `set()` to recompute the new
-	 * sort keys. Passing the NEW `isRead` value here would make the conditional
-	 * check fail (existing row still has the old value) and the patch would be
-	 * misreported as NotFoundError, silently dropping the update.
-	 *
-	 * Handles race condition where ThreadMessage may be deleted between find and update.
-	 */
-	private updateThreadMessageIsRead = async (
+	/** A mail can be listed in more than one folder, and every row shows the same. */
+	private showInList = async (
 		accountConfigId: string,
 		messageId: string,
-		isRead: boolean,
+		updates: { isRead?: boolean; hasStars?: boolean; star?: StarColorValue },
 	): Promise<void> => {
-		const threadMessages = await this.threadMessageService.findAllByMessageId(
+		const rows = await this.threadMessageService.findAllByMessageId(
 			accountConfigId,
 			messageId,
 		);
-		if (threadMessages.length === 0) {
-			this.log.info(
-				{ messageId },
-				"ThreadMessage not found for messageId - skipping isRead update",
-			);
-			return;
-		}
-
-		for (const threadMessage of threadMessages) {
-			try {
-				await this.threadMessageService.update(
-					threadMessage.accountConfigId,
-					threadMessage.threadMessageId,
-					{ isRead },
-					{
-						composites: {
-							sentDate: threadMessage.sentDate,
-							mailboxId: threadMessage.mailboxId,
-							isRead: threadMessage.isRead,
-							isDeleted: threadMessage.isDeleted,
-							hasStars: threadMessage.hasStars,
-							hasAttachment: threadMessage.hasAttachment,
-						},
-					},
-				);
-				this.log.info(
-					{ messageId, threadMessageId: threadMessage.threadMessageId, isRead },
-					"Updated ThreadMessage.isRead",
-				);
-			} catch (err) {
-				if (err instanceof NotFoundError) {
-					this.log.info(
-						{ messageId, threadMessageId: threadMessage.threadMessageId },
-						"ThreadMessage deleted during update - skipping isRead update",
-					);
-					continue;
-				}
-				throw err;
-			}
-		}
-	};
-
-	/**
-	 * Update ThreadMessage.hasStars and star color for ALL ThreadMessages matching this messageId.
-	 *
-	 * A message can exist in multiple mailboxes (e.g., inbox and archive), so we
-	 * must update all instances to keep the star status consistent.
-	 *
-	 * Handles race condition where ThreadMessage may be deleted between find and update.
-	 */
-	private updateThreadMessageStars = async (
-		accountConfigId: string,
-		messageId: string,
-		updates: { hasStars?: boolean; star?: StarColorValue },
-	): Promise<void> => {
-		if (Object.keys(updates).length === 0) return;
-
-		const threadMessages = await this.threadMessageService.findAllByMessageId(
-			accountConfigId,
-			messageId,
-		);
-		if (threadMessages.length === 0) {
-			this.log.info(
-				{ messageId },
-				"ThreadMessage not found for messageId - skipping star update",
-			);
-			return;
-		}
-
-		for (const threadMessage of threadMessages) {
-			try {
-				await this.threadMessageService.update(
-					threadMessage.accountConfigId,
-					threadMessage.threadMessageId,
-					updates,
-					{
-						composites: {
-							sentDate: threadMessage.sentDate,
-							mailboxId: threadMessage.mailboxId,
-							isRead: threadMessage.isRead,
-							isDeleted: threadMessage.isDeleted,
-							hasStars: threadMessage.hasStars,
-							hasAttachment: threadMessage.hasAttachment,
-						},
-					},
-				);
-				this.log.info(
-					{
-						messageId,
-						threadMessageId: threadMessage.threadMessageId,
-						updates,
-					},
-					"Updated ThreadMessage stars",
-				);
-			} catch (err) {
-				if (err instanceof NotFoundError) {
-					this.log.info(
-						{ messageId, threadMessageId: threadMessage.threadMessageId },
-						"ThreadMessage deleted during update - skipping star update",
-					);
-					continue;
-				}
-				throw err;
-			}
+		for (const { threadMessageId } of rows) {
+			await this.threadMessageService
+				.update(accountConfigId, threadMessageId, updates)
+				.catch((error: unknown) => {
+					// The mail can go while its rows are written.
+					if (!(error instanceof NotFoundError)) throw error;
+				});
 		}
 	};
 
@@ -242,8 +122,7 @@ export class FlagQueueService {
 	 * - The marker is written first, so a crash never leaves a flip that the
 	 *   server is not told about.
 	 * - The list row decides whether anything changes, because it is what the
-	 *   person sees. `message_flag` is written either way: a mail that an earlier
-	 *   version stored can lack its flags.
+	 *   person sees.
 	 * - A flip that changes nothing writes no marker, because the unread count
 	 *   would be off by one until the marker clears.
 	 */
@@ -263,8 +142,8 @@ export class FlagQueueService {
 			flagName === MessageSystemFlag.Seen ? listing?.isRead : listing?.hasStars;
 		const changes = (operation === "add") !== (present ?? false);
 
-		const marker = changes
-			? await this.flagPushService.flip({
+		return changes
+			? this.flagPushService.record({
 					accountId,
 					accountConfigId,
 					messageId,
@@ -273,14 +152,6 @@ export class FlagQueueService {
 					operation,
 				})
 			: undefined;
-
-		if (operation === "add") {
-			await this.messageFlagService.addFlag(messageId, flagName);
-		} else {
-			await this.messageFlagService.removeFlag(messageId, flagName);
-		}
-
-		return marker;
 	};
 
 	/** The marker, then what the app shows, then the wake-up. */
@@ -299,20 +170,11 @@ export class FlagQueueService {
 			isRead ? "add" : "remove",
 		);
 		if (!marker) return false;
-		await this.updateThreadMessageIsRead(accountConfigId, messageId, isRead);
-		await this.flagPushService.wake(marker);
+		await this.showInList(accountConfigId, messageId, { isRead });
+		await this.send(marker);
 		return true;
 	};
 
-	/**
-	 * Mark a message as read (add \Seen flag).
-	 * Updates MessageFlag, ThreadMessage.isRead, and persists a pending
-	 * flag-push marker for IMAP sync.
-	 *
-	 * @param accountConfigId - The owning account config (tenant scope)
-	 * @param messageId - The message to mark as read
-	 * @param accountId - The account ID for the IMAP sync event
-	 */
 	markAsRead = async (
 		accountConfigId: string,
 		messageId: string,
@@ -333,15 +195,6 @@ export class FlagQueueService {
 		);
 	};
 
-	/**
-	 * Mark a message as unread (remove \Seen flag).
-	 * Updates MessageFlag, ThreadMessage.isRead, and persists a pending
-	 * flag-push marker for IMAP sync.
-	 *
-	 * @param accountConfigId - The owning account config (tenant scope)
-	 * @param messageId - The message to mark as unread
-	 * @param accountId - The account ID for the IMAP sync event
-	 */
 	markAsUnread = async (
 		accountConfigId: string,
 		messageId: string,
@@ -416,11 +269,11 @@ export class FlagQueueService {
 			);
 
 			// Update ThreadMessage hasStars and star color for ALL instances
-			await this.updateThreadMessageStars(accountConfigId, messageId, {
+			await this.showInList(accountConfigId, messageId, {
 				hasStars: starred,
 				star: color,
 			});
-			if (marker) await this.flagPushService.wake(marker);
+			if (marker) await this.send(marker);
 		}
 
 		// Return current state
@@ -439,40 +292,51 @@ export class FlagQueueService {
 		return { messageId, isRead, isStarred };
 	};
 
-	/**
-	 * Show the state the mail server has instead of a change it does not get.
-	 * The caller drops the marker after this, so a worker that stops in between
-	 * leaves a change that is still owed.
-	 */
-	showServerState = async (
-		{
-			accountConfigId,
-			messageId,
-			flagName,
-		}: Pick<MessageFlagPushItem, "accountConfigId" | "messageId" | "flagName">,
-		present: boolean,
-	): Promise<void> => {
-		if (present) {
-			await this.messageFlagService.addFlag(messageId, flagName);
-		} else {
-			await this.messageFlagService.removeFlag(messageId, flagName);
-		}
-
-		if (flagName === MessageSystemFlag.Seen) {
-			await this.updateThreadMessageIsRead(accountConfigId, messageId, present);
-			return;
-		}
-		if (flagName !== MessageSystemFlag.Flagged) return;
-
-		// A star that stays keeps the colour the person gave it.
-		const listing = await this.threadMessageService.findByMessageId(
-			accountConfigId,
-			messageId,
-		);
-		if (listing?.hasStars === present) return;
-		await this.updateThreadMessageStars(accountConfigId, messageId, {
-			hasStars: present,
-			star: present ? StarColor.Yellow : StarColor.None,
+	/** A change that no worker will hear of goes back, and the caller hears why. */
+	private send = (marker: MessageFlagPushItem): Promise<void> =>
+		this.flagPushService.send(marker).catch(async (error: unknown) => {
+			await this.putBack(marker);
+			throw error;
 		});
+
+	/** The server shows the change. It does not say so of a keyword. */
+	settle = async (change: MessageFlagPushItem): Promise<void> => {
+		const { messageId, flagName, operation } = change;
+		if (isShown(flagName)) {
+			await (operation === "add"
+				? this.messageFlagService.addFlag(messageId, flagName)
+				: this.messageFlagService.removeFlag(messageId, flagName));
+		}
+		await this.markerService.delete(change);
+	};
+
+	/**
+	 * Show a mail as the server has it instead of a change it does not get, unless
+	 * the person made another change since. The marker goes last, so a worker that
+	 * stops in between leaves a change that still waits.
+	 *
+	 * @returns Whether the app has something to read again
+	 */
+	putBack = async (change: MessageFlagPushItem): Promise<boolean> => {
+		const { accountConfigId, messageId, flagName, operation } = change;
+		const latest = await this.markerService.find(messageId, flagName);
+		if (latest?.createdAt !== change.createdAt) return false;
+
+		const present = await this.messageFlagService.hasFlag(messageId, flagName);
+		const isUndone = isShown(flagName) && present !== (operation === "add");
+		if (isUndone) {
+			await this.showInList(
+				accountConfigId,
+				messageId,
+				flagName === MessageSystemFlag.Seen
+					? { isRead: present }
+					: {
+							hasStars: present,
+							star: present ? StarColor.Yellow : StarColor.None,
+						},
+			);
+		}
+		await this.markerService.delete(change);
+		return isUndone;
 	};
 }

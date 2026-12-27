@@ -10,12 +10,14 @@ import {
 	CalendarSuggestionState,
 	MailboxSpecialUse,
 } from "@remit/domain-enums";
-import type { IImapConnection } from "@remit/mailbox-service";
+import type {
+	IImapConnection,
+	MailboxDeleteEvent,
+} from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type {
 	EmptyTrashEvent,
-	MailboxDeleteEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
 	SyncMessageBodyEvent,
@@ -409,6 +411,9 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		await w.client.message.renumberUids(folder.mailboxId, [
 			{ messageId, uid, newUid },
 		]);
+		await w.client.mailbox.update(w.account.accountId, folder.mailboxId, {
+			highWaterMarkUid: newUid,
+		});
 		moveElsewhere(a, "Old", "Archive");
 		await deleteFolder(a);
 		await assertReturns(a, a.folders.Archive);

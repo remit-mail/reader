@@ -3,8 +3,7 @@ import type { MailboxItem } from "./types.js";
 
 /**
  * Whether the mail server has confirmed this folder and nothing is changing it.
- * A durable reference a person makes binds only to a settled folder
- * (imap-mutations R2: wait).
+ * A durable reference a person makes binds only to a settled folder.
  */
 export const isSettledFolderStatus = (
 	syncStatus: MailboxItem["syncStatus"],

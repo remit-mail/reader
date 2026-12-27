@@ -131,11 +131,11 @@ model Mailbox {
   @visibility(Lifecycle.Read)
   parentMailboxId: string = "None";
 
-  @doc("Which folder mutation is outstanding, read as a pair with `pendingPath` (docs/architecture/folder-rename-and-delete.md D1, D3). Total: a row written without one is `synced`, because a folder the server just told us about is confirmed. Five values carry seven states — `pending` covers a create and a rename in flight, `failed` covers a failed rename and a failed delete — so every guard and every transition predicate names the pair, never this field alone.")
+  @doc("Which folder mutation is outstanding, read as a pair with `pendingPath`. Total: a row written without one is `synced`, because a folder the server just told us about is confirmed. Five values carry seven states — `pending` covers a create and a rename in flight, `failed` covers a failed rename and a failed delete.")
   @visibility(Lifecycle.Read)
   syncStatus: MailboxSyncStatus = MailboxSyncStatus.synced;
 
-  @doc("The path a recorded rename is moving this folder to. Absent unless a rename is in flight or has just failed, which is what tells a create in flight from a rename in flight (D2, D3). `fullPath` stays the path the server holds throughout, so a failed rename is this field cleared rather than a subtree of paths restored. Invariant: non-null only while `syncStatus` is `pending` or `failed`.")
+  @doc("The path a recorded rename is moving this folder to. Absent unless a rename is in flight or has just failed, which is what tells a create in flight from a rename in flight. `fullPath` stays the path the server holds throughout, so a failed rename is this field cleared rather than a subtree of paths restored. Invariant: non-null only while `syncStatus` is `pending` or `failed`.")
   @visibility(Lifecycle.Read)
   pendingPath?: String512;
 
