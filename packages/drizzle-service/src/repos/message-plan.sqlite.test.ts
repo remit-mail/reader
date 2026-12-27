@@ -154,7 +154,7 @@ describe("message lookups without sqlite_stat1", () => {
 		["listUids", () => repos.message.listUids("folder", 0, 10)],
 		[
 			"listActivePlacements",
-			() => repos.message.listActivePlacements("folder", [1, 2, 3]),
+			() => repos.message.listActivePlacements("folder", [1, 2, 3], 10),
 		],
 	] as const) {
 		test(`${name} searches the folder by UID`, async () => {
@@ -167,40 +167,15 @@ describe("message lookups without sqlite_stat1", () => {
 		});
 	}
 
-	test("the first of all listActivePlacements of a folder needs no sorting", async () => {
+	test("listActivePlacements of rows without a UID needs no sorting", async () => {
 		const plan = queryPlan(
 			sqlite,
 			await selectsIssuedDuring(() =>
-				repos.message.listActivePlacements("folder", "Any", {
-					limit: 1,
-				}),
+				repos.message.listActivePlacements("folder", [0], 10),
 			),
 		);
 
-		assert.deepEqual(
-			plan.filter((detail) => /^(SCAN|SEARCH) |TEMP B-TREE/.test(detail)),
-			["SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=?)"],
-		);
-	});
-
-	test("a page of listActivePlacements starts at its first row and needs no sorting", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.message.listActivePlacements("folder", [0], {
-					after: "message",
-					limit: 10,
-				}),
-			),
-		);
-
-		assert.deepEqual(
-			plan.filter((detail) => /^SEARCH |TEMP B-TREE/.test(detail)),
-			[
-				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=? AND rowid>?)",
-				"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
-			],
-		);
+		assert.ok(!plan.some((detail) => /TEMP B-TREE/.test(detail)), String(plan));
 	});
 
 	test("listRowsToRebuild reads the folder's rows and the pending ones, never all mail", async () => {

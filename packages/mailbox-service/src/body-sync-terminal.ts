@@ -118,8 +118,8 @@ const markMessageBodySyncFailed = async (
  *    the sites that used to read an empty FETCH as absence: it issues
  *    back-to-back single-UID FETCHes on one connection, which is the
  *    condition imapflow #408 drops rows under. One folder can't say whether the
- *    mail is gone or in another folder, so the row stays and only the search of
- *    every folder may remove it. This is routine, not an incident.
+ *    mail is gone or in another folder, so the row stays and a round of the folder
+ *    settles it. This is routine, not an incident.
  * 2. BROKEN — the message still exists on IMAP but its body could not be
  *    fetched or parsed. The failure is persisted as a body-part sentinel
  *    (survives across invocations and warm/cold starts) and logged with an
@@ -165,13 +165,11 @@ export const resolveExhaustedBodySyncFailures = async (
 		const { messageId } = message;
 
 		if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
-			const isToBeSearched =
-				!isPlacementUnsettled(message) && !isGivenBack(message);
 			deps.log.info(
-				{ accountId, mailboxId, messageId, uid: message.uid, isToBeSearched },
+				{ accountId, mailboxId, messageId, uid: message.uid },
 				"Message left this folder before its body was stored; its row stays",
 			);
-			if (isToBeSearched) departedMessageIds.push(messageId);
+			departedMessageIds.push(messageId);
 			continue;
 		}
 

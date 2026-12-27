@@ -672,8 +672,8 @@ export class MessageSyncService {
 	 * - Row that a server message could be, without proof → left without a UID.
 	 *   The sync of that message settles it by content.
 	 * - Row with no counterpart → left without a UID too. One folder never says
-	 *   that a mail is gone, so the round that has read all else has it searched
-	 *   for in every folder. A row on its way to another folder is left to its
+	 *   that a mail is gone, so its row goes once every folder it can have moved to
+	 *   is read. A row on its way to another folder is left to its
 	 *   handler, which asks that folder.
 	 *
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
@@ -740,14 +740,14 @@ export class MessageSyncService {
 
 		// The listing can leave a mail out, and a folder can show only its newest
 		// mail. So a row without a mail stays, without a UID that could name another
-		// mail, and is searched for in every folder (`unlistedRowsOf`).
+		// mail, until the folder is read to the end.
 		const mailOf = matchCursorRebuild(mails, rows);
 		const isKnown = new Uint8Array(mails.uids.length);
 		const renumbered: { messageId: string; uid: number; newUid: number }[] = [];
 		for (const [at, messageId] of rowIds.entries()) {
 			const uid = rows.uids[at] ?? 0;
-			// A row without a UID can also wait as `abandoned`. Sync binds it to its mail
-			// and clears that. Here it only counts as one that looks the same.
+			// Sync binds a row without a UID to its mail. Here it only counts as one that
+			// looks the same.
 			if (uid === 0) continue;
 			const mail = mailOf[at] ?? -1;
 			if (mail >= 0 && isListed[at]) isKnown[mail] = 1;
@@ -815,8 +815,8 @@ export class MessageSyncService {
 	 * takes the normal save pipeline (#1386).
 	 *
 	 * Expunges are invisible here (CONDSTORE without QRESYNC never reports
-	 * them, RFC 7162 Section 3.1.2.1): `unlistedRowsOf` compares the folder with
-	 * its rows once all changes are read.
+	 * them, RFC 7162 Section 3.1.2.1): the caller compares the folder with its
+	 * rows once all changes are read.
 	 */
 	private async syncChangedSince(params: {
 		mailbox: MailboxItem;

@@ -111,28 +111,39 @@ describe("finding the row of a sighted mail", () => {
 		);
 	});
 
-	test("listActivePlacements leaves out what has its answer, and not what still waits for one", async () => {
-		await store("untouched", "inbox", 20, SENT + 20);
-		await store("answered", "inbox", 21, SENT + 21);
-		await store("unanswered", "inbox", 22, SENT + 22);
-		const giveBack = (messageId: string, syncStatus: "abandoned" | "failed") =>
-			repos.message.transitionPlacement(
-				messageId,
-				{ status: "active" },
-				{ syncStatus, abandonedMutation: "move" },
-			);
-		await giveBack("answered", "abandoned");
-		await giveBack("unanswered", "failed");
+	test("listUids and listActivePlacements leave out a row that has the UID of the folder it left", async () => {
+		await store("settled", "inbox", 20, SENT + 20);
+		await store("given up", "inbox", 21, SENT + 21);
+		await store("arriving", "archive", 22, SENT + 22);
+		await repos.message.transitionPlacement(
+			"given up",
+			{ status: "active" },
+			{ syncStatus: "abandoned" },
+		);
+		await repos.message.transitionPlacement(
+			"arriving",
+			{ status: "active" },
+			{
+				status: "moving",
+				mailboxId: folders.inbox,
+				originalMailboxId: folders.archive,
+				originalUid: 22,
+			},
+		);
 
+		assert.deepEqual(
+			await repos.message.listUids(folders.inbox, -1, 10),
+			[20, 21],
+		);
 		const placed = await repos.message.listActivePlacements(
 			folders.inbox,
 			[20, 21, 22],
+			10,
 		);
-
-		assert.deepEqual(placed.map(({ messageId }) => messageId).sort(), [
-			"unanswered",
-			"untouched",
-		]);
+		assert.deepEqual(
+			placed.map(({ messageId }) => messageId),
+			["settled", "given up"],
+		);
 	});
 
 	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {

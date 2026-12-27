@@ -6,7 +6,6 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
-	isGivenBack,
 	isMessageGoneFromOpenMailbox,
 	isPlacementUnsettled,
 	MailboxCursorPausedError,
@@ -291,11 +290,9 @@ export const handleFlagPush = async (
 
 	/**
 	 * The change stays owed: a sync round sends it to the folder where the mail is
-	 * found. The folder's sync asks for the search, and not this job, because one
-	 * sync at a time waits for a folder. So many changes ask for one search.
+	 * found. One sync at a time waits for a folder, so many changes ask for one.
 	 */
 	const syncFolder = async (): Promise<void> => {
-		if (isGivenBack(message)) return;
 		await emitMailboxResync(emitFrom(ctx), {
 			accountId,
 			mailboxId: mailbox.mailboxId,

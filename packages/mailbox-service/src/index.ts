@@ -81,12 +81,6 @@ export {
 export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
 export {
-	departedOf,
-	MIN_CUT_OFF,
-	stillUnlistedOf,
-	unlistedRowsOf,
-} from "./departed-rows.js";
-export {
 	type CreatedFilter,
 	createFilter,
 	type FilterPage,
@@ -122,12 +116,9 @@ export {
 	type MailFinder,
 	type MailSearch,
 	mailFinderFor,
-	type ReadMails,
 	readMails,
 	type SearchedFolder,
-	type SoughtMail,
 	type StrayRow,
-	soughtMailsOf,
 	strayRowsOf,
 } from "./find-mail.js";
 export { mergeSenderFlags } from "./find-sender.js";
@@ -402,11 +393,9 @@ export {
 	carriesForeignUid,
 	isBeingErased,
 	isGivenBack,
-	isGivenUp,
 	isPlacementUnsettled,
 	isRefused,
 	lacksSource,
-	mayBeErased,
 	type PlacementBinding,
 	placementBindingOf,
 	REFUSED_SYNC_STATUS,
