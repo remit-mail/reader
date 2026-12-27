@@ -51,7 +51,6 @@ const syncHeaders = (
 		store.mailbox,
 		store.mailboxSpecialUse,
 		store.message,
-		store.envelope,
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(syncWarnings),

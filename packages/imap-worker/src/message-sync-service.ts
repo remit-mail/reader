@@ -17,7 +17,6 @@ export const messageSyncServiceFor = (
 		client.mailbox,
 		client.mailboxSpecialUse,
 		client.message,
-		client.envelope,
 		client.address,
 		client.threadMessage,
 		new SyncWarningService(client.syncWarning),

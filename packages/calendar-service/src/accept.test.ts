@@ -8,9 +8,9 @@ import {
 } from "@remit/domain-enums";
 import { acceptCalendarSuggestion, buildAcceptedCalendar } from "./accept.js";
 import { ical } from "./fixtures.js";
-import { MemoryCalendarStore } from "./memory-store.js";
 import { provisionDefaultCalendar } from "./put.js";
 import { recordCalendarSuggestion } from "./suggest.js";
+import { TestCalendarStore } from "./test-store.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
 const ATTENDEE = "user@example.test";
@@ -72,27 +72,30 @@ const suggestionOf = (
 });
 
 const provisioned = async (): Promise<{
-	store: MemoryCalendarStore;
+	store: TestCalendarStore;
 	calendarId: string;
 }> => {
-	const store = new MemoryCalendarStore();
+	const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
 	const collection = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
 	return { store, calendarId: collection.calendarId };
 };
 
 const recorded = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	icalData: string,
 	messageId: string,
 ): Promise<CalendarSuggestionItem> => {
-	const result = await recordCalendarSuggestion(store.calendarSuggestion, {
-		accountConfigId: ACCOUNT_CONFIG_ID,
-		messageId,
-		bodyPartId: "body-part-1",
-		source: CalendarSuggestionSource.IcalendarPart,
-		icalData,
-		timezone: "UTC",
-	});
+	const result = await recordCalendarSuggestion(
+		store.repos.calendarSuggestion,
+		{
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			messageId,
+			bodyPartId: "body-part-1",
+			source: CalendarSuggestionSource.IcalendarPart,
+			icalData,
+			timezone: "UTC",
+		},
+	);
 	assert.ok(result.ok);
 	return result.value.suggestion;
 };
@@ -206,7 +209,7 @@ describe("acceptCalendarSuggestion", () => {
 			accepted.value.object?.calendarObjectId,
 		);
 		assert.equal(accepted.value.object?.icalUid, UID);
-		assert.equal(store.objects.size, 1);
+		assert.equal((await store.objects()).size, 1);
 	});
 
 	it("a maybe writes the resource as tentative and settles the card Tentative", async () => {
@@ -232,7 +235,7 @@ describe("acceptCalendarSuggestion", () => {
 		);
 		assert.match(answered.value.object?.icalData ?? "", /PARTSTAT=TENTATIVE/);
 		assert.doesNotMatch(answered.value.object?.icalData ?? "", /ACCEPTED/);
-		assert.equal(store.objects.size, 1);
+		assert.equal((await store.objects()).size, 1);
 	});
 
 	it("expands the accepted event into the occurrence index", async () => {
@@ -249,8 +252,12 @@ describe("acceptCalendarSuggestion", () => {
 
 		assert.ok(accepted.ok);
 		assert.equal(
-			store.occurrences.get(accepted.value.object?.calendarObjectId ?? "")
-				?.length,
+			(
+				await store.repos.calendarEventIndex.listForObject(
+					calendarId,
+					accepted.value.object?.calendarObjectId ?? "",
+				)
+			).length,
 			1,
 		);
 	});
@@ -276,7 +283,7 @@ describe("acceptCalendarSuggestion", () => {
 
 		assert.ok(first.ok);
 		assert.ok(second.ok);
-		assert.equal(store.objects.size, 1);
+		assert.equal((await store.objects()).size, 1);
 		assert.equal(
 			second.value.object?.calendarObjectId,
 			first.value.object?.calendarObjectId,
@@ -312,7 +319,7 @@ describe("acceptCalendarSuggestion", () => {
 		});
 
 		assert.ok(accepted.ok);
-		assert.equal(store.objects.size, 1);
+		assert.equal((await store.objects()).size, 1);
 		assert.equal(accepted.value.object?.sequence, 1);
 	});
 
@@ -340,14 +347,14 @@ describe("acceptCalendarSuggestion", () => {
 		assert.ok(accepted.ok);
 		assert.equal(accepted.value.outcome, "NothingToCancel");
 		assert.equal(accepted.value.object, null);
-		assert.equal(store.objects.size, 0);
+		assert.equal((await store.objects()).size, 0);
 		assert.equal(
 			accepted.value.suggestion.state,
 			CalendarSuggestionState.Dismissed,
 		);
 		assert.equal(accepted.value.suggestion.acceptedCalendarObjectId, "");
 		// The request it superseded is left exactly as the producer left it.
-		const superseded = await store.calendarSuggestion.get(
+		const superseded = await store.repos.calendarSuggestion.get(
 			ACCOUNT_CONFIG_ID,
 			request.suggestionId,
 		);
@@ -370,7 +377,7 @@ describe("acceptCalendarSuggestion", () => {
 			invitation({ method: "CANCEL", sequence: 1 }),
 			"message-2",
 		);
-		const before = [...store.objects.values()][0];
+		const before = [...(await store.objects()).values()][0];
 		assert.equal(before?.status, "Confirmed");
 
 		const accepted = await acceptCalendarSuggestion(store, {
@@ -383,7 +390,7 @@ describe("acceptCalendarSuggestion", () => {
 
 		assert.ok(accepted.ok);
 		assert.equal(accepted.value.object?.status, "Cancelled");
-		assert.equal(store.objects.size, 1);
+		assert.equal((await store.objects()).size, 1);
 	});
 
 	for (const [order, when] of [
@@ -420,21 +427,24 @@ describe("acceptCalendarSuggestion", () => {
 				assert.ok(accepted.ok);
 			}
 
-			const [object] = store.objects.values();
+			const [object] = (await store.objects()).values();
 			assert.ok(object);
 			assert.equal(object.status, "Confirmed");
 			assert.deepEqual(
-				store.occurrences
-					.get(object.calendarObjectId)
-					?.map(({ startAt }) => startAt),
+				(
+					await store.repos.calendarEventIndex.listForObject(
+						calendarId,
+						object.calendarObjectId,
+					)
+				).map(({ startAt }) => startAt),
 				["2026-09-01T08:00:00Z", "2026-09-15T08:00:00Z"],
 			);
 			// So the answer to the series can still be taken back.
 			assert.deepEqual(
-				[...store.suggestions.values()].map(
-					({ acceptedCalendarObjectId }) => acceptedCalendarObjectId,
-				),
-				[object.calendarObjectId, ""],
+				(await store.suggestions())
+					.map(({ acceptedCalendarObjectId }) => acceptedCalendarObjectId)
+					.sort(),
+				["", object.calendarObjectId],
 			);
 		});
 	}
@@ -451,6 +461,6 @@ describe("acceptCalendarSuggestion", () => {
 		});
 
 		assert.equal(accepted.ok, false);
-		assert.equal(store.objects.size, 0);
+		assert.equal((await store.objects()).size, 0);
 	});
 });

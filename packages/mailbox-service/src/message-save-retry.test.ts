@@ -54,7 +54,6 @@ const syncOnce = (threadMessage: IThreadMessageRepository) => {
 		store.mailbox,
 		store.mailboxSpecialUse,
 		store.message,
-		store.envelope,
 		store.address,
 		threadMessage,
 		new SyncWarningService(store.syncWarning),

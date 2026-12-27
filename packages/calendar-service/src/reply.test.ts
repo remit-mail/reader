@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { CalendarCollectionItem } from "@remit/data-ports";
 import { overridesBySlot } from "./expand.js";
-import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
 import { deleteCalendarObjectWrite, provisionDefaultCalendar } from "./put.js";
 import { recordCalendarReply, replyOvertakes } from "./reply.js";
 import { buildSchedulingMessage } from "./scheduling.js";
+import { storeEvent } from "./store-event.js";
+import { TestCalendarStore } from "./test-store.js";
 import { CalendarWork } from "./work.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-reply";
@@ -46,9 +48,14 @@ const reply = (partstat: string, stamp: string, sequence = 1) =>
 		`ATTENDEE;PARTSTAT=${partstat}:mailto:ann@example.com`,
 	);
 
-const seeded = async (icalData: string) => {
-	const store = new MemoryCalendarStore();
-	const collection = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
+const seeded = async (
+	icalData: string,
+	provision: (store: TestCalendarStore) => Promise<CalendarCollectionItem> = (
+		store,
+	) => provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID),
+) => {
+	const store = await TestCalendarStore.open(ACCOUNT_CONFIG_ID);
+	const collection = await provision(store);
 	const stored = await storeEvent(store, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		calendarId: collection.calendarId,
@@ -63,7 +70,7 @@ const annIn = (event: Parameters<typeof attendeesOf>[0]) =>
 		?.status;
 
 const annOf = async (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	calendarId: string,
 	id: string,
 ) => {
@@ -74,7 +81,7 @@ const annOf = async (
 };
 
 const record = (
-	store: MemoryCalendarStore,
+	store: TestCalendarStore,
 	icalData: string,
 	work?: CalendarWork,
 ) =>
@@ -149,13 +156,14 @@ describe("recordCalendarReply", () => {
 	});
 
 	it("leaves the answer to the provider in a connected calendar", async () => {
-		const { store, object } = await seeded(organized());
-		const calendar = store.collections.get(object.calendarId);
-		assert.ok(calendar);
-		store.collections.set(object.calendarId, {
-			...calendar,
-			source: "Connected",
-		});
+		const { store, object } = await seeded(organized(), (connected) =>
+			connected.repos.calendarCollection.create({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				urlSegment: "connected",
+				displayName: "Connected",
+				source: "Connected",
+			}),
+		);
 
 		await record(store, reply("ACCEPTED", "20260902T100000Z"));
 

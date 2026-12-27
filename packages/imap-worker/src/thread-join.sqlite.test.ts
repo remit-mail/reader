@@ -91,7 +91,6 @@ const syncInOrder = async (
 		{} as IMailboxRepository,
 		{} as IMailboxSpecialUseRepository,
 		repos.message,
-		repos.envelope,
 		repos.address,
 		repos.threadMessage,
 		new SyncWarningService(repos.syncWarning),

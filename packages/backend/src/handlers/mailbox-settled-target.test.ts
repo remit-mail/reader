@@ -1,10 +1,10 @@
 /**
  * Every API write that binds a durable reference to a folder requires that
- * folder to be settled (D12, first row; imap-mutations R2: wait). Driven
+ * folder to be settled (imap-mutations R2: wait). Driven
  * through the real handlers rather than the helper, because the claim is that
  * each call site is wired to it — a helper that nothing calls refuses nothing.
  *
- * The other half of the same invariant is the delete refusal (D16), in
+ * The other half of the same invariant is the delete refusal, in
  * `mailbox.test.ts`: a binding is only created against a settled folder and
  * only removed by the user, so a `mailboxId` that names nothing never exists.
  */
@@ -21,7 +21,6 @@ import type { QueueName } from "../service/queues.js";
 import type { OperationHandler, OperationIds } from "../types.js";
 import { FilterDetailOperations, FilterOperations } from "./filter.js";
 import { FolderRoleOperations } from "./folder-role.js";
-import { MessageBulkOperations } from "./message.js";
 
 let client: RemitClient;
 
@@ -48,7 +47,6 @@ interface Writes {
 	filters: unknown[];
 	filterPatches: unknown[];
 	appointments: unknown[];
-	copies: unknown[];
 }
 
 const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
@@ -56,7 +54,6 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		filters: [],
 		filterPatches: [],
 		appointments: [],
-		copies: [],
 	};
 	const row = target(syncStatus);
 	client = {
@@ -112,11 +109,6 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 			},
 			deleteOfAccount: async () => undefined,
 		},
-		messageMove: {
-			copyMessages: async (...args: unknown[]) => {
-				writes.copies.push(args);
-			},
-		},
 	} as unknown as RemitClient;
 
 	return writes;
@@ -160,12 +152,6 @@ const updateFilter = () =>
 		requestBody: { actionMailboxId: TARGET },
 	});
 
-const copyMessages = () =>
-	call(MessageBulkOperations.MessageBulkOperations_copyMessages, {
-		params: {},
-		requestBody: { messageIds: ["msg-1"], destinationMailboxId: TARGET },
-	});
-
 const unready = (error: unknown): boolean =>
 	(error as { statusCode?: number }).statusCode === 422 &&
 	(error as { publicApiError?: { code?: string } }).publicApiError?.code ===
@@ -175,7 +161,6 @@ const SITES = [
 	["appointing a role", appoint, (w: Writes) => w.appointments],
 	["creating a filter", createFilter, (w: Writes) => w.filters],
 	["updating a filter", updateFilter, (w: Writes) => w.filterPatches],
-	["copying messages", copyMessages, (w: Writes) => w.copies],
 ] as const;
 
 describe("a write that binds to a folder requires a settled folder", () => {

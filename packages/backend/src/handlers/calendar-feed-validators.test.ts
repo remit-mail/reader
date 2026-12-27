@@ -13,10 +13,17 @@ import {
 	hashCalendarFeedToken,
 	mintCalendarFeedToken,
 } from "@remit/calendar-service";
+import { storeEvent } from "@remit/calendar-service/store-event";
 import {
-	MemoryCalendarStore,
-	storeEvent,
-} from "@remit/calendar-service/memory-store";
+	CalendarSuggestionRepo,
+	DrizzleCalendarStore,
+	NODE_SQLITE_LIMITS,
+	syncStore,
+} from "@remit/drizzle-service";
+import {
+	createShippedSqliteDb,
+	savedAccountConfig,
+} from "@remit/drizzle-service/test-sqlite";
 import type { CalendarDeps } from "./calendar.js";
 import { serveCalendarFeed } from "./calendar-feed.js";
 
@@ -41,7 +48,24 @@ const ICAL = [
 const unread = (): Promise<never> =>
 	Promise.reject(new Error("a feed reads no tasks, settings or outbox"));
 
-const depsOf = (store: MemoryCalendarStore): CalendarDeps => ({
+const openStore = async () => {
+	const { db, sqlite, immediate } = createShippedSqliteDb();
+	await savedAccountConfig(db, ACCOUNT_CONFIG_ID);
+	const store = new DrizzleCalendarStore(
+		syncStore(db, NODE_SQLITE_LIMITS, immediate),
+		new CalendarSuggestionRepo(db),
+	);
+	return { store, sqlite };
+};
+
+const workCalendar = (store: DrizzleCalendarStore) =>
+	store.repos.calendarCollection.create({
+		accountConfigId: ACCOUNT_CONFIG_ID,
+		urlSegment: "work",
+		displayName: "Work",
+	});
+
+const depsOf = (store: DrizzleCalendarStore): CalendarDeps => ({
 	...store.repos,
 	calendarStore: store,
 	calendarTask: {
@@ -60,7 +84,7 @@ const depsOf = (store: MemoryCalendarStore): CalendarDeps => ({
 });
 
 const tokenFor = async (
-	store: MemoryCalendarStore,
+	store: DrizzleCalendarStore,
 	calendarId: string,
 ): Promise<string> => {
 	const minted = mintCalendarFeedToken();
@@ -79,16 +103,11 @@ interface Fixture {
 }
 
 const fixture = async (): Promise<Fixture> => {
-	const store = new MemoryCalendarStore();
+	const { store, sqlite } = await openStore();
 	const deps = depsOf(store);
+	const collection = await workCalendar(store);
 
-	const collection = await store.repos.calendarCollection.create({
-		accountConfigId: ACCOUNT_CONFIG_ID,
-		urlSegment: "work",
-		displayName: "Work",
-	});
-
-	const written = await storeEvent(store, {
+	await storeEvent(store, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		calendarId: collection.calendarId,
 		resourceName: "kept.ics",
@@ -97,29 +116,22 @@ const fixture = async (): Promise<Fixture> => {
 
 	// The shape a delete leaves: the calendar was stamped by the delete, and every
 	// event still in it is older than that.
-	store.objects.set(written.calendarObjectId, {
-		...written,
-		updatedAt: EVENT_WRITTEN_AT,
-	});
-	const bumped = store.collections.get(collection.calendarId);
-	assert.ok(bumped, "the write should have stamped the collection");
-	store.collections.set(collection.calendarId, {
-		...bumped,
-		updatedAt: CALENDAR_TOUCHED_AT,
-	});
+	sqlite
+		.prepare("UPDATE calendar_object SET updated_at = ?")
+		.run(EVENT_WRITTEN_AT);
+	sqlite.prepare("UPDATE calendar SET updated_at = ?").run(CALENDAR_TOUCHED_AT);
 
 	const token = await tokenFor(store, collection.calendarId);
 
 	let listedCollections = 0;
 	const counted: CalendarDeps = {
 		...deps,
-		calendarCollection: {
-			...deps.calendarCollection,
+		calendarCollection: Object.assign(Object.create(deps.calendarCollection), {
 			listByAccountConfig: async (accountConfigId: string) => {
 				listedCollections += 1;
 				return deps.calendarCollection.listByAccountConfig(accountConfigId);
 			},
-		},
+		}),
 	};
 
 	return {
@@ -197,9 +209,11 @@ describe("the validators a feed serves", () => {
 	});
 
 	it("is absent when the token outlives the calendar it named", async () => {
-		const store = new MemoryCalendarStore();
-		const deps = await depsOf(store);
-		const token = await tokenFor(store, "a-calendar-that-is-gone");
+		const { store } = await openStore();
+		const deps = depsOf(store);
+		const { calendarId } = await workCalendar(store);
+		const token = await tokenFor(store, calendarId);
+		await store.repos.calendarCollection.delete(ACCOUNT_CONFIG_ID, calendarId);
 
 		const served = await serveCalendarFeed(deps, token, NO_CONDITIONS);
 
@@ -212,8 +226,8 @@ describe("the validators a feed serves", () => {
 	});
 
 	it("is absent for an unknown, a malformed and an oversize token alike", async () => {
-		const store = new MemoryCalendarStore();
-		const deps = await depsOf(store);
+		const { store } = await openStore();
+		const deps = depsOf(store);
 
 		const unknown = await serveCalendarFeed(
 			deps,

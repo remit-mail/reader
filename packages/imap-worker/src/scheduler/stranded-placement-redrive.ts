@@ -1,12 +1,9 @@
 import type { RemitClient } from "@remit/backend/client";
 import type { AccountItem, MessageItem } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
-import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import {
-	MailboxCursorState,
-	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -16,10 +13,8 @@ import {
 	awaitsOwnErase,
 	isBeingErased,
 	isCursorRebuildNeeded,
-	lacksSource,
 } from "@remit/mailbox-service";
 import type {
-	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
 	PlacementMovePushEvent,
@@ -33,8 +28,7 @@ type Unstamped<T> = Omit<T, "eventId" | "timestamp">;
 export type StrandedPlacementEvent =
 	| Unstamped<PlacementMovePushEvent>
 	| Unstamped<MessageDeleteEvent>
-	| Unstamped<MessageMoveEvent>
-	| Unstamped<MessageCopyEvent>;
+	| Unstamped<MessageMoveEvent>;
 
 export interface StrandedPlacementRedriveDeps {
 	client: Pick<
@@ -48,99 +42,6 @@ export interface StrandedPlacementRedriveDeps {
 	emit: (event: StrandedPlacementEvent) => Promise<void>;
 	log: Logger;
 }
-
-const isStrandedCopy = (row: MessageItem): boolean =>
-	lacksSource(row) && row.uid === 0;
-
-/** An undo of a spam report by the release before, which cleared where its mail was. */
-const lostItsSource = (row: MessageItem): boolean =>
-	lacksSource(row) && row.uid > 0;
-
-type CopyRedrive =
-	| { kind: "redrive"; event: Unstamped<MessageCopyEvent> }
-	| { kind: "unresolvable"; reason: string }
-	| { kind: "wait" };
-
-/**
- * The message a uid-0 copy was made from: the copy's own id derives from it,
- * and the copy carries its Date, so it is among the rows with that Date.
- */
-const copyRedriveFor = async (
-	client: StrandedPlacementRedriveDeps["client"],
-	account: AccountItem,
-	copy: MessageItem,
-): Promise<CopyRedrive> => {
-	const listing = await client.threadMessage.findByMessageId(
-		account.accountConfigId,
-		copy.messageId,
-	);
-	if (!listing) return { kind: "unresolvable", reason: "listing row missing" };
-	const source = (
-		await client.message.listIdentityCandidates(
-			account.accountConfigId,
-			account.accountId,
-			[listing.sentDate],
-			[],
-		)
-	).find((row) =>
-		deriveCopyMessageIds(row.messageId, copy.mailboxId).includes(
-			copy.messageId,
-		),
-	);
-	if (!source) return { kind: "unresolvable", reason: "source row missing" };
-	if (source.folderIsGone) {
-		return { kind: "unresolvable", reason: "source folder gone" };
-	}
-	if (source.status === MessageStatus.deleted) {
-		return { kind: "unresolvable", reason: "source row deleted" };
-	}
-	if (source.status !== MessageStatus.active) return { kind: "wait" };
-	return {
-		kind: "redrive",
-		event: {
-			type: "MESSAGE_COPY",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-			accountId: account.accountId,
-			sourceMessageId: source.messageId,
-			newMessageId: copy.messageId,
-			sourceMailboxId: source.mailboxId,
-			destinationMailboxId: copy.mailboxId,
-			uid: source.uid,
-		},
-	};
-};
-
-/** A copy with no source to copy from has nothing to bind and nothing to hide. */
-const removeUnresolvableCopy = async (
-	deps: StrandedPlacementRedriveDeps,
-	account: AccountItem,
-	row: MessageItem,
-	reason: string,
-	now: number,
-): Promise<boolean> => {
-	const removed = await deps.client.message.deleteIfPlacement(
-		row.messageId,
-		{
-			status: MessageStatus.moving,
-			mailboxId: row.mailboxId,
-			uid: 0,
-		},
-		"MayReturn",
-	);
-	if (!removed) return false;
-	deps.log.error(
-		{
-			alert: "stranded_copy_unresolvable",
-			accountId: account.accountId,
-			messageId: row.messageId,
-			mailboxId: row.mailboxId,
-			reason,
-			untouchedForMs: now - row.updatedAt,
-		},
-		"A copy stranded at uid 0 has no source to copy from; the copy row was removed",
-	);
-	return true;
-};
 
 const eventFor = async (
 	client: StrandedPlacementRedriveDeps["client"],
@@ -206,52 +107,6 @@ const eventFor = async (
 	};
 };
 
-/**
- * Give up the undos that no longer say where their mail is. The rows go back
- * without a UID, and sync binds each to its mail by content.
- *
- * The mail is in Junk below the watermark, or it reached the folder of the row,
- * where a mail that could be a row in flight is served again. So Junk has to be
- * rebuilt. The rebuild is asked for first: a failure in between leaves the rows
- * waiting here rather than back in a folder that never lists their mail.
- */
-const giveBackLostUndos = async (
-	{ client, log }: StrandedPlacementRedriveDeps,
-	accountId: string,
-	rows: readonly MessageItem[],
-	junkMailboxId: string | undefined,
-): Promise<number> => {
-	if (junkMailboxId !== undefined) {
-		await client.mailbox.update(accountId, junkMailboxId, {
-			cursorState: MailboxCursorState.cursor_invalid,
-		});
-	}
-	let givenBack = 0;
-	for (const row of rows) {
-		const { messageId } = row;
-		const mailboxId = junkMailboxId ?? row.mailboxId;
-		const restored = await client.message.transitionPlacement(
-			messageId,
-			{ status: row.status, mailboxId: row.mailboxId, uid: row.uid },
-			{
-				mailboxId,
-				uid: 0,
-				status: MessageStatus.active,
-				syncStatus: MessageSyncStatus.failed,
-				abandonedMutation: MessageMutation.move,
-				listedAt: { mailboxId, uid: 0 },
-			},
-		);
-		if (!restored) continue;
-		givenBack += 1;
-		log.warn(
-			{ metric: "stranded_undo_given_back", accountId, messageId, mailboxId },
-			"An undo of a spam report did not say where its mail is; the row was given back for sync to bind",
-		);
-	}
-	return givenBack;
-};
-
 /** The claim restarts the row's clock; a folder awaiting a cursor rebuild waits until it is normal. */
 export const redriveStrandedPlacements = async (
 	deps: StrandedPlacementRedriveDeps,
@@ -272,38 +127,12 @@ export const redriveStrandedPlacements = async (
 		mailboxes.map((mailbox) => mailbox.mailboxId),
 		untouchedSince,
 	);
-	// A copy into a folder that is gone holds its original until its job gives it up.
-	const gone = await client.mailbox.findBySyncStatus(
-		accountId,
-		MailboxSyncStatus.gone,
-	);
-	const copiesIntoGone = (
-		await client.message.listStrandedPlacements(
-			gone.map((mailbox) => mailbox.mailboxId),
-			untouchedSince,
-		)
-	).filter(isStrandedCopy);
-
-	let redriven = 0;
-	const lostUndos = untouched.filter(lostItsSource);
-	if (lostUndos.length > 0) {
-		const junk = await client.mailboxSpecialUse.findJunkMailbox(accountId);
-		redriven += await giveBackLostUndos(
-			deps,
-			accountId,
-			lostUndos,
-			junk?.mailboxId,
-		);
-		if (junk) paused.add(junk.mailboxId);
-	}
-
-	const stranded = [...untouched, ...copiesIntoGone].filter(
+	const stranded = untouched.filter(
 		(row) =>
-			!lostItsSource(row) &&
 			!paused.has(row.mailboxId) &&
 			!(row.originalMailboxId && paused.has(row.originalMailboxId)),
 	);
-	if (stranded.length === 0) return redriven;
+	if (stranded.length === 0) return 0;
 
 	const trash = trashMailboxAt(
 		await client.mailboxSpecialUse.resolveTrashRole(accountId),
@@ -311,34 +140,20 @@ export const redriveStrandedPlacements = async (
 	);
 	const trashMailboxId = trash.allowed ? trash.mailbox.mailboxId : undefined;
 
+	let redriven = 0;
 	for (const row of stranded) {
-		const copy = isStrandedCopy(row)
-			? await copyRedriveFor(client, account, row)
-			: undefined;
-		if (copy?.kind === "wait") continue;
-		if (copy?.kind === "unresolvable") {
-			if (await removeUnresolvableCopy(deps, account, row, copy.reason, now)) {
-				redriven += 1;
-			}
-			continue;
-		}
-		const event =
-			copy?.kind === "redrive"
-				? copy.event
-				: await eventFor(
-						client,
-						account,
-						row,
-						trashMailboxId,
-						mailboxes.find(({ mailboxId }) => mailboxId === row.mailboxId)
-							?.uidValidity,
-					);
+		const event = await eventFor(
+			client,
+			account,
+			row,
+			trashMailboxId,
+			mailboxes.find(({ mailboxId }) => mailboxId === row.mailboxId)
+				?.uidValidity,
+		);
 		if (!event) continue;
 
-		// A copy's earlier COPY may have landed with its answer lost, so the
-		// re-drive marks it `failed`: the copy handler then asks the destination
-		// before it copies again. A row whose mail a job began to erase keeps that
-		// claim, because only the server's answer ends it.
+		// A row whose mail a job began to erase keeps that claim, because only the
+		// server's answer ends it.
 		const claimed = await client.message.transitionPlacement(
 			row.messageId,
 			{
@@ -348,11 +163,9 @@ export const redriveStrandedPlacements = async (
 				uid: row.uid,
 			},
 			{
-				syncStatus: copy
-					? MessageSyncStatus.failed
-					: isBeingErased(row)
-						? row.syncStatus
-						: MessageSyncStatus.pending,
+				syncStatus: isBeingErased(row)
+					? row.syncStatus
+					: MessageSyncStatus.pending,
 			},
 		);
 		if (!claimed) continue;

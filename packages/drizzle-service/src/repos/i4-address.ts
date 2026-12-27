@@ -27,11 +27,6 @@ import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { envelopeAddressId } from "../id.js";
 import { resultList } from "../pagination.js";
-import {
-	JUNK_ONLY_FLAG,
-	restoreSql,
-	withholdSql,
-} from "../repair/junk-only-address.js";
 import { addressTable } from "../schema/i4-address.js";
 import { envelopeAddressTable } from "../schema/message-data.js";
 import {
@@ -44,6 +39,11 @@ import {
 	addressSearchMatch,
 } from "./address-search-predicates.js";
 import { inList } from "./in-list.js";
+import {
+	JUNK_ONLY_FLAG,
+	restoreSql,
+	withholdSql,
+} from "./junk-only-address.js";
 import { takeBackWhenConfigRemoved } from "./removed-account.js";
 
 type DB = RepositoryDb;

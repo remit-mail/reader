@@ -77,20 +77,6 @@ describe("abandonedMutationOf", () => {
 		}
 	});
 
-	test("names a copy that was not made on its original, whatever `syncStatus` says", () => {
-		const original = { abandonedMutation: MessageMutation.copy };
-		for (const syncStatus of Object.values(MessageSyncStatus)) {
-			assert.equal(
-				abandonedMutationOf(row({ ...original, syncStatus })),
-				MessageMutation.copy,
-			);
-		}
-		assert.equal(
-			abandonedMutationOf(row({ ...original, status: MessageStatus.moving })),
-			MessageMutation.none,
-		);
-	});
-
 	/**
 	 * Every handler writes `failed` before it re-throws for redelivery (imap-mutations
 	 * R3), also on a permanent delete, whose mark is `delete` (issue #1153).
@@ -174,11 +160,5 @@ describe("the per-operation predicates", () => {
 	test("a move that gave up is a move and not a delete", () => {
 		assert.equal(hasAbandonedMove(abandoned(MessageMutation.move)), true);
 		assert.equal(hasAbandonedDelete(abandoned(MessageMutation.move)), false);
-	});
-
-	test("a copy that gave up claims neither", () => {
-		const copy = abandoned(MessageMutation.copy);
-		assert.equal(hasAbandonedDelete(copy), false);
-		assert.equal(hasAbandonedMove(copy), false);
 	});
 });

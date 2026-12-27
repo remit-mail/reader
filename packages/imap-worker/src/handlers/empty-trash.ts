@@ -20,7 +20,6 @@ import {
 	MailboxCursorPausedError,
 	REFUSED_SYNC_STATUS,
 	recognisedUids,
-	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -146,9 +145,8 @@ export const handleEmptyTrash = async (
 	/**
 	 * The row, held against a move, or nothing when this sweep may not erase its
 	 * mail. The press marked what stood in Trash. Any other row came after it and
-	 * is marked here, unless the user confirmed only what was marked. One whose copy
-	 * was given up since the press stays, because the user counted on the copy. A mail
-	 * with a permanent delete of its own is that delete's to erase.
+	 * is marked here, unless the user confirmed only what was marked. A mail with a
+	 * permanent delete of its own is that delete's to erase.
 	 */
 	const hold = async (
 		message: MessageItem,
@@ -156,8 +154,7 @@ export const handleEmptyTrash = async (
 		if (awaitsOwnErase(message) && !isBeingErased(message)) return undefined;
 		if (
 			message.status === MessageStatus.active &&
-			(event.schemaVersion === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION ||
-				message.abandonedMutation === MessageMutation.copy)
+			event.schemaVersion === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
 		) {
 			return undefined;
 		}
@@ -304,11 +301,6 @@ export const handleEmptyTrash = async (
 					// when this sweep holds every row that names it, which the claim
 					// decides: an older split left some mails two rows, and the user can
 					// take one of them out.
-					const awaited = await sourcesOfWaitingCopies(
-						messageService,
-						accountId,
-						rows.map(({ messageId }) => messageId),
-					);
 					const held: MessageItem[] = [];
 					const notOnServer: MessageItem[] = [];
 					for (const message of rows) {
@@ -323,9 +315,9 @@ export const handleEmptyTrash = async (
 							}
 							continue;
 						}
-						const isNeeded =
-							awaited.has(message.messageId) || neededUids.has(message.uid);
-						const holding = isNeeded ? undefined : await hold(message);
+						const holding = neededUids.has(message.uid)
+							? undefined
+							: await hold(message);
 						if (holding) held.push(holding);
 					}
 					// Read before the claim, so a read that fails leaves no claimed row.
@@ -339,7 +331,6 @@ export const handleEmptyTrash = async (
 					// spared it stands for the mail.
 					const swept = await claimForErase(
 						messageService,
-						accountId,
 						trashMailboxId,
 						held.filter(({ uid }) => !unproven.has(uid)),
 					);

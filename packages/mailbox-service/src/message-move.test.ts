@@ -8,15 +8,12 @@ import type {
 } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { composeFolderRoleAppointmentName } from "@remit/data-ports/folder-role";
-import { deriveAddressId, deriveCopyMessageId } from "@remit/data-ports/id";
+import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	CanonicalMailboxRole,
-	MessageClassificationState,
 	SenderOverride,
 	SenderTrust,
 } from "@remit/domain-enums";
-import { BodySyncService } from "./body-sync.js";
-import { contentHashOf } from "./content-hash.js";
 import { decidePlacement } from "./heuristics/classifyPlacement.js";
 import {
 	MessageMoveService,
@@ -25,7 +22,6 @@ import {
 	UnconfirmedTrashMailboxError,
 } from "./message-move.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
-import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
@@ -38,9 +34,6 @@ import {
 	seedAccount,
 	seedMailbox,
 	seedMessage,
-	silentLog,
-	spamConfigFor,
-	syncFolder,
 } from "./test-helpers/test-store.js";
 
 type TrashSetup = "flagged" | "proposed" | "none" | "appointed" | "stale";
@@ -674,46 +667,6 @@ describe("moving a message", () => {
 		assert.ok(Date.now() - startedAt < 150);
 		assert.equal((await row(stranded)).mailboxId, archive.mailboxId);
 	});
-
-	for (const action of ["move", "delete", "copy"] as const) {
-		it(`refuses to ${action} a copy the server never confirms, writing nothing`, async () => {
-			await world();
-			const original = await rowIn(inbox, 5);
-			await service().copyMessage(
-				account.accountConfigId,
-				original,
-				archive.mailboxId,
-				account.accountId,
-			);
-			queue.length = 0;
-			const copy = deriveCopyMessageId(original, archive.mailboxId);
-			const before = await row(copy);
-
-			await assert.rejects(
-				action === "delete"
-					? service().deleteMessages(
-							account.accountConfigId,
-							[copy],
-							account.accountId,
-							{ permanent: true },
-						)
-					: service()[`${action}Message`](
-							account.accountConfigId,
-							copy,
-							inbox.mailboxId,
-							account.accountId,
-							archive.mailboxId,
-						),
-				(error: unknown) =>
-					error instanceof MessagePlacementUnsettledError &&
-					error.statusCode === 409 &&
-					error.publicApiError?.details?.reason === "in_flight",
-			);
-
-			assert.equal(queue.length, 0);
-			assert.deepEqual(await row(copy), before);
-		});
-	}
 });
 
 describe("deleting a message", () => {
@@ -880,251 +833,6 @@ describe("deleting a message", () => {
 				[moving, 907],
 				[settled, 11],
 			].sort(),
-		);
-	});
-});
-
-describe("copying a message", () => {
-	const copy = (messageIds: string[], destination: MailboxItem) =>
-		service().copyMessages(
-			account.accountConfigId,
-			messageIds,
-			destination.mailboxId,
-			account.accountId,
-		);
-
-	const COPIED = eml({
-		"Message-ID": "<copied@example.com>",
-		"List-Id": "LinkedIn Invitations <invitations.linkedin.com>",
-	});
-
-	const source = async () => {
-		const messageId = await arriveAt(store, imap, account, inbox, COPIED);
-		await new BodySyncService(
-			store.message,
-			store.storage(),
-			store.threadMessage,
-			store.address,
-			store.mailboxSpecialUse,
-			store.envelope,
-			new SyncWarningService(store.syncWarning),
-			spamConfigFor(store),
-			Number.POSITIVE_INFINITY,
-			silentLog,
-		).syncBodies(
-			[messageId],
-			account.accountId,
-			account.accountConfigId,
-			{
-				mailboxId: inbox.mailboxId,
-				fullPath: inbox.fullPath,
-				placement: "inbox",
-				uidValidity: inbox.uidValidity,
-				createdAt: inbox.createdAt,
-			},
-			async () => imap.connection(),
-			{
-				force: false,
-				concurrency: 1,
-				bytesInFlight: 1024 * 1024,
-				isLastAttempt: true,
-			},
-		);
-		return messageId;
-	};
-
-	const threads = async (messageId: string) =>
-		store.threadMessage.findAllByMessageId(account.accountConfigId, messageId);
-
-	it("derives the copy's id from source and destination and carries its derived fields", async () => {
-		await world();
-		const original = await source();
-
-		await copy([original], archive);
-
-		const copyId = deriveCopyMessageId(original, archive.mailboxId);
-		const copied = await row(copyId);
-		assert.equal(copied.mailboxId, archive.mailboxId);
-		assert.equal(
-			copied.classificationState,
-			MessageClassificationState.Examined,
-		);
-		assert.equal(copied.contentHash, contentHashOf(COPIED));
-		assert.equal((await threads(copyId))[0].listId, "invitations.linkedin.com");
-		assert.deepEqual(
-			queue.map((event) => event.body.type),
-			["MESSAGE_COPY"],
-		);
-	});
-
-	it("converges a replayed copy on one row", async () => {
-		await world();
-		const original = await source();
-
-		await copy([original], archive);
-		await copy([original], archive);
-
-		const copyId = deriveCopyMessageId(original, archive.mailboxId);
-		assert.equal((await threads(copyId)).length, 1);
-		assert.equal(
-			(await store.message.listAllByMailbox(archive.mailboxId)).length,
-			1,
-		);
-	});
-
-	it("takes the copy back when the queue refuses it, and leaves nothing in the list", async () => {
-		await world();
-		const original = await source();
-		capture.answer(async () => {
-			throw new Error("queue down");
-		});
-
-		await assert.rejects(copy([original], archive), /queue down/);
-
-		const copyId = deriveCopyMessageId(original, archive.mailboxId);
-		assert.deepEqual(
-			await store.message.listAllByMailbox(archive.mailboxId),
-			[],
-		);
-		assert.deepEqual(await threads(copyId), []);
-	});
-
-	it("keeps the copy that a second request asked for when the queue refuses the first", async () => {
-		await world();
-		const original = await source();
-		let isFirst = true;
-		capture.answer(async () => {
-			if (!isFirst) return;
-			isFirst = false;
-			await copy([original], archive);
-			throw new Error("queue down");
-		});
-
-		await assert.rejects(copy([original], archive), /queue down/);
-
-		const copyId = deriveCopyMessageId(original, archive.mailboxId);
-		assert.equal((await row(copyId)).status, "moving");
-		assert.equal((await threads(copyId)).length, 1);
-	});
-
-	it("adds no third row when the destination folder syncs the copy", async () => {
-		await world();
-		const original = await source();
-		await copy([original], archive);
-		const copyId = deriveCopyMessageId(original, archive.mailboxId);
-		const uid = imap.deliver("Archive", COPIED);
-		await store.message.updateUid(copyId, uid, archive.mailboxId);
-
-		await syncFolder(store, account, archive, imap);
-
-		assert.equal(
-			(await store.message.listAllByMailbox(archive.mailboxId)).length,
-			1,
-		);
-		assert.equal((await row(original)).mailboxId, inbox.mailboxId);
-		assert.equal((await threads(copyId)).length, 1);
-	});
-
-	it("deletes the copy or the original without touching the other", async () => {
-		await world();
-		const original = await source();
-		await copy([original], archive);
-		const copyId = deriveCopyMessageId(original, archive.mailboxId);
-		await store.message.updateUid(copyId, 77, archive.mailboxId);
-
-		await service().deleteMessages(
-			account.accountConfigId,
-			[copyId],
-			account.accountId,
-			{ permanent: true },
-		);
-
-		const hidden = async (messageId: string) =>
-			(await threads(messageId)).map((row) => row.isDeleted);
-		assert.deepEqual(await hidden(copyId), [true]);
-		assert.deepEqual(await hidden(original), [false]);
-	});
-
-	it("binds the confirmed pair once an in-flight move settles, and refuses a batch until then", async () => {
-		await world();
-		const settled = await rowIn(inbox, 11);
-		const moving = await midMove();
-
-		await assert.rejects(
-			copy([settled, moving], junk),
-			MessagePlacementUnsettledError,
-		);
-		assert.equal(queue.length, 0);
-
-		settleLater(moving);
-		await service().copyMessage(
-			account.accountConfigId,
-			moving,
-			inbox.mailboxId,
-			account.accountId,
-		);
-
-		assert.deepEqual(
-			queue.map((event) => [event.body.sourceMailboxId, event.body.uid]),
-			[[archive.mailboxId, 907]],
-		);
-	});
-});
-
-describe("copying a batch with a message that is being erased", () => {
-	it("copies none of it", async () => {
-		await world();
-		const stays = await rowIn(inbox, 11);
-		const erased = await rowIn(inbox, 12);
-		await service().deleteMessages(
-			account.accountConfigId,
-			[erased],
-			account.accountId,
-			{ permanent: true },
-		);
-
-		await assert.rejects(
-			service().copyMessages(
-				account.accountConfigId,
-				[stays, erased],
-				archive.mailboxId,
-				account.accountId,
-			),
-			MessagePlacementUnsettledError,
-		);
-
-		assert.deepEqual(
-			await store.message.listAllByMailbox(archive.mailboxId),
-			[],
-		);
-		assert.deepEqual(
-			queue.map((event) => event.body.type),
-			["MESSAGE_DELETE"],
-		);
-	});
-});
-
-describe("a copied message's body", () => {
-	it("stays findable by a word in it in the destination", async () => {
-		await world();
-		const original = await rowIn(inbox, 5);
-		await store.message.setSearchText(original, "the zygomorphic flower");
-
-		await service().copyMessage(
-			account.accountConfigId,
-			original,
-			archive.mailboxId,
-			account.accountId,
-		);
-
-		const found = await store.threadMessage.searchByDate(
-			account.accountConfigId,
-			{ query: "zygomorphic" },
-			{ mailboxIds: new Set([archive.mailboxId]) },
-		);
-		assert.deepEqual(
-			found.items.map((item) => item.messageId),
-			[deriveCopyMessageId(original, archive.mailboxId)],
 		);
 	});
 });

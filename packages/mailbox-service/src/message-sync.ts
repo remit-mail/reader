@@ -1,7 +1,6 @@
 import type {
 	BodyPartUpsertInput,
 	IAddressRepository,
-	IEnvelopeRepository,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
 	IMessageFlagPushRepository,
@@ -324,7 +323,6 @@ export class MessageSyncService {
 		 */
 		private mailboxSpecialUseService: IMailboxSpecialUseRepository,
 		private messageService: IMessageRepository,
-		private envelopeService: IEnvelopeRepository,
 		private addressService: IAddressRepository,
 		private threadMessageService: IThreadMessageRepository,
 		private syncWarningService: SyncWarningService,
@@ -417,13 +415,6 @@ export class MessageSyncService {
 			);
 			return emptySyncResult();
 		}
-
-		await this.restoreMissingStructure(
-			{ ...mailbox, uidValidity: box.uidvalidity },
-			accountId,
-			accountConfigId,
-			batchSize,
-		);
 
 		const cursor = parseChangeCursor(mailbox.highestModseq);
 		if (hasChangeCursor(cursor) && connection.supportsCondstore()) {
@@ -1369,58 +1360,6 @@ export class MessageSyncService {
 			removed,
 			listing,
 		});
-	}
-
-	/**
-	 * Messages the forwarded-message repair queued — their part rows dropped,
-	 * the lost row only on the mail server — are fetched again by UID and saved
-	 * through the same path as any other sighting, which writes their parts. No
-	 * watermark moves: these UIDs are already behind them. Each leaves the queue
-	 * once its own row was saved or once the server returns no usable row for it,
-	 * whatever parts came back. A repair whose save failed, whose row has to wait
-	 * or whose mail moved meanwhile stays queued, and the queue follows a message
-	 * to its new folder.
-	 */
-	private async restoreMissingStructure(
-		mailbox: MailboxItem,
-		accountId: string,
-		accountConfigId: string,
-		batchSize: number,
-	): Promise<void> {
-		const queued = await this.envelopeService.listQueuedStructureRefetches(
-			mailbox.mailboxId,
-			batchSize,
-		);
-		if (queued.length === 0) return;
-
-		const { batch, messages } = await this.fetchRound(
-			mailbox.mailboxId,
-			queued,
-		);
-		const applicable = messages.filter(hasEnvelope);
-		const { outcomes } = await this.applyBatch(
-			mailbox,
-			accountId,
-			accountConfigId,
-			applicable,
-			"Rewrite",
-		);
-		const served = new Set(applicable.map(({ uid }) => uid));
-		const saved = new Set(
-			syncedMessagesOf(outcomes).map(({ messageId }) => messageId),
-		);
-		const settled = batch
-			.filter(({ messageId, uid }) => saved.has(messageId) || !served.has(uid))
-			.map(({ messageId }) => messageId);
-		await this.envelopeService.clearStructureRefetches(settled);
-		this.log.info(
-			{
-				mailboxId: mailbox.mailboxId,
-				requested: batch.length,
-				settled: settled.length,
-			},
-			"Re-read the structure of messages the forwarded-message repair queued",
-		);
 	}
 
 	/**

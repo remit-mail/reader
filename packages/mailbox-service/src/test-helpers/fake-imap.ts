@@ -61,7 +61,6 @@ export type FakeImapVerb =
 	| "BODY"
 	| "STORE"
 	| "MOVE"
-	| "COPY"
 	| "EXPUNGE"
 	| "CREATE"
 	| "RENAME"
@@ -723,13 +722,9 @@ export class FakeImapConnection implements IImapConnection {
 		this.server.folder(path).subscribed = false;
 	};
 
-	private transfer = (
-		verb: "MOVE" | "COPY",
-		uids: UidSet,
-		destination: string,
-	) => {
+	private transfer = (uids: UidSet, destination: string) => {
 		this.server.run(
-			verb,
+			"MOVE",
 			`${this.selected} ${this.uidList(uids)} ${destination}`,
 		);
 		if (!this.server.hasFolder(destination)) {
@@ -737,10 +732,10 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const target = this.server.folder(destination);
 		const uidMap = new Map<number, number>();
-		if (this.server.ignoreNext.delete(verb)) {
+		if (this.server.ignoreNext.delete("MOVE")) {
 			return { destination, uidValidity: target.uidValidity, uidMap };
 		}
-		const source = verb === "MOVE" ? this.writable() : this.open();
+		const source = this.writable();
 		for (const uid of this.held(source, uids)) {
 			const stored = source.messages.get(uid);
 			if (!stored) continue;
@@ -750,30 +745,25 @@ export class FakeImapConnection implements IImapConnection {
 				flags: new Set(stored.flags),
 				modseq: this.server.bumpModseq(target),
 			});
-			if (verb === "MOVE") {
-				source.messages.delete(uid);
-				this.server.bumpModseq(source);
-			}
+			source.messages.delete(uid);
+			this.server.bumpModseq(source);
 			if (this.server.uidplus) uidMap.set(uid, next);
 		}
 		return { destination, uidValidity: target.uidValidity, uidMap };
 	};
 
 	moveMessages = async (uids: number[], destination: string) =>
-		this.transfer("MOVE", uids, destination);
+		this.transfer(uids, destination);
 
 	moveOut = async (uids: UidSet, destination: string): Promise<boolean> => {
 		try {
-			this.transfer("MOVE", uids, destination);
+			this.transfer(uids, destination);
 			return true;
 		} catch (error) {
 			if (error instanceof Error && "serverResponseCode" in error) return false;
 			throw error;
 		}
 	};
-
-	copyMessages = async (uids: number[], destination: string) =>
-		this.transfer("COPY", uids, destination);
 
 	deleteMessages = async (uids: UidSet): Promise<ErasedMail> => {
 		if (uids.length === 0) return { erased: [], unmarked: [] };
