@@ -71,7 +71,6 @@ export {
 	invitationSenderInEffect,
 	type PlannedEventUpdate,
 	planCreateSends,
-	planDeleteFanOut,
 	planDeleteSends,
 	planEventCreate,
 	planEventUpdate,
@@ -81,6 +80,7 @@ export {
 	sendingAccountFor,
 	sendsMail,
 	shapeScheduledUpdate,
+	shapeShortenedSeries,
 } from "./invitations.js";
 export {
 	type ParsedCalendar,
@@ -141,7 +141,11 @@ export {
 	shownPartOf,
 	versionOfPerson,
 } from "./resolve.js";
-export { messageSubjectOf, saysTheSame } from "./says-the-same.js";
+export {
+	isAboutOneDate,
+	messageSubjectOf,
+	saysTheSame,
+} from "./says-the-same.js";
 export {
 	applyAnswer,
 	applyGuestList,

@@ -67,11 +67,7 @@ export const saysTheSame = async (
 	return sayingOf(left.component) === sayingOf(right.component);
 };
 
-/**
- * The event a message is about, or the one date of it, as a text to compare. An
- * answer to one date carries that date alone.
- */
-export const messageSubjectOf = async (icalData: string): Promise<string> => {
+const subjectOf = async (icalData: string) => {
 	const read = await parseReply(icalData);
 	if (!read.ok) {
 		throw new Error(
@@ -79,6 +75,17 @@ export const messageSubjectOf = async (icalData: string): Promise<string> => {
 		);
 	}
 	const { uid, master } = read.value;
-	const date = master.getFirstProperty("recurrence-id");
+	return { uid, date: master.getFirstProperty("recurrence-id") };
+};
+
+/**
+ * The event a message is about, or the one date of it, as a text to compare. An
+ * answer to one date carries that date alone, and so does its cancellation.
+ */
+export const messageSubjectOf = async (icalData: string): Promise<string> => {
+	const { uid, date } = await subjectOf(icalData);
 	return JSON.stringify([uid, date?.toJSON() ?? null]);
 };
+
+export const isAboutOneDate = async (icalData: string): Promise<boolean> =>
+	Boolean((await subjectOf(icalData)).date);

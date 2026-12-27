@@ -682,6 +682,22 @@ describe("an answer that is there before its event", () => {
 		assert.deepEqual(await writes(), []);
 	});
 
+	it("stays when the person accepts the cancellation of one date", async () => {
+		await accept(await mailed(invitation({ rule: WEEKLY })));
+		const oneDate = invitation({ rule: "RECURRENCE-ID:20270901T090000Z" });
+
+		await accept(
+			await mailed(
+				oneDate.replace("METHOD:REQUEST", "METHOD:CANCEL"),
+				1,
+				CalendarInviteMethod.Cancel,
+			),
+		);
+
+		assert.ok(await inRemit(STAND_IN));
+		assert.equal((await changes()).length, 1);
+	});
+
 	it("is taken back at Google when the job sends it at that moment", async (t) => {
 		const event = await invited({}, true);
 		const card = await mailed();

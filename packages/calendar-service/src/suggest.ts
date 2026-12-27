@@ -11,7 +11,7 @@ import type ICAL from "ical.js";
 import type { CalendarResult } from "./errors.js";
 import { expandCalendar } from "./expand.js";
 import type { ParsedCalendar } from "./parse.js";
-import { parseCalendar } from "./parse.js";
+import { parseCalendar, parseEventPart } from "./parse.js";
 import { projectCalendar, readString } from "./project.js";
 import { toUtcIso } from "./time.js";
 import { CalendarWork, refusing } from "./work.js";
@@ -43,6 +43,22 @@ export const inviteMethodOf = (
 ): CalendarSuggestionItem["method"] =>
 	METHOD_BY_ICAL[readString(component, "method").toUpperCase()] ??
 	CalendarInviteMethod.None;
+
+/**
+ * The one date of a series that this mail cancels, as the `master`. Null for any
+ * other mail, also for the cancellation of a whole event.
+ */
+export const cancelledDateOf = async (
+	icalData: string,
+	work?: CalendarWork,
+): Promise<ParsedCalendar | null> => {
+	const part = await parseEventPart(icalData, work);
+	return part.ok &&
+		part.value.master.hasProperty("recurrence-id") &&
+		inviteMethodOf(part.value.component) === CalendarInviteMethod.Cancel
+		? part.value
+		: null;
+};
 
 /**
  * The facts a suggestion carries beside its bytes, read out of the message's
@@ -97,7 +113,9 @@ const projectInvitation = async (
 	work: CalendarWork,
 ): Promise<CalendarResult<CalendarSuggestionProjection>> => {
 	work.spend(CARD_WORK);
-	const parsed = await parseCalendar(icalData, work);
+	const event = await parseCalendar(icalData, work);
+	const date = event.ok ? null : await cancelledDateOf(icalData, work);
+	const parsed = date ? { ok: true as const, value: date } : event;
 	if (!parsed.ok) return parsed;
 
 	const projection = projectCalendar(parsed.value, timezone);
@@ -151,7 +169,7 @@ export interface RecordedCalendarSuggestion {
  * missed the older revision because it sat on page two would leave two live
  * cards for one event.
  */
-const listInState = async (
+export const listInState = async (
 	repo: ICalendarSuggestionRepository,
 	accountConfigId: string,
 	state: CalendarSuggestionItem["state"],
@@ -182,7 +200,8 @@ const listInState = async (
  * Only a `Pending` suggestion is superseded. An answered one is a decision the
  * user already took, and a later message does not get to erase it — a
  * cancellation of an accepted event arrives as its own `Cancel` suggestion and
- * waits for the user like everything else.
+ * waits for the user like everything else. The cancellation of one date retires
+ * nothing: the invitation to the other dates still stands.
  *
  * The new row is written before the old ones are retired. A failure between
  * the two leaves two live cards, which a person can see and act on; the other
@@ -217,6 +236,13 @@ export const recordCalendarSuggestion = async (
 		icalData: input.icalData,
 		...projection.value,
 	});
+
+	if (
+		suggestion.method === CalendarInviteMethod.Cancel &&
+		(await cancelledDateOf(input.icalData))
+	) {
+		return { ok: true, value: { suggestion, superseded: [] } };
+	}
 
 	const olderRevision = (candidate: CalendarSuggestionItem): boolean =>
 		candidate.icalUid === suggestion.icalUid &&
