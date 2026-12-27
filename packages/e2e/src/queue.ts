@@ -15,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
-import { waitFor } from "./api.js";
+import { type ApiClient, waitFor } from "./api.js";
 import { queueApi } from "./env.js";
 
 /**
@@ -130,11 +130,23 @@ export const enqueueBodySync = async (
  * The self-hosted worker serves every queue over the same connections, so any
  * folder job does this. The source-built lane runs one process per queue, and
  * there only a job on the same queue does.
+ *
+ * It waits for the folder's own sync time and not for the queue, which holds the
+ * jobs of every account. A sync round comes first, so that no other sync of the
+ * folder is still under way and can be taken for this one.
  */
 export const leaveFolderOpen = async (
+	api: ApiClient,
 	accountId: string,
 	mailboxId: string,
 ): Promise<void> => {
+	const lastSyncedAt = async (): Promise<number> =>
+		(await api.getSyncStatus(accountId)).mailboxes.find(
+			(mailbox) => mailbox.mailboxId === mailboxId,
+		)?.lastSyncedAt ?? 0;
+
+	await api.completeSyncRound(accountId);
+	const before = await lastSyncedAt();
 	const eventId = randomUUID();
 	await sqs("SendMessage", {
 		QueueName: MAILBOXES_QUEUE,
@@ -148,7 +160,10 @@ export const leaveFolderOpen = async (
 			timestamp: Date.now(),
 		}),
 	});
-	await waitForQueueDrained(MAILBOXES_QUEUE);
+	await waitFor(lastSyncedAt, (at) => at > before, {
+		timeoutMs: 90_000,
+		what: "the sync that leaves the folder open",
+	});
 };
 
 /**

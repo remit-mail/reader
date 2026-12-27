@@ -98,8 +98,7 @@ test.describe("Sync", () => {
 
 		const run = await provisionIsolatedRun("E2E Sync Open Folder");
 		const api = new ApiClient(run);
-		await api.completeSyncRound(run.accountId);
-		await leaveFolderOpen(run.accountId, run.inboxId);
+		await leaveFolderOpen(api, run.accountId, run.inboxId);
 
 		const subject = `Arrived while the inbox was open ${Date.now()}`;
 		await appendMessages(run.imapUser, [{ subject }]);
