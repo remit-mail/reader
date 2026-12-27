@@ -1,5 +1,4 @@
 import { ConflictError, NotFoundError } from "./errors.js";
-import type { IAccountConfigRepository } from "./interfaces/account-config.js";
 import type { AccountConfigItem, CreateAccountConfigInput } from "./types.js";
 
 export interface AccountConfigCreator {
@@ -53,25 +52,6 @@ export const ensureAccountConfig = async (
 		.catch(async (err: unknown) => {
 			if (err instanceof ConflictError)
 				return keptConfig(await accountConfig.get(accountConfigId));
-			throw err;
-		});
-};
-
-/**
- * Marks the AccountConfig row as deleted, which starts its removal. Somebody who
- * only ever used what needs no row gets one that has the mark from the start: the
- * removal goes by it.
- */
-export const markAccountConfigDeleted = async (
-	accountConfig: Pick<IAccountConfigRepository, "create" | "update">,
-	accountConfigId: string,
-): Promise<void> => {
-	const mark = { state: "deleting" as const, deletedAt: Date.now() };
-	await accountConfig
-		.create({ accountConfigId, userId: accountConfigId, ...mark })
-		.catch((err: unknown) => {
-			if (err instanceof ConflictError)
-				return accountConfig.update(accountConfigId, mark);
 			throw err;
 		});
 };
