@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { singleEvent } from "./fixtures.js";
+import { AMSTERDAM_VTIMEZONE, singleEvent } from "./fixtures.js";
 import { whenInWords } from "./words.js";
 
 const textOf = (...lines: string[]): Promise<string> =>
@@ -105,11 +105,6 @@ describe("whenInWords", () => {
 			"On the dates in the calendar part of this mail",
 			"none",
 		],
-		[
-			"FREQ=SECONDLY;UNTIL=20991231T000000Z",
-			"On the dates in the calendar part of this mail",
-			"too far ahead to say",
-		],
 	] as const) {
 		it(`says how ${rule} repeats`, async () => {
 			const [, ...lines] = (await textOf(...LUNCH, `RRULE:${rule}`)).split(
@@ -123,6 +118,20 @@ describe("whenInWords", () => {
 			]);
 		});
 	}
+
+	it("has a text for a series that takes too much work to count", async () => {
+		const endless = singleEvent(...LUNCH, "RRULE:FREQ=SECONDLY;COUNT=9999999");
+		const [head, event] = endless.split("BEGIN:VEVENT");
+		const zone = AMSTERDAM_VTIMEZONE.join("\r\n");
+
+		const text = await whenInWords(
+			`${head}${zone}\r\nBEGIN:VEVENT${event}`,
+			"UTC",
+		);
+
+		assert.match(text, /^When: Wednesday, 2 September 2026, 10:00/);
+		assert.match(text, /\nLast date: too far ahead to say\n$/);
+	});
 
 	it("starts and ends a series with a date that was not taken out", async () => {
 		const text = await textOf(

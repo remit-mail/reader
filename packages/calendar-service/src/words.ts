@@ -100,31 +100,35 @@ const ruleInWords = (
 	}
 };
 
-/**
- * The first date a series shows and, when it ends, the last one. A series that
- * takes more work than an event may cost goes without the last one, because its
- * mail has to go out.
- */
-const shownDates = (
+const firstShown = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
-	ends: boolean,
-): { first?: ICAL.Time; last?: ICAL.Time } => {
-	let first: ICAL.Time | undefined;
+): ICAL.Time | undefined => {
+	for (const { time, removed } of datesOf(calendar, collectionTimezone)) {
+		if (!removed) return time;
+	}
+	return undefined;
+};
+
+/**
+ * Undefined for a series that takes more work than an event may cost: its mail
+ * has to go out too. Nothing can be read from the event after that.
+ */
+const lastShown = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+): ICAL.Time | undefined => {
 	let last: ICAL.Time | undefined;
 	try {
 		for (const { time, removed } of datesOf(calendar, collectionTimezone)) {
 			calendar.work.spend(20);
-			if (removed) continue;
-			first ??= time;
-			if (!ends) break;
-			last = time;
+			if (!removed) last = time;
 		}
 	} catch (error) {
 		if (!(error instanceof EventRefused)) throw error;
-		return { first };
+		return undefined;
 	}
-	return { first, last };
+	return last;
 };
 
 /** What the clock shows at a time, for a formatter that is set to UTC. */
@@ -163,16 +167,7 @@ export const whenInWords = async (
 	}
 	const { master, overrides } = read.value;
 	const { startDate } = new ICAL.Event(master);
-	const rules = master
-		.getAllProperties("rrule")
-		.map((property) => property.getFirstValue())
-		.filter((rule) => rule instanceof ICAL.Recur);
-	const ends = rules.every((rule) => rule.isFinite());
-	const { first = startDate, last } = shownDates(
-		read.value,
-		collectionTimezone,
-		ends,
-	);
+	const first = firstShown(read.value, collectionTimezone) ?? startDate;
 	const end = first.clone();
 	end.addDuration(durationOf(master));
 
@@ -182,15 +177,26 @@ export const whenInWords = async (
 			`${DAY.formatRange(from, Math.max(from, shownAt(end) - 86_400_000))}, all day`
 		: `${DAY_AND_TIME.formatRange(from, shownAt(end))}, ${zoneInWords(first, dtStartTzid(master), collectionTimezone)}`;
 	const lines = [`When: ${when}`];
+
+	const rules = master
+		.getAllProperties("rrule")
+		.map((property) => property.getFirstValue())
+		.filter((rule) => rule instanceof ICAL.Recur);
 	if (rules.length > 0 || master.hasProperty("rdate")) {
 		const [rule, ...others] = rules;
 		const repeats =
 			rule && others.length === 0 ? ruleInWords(rule, startDate) : undefined;
-		const lastDate = last ? DAY.format(shownAt(last)) : "too far ahead to say";
 		lines.push(
 			`Repeats: ${repeats ?? "On the dates in the calendar part of this mail"}`,
-			`Last date: ${ends ? lastDate : "none"}`,
 		);
+		if (rules.every((one) => one.isFinite())) {
+			const last = lastShown(read.value, collectionTimezone);
+			lines.push(
+				`Last date: ${last ? DAY.format(shownAt(last)) : "too far ahead to say"}`,
+			);
+		} else {
+			lines.push("Last date: none");
+		}
 	}
 	if (
 		overrides.length > 0 ||
