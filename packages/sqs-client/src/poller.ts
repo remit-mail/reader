@@ -109,7 +109,7 @@ const pollTarget = async (
 
 	await target.beforeFirstReceive?.();
 	const giveBack = target.triesEarly
-		? await readEarlyTry(sqs, target.queueUrl, visibilityTimeout)
+		? await readEarlyTry(sqs, target.queueUrl)
 		: undefined;
 
 	while (!isShuttingDown()) {
@@ -145,10 +145,7 @@ const pollTarget = async (
 					MaxNumberOfMessages: maxMessages,
 					WaitTimeSeconds: LONG_POLL_WAIT_SECONDS,
 					VisibilityTimeout: visibilityTimeout,
-					MessageSystemAttributeNames: [
-						"ApproximateReceiveCount",
-						"ApproximateFirstReceiveTimestamp",
-					],
+					MessageSystemAttributeNames: ["ApproximateReceiveCount"],
 				}),
 				{ abortSignal: shutdownSignal },
 			);
@@ -169,9 +166,6 @@ const pollTarget = async (
 							receiptHandle: m.ReceiptHandle,
 							body: m.Body,
 							receiveCount: m.Attributes?.ApproximateReceiveCount ?? "1",
-							firstReceivedAt: Number(
-								m.Attributes?.ApproximateFirstReceiveTimestamp,
-							),
 						},
 					]
 				: [],

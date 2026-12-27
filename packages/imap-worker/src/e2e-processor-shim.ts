@@ -8,7 +8,6 @@ import {
 import { createLogger } from "@remit/logger";
 import { installNodeLogger } from "@remit/logger-lambda/node";
 import { readEarlyTry } from "@remit/sqs-client/early-try";
-import { DEFAULT_VISIBILITY_TIMEOUT_SECONDS } from "@remit/sqs-client/poller";
 import { createSqsClient } from "@remit/sqs-client/producer";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
 import { env } from "expect-env";
@@ -132,7 +131,7 @@ if (cluster.isPrimary) {
 		log.info({ maxMessages }, "Worker started, polling...");
 		const giveBack =
 			queueUrl === env.SQS_QUEUE_URL_MAILBOXES
-				? await readEarlyTry(sqs, queueUrl, DEFAULT_VISIBILITY_TIMEOUT_SECONDS)
+				? await readEarlyTry(sqs, queueUrl)
 				: undefined;
 
 		let consecutiveEmptyPolls = 0;
@@ -147,11 +146,8 @@ if (cluster.isPrimary) {
 					QueueUrl: queueUrl,
 					MaxNumberOfMessages: maxMessages,
 					WaitTimeSeconds: waitTime,
-					VisibilityTimeout: DEFAULT_VISIBILITY_TIMEOUT_SECONDS,
-					MessageSystemAttributeNames: [
-						"ApproximateReceiveCount",
-						"ApproximateFirstReceiveTimestamp",
-					],
+					VisibilityTimeout: 300,
+					MessageSystemAttributeNames: ["ApproximateReceiveCount"],
 				}),
 			);
 
@@ -170,9 +166,6 @@ if (cluster.isPrimary) {
 								receiptHandle: m.ReceiptHandle,
 								body: m.Body,
 								receiveCount: m.Attributes?.ApproximateReceiveCount ?? "1",
-								firstReceivedAt: Number(
-									m.Attributes?.ApproximateFirstReceiveTimestamp,
-								),
 							},
 						]
 					: [],
