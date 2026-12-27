@@ -934,6 +934,17 @@ export const createCalendarEventFor = async (
 	};
 };
 
+/** Edits an event as it was read before. When it changed since, the caller reads it again. */
+const updateAsRead = async (
+	...edit: Parameters<typeof updateCalendarEventFor>
+): ReturnType<typeof updateCalendarEventFor> => {
+	const updated = await updateCalendarEventFor(...edit);
+	if (!updated.ok && updated.error.code === "EtagMismatch") {
+		throw new CalendarOvertakenError();
+	}
+	return updated;
+};
+
 /** Guests that the input says nothing about stay: a program adds them afterwards. */
 const makeAgain = async (
 	deps: CalendarEventDeps,
@@ -944,7 +955,7 @@ const makeAgain = async (
 	const { master } = await parsedOrThrow(object);
 	const fields = await fieldsOfFirstPart(deps, collection, input);
 	if (!fields.ok) return fields;
-	const again = await updateCalendarEventFor(
+	const again = await updateAsRead(
 		deps,
 		collection.accountConfigId,
 		{
@@ -952,7 +963,7 @@ const makeAgain = async (
 			calendarObjectId: object.calendarObjectId,
 			scope: RecurrenceScope.All,
 			recurrenceId: "",
-			ifMatch: undefined,
+			ifMatch: object.etag,
 		},
 		fields.value,
 		{

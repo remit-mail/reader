@@ -1072,6 +1072,40 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			}
 		});
 
+		it("shows every date of a series once when this and following changes while the second save looks for later parts", async () => {
+			const eventId = anEventId();
+			const event = await create({ eventId, ...DAILY })();
+			const { calendarObject } = client;
+			let isCut = false;
+			const slow = {
+				...caller,
+				client: {
+					...caller.client,
+					calendarObject: Object.assign(Object.create(calendarObject), {
+						listByUidPrefix: async (
+							...asked: Parameters<typeof calendarObject.listByUidPrefix>
+						) => {
+							const found = await calendarObject.listByUidPrefix(...asked);
+							if (!isCut) {
+								isCut = true;
+								await changeFollowing(event);
+							}
+							return found;
+						},
+					}),
+				},
+			};
+
+			await create({ eventId, ...DAILY, summary: "Brunch" }, slow)();
+
+			assert.deepEqual(await shown(), [
+				"02 Brunch",
+				"03 Brunch",
+				"04 Brunch",
+				...DINNERS,
+			]);
+		});
+
 		/** An event of somebody else, with the reader as its guest. */
 		const invitation = async (
 			series: string[] = [],
