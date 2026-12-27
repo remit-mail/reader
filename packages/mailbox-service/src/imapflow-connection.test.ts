@@ -106,6 +106,7 @@ const buildConnectionWithClient = (client: unknown): ImapFlowConnection => {
 		user: "alice@example.com",
 		credentials: { kind: "password", password: "x" },
 		tls: false,
+		startTls: false,
 		transport: nodeTransport(),
 	});
 	Object.assign(connection as unknown as Record<string, unknown>, {

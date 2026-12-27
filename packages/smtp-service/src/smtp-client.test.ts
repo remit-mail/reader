@@ -7,6 +7,7 @@ import {
 	type SmtpConfig,
 	SmtpConnectionError,
 	type SmtpCredentials,
+	StartTlsMissingError,
 	sendMail,
 	verifySmtpConnection,
 } from "./smtp-client.js";
@@ -29,6 +30,7 @@ const configFor = (
 	host: "127.0.0.1",
 	port,
 	secure: false,
+	startTls: false,
 	user: "user@example.com",
 	credentials,
 	connectionTimeout: 2000,
@@ -439,6 +441,45 @@ describe("sendMail", () => {
 			assert.equal(result.success, true);
 			assert.equal(server.mails.length, 1);
 		});
+	});
+});
+
+describe("a required STARTTLS", () => {
+	const attempt = async (answers: Record<string, string | undefined>) => {
+		const server = await startFakeSmtp({
+			onCommand: (line, socket) => {
+				const answer = answers[line.trim().split(" ")[0]];
+				if (answer) socket.write(`${answer}\r\n`);
+				return answer !== undefined;
+			},
+		});
+		const config = { ...configFor(server.port), startTls: true };
+		const error: unknown = await sendMail(config, testMessage).catch(
+			(failure) => failure,
+		);
+		server.close();
+		assert.ok(error instanceof SmtpConnectionError);
+		assert.equal(error.afterData, false);
+		assert.deepEqual([server.authCommands, server.received], [[], []]);
+		return error;
+	};
+
+	it("stops before the login when the server has none", async () => {
+		for (const answers of [
+			{},
+			{ EHLO: "500 unrecognized" },
+			{ EHLO: "502 not implemented" },
+		]) {
+			const error = await attempt(answers);
+			assert.ok(error instanceof StartTlsMissingError);
+			assert.match(error.message, /doesn't offer STARTTLS/);
+		}
+	});
+
+	it("can pass later when the server can't do it right now", async () => {
+		const error = await attempt({ STARTTLS: "454 4.7.0 Not now" });
+		assert.ok(!(error instanceof StartTlsMissingError));
+		assert.match(error.message, /right now: 454 4\.7\.0 Not now$/);
 	});
 });
 

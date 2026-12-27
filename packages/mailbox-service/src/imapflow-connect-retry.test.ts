@@ -24,12 +24,15 @@ const listen = (server: Server): Promise<number> =>
 	});
 
 /** Each answer is the server's reply to one command, `TAG` standing for its tag. */
-const imapServer = async (answers: Record<string, string>) => {
+const imapServer = async (
+	answers: Record<string, string>,
+	greeting = "OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2] ready",
+) => {
 	const state = { connections: 0, commands: [] as string[] };
 	const server = createServer((socket) => {
 		state.connections++;
 		sockets.push(socket);
-		socket.write("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2] ready\r\n");
+		socket.write(`* ${greeting}\r\n`);
 		let buffered = "";
 		socket.on("data", (chunk) => {
 			buffered += chunk.toString();
@@ -70,6 +73,7 @@ const connectionTo = (
 	port: number,
 	transport: ImapTransport = nodeTransport(),
 	credentials: MailCredentials = { kind: "password", password: "s3cr3t" },
+	startTls = false,
 ) =>
 	new ImapFlowConnection({
 		host: "127.0.0.1",
@@ -77,6 +81,7 @@ const connectionTo = (
 		user: "alice@example.com",
 		credentials,
 		tls: false,
+		startTls,
 		transport,
 	});
 
@@ -139,6 +144,24 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 				assert.equal(state.connections, 1);
 			});
 		}
+	}
+
+	for (const greeting of [undefined, "PREAUTH ready"]) {
+		it(`stops before the login, and doesn't ask again, without a required STARTTLS (${greeting ?? "OK"})`, async () => {
+			const { port, state } = await imapServer({}, greeting);
+
+			await assert.rejects(
+				connectionTo(port, undefined, undefined, true).connect(),
+				(error: unknown) => {
+					assert.ok(error instanceof MailConnectionError);
+					assert.equal(error.kind, "network");
+					assert.match(error.message, /doesn't offer STARTTLS/);
+					return true;
+				},
+			);
+			assert.equal(state.connections, 1);
+			assert.ok(!state.commands.includes("LOGIN"));
+		});
 	}
 
 	it("opens the session through the transport the host configured", async () => {
