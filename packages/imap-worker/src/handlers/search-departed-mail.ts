@@ -394,8 +394,10 @@ const search = async (
 		}
 	}
 	if (areOthersWaiting) isMoreLeft = true;
-	// While all of these wait for their second look, the last one asks for the round.
 	const isAnswered = unproven.length < rows.size;
+	// A round finds the mails that wait for their second look again, before the others
+	// have their turn. So the last second look asks for it.
+	const isRoundLater = !isAnswered || (areOthersWaiting && unproven.length > 0);
 	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
 		await requestSearch(emitFrom(ctx), account, messageId, {
 			departedFrom: mailboxId,
@@ -403,7 +405,7 @@ const search = async (
 			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
 			isMoreLeft:
 				isMoreLeft &&
-				!isAnswered &&
+				isRoundLater &&
 				at + MAILS_PER_SECOND_LOOK >= unproven.length,
 		});
 	}
@@ -443,7 +445,7 @@ const search = async (
 			`Some mail that left ${mailboxId} has no answer yet; asking once more`,
 		);
 	}
-	if (isMoreLeft && isAnswered) {
+	if (isMoreLeft && !isRoundLater) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 	}
 	const isOwnUnproven = unproven.some(

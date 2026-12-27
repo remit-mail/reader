@@ -360,6 +360,47 @@ describe("labelled mails with copies that were deleted together", () => {
 	}
 });
 
+describe("a mail without a Date, which gets a second look", () => {
+	it("is not searched for again before that look, which asks for the round of the others", async () => {
+		const a = await arrange();
+		const { w, folders, finish, sent } = a;
+		const { Projects, Trash } = folders;
+		const raw = mail("<undated@example.com>").toString();
+		w.imap.deliver("Projects", Buffer.from(raw.replace(/^Date: .*\r\n/m, "")));
+		await w.sync(Projects.mailboxId);
+		const [undated] = await w.client.message.listAllByMailbox(
+			Projects.mailboxId,
+		);
+		assert.ok(undated);
+		const deleted = await labelled(w, Projects);
+		const copyId = await copyInArchive(a, deleted, "same");
+		sent();
+		await askFor("move to Trash", w, deleted.messageId, Projects, Trash);
+		w.imap.empty("Projects");
+		for (const job of sent()) await run(job, w.ctx(), 1);
+		await finish(undefined, away(w));
+
+		await w.sync(Projects.mailboxId);
+		const [secondSync] = sent();
+		assert.ok(secondSync);
+		await run(secondSync, w.ctx(), 1);
+		const [search] = sent();
+		assert.equal(search?.type, "PLACEMENT_MOVE_PUSH");
+		await run(search, w.ctx(), 1);
+		const after = sent();
+		assert.deepEqual(
+			after.map(({ type }) => type),
+			["PLACEMENT_MOVE_PUSH"],
+		);
+		assert.ok(await w.row(undated.messageId));
+
+		await finish(after);
+		assert.equal(await w.row(undated.messageId), undefined);
+		assert.equal(await w.row(deleted.messageId), undefined);
+		assert.equal(await labels(w, copyId), 1);
+	});
+});
+
 describe("a labelled mail whose copy is on its way out", () => {
 	it("is left without an answer, and doesn't have its folder searched again and again for the others", async () => {
 		const a = await arrange();
