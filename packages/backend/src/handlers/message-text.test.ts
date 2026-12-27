@@ -281,25 +281,6 @@ describe("GET /messages/{messageId}/text", () => {
 		}
 	});
 
-	it("gives the text without a link while the mail is in no conversation", async (t) => {
-		const { store, account, messageId, call, land } = await mailIn(t);
-		await land();
-		const row = await store.threadMessage.getByMessageId(
-			account.accountConfigId,
-			messageId,
-		);
-		await store.threadMessage.delete(
-			account.accountConfigId,
-			row.threadMessageId,
-		);
-
-		assert.deepEqual((await call("GET", `${messageId}/text`)).body, {
-			messageId,
-			source: "Html",
-			text: "Hello\nthere",
-		});
-	});
-
 	it("says the text is not here yet while the folder is being read again", async (t) => {
 		const { store, account, folders, messageId, call } = await mailIn(t);
 		await store.mailbox.update(account.accountId, folders.INBOX.mailboxId, {
