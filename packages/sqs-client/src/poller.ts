@@ -11,6 +11,7 @@ import type {
 	SQSEvent,
 	SQSHandler,
 } from "aws-lambda";
+import { readEarlyTry } from "./early-try.js";
 import {
 	clearHeartbeats,
 	createHeartbeat,
@@ -48,6 +49,8 @@ export interface QueuePollerTarget {
 	 * its own. One when it is left out.
 	 */
 	readonly loops?: number;
+	/** Whether a failed job gets an early try (see early-try.ts). */
+	readonly triesEarly?: boolean;
 	/**
 	 * What this queue's handler has to know before it gets a message. The other
 	 * targets do not wait for it. A failure ends the process, as a failed receive
@@ -105,6 +108,9 @@ const pollTarget = async (
 	const LONG_POLL_WAIT_SECONDS = 20;
 
 	await target.beforeFirstReceive?.();
+	const giveBack = target.triesEarly
+		? await readEarlyTry(sqs, target.queueUrl)
+		: undefined;
 
 	while (!isShuttingDown()) {
 		// Top of the receive attempt, before the long poll: this loop's own file,
@@ -230,6 +236,16 @@ const pollTarget = async (
 				),
 			),
 		);
+
+		// Only now: the handler is done with the job, so no second worker can get one
+		// that still runs.
+		if (giveBack) {
+			await Promise.all(
+				messages
+					.filter((m) => failedIds.has(m.messageId))
+					.map((m) => giveBack({ ...m, receiveCount: Number(m.receiveCount) })),
+			);
+		}
 
 		log.info(
 			{

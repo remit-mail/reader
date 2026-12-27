@@ -30,7 +30,7 @@ export const queryResponse = (
 	metadata(requestId) +
 	`</${action}Response>`;
 
-/** For actions with no result payload (DeleteMessage, PurgeQueue). */
+/** For actions with no result payload (DeleteMessage, ChangeMessageVisibility, PurgeQueue). */
 export const queryResponseNoResult = (
 	action: string,
 	requestId: string,

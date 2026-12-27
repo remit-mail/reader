@@ -37,6 +37,7 @@ await runQueuePoller({
 			handler,
 			functionName: "imap-worker-mailboxes",
 			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MAILBOXES),
+			triesEarly: true,
 		},
 		{
 			queueUrl: env.SQS_QUEUE_URL_MESSAGES,

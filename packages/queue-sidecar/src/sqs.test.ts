@@ -18,6 +18,7 @@ import {
 } from "@aws-sdk/client-sqs";
 import { AwsQueryProtocol } from "@aws-sdk/core/protocols";
 import { readDeliveryLimit } from "@remit/sqs-client/delivery-limit";
+import { runQueuePoller } from "@remit/sqs-client/poller";
 import { bootstrapQueues, parseQueuesConfig } from "./queues-config.js";
 import { createSidecarServer } from "./server.js";
 import { QueueStore } from "./store.js";
@@ -44,6 +45,13 @@ const config = parseQueuesConfig({
 			deadLetter: { name: "work-dlq", maxReceiveCount: 2 },
 		},
 		{ name: "work-dlq", visibilityTimeoutSeconds: 30 },
+		{
+			name: "folders.fifo",
+			fifo: true,
+			visibilityTimeoutSeconds: 1,
+			deadLetter: { name: "folders-dlq.fifo", maxReceiveCount: 4 },
+		},
+		{ name: "folders-dlq.fifo", fifo: true, visibilityTimeoutSeconds: 30 },
 	],
 });
 
@@ -428,6 +436,47 @@ describe("SQS wire protocol via the AWS SDK", () => {
 			readDeliveryLimit(h.queueUrl("work-dlq")),
 			/has no redrive policy/,
 		);
+	});
+
+	it("runs the next job of an account soon after a job that failed once", async () => {
+		const url = h.queueUrl("folders.fifo");
+		for (const body of ["fails once", "next"]) {
+			await h.client.send(
+				new SendMessageCommand({
+					QueueUrl: url,
+					MessageBody: body,
+					MessageGroupId: "anna",
+					MessageDeduplicationId: body,
+				}),
+			);
+		}
+		const ran: string[] = [];
+		const startedAt = Date.now();
+
+		await runQueuePoller({
+			targets: [
+				{
+					queueUrl: url,
+					functionName: "test",
+					triesEarly: true,
+					visibilityTimeoutSeconds: 60,
+					handler: async ({ Records: [record] }) => {
+						ran.push(record.body);
+						if (record.body === "next") process.emit("SIGWINCH", "SIGWINCH");
+						return {
+							batchItemFailures:
+								ran.length === 1 ? [{ itemIdentifier: record.messageId }] : [],
+						};
+					},
+				},
+			],
+			log: { info: () => {}, error: () => {} },
+			signals: ["SIGWINCH"],
+		});
+
+		assert.deepEqual(ran, ["fails once", "fails once", "next"]);
+		const waited = Date.now() - startedAt;
+		assert.ok(waited >= 900 && waited < 10_000, `waited ${waited} ms`);
 	});
 
 	it("keeps enqueued messages across a sidecar restart", async () => {

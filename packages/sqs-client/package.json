@@ -17,6 +17,10 @@
 			"types": "./src/delivery-limit.ts",
 			"default": "./src/delivery-limit.ts"
 		},
+		"./early-try": {
+			"types": "./src/early-try.ts",
+			"default": "./src/early-try.ts"
+		},
 		"./heartbeat": {
 			"types": "./src/heartbeat.ts",
 			"default": "./src/heartbeat.ts"
@@ -45,6 +49,10 @@
 			"./delivery-limit": {
 				"types": "./dist/delivery-limit.d.ts",
 				"default": "./dist/delivery-limit.js"
+			},
+			"./early-try": {
+				"types": "./dist/early-try.d.ts",
+				"default": "./dist/early-try.js"
 			},
 			"./heartbeat": {
 				"types": "./dist/heartbeat.d.ts",

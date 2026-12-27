@@ -7,6 +7,7 @@ import {
 } from "@aws-sdk/client-sqs";
 import { createLogger } from "@remit/logger";
 import { installNodeLogger } from "@remit/logger-lambda/node";
+import { readEarlyTry } from "@remit/sqs-client/early-try";
 import { createSqsClient } from "@remit/sqs-client/producer";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
 import { env } from "expect-env";
@@ -128,6 +129,10 @@ if (cluster.isPrimary) {
 
 	const pollQueue = async (): Promise<void> => {
 		log.info({ maxMessages }, "Worker started, polling...");
+		const giveBack =
+			queueUrl === env.SQS_QUEUE_URL_MAILBOXES
+				? await readEarlyTry(sqs, queueUrl)
+				: undefined;
 
 		let consecutiveEmptyPolls = 0;
 
@@ -212,6 +217,12 @@ if (cluster.isPrimary) {
 						ReceiptHandle: message.receiptHandle,
 					}),
 				);
+			}
+
+			if (giveBack) {
+				for (const m of messages.filter((m) => failedIds.has(m.messageId))) {
+					await giveBack({ ...m, receiveCount: Number(m.receiveCount) });
+				}
 			}
 
 			log.info(

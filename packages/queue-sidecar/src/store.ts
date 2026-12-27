@@ -438,6 +438,29 @@ export class QueueStore {
 			.run();
 	}
 
+	/**
+	 * When a message that a worker holds can be received again. A handle that is no
+	 * longer the last one changes nothing: another worker has the message by then.
+	 */
+	changeVisibility(
+		queueName: string,
+		receiptHandle: string,
+		visibilityTimeoutSeconds: number,
+		now = Date.now(),
+	): void {
+		this.requireQueue(queueName);
+		this.db
+			.update(messages)
+			.set({ visibleAt: now + visibilityTimeoutSeconds * 1000 })
+			.where(
+				and(
+					eq(messages.queueName, queueName),
+					eq(messages.receiptHandle, receiptHandle),
+				),
+			)
+			.run();
+	}
+
 	purgeQueue(queueName: string): void {
 		this.requireQueue(queueName);
 		this.db.delete(messages).where(eq(messages.queueName, queueName)).run();
