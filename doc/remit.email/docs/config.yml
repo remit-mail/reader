@@ -19,6 +19,7 @@ nav:
       - operations/updating.md
       - operations/backup.md
       - operations/mcp.md
+      - operations/google-sign-in.md
   - items:
       - security.md
       - roadmap.md
