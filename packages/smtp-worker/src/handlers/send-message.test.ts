@@ -1488,6 +1488,19 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		assert.deepEqual(w.failures, ["auth"]);
 	});
 
+	it("keeps the server's words when it takes no sign-in right now", async () => {
+		w.close();
+		w = await openWorld({ authResponse: "454 4.7.0 Try later\r\n" });
+		const a = await arrange(w);
+
+		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
+
+		assert.equal(
+			(await outboxRow(w, a)).lastError,
+			"The mail server can't take this message right now. Send it again later. The server said: 454 4.7.0 Try later",
+		);
+	});
+
 	it("settles a refused connection at `failed` on the context's budget", async () => {
 		const a = await arrange(w);
 
