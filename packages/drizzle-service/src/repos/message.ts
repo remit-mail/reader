@@ -1116,14 +1116,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				and(
 					eq(syncWarningTable.accountConfigId, accountConfigId),
 					eq(syncWarningTable.stage, SyncWarningStage.Body),
+					gt(syncWarningTable.attempts, 0),
 					or(
 						gte(syncWarningTable.createdAt, before),
-						and(
-							gt(syncWarningTable.attempts, 0),
-							gte(
-								syncWarningTable.createdAt,
-								sql`${warned.createdAt} + ${lateAfterMs}`,
-							),
+						gte(
+							syncWarningTable.createdAt,
+							sql`${warned.createdAt} + ${lateAfterMs}`,
 						),
 					),
 				),
@@ -1136,6 +1134,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				mailboxId: messageTable.mailboxId,
 				uidValidity: mailboxTable.uidValidity,
 				uid: messageTable.uid,
+				createdAt: messageTable.createdAt,
 			})
 			.from(messageTable)
 			.crossJoin(mailboxTable)
@@ -1144,7 +1143,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					isNull(messageTable.bodyStorageKey),
 					eq(messageTable.status, "active"),
 					gt(messageTable.uid, 0),
-					lt(messageTable.createdAt, before),
 					eq(mailboxTable.mailboxId, messageTable.mailboxId),
 					eq(mailboxTable.accountId, accountId),
 					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
