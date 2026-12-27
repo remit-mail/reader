@@ -51,6 +51,8 @@ import { createStorageService } from "@remit/storage-service/s3";
 import { createConnectionPool } from "../connection-pool.js";
 import type { ConnectionScope } from "../connection-scope.js";
 import type { ProcessContext } from "../context.js";
+import { handleEraseMail } from "../handlers/erase-mail.js";
+import { handleMoveMail } from "../handlers/move-mail.js";
 import { syncMessages } from "../handlers/sync-messages.js";
 import type { WorkerQueues } from "../queues.js";
 import { processContext, recordingMetrics } from "./process-context.js";
@@ -212,6 +214,8 @@ export interface World {
 	sync: (mailboxId: string) => Promise<void>;
 	/** Runs the folder rounds that wait in the queue, and those that they ask for. */
 	syncQueued: () => Promise<void>;
+	/** Runs the moves and erases that wait in the queue now, once each. */
+	runChanges: (overrides?: Partial<ProcessContext>) => Promise<void>;
 	row: (messageId: string) => Promise<MessageItem | undefined>;
 	threadRows: (
 		messageId: string,
@@ -424,6 +428,21 @@ const createWorld = async (
 		}
 	};
 
+	const runChanges = async (overrides?: Partial<ProcessContext>) => {
+		const waiting = Map.groupBy(queue.sent, ({ body }) => String(body.type));
+		const moves = waiting.get("MOVE_MAIL") ?? [];
+		const erases = waiting.get("ERASE_MAIL") ?? [];
+		const isLeft = (sent: (typeof moves)[number]) =>
+			!moves.includes(sent) && !erases.includes(sent);
+		queue.sent.splice(0, queue.sent.length, ...queue.sent.filter(isLeft));
+		for (const { body } of moves) {
+			await handleMoveMail(body as never, ctx(overrides), 1);
+		}
+		for (const { body } of erases) {
+			await handleEraseMail(body as never, ctx(overrides), 1);
+		}
+	};
+
 	const row = async (messageId: string): Promise<MessageItem | undefined> =>
 		(await client.message.get([messageId]))[0];
 
@@ -532,6 +551,7 @@ const createWorld = async (
 		unnamedMessage,
 		sync,
 		syncQueued,
+		runChanges,
 		row,
 		threadRows,
 		queued,

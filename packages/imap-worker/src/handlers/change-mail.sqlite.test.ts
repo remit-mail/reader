@@ -20,6 +20,7 @@ import {
 	mail,
 	openStore,
 	type SeededMessage,
+	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleEraseMail } from "./erase-mail.js";
@@ -400,6 +401,17 @@ describe("one way to erase mail", () => {
 		await s.erase(s.trash, m);
 		await s.settle();
 		assert.deepEqual(s.w.imap.uids("Trash"), [9]);
+	});
+
+	it("tells mails without a Message-ID apart by what is in them", async () => {
+		const s = await setup();
+		const m = await s.w.unnamedMessage(s.trash);
+		const other = await s.w.unnamedMessage(s.trash, "another");
+		s.w.imap.expunge("Trash", other.uid);
+		s.w.imap.deliver("Trash", unnamedMail("a third"), { uid: other.uid });
+		await s.erase(s.trash, m, other);
+		await s.settle();
+		assert.deepEqual(s.w.imap.uids("Trash"), [other.uid]);
 	});
 
 	it("keeps a mail of which the person wants a second row elsewhere", async () => {

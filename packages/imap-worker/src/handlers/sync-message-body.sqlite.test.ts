@@ -22,7 +22,6 @@ import {
 } from "@remit/mailbox-service";
 import { defaultImapWorkerConfig } from "../context.js";
 import type {
-	MessageDeleteEvent,
 	MessageMoveEvent,
 	PlacementMovePushEvent,
 	SyncMessageBodyEvent,
@@ -32,7 +31,6 @@ import {
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
-import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessageBody } from "./sync-message-body.js";
@@ -888,17 +886,8 @@ describe("a body batch on its last attempt while something else changes the mail
 		const gone = await w.message(inbox);
 
 		await runLastAttempt(w, batchOf(w, inbox, [erased, gone]), async () => {
-			await w.client.trash.deleteMessage(
-				w.account.accountConfigId,
-				erased.messageId,
-				w.account.accountId,
-				{ permanent: true },
-			);
-			await handleMessageDelete(
-				queuedOf<MessageDeleteEvent>(w, "MESSAGE_DELETE"),
-				w.ctx(),
-				1,
-			);
+			await w.client.trash.erase(w.account.accountId, [erased.messageId]);
+			await w.runChanges();
 			w.imap.expunge("INBOX", gone.uid);
 		});
 

@@ -968,7 +968,7 @@ describe("deleting a folder", () => {
 						old.mailboxId,
 					),
 				"a move to Trash": () =>
-					trash.deleteMessage(accountConfigId, inOld.messageId, accountId),
+					trash.moveToTrash(accountId, [inOld.messageId]),
 				"a move in": () =>
 					messageMove.moveMessage(
 						accountConfigId,
@@ -1276,9 +1276,9 @@ describe("deleting a folder", () => {
 			await pressDelete(erases);
 			const before = await w.row(inOld.messageId);
 
-			const { refusedMessageIds } = await press["a move to Trash"]();
+			const { moved } = await press["a move to Trash"]();
 
-			assert.deepEqual(refusedMessageIds, [inOld.messageId]);
+			assert.deepEqual(moved, []);
 			assert.deepEqual(await w.row(inOld.messageId), before);
 			assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
 		});
