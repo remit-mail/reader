@@ -3,6 +3,7 @@ import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type { OutboxMessageItem } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
@@ -78,6 +79,7 @@ const openWorld = async () => {
 		turns: new Map(),
 		recordSmtpFailure: () => {},
 	};
+	await ensureAccountConfig(repos.accountConfig, ACCOUNT_CONFIG_ID);
 	const account = await repos.account.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		username: "alice@example.com",

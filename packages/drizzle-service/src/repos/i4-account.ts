@@ -36,6 +36,9 @@ import {
 	throwOvertaken,
 } from "./connected-calendars.js";
 import { inList } from "./in-list.js";
+import { stopWhenConfigRemoved } from "./removed-account.js";
+import { insertWhere } from "./sighted-mail.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -135,49 +138,55 @@ export class AccountRepo implements IAccountRepository {
 	async create(input: CreateAccountInput): Promise<AccountItem> {
 		const now = Date.now();
 		const accountId = input.accountId ?? randomId();
-		const [row] = await this.db
-			.insert(accountTable)
-			.values({
-				accountId,
-				accountConfigId: input.accountConfigId,
-				username: input.username,
-				email: input.email,
-				authType: input.authType ?? "password",
-				provider: input.provider,
-				providerAccountId: input.providerAccountId,
-				syncedServices: input.syncedServices ?? [AccountService.Mail],
-				grantedScopes: input.grantedScopes ?? [],
-				passwordHash: input.passwordHash,
-				oauthRefreshTokenHash: input.oauthRefreshTokenHash,
-				oauthTokenUpdatedAt: input.oauthTokenUpdatedAt,
-				imapHost: input.imapHost,
-				imapPort: input.imapPort,
-				imapTls: input.imapTls,
-				imapStartTls: input.imapStartTls,
-				smtpEnabled: input.smtpEnabled ?? false,
-				smtpHost: input.smtpHost ?? "",
-				smtpPort: input.smtpPort ?? 587,
-				smtpTls: input.smtpTls ?? false,
-				smtpStartTls: input.smtpStartTls ?? false,
-				smtpUsername: input.smtpUsername ?? "",
-				smtpPasswordHash: input.smtpPasswordHash,
-				isActive: input.isActive,
-				connectionState: input.connectionState,
-				lastConnectedAt: input.lastConnectedAt,
-				lastSyncAt: input.lastSyncAt,
-				lastError: clampLastError(input.lastError),
-				syncPhase: input.syncPhase,
-				syncRequestedAt: input.syncRequestedAt,
-				mailboxCountTotal: input.mailboxCountTotal,
-				mailboxCountSynced: input.mailboxCountSynced,
-				deletedAt: input.deletedAt,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await insertWhere(
+			this.db,
+			accountTable,
+			[
+				{
+					accountId,
+					accountConfigId: input.accountConfigId,
+					username: input.username,
+					email: input.email,
+					authType: input.authType ?? "password",
+					provider: input.provider,
+					providerAccountId: input.providerAccountId,
+					syncedServices: input.syncedServices ?? [AccountService.Mail],
+					grantedScopes: input.grantedScopes ?? [],
+					passwordHash: input.passwordHash,
+					oauthRefreshTokenHash: input.oauthRefreshTokenHash,
+					oauthTokenUpdatedAt: input.oauthTokenUpdatedAt,
+					imapHost: input.imapHost,
+					imapPort: input.imapPort,
+					imapTls: input.imapTls,
+					imapStartTls: input.imapStartTls,
+					smtpEnabled: input.smtpEnabled ?? false,
+					smtpHost: input.smtpHost ?? "",
+					smtpPort: input.smtpPort ?? 587,
+					smtpTls: input.smtpTls ?? false,
+					smtpStartTls: input.smtpStartTls ?? false,
+					smtpUsername: input.smtpUsername ?? "",
+					smtpPasswordHash: input.smtpPasswordHash,
+					isActive: input.isActive,
+					connectionState: input.connectionState,
+					lastConnectedAt: input.lastConnectedAt,
+					lastSyncAt: input.lastSyncAt,
+					lastError: clampLastError(input.lastError),
+					syncPhase: input.syncPhase,
+					syncRequestedAt: input.syncRequestedAt,
+					mailboxCountTotal: input.mailboxCountTotal,
+					mailboxCountSynced: input.mailboxCountSynced,
+					deletedAt: input.deletedAt,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			keptConfigExists(this.db, input.accountConfigId),
+		)
 			.onConflictDoNothing()
 			.returning();
-		if (!row) throw new AccountOvertakenError();
-		return rowToAccount(row);
+		if (row) return rowToAccount(row);
+		await stopWhenConfigRemoved(this.db, input.accountConfigId);
+		throw new AccountOvertakenError();
 	}
 
 	async get(accountId: string): Promise<AccountItem>;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -54,6 +55,7 @@ beforeEach(() => {
 		messageObjectsInMemory(),
 	);
 	client = {
+		accountConfig: repos.accountConfig,
 		account: repos.account,
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
@@ -72,6 +74,7 @@ afterEach(() => {
 });
 
 const seedAccount = async (name: string): Promise<string> => {
+	await ensureAccountConfig(client.accountConfig, ACCOUNT_CONFIG_ID);
 	const account = await client.account.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		username: `${name}@example.com`,

@@ -33,6 +33,10 @@ import type {
 	IOutboxSchedulingPartRepository,
 	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
+import {
+	type AccountConfigCreator,
+	ensureAccountConfig,
+} from "@remit/data-ports/account-config";
 import { normalizeCalendarUrlSegment } from "@remit/data-ports/id";
 import {
 	AccountService,
@@ -62,6 +66,7 @@ export interface CalendarDeps {
 	calendarFeedToken: ICalendarFeedTokenRepository;
 	calendarStore: ICalendarStore;
 	calendarTask: ICalendarTaskRepository;
+	accountConfig: AccountConfigCreator;
 	accounts: Pick<IAccountRepository, "listAllByAccountConfig">;
 	accountSetting: Pick<IAccountSettingRepository, "get">;
 	outboxMessage: Pick<IOutboxMessageRepository, "get">;
@@ -145,6 +150,7 @@ export const calendarDepsOf = (client: RemitClient<never>): CalendarDeps => ({
 	calendarFeedToken: client.calendarFeedToken,
 	calendarStore: client.calendarStore,
 	calendarTask: client.calendarTask,
+	accountConfig: client.accountConfig,
 	accounts: client.account,
 	accountSetting: client.accountSetting,
 	outboxMessage: client.outboxMessage,
@@ -197,6 +203,7 @@ export const listCalendarsFor = async (
 	);
 	if (hasEvents && hasTasks) return existing;
 
+	await ensureAccountConfig(deps.accountConfig, accountConfigId);
 	if (!hasEvents) {
 		await provisionDefaultCalendar(deps.calendarStore, accountConfigId);
 	}
@@ -387,6 +394,7 @@ export const createCalendarFor = async (
 	const timezone = readCollectionTimezone(input.timezone);
 	if (!timezone.ok) return timezone;
 
+	await ensureAccountConfig(deps.accountConfig, accountConfigId);
 	const { subscriptionUrl } = input;
 	if (subscriptionUrl !== undefined) {
 		return createSubscribedCalendarFor(

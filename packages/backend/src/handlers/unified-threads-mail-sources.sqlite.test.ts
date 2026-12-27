@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -61,6 +62,7 @@ beforeEach(() => {
 		messageObjectsInMemory(),
 	);
 	client = {
+		accountConfig: repos.accountConfig,
 		account: repos.account,
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
@@ -86,6 +88,7 @@ const seedAccountWithInboxThread = async (
 	messageId: string;
 }> => {
 	const label = syncedServices.join("-");
+	await ensureAccountConfig(client.accountConfig, ACCOUNT_CONFIG_ID);
 	const account = await client.account.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		username: `${label}@example.com`,

@@ -13,6 +13,7 @@ import { configImportTable } from "../schema/i4-config-import.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
 import { inList } from "./in-list.js";
+import { isKeptConfig } from "./still-there.js";
 
 /**
  * Ends a write to the mail database for an account. The mark of a removal is in
@@ -52,6 +53,18 @@ export const takeBackWhenRemoved = async (
 	if (account) return;
 	await takeBack();
 	throw new AccountRemovedError(accountId);
+};
+
+/** Tells an insert that wrote nothing whether the Remit account was removed. */
+export const stopWhenConfigRemoved = async (
+	app: RepositoryDb,
+	accountConfigId: string,
+): Promise<void> => {
+	const [kept] = await app
+		.select({ accountConfigId: accountConfigTable.accountConfigId })
+		.from(accountConfigTable)
+		.where(isKeptConfig(accountConfigId));
+	if (!kept) throw new AccountRemovedError(accountConfigId);
 };
 
 const FOLDER_SETTINGS: ReadonlySet<string> = new Set([

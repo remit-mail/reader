@@ -4,6 +4,7 @@ import type { RepositoryDb } from "../db.js";
 import { randomId } from "../id.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { composeSqliteRepositories } from "../sqlite-repositories.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
@@ -20,6 +21,7 @@ export const calendarStoreSuite = (open: OpenTestStores): void => {
 				.calendarStore;
 		},
 		saveAccount: async ({ deletedAt = null, ...account }) => {
+			await savedAccountConfig(db, account.accountConfigId);
 			const row = { ...account, deletedAt, updatedAt: Date.now() };
 			await db
 				.insert(accountTable)

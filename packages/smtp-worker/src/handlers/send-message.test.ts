@@ -10,6 +10,7 @@ import type {
 	CreateOutboxMessageInput,
 } from "@remit/data-ports";
 import { APPENDED_UID_BY_SERVER } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	type RecordingQueue,
@@ -153,6 +154,7 @@ const arrange = async (
 		outbox?: Partial<CreateOutboxMessageInput>;
 	} = {},
 ): Promise<Arranged> => {
+	await ensureAccountConfig(w.repos.accountConfig, "cfg-1");
 	const account = await w.repos.account.create({
 		accountConfigId: "cfg-1",
 		username: "alice@example.com",

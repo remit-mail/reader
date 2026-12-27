@@ -4,7 +4,6 @@ import type {
 	SignInProvider,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
-import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import {
 	linkedProviderOf,
 	signInFieldsFor,
@@ -458,7 +457,6 @@ const connectOnce = async (
 		usable.refreshToken = checked;
 	}
 
-	await ensureAccountConfig(client.accountConfig, accountConfigId);
 	const account = await storeSignIn(
 		client,
 		accountConfigId,
