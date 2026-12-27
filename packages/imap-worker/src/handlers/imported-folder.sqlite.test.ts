@@ -188,7 +188,9 @@ describe("a filter imported before its folder exists", () => {
 		w.imap.hiddenFromList.delete("Invoices");
 		const folderId = await folderIdOf(w, "Invoices");
 		const askedAt = Date.now();
-		await w.client.mailboxQueue.deleteMailbox(folderId, w.account.accountId);
+		await w.client.mailboxQueue.deleteMailbox(folderId, w.account.accountId, {
+			permanent: true,
+		});
 		const failDelete = async (): Promise<void> => {
 			const event = w.queued().find((body) => body.type === "MAILBOX_DELETE");
 			assert.ok(event);

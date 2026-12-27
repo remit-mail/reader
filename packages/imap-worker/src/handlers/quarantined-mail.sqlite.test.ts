@@ -122,6 +122,7 @@ describe("the raw file of a quarantined mail", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
+			{ permanent: true },
 		);
 
 		await processMailboxManagement(

@@ -14,6 +14,7 @@ import {
 	awaitSettled,
 	deleteFolderOnServer,
 	folderDeleteRefusal,
+	KEPT_WITH_NEW_MAIL,
 	plural,
 } from "./folder-tools.js";
 import { asJson, notFoundRefusal, refused, toolError } from "./tool-result.js";
@@ -102,7 +103,7 @@ export const registerDeleteTools = (
 		"delete_label",
 		{
 			description:
-				"Delete a label and its folder in each mail account, one account at a time, waiting until each mail server confirms. Refuses while a filter still applies the label, or while any label folder holds mail, unless force is true. If one account's server still refuses its folder, the label is kept, the error names the folders already deleted, and calling again deletes the rest. With force, each folder's mail first moves to that account's Trash, the filters that apply the label are deleted and listed in the result, and the label goes once every server confirms. Calling again with the same arguments resumes the wait.",
+				"Delete a label and its folder in each mail account, one account at a time, waiting until each mail server confirms. Refuses while a filter still applies the label, or while any label folder holds mail, unless force is true. If one account's server still refuses its folder, the label is kept, the error names the folders already deleted, and calling again deletes the rest. With force, each folder's mail first moves to that account's Trash, the filters that apply the label are deleted and listed in the result, and the label goes once every server confirms. When new mail arrives in a folder meanwhile, that folder stays with only that mail, the label is kept, and the answer says deleted: false. Calling again with the same arguments resumes the wait.",
 			inputSchema: {
 				labelId: z.string().min(1).describe("Label from list_labels"),
 				force: z
@@ -179,6 +180,16 @@ export const registerDeleteTools = (
 						pendingFolder: left.fullPath,
 						message:
 							"The mail server has not confirmed this folder delete yet. Call delete_label again with the same arguments to keep waiting; it will not delete twice.",
+					});
+				}
+				if (left.syncStatus === MailboxSyncStatus.synced) {
+					return asJson({
+						deleted: false,
+						labelId,
+						name: label.name,
+						deletedFolders: deleted.map((done) => done.fullPath),
+						keptFolder: left.fullPath,
+						message: `${KEPT_WITH_NEW_MAIL} The label “${label.name}” was kept too. Call delete_label again to delete what is left.`,
 					});
 				}
 				if (left.syncStatus === MailboxSyncStatus.failed) {

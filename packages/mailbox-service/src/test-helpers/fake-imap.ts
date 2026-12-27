@@ -18,6 +18,7 @@ import type {
 	ImapMessage,
 	ImapNamespaces,
 	MailboxStatusRead,
+	UidSet,
 } from "../types.js";
 import {
 	FETCHED_PIECE_BYTES,
@@ -387,7 +388,12 @@ export class FakeImapConnection implements IImapConnection {
 		return folder;
 	}
 
-	private uidList = (uids: number[]): string => uids.join(",");
+	private uidList = (uids: UidSet): string => uids.join(",");
+
+	private held = ({ messages }: Folder, uids: UidSet): number[] => {
+		const uidSet = this.uidList(uids);
+		return [...messages.keys()].filter((uid) => inUidSet(uidSet, uid, uid));
+	};
 
 	connect = async (): Promise<void> => {};
 	disconnect = async (): Promise<void> => {};
@@ -719,12 +725,12 @@ export class FakeImapConnection implements IImapConnection {
 
 	private transfer = (
 		verb: "MOVE" | "COPY",
-		uids: number[] | "1:*",
+		uids: UidSet,
 		destination: string,
 	) => {
 		this.server.run(
 			verb,
-			`${this.selected} ${uids === "1:*" ? uids : this.uidList(uids)} ${destination}`,
+			`${this.selected} ${this.uidList(uids)} ${destination}`,
 		);
 		if (!this.server.hasFolder(destination)) {
 			throw imapError("TRYCREATE", `Mailbox doesn't exist: ${destination}`);
@@ -735,7 +741,7 @@ export class FakeImapConnection implements IImapConnection {
 			return { destination, uidValidity: target.uidValidity, uidMap };
 		}
 		const source = verb === "MOVE" ? this.writable() : this.open();
-		for (const uid of uids === "1:*" ? [...source.messages.keys()] : uids) {
+		for (const uid of this.held(source, uids)) {
 			const stored = source.messages.get(uid);
 			if (!stored) continue;
 			const next = target.uidNext++;
@@ -756,9 +762,9 @@ export class FakeImapConnection implements IImapConnection {
 	moveMessages = async (uids: number[], destination: string) =>
 		this.transfer("MOVE", uids, destination);
 
-	moveAllMessages = async (destination: string): Promise<boolean> => {
+	moveOut = async (uids: UidSet, destination: string): Promise<boolean> => {
 		try {
-			this.transfer("MOVE", "1:*", destination);
+			this.transfer("MOVE", uids, destination);
 			return true;
 		} catch (error) {
 			if (error instanceof Error && "serverResponseCode" in error) return false;
@@ -769,19 +775,19 @@ export class FakeImapConnection implements IImapConnection {
 	copyMessages = async (uids: number[], destination: string) =>
 		this.transfer("COPY", uids, destination);
 
-	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
+	deleteMessages = async (uids: UidSet): Promise<ErasedMail> => {
 		if (uids.length === 0) return { erased: [], unmarked: [] };
 		this.server.run("EXPUNGE", `${this.selected} ${this.uidList(uids)}`);
 		const folder = this.writable();
+		const erased = this.held(folder, uids);
 		if (
 			!this.server.uidplus &&
 			[...folder.messages].some(
-				([uid, { flags }]) => flags.has("\\Deleted") && !uids.includes(uid),
+				([uid, { flags }]) => flags.has("\\Deleted") && !erased.includes(uid),
 			)
 		) {
 			throw new OtherMailMarkedError(`${this.selected}`);
 		}
-		const erased = uids.filter((uid) => folder.messages.has(uid));
 		const unmarked = erased.filter(
 			(uid) => !folder.messages.get(uid)?.flags.has("\\Deleted"),
 		);

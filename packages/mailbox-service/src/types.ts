@@ -66,10 +66,13 @@ export class MailCutOffError extends Error {
 	}
 }
 
+/** UIDs and ranges of them, so that a command stays short however much mail it is about. */
+export type UidSet = readonly (number | `${number}:${number}`)[];
+
 /** The mail server would not erase mail it still holds. */
 export class ExpungeRefusedError extends Error {
 	constructor(mailboxPath: string) {
-		super(`IMAP EXPUNGE refused in ${mailboxPath}`);
+		super(`The mail server would not erase the mail in “${mailboxPath}”`);
 		this.name = "ExpungeRefusedError";
 	}
 }
@@ -447,14 +450,16 @@ export interface IImapConnection {
 		uidMap: Map<number, number>;
 	}>;
 	/**
-	 * Move every message in the open mailbox with one `UID MOVE 1:*`, so the
-	 * command stays short however large the folder is.
+	 * Move this mail out of the open mailbox with one command. UIDs that the
+	 * mailbox doesn't have are left out.
 	 * Requires mailbox to be open.
 	 * Answers false when the server refused, and throws when the connection is lost.
 	 * On a server without MOVE that is a `MoveBrokenOffError`, and so is an erase
-	 * that the server refused after the copy.
+	 * that the server refused after the copy. Without UIDPLUS too, it throws
+	 * {@link OtherMailMarkedError}, and changes nothing, when the server would
+	 * erase other mail along with it.
 	 */
-	moveAllMessages(destination: string): Promise<boolean>;
+	moveOut(uids: UidSet, destination: string): Promise<boolean>;
 	/**
 	 * Copy messages to another mailbox.
 	 * Returns mapping of source UIDs to destination UIDs.
@@ -476,14 +481,14 @@ export interface IImapConnection {
 	 * Permanently delete messages (mark \Deleted + expunge).
 	 * Requires mailbox to be open.
 	 *
-	 * @param uids - Array of message UIDs to delete
+	 * @param uids - UIDs of the messages to delete
 	 * @returns The ones the mailbox still held. Throws
 	 *   {@link ExpungeRefusedError} when the server refuses, so none only ever
 	 *   means there was nothing left to delete. Throws
 	 *   {@link OtherMailMarkedError}, and changes nothing, when the server would
 	 *   erase other mail along with them.
 	 */
-	deleteMessages(uids: number[]): Promise<ErasedMail>;
+	deleteMessages(uids: UidSet): Promise<ErasedMail>;
 	/**
 	 * Get mailbox status without opening it.
 	 * Uses IMAP STATUS command to get message counts.

@@ -210,6 +210,7 @@ describe("removing a message's last row removes its stored objects", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
+			{ permanent: true },
 		);
 		const event = queuedEvent(w, "MAILBOX_DELETE");
 

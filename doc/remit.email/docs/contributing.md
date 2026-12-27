@@ -18,7 +18,7 @@ Thanks for looking. Reader is early and the contribution process is still taking
 
 Two architecture documents are mandatory reading, because CI and review hold changes to them:
 
-- `docs/architecture/imap-mutations.md`: every operation that mutates the mail server follows the mutator pattern. Every dependent operation states wait-or-reconcile as an explicit decision. [The short version](../architecture/mutations/).
+- `docs/architecture/imap-mutations.md`: the mail server wins. When something fails, Reader shows what the server has and one error. [The short version](../architecture/mutations/).
 - `docs/architecture/url-state.md`: every path segment, query param and fragment binding has one owner, and no fact lives in more than one tier.
 
 Tests assert server truth. A flow that touches IMAP runs against the real Dovecot server. Asserting local state that mirrors the server is not the proof.

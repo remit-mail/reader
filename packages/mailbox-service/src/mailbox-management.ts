@@ -3,6 +3,7 @@ import type {
 	IMailboxRepository,
 	IMessageRepository,
 	MailboxItem,
+	MessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
@@ -28,17 +29,12 @@ import {
 } from "./mailbox-upstream.js";
 import { hasMailOnTheWay } from "./placement-settled.js";
 import { recognisedUids } from "./recognised-mail.js";
-import type { IImapConnection } from "./types.js";
+import type { IImapConnection, UidSet } from "./types.js";
 
-/** The folder a recorded delete names, and what the delete may do to its mail. */
+/** The folder a recorded delete names, and which of its mail goes. */
 export type FolderDelete = Pick<
 	MailboxDeleteEvent,
-	| "timestamp"
-	| "path"
-	| "uidValidity"
-	| "requireEmpty"
-	| "moveMailTo"
-	| "confirmedCount"
+	"timestamp" | "path" | "uidValidity" | "lastUid" | "moveMailTo"
 >;
 
 const OUTDATED =
@@ -47,22 +43,12 @@ const OUTDATED =
 const isWaitingForDelete = (row: MailboxItem, path: string): boolean =>
 	row.syncStatus === MailboxSyncStatus.deleting && row.fullPath === path;
 
-/**
- * How many mails the server has in a folder, and which of them go for good with
- * it: a mail that its row describes and that nobody marked `\Deleted`. A client
- * that moves by COPY plus `\Deleted` leaves a marked original behind, so a marked
- * mail can be in another folder.
- */
-interface FolderMail {
-	count: number;
-	forGood: readonly number[];
-}
-
 type AccountScope = Pick<AccountItem, "accountConfigId" | "accountId">;
 
-/** `erasedUids` are the mails that went for good with the folder. */
+/** `GotMail`: the mail that was to go is gone, and the folder holds newer mail. */
 type IssuedDelete =
-	| { outcome: "Gone"; erasedUids: readonly number[] }
+	| { outcome: "Gone" }
+	| { outcome: "GotMail" }
 	| { outcome: "Kept"; reason: string };
 
 /**
@@ -176,6 +162,7 @@ export class MailboxManagementService {
 			| "listWaitingCopies"
 			| "listAllByMailbox"
 			| "listIdentityCandidates"
+			| "deleteErased"
 		>,
 		logger?: MailboxManagementLogger,
 	) {
@@ -300,7 +287,7 @@ export class MailboxManagementService {
 				? null
 				: await this.mailboxService.findByPath(accountId, confirmedPath);
 		if (holder && holder.mailboxId !== mailboxId) {
-			await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId, []);
+			await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
 			this.log.info(
 				{
 					accountId,
@@ -646,28 +633,38 @@ export class MailboxManagementService {
 				path,
 			).catch(() => false);
 			if (!isGone) throw error;
-			return { outcome: "Gone", erasedUids: [] };
+			return { outcome: "Gone" };
 		});
 		if (issued.outcome === "Kept") throw new FolderKeptError(issued.reason);
+		if (issued.outcome === "GotMail") {
+			await this.mailboxService.transition(accountId, mailboxId, {
+				from: [MailboxSyncStatus.deleting],
+				recordedBy: folder.timestamp,
+				to: MailboxSyncStatus.synced,
+			});
+			this.log.info(
+				{ accountId, mailboxId, intent: "delete" },
+				"The folder got new mail, so it stays with that mail",
+			);
+			return;
+		}
 
 		this.log.info(
 			{ accountId, mailboxId, intent: "delete" },
 			"The folder is gone from the IMAP server",
 		);
 
-		await this.settleDelete(accountId, mailboxId, issued.erasedUids).catch(
-			(error: unknown) => {
-				throw new FolderDeleteSettleError(mailboxId, error);
-			},
-		);
+		await this.settleDelete(accountId, mailboxId).catch((error: unknown) => {
+			throw new FolderDeleteSettleError(mailboxId, error);
+		});
 	};
 
 	/**
-	 * Take the folder off the server, or say why it stays.
+	 * Take the mail that the person agreed to out of the folder, and then the folder
+	 * off the server when it is empty (D13).
 	 *
-	 * DELETE takes a path, and whatever the folder there holds, including mail
-	 * Remit never synced. So the last read before it settles both which folder
-	 * that is and how much mail it holds.
+	 * DELETE takes a path, and whatever the folder there holds. So the last read
+	 * before it settles both which folder that is and that it holds no mail.
 	 */
 	private issueDelete = async (
 		connection: IImapConnection,
@@ -679,11 +676,9 @@ export class MailboxManagementService {
 			outcome: "Kept",
 			reason,
 		});
-		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
-		// could repair it. Asked before the server counts, so mail that arrives in
-		// between is in the count. It also holds for a folder that is already gone: the
-		// next folder sync takes that one as any other that another program removed.
+		// could repair it. It also holds for a folder that is already gone: the next
+		// folder sync takes that one as any other that another program removed.
 		const isWaiting = await hasMailOnTheWay(
 			this.messageService,
 			standing.accountId,
@@ -694,85 +689,121 @@ export class MailboxManagementService {
 				"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment",
 			);
 		}
+		const { path, lastUid } = folder;
 		let found = await this.findFolder(connection, standing, folder);
-		let listed: FolderMail = { count: 0, forGood: [] };
-		let leavesForGood = false;
-		if (found.outcome === "Present" && found.messages > 0) {
-			if (moveMailTo) {
-				if (!(await this.isAwaitedDelete(standing, folder))) {
-					return kept(OUTDATED);
-				}
-				if (!(await this.moveAllMail(connection, path, moveMailTo))) {
-					return kept(
-						`Moving the mail in “${path}” to “${moveMailTo}” failed: the mail server refused it`,
-					);
-				}
-				this.log.info(
-					{ mailboxId: standing.mailboxId, intent: "delete" },
-					"Moved the folder's mail out before deleting it",
-				);
-			}
-			leavesForGood = isGoneOnceErasedFrom(
-				standing,
-				await this.mailboxService.listAllByAccount(standing.accountId),
-			);
-			listed = await this.listMail(connection, account, standing, path);
+		if (
+			lastUid !== undefined &&
+			found.outcome === "Present" &&
+			found.messages > 0
+		) {
+			const refusal = await this.takeMail(connection, account, standing, {
+				...folder,
+				lastUid,
+				messages: found.messages,
+			});
+			// A server can refuse to delete the open folder.
+			await connection.closeBox();
+			if (refusal) return kept(refusal);
 			found = await this.findFolder(connection, standing, folder);
 		}
 
-		if (found.outcome === "Gone") return { outcome: "Gone", erasedUids: [] };
+		if (found.outcome === "Gone") return { outcome: "Gone" };
 		if (found.outcome === "Unknown") {
 			return kept(
 				"The mail server did not say which folder this is, so it was not deleted",
 			);
 		}
 		const { messages } = found;
-		const held = `${messages} ${messages === 1 ? "message" : "messages"}`;
-		if (confirmedCount !== undefined && messages !== confirmedCount) {
-			return kept(
-				`The folder holds ${held} on the mail server and not the ${confirmedCount} that were confirmed, so it was not deleted`,
-			);
+		if (messages === 0) {
+			await connection.deleteMailbox(path);
+			return { outcome: "Gone" };
 		}
-		if (confirmedCount === undefined && requireEmpty && messages > 0) {
-			return kept(
-				`The folder still holds ${held} on the mail server, so it was not deleted`,
-			);
-		}
-
-		if (messages > 0 && !(await this.isAwaitedDelete(standing, folder))) {
-			return kept(OUTDATED);
-		}
-
-		await connection.deleteMailbox(path);
-		// Another count means that mail came or went since the list was made.
-		const isGone = leavesForGood && listed.count === messages;
-		return { outcome: "Gone", erasedUids: isGone ? listed.forGood : [] };
+		if (lastUid !== undefined) return { outcome: "GotMail" };
+		return kept(
+			`The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`,
+		);
 	};
 
 	/**
-	 * Closed again, because a server can refuse to delete the open folder. It is
-	 * selected read-only for that, also when it is open: closing a folder that was
-	 * opened for writing erases the mail marked `\Deleted` in it.
+	 * Erase or move all mail up to `lastUid`, and the mail that Remit had moved into
+	 * the folder since it read that UID. Then its rows go (D13).
+	 *
+	 * @returns Why nothing was taken, when the folder has to stay
 	 */
-	private listMail = async (
+	private takeMail = async (
 		connection: IImapConnection,
 		account: AccountScope,
-		{ mailboxId }: MailboxItem,
-		path: string,
-	): Promise<FolderMail> => {
-		await connection.openBox(path, true, true);
+		standing: MailboxItem,
+		folder: FolderDelete & { lastUid: number; messages: number },
+	): Promise<string | undefined> => {
+		const { mailboxId } = standing;
+		const { path, uidValidity, timestamp, lastUid, moveMailTo, messages } =
+			folder;
+		const box = await connection.openBox(path, false, true);
+		// Another folder took the path. The STATUS that comes next says so too.
+		if (box.uidvalidity !== uidValidity) return undefined;
+		const listed = await connection.search(["ALL"]);
+		if (listed.length < messages) {
+			return "The mail server did not list all mail in this folder, so nothing was deleted. Try again";
+		}
+
+		const stored = await this.messageService.listAllByMailbox(mailboxId);
+		const rows = stored.filter(
+			({ uid, updatedAt }) =>
+				uid > 0 && (uid <= lastUid || updatedAt <= timestamp),
+		);
+		const uids: UidSet = [
+			...(lastUid > 0 ? [`1:${lastUid}` as const] : []),
+			...rows.map(({ uid }) => uid).filter((uid) => uid > lastUid),
+		];
+		if (uids.length === 0) return undefined;
+
+		const leavingForGood = moveMailTo
+			? new Set<number>()
+			: await this.leavingForGood(connection, account, standing, rows);
+		if (!(await this.isAwaitedDelete(standing, folder))) return OUTDATED;
+		let erased: readonly number[] = [];
+		if (!moveMailTo) {
+			erased = (await connection.deleteMessages(uids)).unmarked;
+		} else if (!(await connection.moveOut(uids, moveMailTo))) {
+			return `Moving the mail in “${path}” to “${moveMailTo}” failed: the mail server refused it`;
+		}
+		const gone = new Set(erased.filter((uid) => leavingForGood.has(uid)));
+		await this.messageService.deleteErased(
+			mailboxId,
+			rows.filter(({ uid }) => gone.has(uid)),
+			"Gone",
+		);
+		await this.messageService.deleteErased(
+			mailboxId,
+			rows.filter(({ uid }) => !gone.has(uid)),
+			"MayReturn",
+		);
+		return undefined;
+	};
+
+	/**
+	 * The UIDs of the mail that is gone for good once it is erased, unless somebody
+	 * marked it `\Deleted` before. A client that moves by COPY plus `\Deleted` leaves
+	 * a marked original behind, so a marked mail can be in another folder.
+	 */
+	private leavingForGood = async (
+		connection: IImapConnection,
+		account: AccountScope,
+		standing: MailboxItem,
+		rows: readonly MessageItem[],
+	): Promise<Set<number>> => {
+		const folders = await this.mailboxService.listAllByAccount(
+			standing.accountId,
+		);
+		if (!isGoneOnceErasedFrom(standing, folders)) return new Set();
 		const { recognised } = await recognisedUids(
 			this.messageService,
 			account,
 			connection,
-			await this.messageService.listAllByMailbox(mailboxId),
+			rows,
 		);
-		// Selected again, so the lists are of now and not of before that read.
-		await connection.openBox(path, true, true);
-		const { length: count } = await connection.search(["ALL"]);
-		const unmarked = await connection.search(["UNDELETED", "ALL"]);
-		await connection.closeBox();
-		return { count, forGood: unmarked.filter((uid) => recognised.has(uid)) };
+		return recognised;
 	};
 
 	/**
@@ -853,24 +884,6 @@ export class MailboxManagementService {
 	};
 
 	/**
-	 * Move everything the server holds in the folder, including mail Remit never
-	 * indexed. The rows Remit did index go with the folder in `settleDelete`;
-	 * their messages now live in the destination, whose sync picks them up.
-	 *
-	 * @returns false when the server refused the move
-	 */
-	private moveAllMail = async (
-		connection: IImapConnection,
-		path: string,
-		destination: string,
-	): Promise<boolean> => {
-		await connection.openBox(path, false);
-		const moved = await connection.moveAllMessages(destination);
-		await connection.closeBox();
-		return moved;
-	};
-
-	/**
 	 * T8: the confirmed delete takes the folder's local mail with it (D8).
 	 * Removing the row alone leaves every `message` and `thread_message` row
 	 * keyed to a dead mailboxId — out of every reader.
@@ -878,21 +891,12 @@ export class MailboxManagementService {
 	 * The removal is batched and the mailbox row goes last, so the row stays
 	 * `deleting` throughout and an SQS redelivery re-enters the handler, passes
 	 * the guard above, and resumes where it stopped.
-	 *
-	 * `erasedUids` is what the DELETE of this run erased for good. A mail that was moved out,
-	 * or that a run before this one took, is not in it: nothing says that it is
-	 * gone, so its labels and the answers to its invitations stay.
 	 */
 	settleDelete = async (
 		accountId: string,
 		mailboxId: string,
-		erasedUids: readonly number[],
 	): Promise<void> => {
-		await this.mailboxService.deleteMailboxWithMail(
-			accountId,
-			mailboxId,
-			erasedUids,
-		);
+		await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
 		this.log.info(
 			{
 				accountId,

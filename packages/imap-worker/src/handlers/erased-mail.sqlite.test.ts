@@ -221,7 +221,7 @@ const deleteFolder = async (
 	await w.client.mailboxQueue.deleteMailbox(
 		folder.mailboxId,
 		w.account.accountId,
-		{ requireEmpty: false, moveMailTo },
+		{ permanent: moveMailTo === null, moveMailTo },
 	);
 	await processMailboxManagement(
 		last<MailboxDeleteEvent>(w, "MAILBOX_DELETE"),
@@ -384,7 +384,7 @@ describe("a mail that comes back keeps its label and its answer", () => {
 
 	it("when another program moved it out of a folder that is then deleted", async () => {
 		const a = await arrange("Old");
-		a.w.imap.deliver("Old", INVITATION);
+		await a.w.message(a.folder);
 		moveElsewhere(a, "Old", "Archive");
 		await deleteFolder(a);
 		await assertReturns(a, a.folders.Archive);
@@ -416,10 +416,10 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		await assertReturns(a, a.folders.Archive);
 	});
 
-	it("when mail comes and goes in the folder while it is deleted", async () => {
+	it("when another program moves it out while its folder is deleted", async () => {
 		const a = await arrange("Old");
 		const connection: IImapConnection = a.w.imap.connection();
-		beforeNext(connection, "closeBox", async () => {
+		beforeNext(connection, "deleteMessages", async () => {
 			moveElsewhere(a, "Old", "Archive");
 		});
 		await deleteFolder(a, null, connection);
