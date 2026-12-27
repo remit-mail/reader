@@ -10,6 +10,8 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { BodyParseError, parseMessageBody } from "./body-parse.js";
 
+const NO_LIMIT = Number.POSITIVE_INFINITY;
+
 const WELL_FORMED = Buffer.from(
 	[
 		"From: someone@example.com",
@@ -32,11 +34,11 @@ const multipart = (subtype: string, ...parts: string[]): string =>
 	].join("\r\n");
 
 const textOf = async (mail: string): Promise<string | undefined> =>
-	(await parseMessageBody(Buffer.from(mail))).text;
+	(await parseMessageBody(Buffer.from(mail), NO_LIMIT)).text;
 
 describe("parseMessageBody", () => {
 	it("returns the parsed message when the body is readable", async () => {
-		const parsed = await parseMessageBody(WELL_FORMED);
+		const parsed = await parseMessageBody(WELL_FORMED, NO_LIMIT);
 		assert.equal(parsed.subject, "hello");
 	});
 
@@ -65,7 +67,7 @@ describe("parseMessageBody", () => {
 		);
 
 		assert.equal(
-			(await parseMessageBody(Buffer.from(mail))).html,
+			(await parseMessageBody(Buffer.from(mail), NO_LIMIT)).html,
 			'<p>Hi,<br/>see <a href="https://example.com/a">https://example.com/a</a></p><p>Jo</p><br/>\n<i>Footer</i>',
 		);
 	});
@@ -76,7 +78,7 @@ describe("parseMessageBody", () => {
 
 		assert.equal(await textOf(leaf("plain", lines)), written);
 		assert.equal(
-			(await parseMessageBody(Buffer.from(leaf("html", lines)))).html,
+			(await parseMessageBody(Buffer.from(leaf("html", lines)), NO_LIMIT)).html,
 			written,
 		);
 	});
@@ -121,7 +123,7 @@ describe("parseMessageBody", () => {
 		].join("\r\n");
 
 		assert.equal(
-			(await parseMessageBody(Buffer.from(mail))).html,
+			(await parseMessageBody(Buffer.from(mail), NO_LIMIT)).html,
 			'<img src="data:image/png;base64,AAAA">',
 		);
 	});
@@ -145,7 +147,10 @@ describe("parseMessageBody", () => {
 
 	it("wraps a parser refusal so the catch site can attribute it", async () => {
 		const headersPastTheBound = `X-Long: ${"a".repeat(1024 * 1024)}`;
-		const error = await parseMessageBody(Buffer.from(headersPastTheBound)).then(
+		const error = await parseMessageBody(
+			Buffer.from(headersPastTheBound),
+			NO_LIMIT,
+		).then(
 			() => null,
 			(err: unknown) => err,
 		);
@@ -166,7 +171,7 @@ describe("parseMessageBody", () => {
 			);
 
 		for (const open of [cannotOpen, breaksOff]) {
-			await assert.rejects(parseMessageBody(open), failure);
+			await assert.rejects(parseMessageBody(open, NO_LIMIT), failure);
 		}
 	});
 

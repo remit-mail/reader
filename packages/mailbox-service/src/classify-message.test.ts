@@ -39,7 +39,7 @@ after(() => store.close());
 
 describe("classifyParsedMessage", () => {
 	it("answers from the header rule table when the sender has no override", async () => {
-		const parsed = await parseMessageBody(LIST_EML);
+		const parsed = await parseMessageBody(LIST_EML, Number.POSITIVE_INFINITY);
 
 		const { fields: classification } = await classifyParsedMessage(
 			store.address,
@@ -63,6 +63,7 @@ describe("classifyParsedMessage", () => {
 					"hi",
 				].join("\r\n"),
 			),
+			Number.POSITIVE_INFINITY,
 		);
 
 		const { fields: classification } = await classifyParsedMessage(
@@ -78,13 +79,14 @@ describe("classifyParsedMessage", () => {
 
 describe("extractPrimaryFromEmail", () => {
 	it("reads the first From address", async () => {
-		const parsed = await parseMessageBody(PLAIN_EML);
+		const parsed = await parseMessageBody(PLAIN_EML, Number.POSITIVE_INFINITY);
 		assert.equal(extractPrimaryFromEmail(parsed), "alice@example.com");
 	});
 
 	it("answers null when there is no From address to read", async () => {
 		const parsed = await parseMessageBody(
 			Buffer.from(["To: me@example.com", "", "hi"].join("\r\n")),
+			Number.POSITIVE_INFINITY,
 		);
 		assert.equal(extractPrimaryFromEmail(parsed), null);
 	});

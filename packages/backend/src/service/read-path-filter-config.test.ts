@@ -166,6 +166,7 @@ const readBodyThroughClient = async (
 		},
 		spamPipeline: [{ name: "Inline", thresholds: { state: "Unset" } }],
 		providers: async () => [],
+		maxMailTextBytes: Number.POSITIVE_INFINITY,
 		connectionScope: () => async () => {
 			throw new Error("the read path under test opens no IMAP connection");
 		},

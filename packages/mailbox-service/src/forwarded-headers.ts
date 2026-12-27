@@ -49,6 +49,7 @@ export const forwardedHeaders = async (
 	if (block.length > HEADER_BLOCK_BYTES) return NO_HEADERS_READ;
 	const { from, to, cc, subject, date, headers, headerLines } = await parseMail(
 		openBuffer(block),
+		HEADER_BLOCK_BYTES,
 	);
 	return {
 		from: addressText(from),

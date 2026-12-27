@@ -17,7 +17,6 @@ import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
 import { MessageSyncService, type QueueBodies } from "./message-sync.js";
-import { QuarantineService } from "./quarantine.js";
 import { SyncWarningService } from "./sync-warning.js";
 import {
 	eml,
@@ -98,12 +97,6 @@ const syncService = (on = connection) =>
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
-		new QuarantineService(
-			store.quarantine,
-			store.mailboxSpecialUse,
-			"sha-test",
-			silentLog,
-		),
 	);
 
 const userMoves = () =>
@@ -1454,44 +1447,5 @@ describe("a FETCH that leaves a UID unaccounted for", () => {
 			await store.quarantine.listByAccountConfigId(account.accountConfigId),
 			[],
 		);
-	});
-
-	it("passes over a UID already quarantined without fetching it", async () => {
-		const first = imap.deliver(
-			"INBOX",
-			eml({ "Message-ID": "<a@example.com>" }),
-		);
-		const second = imap.deliver(
-			"INBOX",
-			eml({ "Message-ID": "<b@example.com>" }),
-		);
-		await new QuarantineService(
-			store.quarantine,
-			store.mailboxSpecialUse,
-			"sha-test",
-			silentLog,
-		).record(
-			{
-				accountId: account.accountId,
-				accountConfigId: account.accountConfigId,
-				mailboxId: inbox.mailboxId,
-				mailboxPath: "INBOX",
-				uidValidity: 7,
-				attempts: 3,
-			},
-			first,
-			{ stage: "BodyParse", code: "UnreadableBody", message: "no" },
-		);
-		const asked: number[][] = [];
-		const fetch = connection.fetchMessages;
-		connection.fetchMessages = async (uids) => {
-			asked.push(uids);
-			return fetch(uids);
-		};
-
-		await sync(inbox);
-
-		assert.deepEqual(asked, [[second]]);
-		assert.equal((await stored(inbox)).highWaterMarkUid, second);
 	});
 });

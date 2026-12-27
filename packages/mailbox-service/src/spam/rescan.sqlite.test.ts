@@ -97,6 +97,7 @@ const arriveAndSync = async (
 		store.envelope,
 		new SyncWarningService(store.syncWarning),
 		spam,
+		Number.POSITIVE_INFINITY,
 		silentLog,
 	).syncBodies(
 		[messageId],

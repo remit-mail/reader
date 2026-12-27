@@ -358,6 +358,7 @@ interface UnreadMessage {
  */
 const storeOwnParts = async (
 	{ prefix, parts, open }: UnreadMessage,
+	maxTextBytes: number,
 	store: PartStore["store"],
 	context: MapperContext,
 ): Promise<void> => {
@@ -377,8 +378,11 @@ const storeOwnParts = async (
 	};
 
 	const options = { ignoreEmbedded: true };
-	const { files, pairs } = await parseMail(open, options, (file, content) =>
-		storeLeaf(pathOf(file), content),
+	const { files, pairs } = await parseMail(
+		open,
+		maxTextBytes,
+		options,
+		(file, content) => storeLeaf(pathOf(file), content),
 	).then(
 		(parsed) => ({
 			files: parsed.attachments,
@@ -407,7 +411,7 @@ const storeOwnParts = async (
 		}
 	}
 	if (leafOfFile.size === 0) return;
-	await parseMail(open, options, async (_file, content, at) => {
+	await parseMail(open, maxTextBytes, options, async (_file, content, at) => {
 		const partPath = leafOfFile.get(at);
 		if (partPath !== undefined) await storeLeaf(partPath, content);
 		return undefined;
@@ -428,13 +432,14 @@ const storeOwnParts = async (
 export const storeMessageParts = async (
 	bodyParts: readonly MapperInput[],
 	open: OpenMail,
+	maxTextBytes: number,
 	partStore: PartStore,
 	context: MapperContext = {},
 ): Promise<void> => {
 	const unread: UnreadMessage[] = [{ prefix: "", parts: bodyParts, open }];
 	for (let message = unread.pop(); message; message = unread.pop()) {
 		const { prefix, parts } = message;
-		await storeOwnParts(message, partStore.store, context);
+		await storeOwnParts(message, maxTextBytes, partStore.store, context);
 		for (const { partPath } of outermostMessages(parts)) {
 			const inner = encapsulatedParts(parts, partPath);
 			if (inner.length === 0) continue;

@@ -115,6 +115,7 @@ export const syncMessageBody = async (
 		getClassificationDefault,
 		providers,
 		spam,
+		maxMailTextBytes,
 	} = ctx.client;
 
 	const account = await accountService.get(accountId);
@@ -212,6 +213,7 @@ export const syncMessageBody = async (
 				envelopeService,
 				new SyncWarningService(syncWarningRepository),
 				spam,
+				maxMailTextBytes,
 				log,
 				placementConfig,
 				filterConfig,
