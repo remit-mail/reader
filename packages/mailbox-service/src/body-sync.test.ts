@@ -1219,6 +1219,48 @@ describe("body sync and the quarantine", () => {
 	});
 });
 
+describe("counting the sender of a stored mail", () => {
+	const inboundCounts = async (email: string): Promise<number[]> => {
+		const { accountConfigId } = world.account;
+		const rows = await world.store.address.getAddress(accountConfigId, [
+			deriveAddressId(accountConfigId, email),
+		]);
+		return rows.map(({ inboundCount }) => inboundCount);
+	};
+
+	it("counts a sender whose domain the mail server spells in ASCII", async () => {
+		const messageId = await arrive(
+			eml({ From: "Shop <info@xn--bcher-kva.example>" }),
+		);
+
+		const result = await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(result.faults, []);
+		assert.deepEqual(await inboundCounts("info@xn--bcher-kva.example"), [1]);
+	});
+
+	it("leaves out a sender that the address book does not take", async () => {
+		const messageId = await arrive(eml({ From: "cron <root@server>" }));
+
+		const { text } = await read(bodySync(), messageId);
+
+		assert.equal(text, "body");
+		assert.deepEqual(await inboundCounts("root@server"), []);
+	});
+
+	it("keeps the mail stored when the count fails", async (t) => {
+		const messageId = await arrive(FROM_SOMEONE);
+		t.mock.method(world.store.address, "incrementInboundCount", async () => {
+			throw new Error("database is locked");
+		});
+
+		const result = await sync(bodySync(), [messageId]);
+
+		assert.deepEqual(result.faults, []);
+		assert.deepEqual(result.syncedMessageIds, [messageId]);
+	});
+});
+
 describe("mail-derived calendar suggestions", () => {
 	const suggestions = (messageId: string) =>
 		world.store.calendarSuggestion.listByMessage(

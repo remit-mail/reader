@@ -1,4 +1,5 @@
 import { buffer } from "node:stream/consumers";
+import { domainToASCII } from "node:url";
 import { inspect } from "node:util";
 import {
 	CalendarWork,
@@ -1255,13 +1256,19 @@ export class BodySyncService {
 			"Body stored",
 		);
 
-		// From-Address engagement counter (Address entity, not Message). Use
-		// the resulting folder, including classifier/spam and filter moves:
-		// mail left or filed in Junk cannot earn sender trust (#1428), and neither
-		// can junk that stays out of a Junk folder the server empties.
-		const { junkMailbox } = await lookups.roleMailboxes();
-		if (!keptFromJunk && storedMessage.mailboxId !== junkMailbox?.mailboxId) {
-			await this.incrementInboundCount(messageId, accountConfigId, parsed);
+		// The mail is stored, so the next try skips it and can't count either.
+		if (!keptFromJunk) {
+			await this.countSender(
+				lookups,
+				storedMessage,
+				accountConfigId,
+				parsed,
+			).catch((error: unknown) => {
+				this.log.error?.(
+					{ messageId, accountId, error: inspect(error) },
+					"Sender of a stored mail not counted",
+				);
+			});
 		}
 
 		return parsed;
@@ -1568,11 +1575,25 @@ export class BodySyncService {
 			: NO_CLASSIFIER_DECISION;
 	}
 
-	private async incrementInboundCount(
-		messageId: string,
+	/**
+	 * From-Address engagement counter (Address entity, not Message). Uses the
+	 * resulting folder, including classifier/spam and filter moves: mail left or
+	 * filed in Junk cannot earn sender trust (#1428), and neither can junk that
+	 * stays out of a Junk folder the server empties.
+	 *
+	 * The address book is filled from the envelope, which has an international
+	 * domain in ASCII where the parsed mail has it decoded. It takes no address
+	 * without a full domain, and that sender is not counted.
+	 */
+	private async countSender(
+		lookups: BatchLookups,
+		{ messageId, mailboxId }: MessageItem,
 		accountConfigId: string,
 		parsed: ParsedMail,
 	): Promise<void> {
+		const { junkMailbox } = await lookups.roleMailboxes();
+		if (mailboxId === junkMailbox?.mailboxId) return;
+
 		const fromEmail = extractPrimaryFromEmail(parsed);
 		if (!fromEmail) {
 			this.log.debug?.(
@@ -1582,10 +1603,25 @@ export class BodySyncService {
 			return;
 		}
 
-		const addressId = deriveAddressId(accountConfigId, fromEmail);
+		const domainAt = fromEmail.lastIndexOf("@") + 1;
+		const asciiEmail =
+			fromEmail.slice(0, domainAt) + domainToASCII(fromEmail.slice(domainAt));
+		const [sender] = await this.addressService.getAddress(
+			accountConfigId,
+			[fromEmail, asciiEmail].map((email) =>
+				deriveAddressId(accountConfigId, email),
+			),
+		);
+		if (!sender) {
+			this.log.debug?.(
+				{ messageId },
+				"Sender is not in the address book; skipping inbound counter",
+			);
+			return;
+		}
 		await this.addressService.incrementInboundCount(
 			accountConfigId,
-			addressId,
+			sender.addressId,
 			Date.now(),
 		);
 	}
