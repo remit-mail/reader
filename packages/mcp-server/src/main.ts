@@ -23,7 +23,6 @@ import {
 } from "./deps.js";
 import { createEventSaver } from "./event-saves.js";
 import { createApiClient, createLocalApi } from "./local-api-client.js";
-import { createOperatorClient } from "./operator-client.js";
 import { ASSETS_PATH_PREFIX, serveAsset } from "./pages/assets.js";
 import { loadPageAssets } from "./pages/load-assets.js";
 
@@ -35,10 +34,6 @@ const client = await getClient();
 const apiConfig = configFromEnv(process.env);
 const identityStore = await openIdentityStore(config.databases.app);
 const remitAuth = await createAuth(resolveAuthConfig(), identityStore);
-const operatorHost = {
-	config: apiConfig,
-	client: async () => client,
-};
 const serveLocalApi = createLocalApi(
 	apiConfig,
 	client,
@@ -46,12 +41,13 @@ const serveLocalApi = createLocalApi(
 		signPersonToken(remitAuth, person),
 	),
 );
+const apiClient = (userId: string) =>
+	createApiClient(config.origin, serveLocalApi, userId);
 const deps = mcpDepsOf(client, {
 	apiConfig,
-	apiClient: (userId) => createApiClient(config.origin, serveLocalApi, userId),
+	apiClient,
 	logger,
-	operatorClient: (userId) =>
-		createOperatorClient(config.origin, operatorHost, userId),
+	operatorClient: apiClient,
 	settle: {
 		settleTimeoutMs: FOLDER_SETTLE_TIMEOUT_MS,
 		pollIntervalMs: FOLDER_POLL_INTERVAL_MS,
