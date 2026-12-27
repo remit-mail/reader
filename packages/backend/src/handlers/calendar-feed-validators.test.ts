@@ -51,6 +51,7 @@ const depsOf = (store: MemoryCalendarStore): CalendarDeps => ({
 		listByDueRange: unread,
 		deleteByCalendar: unread,
 	},
+	accountConfig: { get: unread, create: unread },
 	accounts: { listAllByAccountConfig: async () => [] },
 	accountSetting: { get: unread },
 	outboxMessage: { get: unread },

@@ -5,13 +5,18 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
-import { rebaseMailboxPath } from "@remit/data-ports/mailbox-name";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import { isNoSelect } from "./attribute-mapper.js";
-import { recordedByRename } from "./mailbox-intent.js";
 import { isNotFoundError } from "./mailbox-presence.js";
 import type { MailboxDeleteEvent } from "./mailbox-queue.js";
+import {
+	type FolderRename,
+	listedPath,
+	type RenamedFolder,
+	rowsOfRename,
+	settleRename,
+} from "./mailbox-rename-settle.js";
 import {
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
@@ -153,29 +158,6 @@ export const validateMailboxOperation = (
 };
 
 /**
- * Whether the server's own listing holds a path this code named.
- *
- * The requested string and the path the server keeps are not the same thing.
- * Under a namespace prefix a Dovecot INBOX namespace stores `Projects` as
- * `INBOX.Projects`, which is why the settle adopts the path ImapFlow resolved
- * rather than the one that was asked for (D2) — and a probe comparing the raw
- * request against the listing would read a folder that is plainly there as
- * absent. There is no resolved path to adopt on the failure path, so the
- * account's own prefix stands in for the normalization.
- */
-const holdsPath = (
-	onServer: ReadonlySet<string>,
-	mailbox: Pick<MailboxItem, "namespacePrefix">,
-	path: string,
-): boolean => {
-	if (onServer.has(path)) return true;
-	const { namespacePrefix } = mailbox;
-	if (namespacePrefix.length === 0) return false;
-	if (path.startsWith(namespacePrefix)) return false;
-	return onServer.has(`${namespacePrefix}${path}`);
-};
-
-/**
  * Service for managing mailbox operations (create, rename, delete).
  *
  * Implements an optimistic local-first pattern:
@@ -248,63 +230,6 @@ export class MailboxManagementService {
 			},
 			"Folder create superseded",
 		);
-	};
-
-	/**
-	 * The rows one rename intent recorded, each with the path it settles to.
-	 *
-	 * The settle deliberately does not re-resolve the subtree (D15): membership
-	 * changes between the intent and the settle — the sweep inserts a row,
-	 * another client deletes a descendant — and an all-or-nothing settle then
-	 * either throws, poisoning the account's FIFO group (#339), or resolves
-	 * leaving every row `pending` forever with no route out, because `failed` is
-	 * only reachable from a settle that ran.
-	 *
-	 * So the rows identify themselves, by the pair `recordedByRename` tests: a
-	 * target at or under the rename's target is not on its own enough, because a
-	 * second folder renamed under the same branch would be claimed by a rename
-	 * that never touched it. A row that appeared afterwards carries no such pair
-	 * and is not touched.
-	 *
-	 * `confirmedPath` re-prefixes each recorded target off the path the rename
-	 * actually resolved to, so a normalization the requested string did not carry
-	 * moves the whole branch rather than the folder alone.
-	 *
-	 * `delimiter` is the renamed folder's own, read from the row the caller
-	 * already holds — deriving one from whatever the listing happens to contain
-	 * strands every descendant when that row has gone.
-	 *
-	 * The renamed folder comes last, whatever the caller writes: the redelivery's
-	 * guard reads that row and nothing else, so while it still carries the intent a
-	 * run that stopped half-way is finished by the next one.
-	 */
-	private intentCarryingRows = async (
-		accountId: string,
-		oldPath: string,
-		target: string,
-		confirmed: string,
-		delimiter: string,
-	): Promise<{ row: MailboxItem; confirmedPath: string }[]> => {
-		const pending = await this.mailboxService.findBySyncStatus(
-			accountId,
-			MailboxSyncStatus.pending,
-		);
-		const carrying: { row: MailboxItem; confirmedPath: string }[] = [];
-		for (const row of pending) {
-			if (!recordedByRename(row, oldPath, target, delimiter)) continue;
-			const confirmedPath = rebaseMailboxPath(
-				row.pendingPath as string,
-				target,
-				confirmed,
-				delimiter,
-			);
-			if (confirmedPath === undefined) continue;
-			carrying.push({ row, confirmedPath });
-		}
-		return [
-			...carrying.filter(({ row }) => row.fullPath !== oldPath),
-			...carrying.filter(({ row }) => row.fullPath === oldPath),
-		];
 	};
 
 	/**
@@ -464,14 +389,14 @@ export class MailboxManagementService {
 	 * Called by worker after dequeuing MAILBOX_RENAME event.
 	 *
 	 * Guarded on the intent, not on the event (D10): the row must still be
-	 * `pending` with this event's target recorded, or the rename resolves with no
-	 * IMAP call at all. That is what stops a redelivered MAILBOX_RENAME re-issuing
-	 * a RENAME from a path that has already moved.
+	 * `pending` with this event's target recorded, and by the request this event is
+	 * of, or the rename resolves with no RENAME at all. That is what stops a
+	 * redelivered MAILBOX_RENAME re-issuing a RENAME from a path that has already
+	 * moved, or running in the place of a newer one.
 	 *
 	 * @param accountId - Account that owns the mailbox (tenant scope)
 	 * @param mailboxId - ID of the mailbox to rename
-	 * @param oldPath - Path the intent was recorded against
-	 * @param newPath - Target the intent recorded
+	 * @param rename - The paths the intent recorded, and when
 	 * @param getConnection - Factory to get IMAP connection
 	 * @returns Where the folder ended up, or nothing when the recorded intent had
 	 * moved on and no RENAME was issued
@@ -479,12 +404,11 @@ export class MailboxManagementService {
 	syncRename = async (
 		accountId: string,
 		mailboxId: string,
-		oldPath: string,
-		newPath: string,
+		{ oldPath, newPath, timestamp }: FolderRename,
 		getConnection: () => Promise<IImapConnection>,
-	): Promise<
-		{ oldPath: string; newPath: string; delimiter: string } | undefined
-	> => {
+	): Promise<RenamedFolder | undefined> => {
+		// Read after the wait for the connection, as a create does.
+		const connection = await getConnection();
 		// `pending` alone covers a create in flight too, so the recorded target is
 		// half the comparison, as it is in the settling write.
 		const standing = await this.standingRow(
@@ -494,11 +418,11 @@ export class MailboxManagementService {
 			(row) =>
 				row.syncStatus === MailboxSyncStatus.pending &&
 				row.fullPath === oldPath &&
-				row.pendingPath === newPath,
+				row.pendingPath === newPath &&
+				row.updatedAt <= timestamp,
 		);
 		if (!standing) return undefined;
 
-		const connection = await getConnection();
 		const delimiter = standing.hierarchyDelimiter;
 
 		const confirmed = await this.issueRename(
@@ -522,17 +446,44 @@ export class MailboxManagementService {
 		// so the caller can tell the two apart, and rethrown so SQS redelivers —
 		// the rows are still `pending` with their targets, so the redelivery's
 		// guard passes and the settle runs again.
-		await this.settleRenameIntent(
+		const settled = await this.rowsOf(
 			accountId,
-			oldPath,
-			newPath,
-			confirmed,
+			{ oldPath, newPath, timestamp },
 			delimiter,
-		).catch((error: unknown) => {
-			throw new FolderRenameSettleError(mailboxId, confirmed, error);
-		});
+		)
+			.then((rows) =>
+				settleRename(
+					this.mailboxService,
+					this.log,
+					rows,
+					newPath,
+					confirmed,
+					delimiter,
+					timestamp,
+				),
+			)
+			.catch((error: unknown) => {
+				throw new FolderRenameSettleError(mailboxId, confirmed, error);
+			});
 
-		return { oldPath, newPath: confirmed, delimiter };
+		if (!settled.some((row) => row.mailboxId === mailboxId)) return undefined;
+		return { mailboxId, oldPath, newPath: confirmed, delimiter };
+	};
+
+	/** The rows that wait for this rename, and not for a later one. */
+	private rowsOf = async (
+		accountId: string,
+		rename: FolderRename,
+		delimiter: string,
+	): Promise<MailboxItem[]> => {
+		const rows = await rowsOfRename(
+			this.mailboxService,
+			accountId,
+			rename,
+			delimiter,
+			[MailboxSyncStatus.pending],
+		);
+		return rows.filter((row) => row.updatedAt <= rename.timestamp);
 	};
 
 	/**
@@ -570,13 +521,14 @@ export class MailboxManagementService {
 				// fails this attempt.
 				const listed = await connection.listMailboxes();
 				const onServer = new Set(listed.map((mailbox) => mailbox.fullPath));
-				if (holdsPath(onServer, standing, oldPath)) throw error;
-				if (holdsPath(onServer, standing, newPath)) {
+				if (listedPath(onServer, standing, oldPath)) throw error;
+				const landed = listedPath(onServer, standing, newPath);
+				if (landed !== undefined) {
 					this.log.info(
 						{ accountId, mailboxId, intent: "rename", oldPath, newPath },
 						"Source folder gone and the target is on the server: this rename already landed",
 					);
-					return undefined;
+					return { path: oldPath, newPath: landed };
 				}
 
 				if (isTaken) throw error;
@@ -595,61 +547,6 @@ export class MailboxManagementService {
 	};
 
 	/**
-	 * T5, per row (D15): each intent-carrying row adopts its own confirmed path,
-	 * drops the recorded target and settles `synced`, on its own conditional
-	 * write. A row another client moved in between fails its predicate and is
-	 * skipped rather than overwritten; a row that is gone is skipped for free.
-	 *
-	 * **The named folder is written last, and that ordering is load-bearing.**
-	 * The redelivery's guard reads that row and nothing else, so it is the
-	 * witness for the whole settle: while it still carries the intent, a
-	 * redelivery re-enters and finishes whatever the last attempt left. Settling
-	 * it first would ack a run that died part-way through its descendants, and
-	 * those rows would stay `pending` forever — invisible to message sync, and
-	 * with no route out, because an intent may only be recorded from `synced` or
-	 * `failed`, so neither a retry nor a dismissal can reach them.
-	 */
-	private settleRenameIntent = async (
-		accountId: string,
-		oldPath: string,
-		target: string,
-		confirmed: string,
-		delimiter: string,
-	): Promise<void> => {
-		const carrying = await this.intentCarryingRows(
-			accountId,
-			oldPath,
-			target,
-			confirmed,
-			delimiter,
-		);
-		for (const { row, confirmedPath } of carrying) {
-			const settled = await this.mailboxService.transition(
-				accountId,
-				row.mailboxId,
-				{
-					from: [MailboxSyncStatus.pending],
-					wherePendingPath: row.pendingPath,
-					to: MailboxSyncStatus.synced,
-					set: { fullPath: confirmedPath },
-				},
-			);
-			this.log.info(
-				{
-					accountId,
-					mailboxId: row.mailboxId,
-					intent: "rename",
-					from: MailboxSyncStatus.pending,
-					to: MailboxSyncStatus.synced,
-					fullPath: confirmedPath,
-					outcome: settled ? "settled" : "superseded",
-				},
-				"Settled renamed folder",
-			);
-		}
-	};
-
-	/**
 	 * T6: the rename did not land, so every row that recorded it goes to
 	 * `failed`, keeping its target so the client can name what the rename was
 	 * aiming at and offer a retry. Nothing is restored — `fullPath` was never
@@ -658,50 +555,42 @@ export class MailboxManagementService {
 	failRename = async (
 		accountId: string,
 		mailboxId: string,
-		oldPath: string,
-		newPath: string,
+		rename: FolderRename,
 		reason: string,
 	): Promise<void> => {
+		const { oldPath, newPath, timestamp } = rename;
 		const root = await this.mailboxService
 			.get(accountId, mailboxId)
 			.catch((error: unknown) => {
 				if (isNotFoundError(error)) return undefined;
 				throw error;
 			});
-		if (!root) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
-
-		const carrying = await this.intentCarryingRows(
-			accountId,
-			oldPath,
-			newPath,
-			newPath,
-			root.hierarchyDelimiter,
-		);
-		// The row is there and no row carries the intent, so this failure has
-		// nothing to record. The caller reads a NotFoundError as the user having
-		// deleted the folder, so say what happened here instead.
+		const carrying = root
+			? await this.rowsOf(accountId, rename, root.hierarchyDelimiter)
+			: [];
 		if (carrying.length === 0) {
-			this.log.error(
+			this.log.info(
 				{
 					accountId,
 					mailboxId,
 					intent: "rename",
-					from: root.syncStatus,
+					from: root?.syncStatus,
 					oldPath,
 					newPath,
 					outcome: "superseded",
 				},
-				"Refused rename recorded nothing: no row carries this intent",
+				"Refused rename recorded nothing: no row waits for it",
 			);
 			return;
 		}
-		for (const { row } of carrying) {
+		for (const row of carrying) {
 			const failed = await this.mailboxService.transition(
 				accountId,
 				row.mailboxId,
 				{
 					from: [MailboxSyncStatus.pending],
 					wherePendingPath: row.pendingPath,
+					recordedBy: timestamp,
 					to: MailboxSyncStatus.failed,
 					set: { syncFailureReason: reason },
 				},
@@ -731,8 +620,7 @@ export class MailboxManagementService {
 	abandonRenameSubtree = async (
 		accountId: string,
 		mailboxId: string,
-		oldPath: string,
-		newPath: string,
+		rename: FolderRename,
 	): Promise<void> => {
 		const root = await this.mailboxService
 			.get(accountId, mailboxId)
@@ -748,20 +636,32 @@ export class MailboxManagementService {
 			return;
 		}
 
-		const carrying = await this.intentCarryingRows(
+		const carrying = await this.rowsOf(
 			accountId,
-			oldPath,
-			newPath,
-			newPath,
+			rename,
 			root.hierarchyDelimiter,
 		);
+		// As a delete does: the next folder sync takes these folders as any other that
+		// another program removed.
+		for (const row of carrying) {
+			if (
+				await hasMailOnTheWay(this.messageService, accountId, row.mailboxId)
+			) {
+				return this.failRename(
+					accountId,
+					mailboxId,
+					rename,
+					"The mail server no longer has this folder, and mail is still on its way into or out of it",
+				);
+			}
+		}
 		// A removal that throws part-way abandons the rest into a redelivery, and
 		// that is safe rather than merely tolerable: `deleteMailboxWithMail` is
 		// idempotent — it returns without touching anything when the row is gone,
 		// and resumes from whatever is left when it is not, because the mailbox
 		// row is removed last. The rows still standing carry the intent, so the
 		// next attempt resolves the same set and finishes it.
-		for (const { row } of carrying) {
+		for (const row of carrying) {
 			await this.mailboxService.deleteMailboxWithMail(
 				accountId,
 				row.mailboxId,
@@ -863,18 +763,19 @@ export class MailboxManagementService {
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
 		// could repair it. Asked before the server counts, so mail that arrives in
-		// between is in the count.
+		// between is in the count. It also holds for a folder that is already gone: the
+		// next folder sync takes that one as any other that another program removed.
 		const isWaiting = await hasMailOnTheWay(
 			this.messageService,
 			standing.accountId,
 			standing.mailboxId,
 		);
-		let found = await this.findFolder(connection, standing, folder);
-		if (found.outcome === "Present" && isWaiting) {
+		if (isWaiting) {
 			return kept(
 				"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment",
 			);
 		}
+		let found = await this.findFolder(connection, standing, folder);
 		let listed: FolderMail = { count: 0, forGood: [] };
 		let leavesForGood = false;
 		if (found.outcome === "Present" && found.messages > 0) {
@@ -1021,11 +922,12 @@ export class MailboxManagementService {
 	): Promise<boolean> => {
 		const listed = await connection.listMailboxes();
 		const folders = listed.filter(({ attributes }) => !isNoSelect(attributes));
-		return !holdsPath(
+		const held = listedPath(
 			new Set(folders.map(({ fullPath }) => fullPath)),
 			standing,
 			path,
 		);
+		return held === undefined;
 	};
 
 	/**
@@ -1090,19 +992,20 @@ export class MailboxManagementService {
 	 * T9: the server refused the delete. Nothing is unwound — DELETE is
 	 * all-or-nothing, so `fullPath` is still what the server holds, and no rename
 	 * target is written, which is how the client tells a failed delete from a
-	 * failed rename.
+	 * failed rename. A folder that waits for a later delete goes on waiting.
 	 */
 	failDelete = async (
 		accountId: string,
 		mailboxId: string,
+		{ timestamp }: Pick<FolderDelete, "timestamp">,
 		reason: string,
 	): Promise<void> => {
 		const failed = await this.mailboxService.transition(accountId, mailboxId, {
 			from: [MailboxSyncStatus.deleting],
+			recordedBy: timestamp,
 			to: MailboxSyncStatus.failed,
 			set: { syncFailureReason: reason },
 		});
-		if (!failed) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
 		this.log.info(
 			{
 				accountId,
@@ -1110,7 +1013,7 @@ export class MailboxManagementService {
 				intent: "delete",
 				from: MailboxSyncStatus.deleting,
 				to: MailboxSyncStatus.failed,
-				outcome: "refused",
+				outcome: failed ? "refused" : "superseded",
 			},
 			"Recorded a refused delete",
 		);

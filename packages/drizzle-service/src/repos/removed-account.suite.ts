@@ -29,6 +29,7 @@ import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
+import { savingAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import {
 	type CascadeEntity,
@@ -76,6 +77,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 		before(async () => {
 			({ stores, close } = await open());
 			repos = composeSqliteRepositories(stores, messageObjectsInMemory());
+			savingAccountConfig(stores.app.db, repos.account, "create");
 		});
 
 		after(() => close());

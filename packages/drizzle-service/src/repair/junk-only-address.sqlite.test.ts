@@ -13,7 +13,7 @@ import {
 } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingAccountConfig, sharedDatabases } from "../test-sqlite.js";
 import type { SqliteRepairClient } from "./client.js";
 import {
 	type JunkOnlyRepairMode,
@@ -195,7 +195,11 @@ describe("addresses standing only on mail in Junk", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).mailboxSpecialUse;
-		accountSetting = new AccountSettingRepo(db as never);
+		accountSetting = savingAccountConfig(
+			db as never,
+			new AccountSettingRepo(db as never),
+			"upsert",
+		);
 		applyMigrationSet(handle, "app");
 		applyMigrationSet(handle, "mail");
 	});

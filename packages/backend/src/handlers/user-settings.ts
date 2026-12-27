@@ -2,6 +2,7 @@ import type {
 	ClassificationTestInput,
 	UpdateUserSettingsInput,
 } from "@remit/api-openapi-types";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { AccountSettingName } from "@remit/domain-enums";
 import { requireOperator } from "../auth.js";
@@ -36,6 +37,10 @@ export const UserSettingsOperations: Record<
 		),
 
 	UserSettingsOperations_updateUserSettings: async (context, ctx) => {
+		await ensureAccountConfig(
+			ctx.client.accountConfig,
+			ctx.identity.accountConfigId,
+		);
 		const updated = await updateUserSettingsFor(
 			userSettingsDepsOf(ctx.client),
 			ctx.identity.accountConfigId,

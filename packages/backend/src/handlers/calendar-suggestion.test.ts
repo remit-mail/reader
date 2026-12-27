@@ -15,6 +15,7 @@ import {
 	filterClausesFromRule,
 	filterRuleFromClauses,
 } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	CalendarAnswerOvertaken,
@@ -386,13 +387,14 @@ const contextOf = (request: {
 	requestBody?: unknown;
 }): Context => ({ request }) as unknown as Context;
 
-const anAccount = (): {
+const anAccount = async (): Promise<{
 	accountConfigId: string;
 	caller: HandlerContext<"calendar">;
-} => {
+}> => {
 	mintedSubs += 1;
 	const sub = `calendar-suggestion-sub-${mintedSubs}`;
 	const accountConfigId = deriveAccountConfigId(sub);
+	await ensureAccountConfig(client.accountConfig, accountConfigId);
 	return {
 		accountConfigId,
 		caller: {
@@ -488,7 +490,7 @@ after(() => {
 
 describe("GET /calendar-suggestions", () => {
 	test("hands the pending set back one page at a time", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const seeded = await Promise.all(
 			Array.from({ length: 101 }, (_unused, index) =>
 				putSuggestion(accountConfigId, `msg-page-${index}`),
@@ -525,7 +527,7 @@ describe("GET /calendar-suggestions", () => {
 	});
 
 	test("answers only the state that was asked for, and keeps the raw bytes back", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		await putSuggestion(accountConfigId, "msg-pending");
 		const dismissed = await putSuggestion(accountConfigId, "msg-dismissed");
 		await client.calendarSuggestion.settle(
@@ -552,7 +554,7 @@ describe("GET /calendar-suggestions", () => {
 
 describe("GET /messages/{messageId}/calendar-suggestions", () => {
 	test("names the conversation of the revision that retired a card", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const older = await putSuggestion(accountConfigId, "msg-revision-0");
 		await client.calendarSuggestion.supersedeIfPending(
 			accountConfigId,
@@ -583,7 +585,7 @@ describe("GET /messages/{messageId}/calendar-suggestions", () => {
 	});
 
 	test("names no conversation when the newer message sits in none", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const older = await putSuggestion(accountConfigId, "msg-orphan-0");
 		await client.calendarSuggestion.supersedeIfPending(
 			accountConfigId,
@@ -600,7 +602,7 @@ describe("GET /messages/{messageId}/calendar-suggestions", () => {
 	});
 
 	test("names no conversation for a card nothing retired", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		await putSuggestion(accountConfigId, "msg-current");
 
 		const listed = (await listMessageSuggestions(
@@ -620,13 +622,13 @@ describe("GET /messages/{messageId}/calendar-suggestions", () => {
 
 describe("POST /calendar-suggestions/{suggestionId}/accept", () => {
 	test("answers not-found for a calendar on another account, before writing anything", async () => {
-		const stranger = anAccount();
+		const stranger = await anAccount();
 		const strangersCalendar = await client.calendarCollection.create({
 			accountConfigId: stranger.accountConfigId,
 			urlSegment: "default",
 			displayName: "Calendar",
 		});
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(accountConfigId, "msg-cross-account");
 
 		await assert.rejects(
@@ -655,7 +657,7 @@ describe("POST /calendar-suggestions/{suggestionId}/accept", () => {
 	});
 
 	test("refuses a maybe to a cancellation, before writing anything", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const calendar = await client.calendarCollection.create({
 			accountConfigId,
 			urlSegment: "default",
@@ -696,7 +698,7 @@ describe("POST /calendar-suggestions/{suggestionId}/accept", () => {
 
 describe("POST /calendar-suggestions/{suggestionId}/dismiss", () => {
 	test("settles the card and writes the sender's mute rule in one request", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(accountConfigId, "msg-mute");
 		await seedMessageFrom("msg-mute", "organizer@example.test");
 
@@ -721,7 +723,7 @@ describe("POST /calendar-suggestions/{suggestionId}/dismiss", () => {
 	});
 
 	test("writes no rule when the request does not ask to mute", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(accountConfigId, "msg-quiet");
 		await seedMessageFrom("msg-quiet", "organizer@example.test");
 
@@ -746,13 +748,13 @@ describe("POST /calendar-suggestions/{suggestionId}/dismiss", () => {
 
 describe("POST /calendar-suggestions/{suggestionId}/accept with corrections", () => {
 	test("answers not-found for a calendar on another account, before writing anything", async () => {
-		const stranger = anAccount();
+		const stranger = await anAccount();
 		const strangersCalendar = await client.calendarCollection.create({
 			accountConfigId: stranger.accountConfigId,
 			urlSegment: "default",
 			displayName: "Calendar",
 		});
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(accountConfigId, "msg-edited-cross");
 
 		await assert.rejects(
@@ -782,7 +784,7 @@ describe("POST /calendar-suggestions/{suggestionId}/accept with corrections", ()
 	});
 
 	test("refuses a card the reader already declined", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const calendar = await client.calendarCollection.create({
 			accountConfigId,
 			urlSegment: "default",
@@ -842,7 +844,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen", () => {
 		CalendarInviteAnswer.Tentative,
 	]) {
 		test(`takes a ${answer} answer back and removes the event it wrote`, async () => {
-			const { accountConfigId, caller } = anAccount();
+			const { accountConfigId, caller } = await anAccount();
 			const { calendarId, card } = await answeredInto(
 				accountConfigId,
 				`msg-reopen-${answer}`,
@@ -877,7 +879,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen", () => {
 		CalendarSuggestionState.Dismissed,
 	]) {
 		test(`returns a ${state} card to Pending`, async () => {
-			const { accountConfigId, caller } = anAccount();
+			const { accountConfigId, caller } = await anAccount();
 			const card = await putSuggestion(accountConfigId, `msg-reopen-${state}`);
 			await client.calendarSuggestion.settle(
 				accountConfigId,
@@ -895,7 +897,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen", () => {
 	}
 
 	test("refuses a superseded card and leaves it as it is", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(accountConfigId, "msg-reopen-superseded");
 		await client.calendarSuggestion.supersedeIfPending(
 			accountConfigId,
@@ -920,7 +922,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen", () => {
 	});
 
 	test("refuses a cancellation, whose answer it cannot undo", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(
 			accountConfigId,
 			"msg-reopen-cancel",
@@ -942,13 +944,13 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen", () => {
 	});
 
 	test("answers not-found for a card on another account", async () => {
-		const stranger = anAccount();
+		const stranger = await anAccount();
 		const { card } = await answeredInto(
 			stranger.accountConfigId,
 			"msg-reopen-stranger",
 			CalendarInviteAnswer.Accepted,
 		);
-		const { caller } = anAccount();
+		const { caller } = await anAccount();
 
 		await assert.rejects(
 			() =>
@@ -1021,7 +1023,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 		});
 
 	test("refuses a request's answer once its cancellation was answered into the event, and says so on the card", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const calendar = await calendarOf(accountConfigId);
 		const first = await acceptInto(
 			accountConfigId,
@@ -1062,7 +1064,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 	});
 
 	test("takes back both halves of a this-and-following split, and a re-add writes one event", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const calendar = await calendarOf(accountConfigId);
 		const card = await acceptInto(
 			accountConfigId,
@@ -1112,7 +1114,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 	});
 
 	test("keeps the sender rule a mute wrote", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const card = await putSuggestion(accountConfigId, "msg-mute-reopen");
 		await seedMessageFrom("msg-mute-reopen", "organizer@example.test");
 		await dismissSuggestion(
@@ -1140,7 +1142,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 	});
 
 	test("a delete that fails part-way leaves the event and the answer as they were", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const calendar = await calendarOf(accountConfigId);
 		const card = await acceptInto(
 			accountConfigId,
@@ -1233,7 +1235,7 @@ describe("GET /calendar-suggestions leaves out events that are over", () => {
 		).items;
 
 	test("omits a Pending suggestion that ended and keeps one still ahead", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		await putSuggestion(
 			accountConfigId,
 			"msg-past",
@@ -1251,7 +1253,7 @@ describe("GET /calendar-suggestions leaves out events that are over", () => {
 	});
 
 	test("keeps a weekly series that began two years ago and has no end", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const twoYearsAgo = hoursFromNow(-2 * 365 * 24);
 		const stamp = twoYearsAgo.replace(/[-:]/g, "").slice(0, 15).concat("Z");
 		const series = await putSuggestion(
@@ -1278,7 +1280,7 @@ describe("GET /calendar-suggestions leaves out events that are over", () => {
 	});
 
 	test("still returns an Accepted suggestion whose event is over", async () => {
-		const { accountConfigId, caller } = anAccount();
+		const { accountConfigId, caller } = await anAccount();
 		const stored = await putSuggestion(
 			accountConfigId,
 			"msg-accepted",

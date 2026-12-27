@@ -247,7 +247,9 @@ export class MailboxQueueService {
 		await this.enqueueEvent({
 			type: "MAILBOX_RENAME",
 			eventId: randomUUID(),
-			timestamp: Date.now(),
+			// The time on the rows, not the time of sending: it says which rename
+			// this event is (D10).
+			timestamp: updated.updatedAt,
 			accountId,
 			mailboxId,
 			oldPath: updated.fullPath,

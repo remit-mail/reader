@@ -4,6 +4,7 @@
 
 import type { Readable } from "node:stream";
 import type { ImapTransport } from "imapflow";
+import type { RenamedFolder } from "./mailbox-rename-settle.js";
 
 export type { ImapTransport };
 
@@ -301,6 +302,8 @@ export interface MailboxSyncResult {
 	deleted: number;
 	/** Folders holding something message sync has not applied yet. */
 	unsyncedMailboxIds: string[];
+	/** Folders whose rename had already happened on the server. */
+	renamed: RenamedFolder[];
 }
 
 /** A message that changed, and the mod-sequence of that change. */

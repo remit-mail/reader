@@ -126,7 +126,9 @@ export {
 	readMails,
 	type SearchedFolder,
 	type SoughtMail,
+	type StrayRow,
 	soughtMailsOf,
+	strayRowsOf,
 } from "./find-mail.js";
 export {
 	type FlagPushConfig,
@@ -253,11 +255,13 @@ export {
 	MailboxQueueService,
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
+export type { RenamedFolder } from "./mailbox-rename-settle.js";
 export {
 	MailboxSyncService,
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	CUT_OFF,
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,

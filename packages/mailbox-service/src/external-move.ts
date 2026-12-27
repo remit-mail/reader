@@ -5,6 +5,7 @@ import type {
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
 import { MessageStatus } from "@remit/domain-enums";
+import { isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
 	isFolderClosedUpstream,
 	upstreamFailureReason,
@@ -125,15 +126,16 @@ type FolderAnswer =
  * open, because an open session keeps answering for mail that has left.
  *
  * A folder on a different UIDVALIDITY axis holds no uid these can be compared
- * against, so its message set is evidence of nothing (RFC 9051 2.3.1.1).
+ * against, so its message set is evidence of nothing (RFC 9051 2.3.1.1). Neither
+ * does one whose rows still have to be compared with its mail.
  */
 const askFolder = async (
 	connection: DepartureProbeDeps["connection"],
-	{ fullPath: path, uidValidity }: MailboxItem,
+	{ fullPath: path, uidValidity, cursorState }: MailboxItem,
 	uids: readonly number[],
 ): Promise<FolderAnswer> => {
 	const { uidvalidity: served } = await connection.openBox(path, true, true);
-	if (served !== uidValidity) {
+	if (served !== uidValidity || isCursorRebuildNeeded(cursorState)) {
 		return { kind: "rekeyed", path, stored: uidValidity, served };
 	}
 	const held = await connection.search(["UNDELETED", ["UID", uids.join(",")]]);

@@ -18,9 +18,9 @@ The confirmed path is the one ImapFlow resolved, not one the server echoed. IMAP
 
 ### D3. Every transition is a conditional write, and the state field is the lock
 
-`MailboxRepo` sets state only when the row is in an accepted from-state, as one `UPDATE … WHERE … syncStatus IN (…) RETURNING`. No `mailbox_lock` row participates: a second mechanism that can disagree with `syncStatus` is worse than one that is enforced. The predicate being on `syncStatus` rather than on `updatedAt` also means an unrelated metadata write — the sweep persisting fresh counters — cannot make a transition lose.
+`MailboxRepo` sets state only when the row is in an accepted from-state, as one `UPDATE … WHERE … syncStatus IN (…) RETURNING`. No `mailbox_lock` row participates: a second mechanism that can disagree with `syncStatus` is worse than one that is enforced. An unrelated metadata write — the sweep persisting fresh counters — cannot make a transition lose: it leaves `syncStatus` alone, and it leaves `updatedAt` alone while a change is recorded (D10).
 
-The predicate is over the states in the state machine below, not over the four enum values: `pending` covers both a create and a rename in flight, and `failed` covers a failed create, a failed rename and a failed delete. The transition therefore also takes a `pendingPath` predicate — a value to match, or explicitly absent — and every caller that means one of those states supplies it.
+The predicate is over the states in the state machine below, not over the four enum values: `pending` covers both a create and a rename in flight, and `failed` covers a failed create, a failed rename and a failed delete. The transition therefore also takes a `pendingPath` predicate — a value to match, or explicitly absent — and every caller that means one of those states supplies it. A caller that ends one certain change also gives the time that change was recorded (D10).
 
 Without it a redelivered create can settle a row a rename has claimed. A create settles; its acknowledgement is lost; the user renames the folder; the create is redelivered, CREATE collides and ImapFlow reports `{created: false}`, which is treated as success; the create settle writes `synced` while `pendingPath` is still set. The rename settle's guard then no longer matches, and the RENAME never runs.
 
@@ -56,13 +56,20 @@ This holds for a create, a rename and a delete. The row stays `pending` or `dele
 
 Each of the three acks the event, so a dead-letter queue holds the events of folders that still wait, and sending one again finishes its change. The row and the queue are two stores: an event can come again after its row has moved on. D10 says what it may still do then.
 
-A change that landed on the server and lost only its local write is never `failed`. Its row keeps waiting, also after the last delivery, and the next delivery or a redrive finishes the write.
+The worker never records a change as `failed` when it landed on the server and lost only its local write. The row keeps waiting, also after the last delivery, and the next delivery, a redrive or the next folder sync finishes the write.
 
 A `failed` create row lasts until the next sweep, which removes the row of a folder the server does not hold. A dependent that waited by `mailboxId` reads that missing row as the refusal. If the sweep does find the folder, because the last attempt reached the server and only its answer was lost, the row keeps `failed` until the user dismisses it, and an import binds to it. The sweep leaves a `pending` row alone, so it never removes one between two attempts.
 
 The queue's own policy is the only limit on attempts. Two queues carry folder changes and their limits can differ, so the worker asks for the limit of the queue that delivered the event. A folder change does not run when that queue has no limit. Everything that can fail in an attempt, the account read included, counts as a failed attempt.
 
-When the worker dies during the last attempt, or the outcome itself cannot be written, the row keeps waiting and the event is dead-lettered. The dead-letter alarm owns that, as in D8, and `remit redrive` sends the event again. The first start of a release does too.
+When the worker dies during the last attempt, or the outcome itself cannot be written, the row keeps waiting and the event is dead-lettered. For a create the dead-letter alarm owns that, and `remit redrive` sends the event again. The first start of a release does too.
+
+**A rename or a delete always ends, also when no attempt is left to end it.** Two things see to that, and neither needs a person at the database:
+
+- The folder sync. It compares the change with the server before it does anything else with the row. A change that happened on the server is finished (D8, D14). Any other change turns `failed` when no job can be left for it, and the person asks again. The sync knows that from the time the change was recorded. On a queue that keeps the jobs of an account in order, every change recorded before the sync was asked for has had its turn. On a queue without an order a job can still come for as long as the queue keeps it, so the host sets that time in `folderChangeOutlivesMs`.
+- A host whose own code reads the dead-letter queue. It calls `recordGivenUpChange` with the event, and the folder reads as `failed` at once.
+
+A change that was given up this way and did happen on the server is `failed` only until the next folder sync, which finishes it. An event that comes after that is an old one, and D10 says why it does nothing.
 
 ### D8. A confirmed delete removes the folder's local mail
 
@@ -70,7 +77,9 @@ The messages go through `deleteMessageSubtree`, which deletes a message plus its
 
 The removal is ordered, batched and resumable rather than one transaction: on SQLite one transaction holds the process's only write slot for its whole duration. The row stays `deleting` and visible until the final commit, so a redelivery re-enters the handler, D10's guard sees the intent still standing, and the cleanup resumes where it stopped.
 
-A delete whose queue message lands in the DLQ leaves the row `deleting` until the message is sent again, with some of the folder's mail possibly already removed. There is deliberately **no user-facing retry** for it: what has failed is the worker or a dependency, and a button that only re-enqueues would let a user press it repeatedly against a broken worker while making the failure look like theirs. The DLQ alarm owns this.
+A delete can be cut off after the folder went from the server, with some of its mail already removed here. The next folder sync finishes it while the row says `deleting` and no mail is on its way (D13): the server has no selectable folder at the path, so the rest of the mail and the row go the same ordered way. When the folder is still on the server, the delete turns `failed` and the person can ask again (D7).
+
+A delete that is `failed` is over, and says nothing about a folder that is gone later. So the sweep treats it as any other folder that is gone: only the folder's row goes, and the sync of the folder that has the mail now takes over the rows of that mail.
 
 ### D9. A surviving folder name is a successful delete
 
@@ -80,7 +89,11 @@ The tagged OK is the confirmation. Deleting a folder that has children removes t
 
 Each handler proceeds only if the row still carries the intent it was enqueued for, and the guard names one state: `pending` with `pendingPath` matching the event's target for rename, `pending` with `pendingPath` **absent** for create, `deleting` for delete. Otherwise it resolves the job successfully without an IMAP call, logging `superseded` or `already-settled`. A rename and a delete also compare the path in the event with `fullPath`. A create reads the row after it has the connection, directly before CREATE, because the wait for the connection is the long part and the row can change in it. A settle whose CAS finds the row already in its target state acks rather than failing, because failing holds back every later job in the account's FIFO group.
 
-`deleting` alone does not say which delete the folder waits for, and only that delete decides about the mail. So the event carries the row's `updatedAt` from the write that recorded it, and while a row is `deleting` no other write moves that time. The worker reads the row directly before it moves mail out and directly before a DELETE that takes mail along, and compares the two. When they differ, the mail stays and the delete settles as `failed`. A folder that is empty or gone needs no such proof.
+The state alone does not say which rename or delete the folder waits for: a person can ask the same change again after it failed. So the event carries the row's `updatedAt` from the write that recorded it, and that time names the change. While a row is `pending` or `deleting` no other write moves it, it never goes back, and every change recorded later has a later one, whatever the clock says. The rows of one rename all have the same time.
+
+A job only acts for its own change. A rename runs, settles and fails only on rows whose time is not later than its event's, and a delete is recorded as `failed` only on such a row. A job or a dead letter of an earlier change therefore leaves the later one waiting, also when both ask for exactly the same thing.
+
+Only the delete the folder waits for decides about the mail. The worker reads the row directly before it moves mail out and directly before a DELETE that takes mail along, and compares the two times. When they differ, the mail stays. A folder that is empty or gone needs no such proof.
 
 `NONEXISTENT` on a RENAME has three readings, and only one of them may destroy anything. Either another client deleted the folder; or this rename already landed and only its settle was lost, so a redelivery re-issues RENAME from a path that no longer exists; or the server is saying something this code cannot classify. The server's own listing, read through the account's namespace prefix, separates the first two. A source still listed means the rename was refused, whatever the target shows, because another folder can hold that name. Only once the source is gone does a present target mean this rename landed, and the settle runs against it. Everything the listing cannot answer is a failed attempt (D7): a failed rename costs a retry, while an unclear answer read as a delete costs the user their mail. The removal path is reached only by a distinct error raised where the listing held neither path.
 
@@ -108,7 +121,10 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | `FLAG_PUSH`, `PLACEMENT_MOVE_PUSH`, `APPEND_SENT_MESSAGE` | **Immune** — resolve the path from the row | `APPEND_SENT_MESSAGE` can still append into a `deleting` folder; the mail is lost with the folder, which is the user's own instruction. |
 | `account-export` | **Immune** — keys export object paths on `fullPath`, which D2 keeps confirmed | An export taken mid-rename names the folder by the path the server held when it ran. |
 | `SYNC_MESSAGES`, `SYNC_MESSAGE_BODY` | **Reconcile** | Skip an unsettled folder and resolve terminally; the next sync round is the repair. |
-| The mailbox sweep | **Reconcile** — leave unsettled rows alone, and do not claim a path a recorded rename owns | See D14. |
+| The mailbox sweep | **Reconcile** — finish a rename or delete that happened on the server, end one that no job is left for, leave every other unsettled row alone, and do not claim a path a recorded rename owns | See D7 and D14. |
+| A host that ends a given-up rename or delete (`recordGivenUpChange`) | **Reconcile** — record `failed` without asking the server; the next folder sync corrects it when the change did happen | It has no connection to the mail server, and waiting for one could be cut off again. |
+| A failure that comes late | **Reconcile** — it counts only for the change it belongs to | See D10. |
+| The labels of role appointments, after the sweep finished a rename | **Reconcile** — moved right after the sync, and logged when that fails | See D15. |
 | Folder list reads | **Reconcile** — show the state | D11. |
 
 A rename-pending folder is skipped by message sync even though its `fullPath` is live on the server. That keeps `pending || deleting` as the single off-server test and costs a few seconds of sync for one folder.
@@ -129,17 +145,25 @@ The delete records `deleting` first and looks after that, once. So nothing may s
 
 A copy row can stay behind when the same copy is asked twice at the same moment and both requests are refused, by the delete or by the queue. The second one claimed the row, so the first may not take it back, and the second can't know whether the first was sent. Both callers hear that the copy failed, and the folder waits for that row. The re-drive of stranded placements **reconciles** it. A copy that is already in the list is sent after all. One that the delete refused never got into the list, so its row is removed. Then the folder can go. No mail is lost.
 
-When another program has already deleted the folder on the server, there is nothing left to keep, and the delete settles as before.
+When another program has already deleted the folder on the server and no mail is on its way, there is nothing left to keep, and the delete settles as before.
+
+**With mail on its way, a folder that is gone was taken by another program,** because a delete of ours leaves such a folder alone. So neither a delete nor a rename takes its mail along then: the change ends as `failed`, by its own job or by the folder sync, and the folder sync treats the folder as any other that is gone. It first gives back the mail that was on its way out. A mail on its way in is left to its own move, which finds no folder and gives it back.
 
 ### D14. The sweep does not insert a row for a path a recorded rename already claims
 
 Between the server executing RENAME and the settle write, LIST returns the new path and no row is keyed to it. Without a guard the sweep would insert a second row with a fresh `mailboxId` and initial-sync the folder's mail into it. The sweep indexes its local rows a second time by `pendingPath` and skips the insert when a row claims the server's path, leaving it to the settle.
+
+When that settle never came, the sweep does it. The old path is gone, by the LIST and by a STATUS of its own, and a selectable folder stands at the target: then the rename happened, and the rows that recorded it take their new paths as in D15. This goes for `pending-rename` and for `failed-rename`, because a change that was given up may have happened too. A subfolder that the server still lists at its old path did not move, so its row stays there. The folder keeps its row, so its mail stays in the list, and filters and role appointments go on pointing at it. It runs before the sweep looks for folders that are gone, because removing the row would take all of that along.
+
+Two paths prove no identity (D10). So the sweep marks the cursor of these rows as invalid before it settles them, and the next message sync compares every mail with its row, as it does after a new `UIDVALIDITY`. Until then the folder says nothing about mail that is seen in another folder.
 
 ### D15. The intent is atomic; the settle is not
 
 Subtree membership can change between intent and settle: the sweep inserts rows, and another client can delete a descendant. An all-or-nothing settle that re-resolves the subtree would fail whenever that happens — throwing poisons the account's FIFO group, and resolving leaves every row `pending` forever.
 
 So the settle applies to exactly the rows that carry the intent. Each transitions on its own conditional write — `fullPath = pendingPath`, `pendingPath` cleared, `synced` — and a row in the subtree that never carried the intent is not touched. The failure path and the dismissal use the same set.
+
+A path belongs to one row. When another row already holds the path a settle would write, that folder keeps it and the renamed row turns `failed` with that reason. Its old path is gone from the server, so the sweep then treats it as any other folder that is gone.
 
 **Row identity is the pair, not the target alone.** A row carries the rename `oldPath → newPath` when it is `pending`, its `fullPath` is `oldPath` or beneath it under the renamed folder's delimiter, **and** its `pendingPath` is exactly what rebasing that `fullPath` from `oldPath` to `newPath` produces. Matching on the target alone breaks when two folders hold targets under one branch — `Work → Projects` in flight while `Other → Projects/Old` is recorded. The delimiter is the renamed folder's own, read from the row the settle already holds.
 
@@ -171,11 +195,11 @@ So the delete is refused with **400**, and the error names what is bound and lin
 | T2 | `pending-create` | `synced` | Create confirmed; `fullPath` adopts the path ImapFlow resolved. |
 | T3 | `pending-create` | `failed-create` | Create failed for good (D7). |
 | T4 | `synced` \| `failed-*` | `pending-rename` | Rename intent, whole subtree, one transaction (D6). |
-| T5 | `pending-rename` | `synced` | Rename confirmed; per row (D15). |
-| T6 | `pending-rename` | `failed-rename` | Rename failed for good (D7); `fullPath` untouched, `pendingPath` kept so the UI can name the target. |
+| T5 | `pending-rename` \| `failed-rename` | `synced` | Rename confirmed, by its own job or by the sweep (D14); per row (D15). From `failed-rename` only by the sweep. |
+| T6 | `pending-rename` | `failed-rename` | Rename failed for good or no job is left for it (D7); `fullPath` untouched, `pendingPath` kept so the UI can name the target. |
 | T7 | `synced` \| `failed-*` | `deleting` | Delete intent. |
-| T8 | `deleting` | (no row) | Delete confirmed; the folder's local mail goes with it (D8). |
-| T9 | `deleting` | `failed-delete` | Delete failed for good (D7); nothing to unwind, `fullPath` untouched. |
+| T8 | `deleting` | (no row) | Delete confirmed, by its own job or by the sweep (D8); the folder's local mail goes with it (D8). |
+| T9 | `deleting` | `failed-delete` | Delete failed for good or no job is left for it (D7); nothing to unwind, `fullPath` untouched. |
 | T10 | `failed-rename` | `synced` | User dismisses; `pendingPath` cleared. |
 | T11 | `failed-delete` | `synced` | User dismisses. |
 | T12 | `failed-create` | (no row) | The next sweep does not find the folder on the server (D7). |

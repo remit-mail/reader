@@ -7,6 +7,7 @@ import type {
 	CalendarRefreshEvent,
 	CreateAccountInput,
 } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import {
 	failingQueue,
 	recordingQueue,
@@ -63,8 +64,9 @@ const subscribe = async (
 	accountConfigId: string,
 	urlSegment: string,
 	enabled = true,
-): Promise<CalendarCollectionItem> =>
-	client.calendarCollection.create({
+): Promise<CalendarCollectionItem> => {
+	await ensureAccountConfig(client.accountConfig, accountConfigId);
+	return client.calendarCollection.create({
 		accountConfigId,
 		urlSegment,
 		displayName: urlSegment,
@@ -72,6 +74,7 @@ const subscribe = async (
 		subscriptionUrl: `https://calendar.example/${accountConfigId}/${urlSegment}/${SECRET}.ics`,
 		subscriptionEnabled: enabled,
 	});
+};
 
 const lookBy = (accountConfigId: string): CalendarRefreshEvent => ({
 	type: "CalendarRefresh",

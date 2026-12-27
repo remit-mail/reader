@@ -713,7 +713,7 @@ export const executeUnifiedThreadListing = async (
 	};
 };
 
-const toArray = <T>(value: T | T[] | undefined): T[] | undefined => {
+export const toArray = <T>(value: T | T[] | undefined): T[] | undefined => {
 	if (value === undefined) return undefined;
 	return Array.isArray(value) ? value : [value];
 };

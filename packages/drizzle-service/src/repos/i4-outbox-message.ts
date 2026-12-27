@@ -17,7 +17,6 @@ import {
 	exists,
 	inArray,
 	isNull,
-	lt,
 	ne,
 	not,
 	notExists,
@@ -509,7 +508,11 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 
 	async listByAccounts(
 		accountIds: string[],
-		options?: { limit?: number; continuationToken?: string },
+		options?: {
+			limit?: number;
+			continuationToken?: string;
+			status?: OutboxMessageItem["status"][];
+		},
 	): Promise<ResultList<OutboxMessageItem>> {
 		const limit = options?.limit ?? 100;
 		if (accountIds.length === 0) return resultList([], limit);
@@ -517,12 +520,10 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		const cursor = options?.continuationToken
 			? decodeToken(options.continuationToken)
 			: undefined;
-		const after = cursor
-			? {
-					createdAt: cursor.createdAt as number,
-					outboxMessageId: cursor.outboxMessageId as string,
-				}
-			: undefined;
+		// One comparison of both, so that the index starts reading at the cursor.
+		const isAfter =
+			cursor &&
+			sql`(${outboxMessageTable.createdAt}, ${outboxMessageTable.outboxMessageId}) < (${cursor.createdAt}, ${cursor.outboxMessageId})`;
 
 		const rows = await this.db
 			.select()
@@ -530,15 +531,8 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 			.where(
 				and(
 					inList(outboxMessageTable.accountId, accountIds),
-					after
-						? or(
-								lt(outboxMessageTable.createdAt, after.createdAt),
-								and(
-									eq(outboxMessageTable.createdAt, after.createdAt),
-									lt(outboxMessageTable.outboxMessageId, after.outboxMessageId),
-								),
-							)
-						: undefined,
+					options?.status && inList(outboxMessageTable.status, options.status),
+					isAfter,
 				),
 			)
 			.orderBy(

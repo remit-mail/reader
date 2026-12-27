@@ -4,6 +4,7 @@ import type {
 	ICalendarCollectionRepository,
 	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import {
 	deriveCalendarId,
 	normalizeCalendarUrlSegment,
@@ -12,6 +13,9 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { calendarTable } from "../schema.js";
+import { stopWhenConfigRemoved } from "./removed-account.js";
+import { insertWhere } from "./sighted-mail.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -46,6 +50,34 @@ function rowToCalendar(
 export class CalendarCollectionRepo implements ICalendarCollectionRepository {
 	constructor(private db: DB) {}
 
+	/** Writes nothing for a Remit account that is removed. */
+	private insertion(input: CreateCalendarCollectionInput) {
+		const now = Date.now();
+		const urlSegment = normalizeCalendarUrlSegment(input.urlSegment);
+		return insertWhere(
+			this.db,
+			calendarTable,
+			[
+				{
+					calendarId: deriveCalendarId(input.accountConfigId, urlSegment),
+					accountConfigId: input.accountConfigId,
+					urlSegment,
+					displayName: input.displayName,
+					color: input.color ?? "Cal1",
+					componentSet: input.componentSet ?? "VeventOnly",
+					source: input.source ?? "UserCreated",
+					timezone: input.timezone ?? "",
+					subscriptionUrl: input.subscriptionUrl ?? "",
+					subscriptionEnabled: input.subscriptionEnabled ?? false,
+					syncSequence: 0,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			keptConfigExists(this.db, input.accountConfigId),
+		);
+	}
+
 	/**
 	 * Provisioning is idempotent by construction: `calendarId` is derived, so a
 	 * second create of the same `(accountConfigId, urlSegment)` collides with
@@ -56,31 +88,13 @@ export class CalendarCollectionRepo implements ICalendarCollectionRepository {
 	async create(
 		input: CreateCalendarCollectionInput,
 	): Promise<CalendarCollectionItem> {
-		const now = Date.now();
-		const urlSegment = normalizeCalendarUrlSegment(input.urlSegment);
-		const calendarId = deriveCalendarId(input.accountConfigId, urlSegment);
-		const [row] = await this.db
-			.insert(calendarTable)
-			.values({
-				calendarId,
-				accountConfigId: input.accountConfigId,
-				urlSegment,
-				displayName: input.displayName,
-				color: input.color ?? "Cal1",
-				componentSet: input.componentSet ?? "VeventOnly",
-				source: input.source ?? "UserCreated",
-				timezone: input.timezone ?? "",
-				subscriptionUrl: input.subscriptionUrl ?? "",
-				subscriptionEnabled: input.subscriptionEnabled ?? false,
-				syncSequence: 0,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await this.insertion(input)
 			.onConflictDoUpdate({
 				target: calendarTable.calendarId,
-				set: { updatedAt: now },
+				set: { updatedAt: Date.now() },
 			})
 			.returning();
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
 		return rowToCalendar(row);
 	}
 
@@ -93,28 +107,12 @@ export class CalendarCollectionRepo implements ICalendarCollectionRepository {
 	async createExclusive(
 		input: CreateCalendarCollectionInput,
 	): Promise<CalendarCollectionItem | null> {
-		const now = Date.now();
-		const urlSegment = normalizeCalendarUrlSegment(input.urlSegment);
-		const [row] = await this.db
-			.insert(calendarTable)
-			.values({
-				calendarId: deriveCalendarId(input.accountConfigId, urlSegment),
-				accountConfigId: input.accountConfigId,
-				urlSegment,
-				displayName: input.displayName,
-				color: input.color ?? "Cal1",
-				componentSet: input.componentSet ?? "VeventOnly",
-				source: input.source ?? "UserCreated",
-				timezone: input.timezone ?? "",
-				subscriptionUrl: input.subscriptionUrl ?? "",
-				subscriptionEnabled: input.subscriptionEnabled ?? false,
-				syncSequence: 0,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await this.insertion(input)
 			.onConflictDoNothing({ target: calendarTable.calendarId })
 			.returning();
-		return row ? rowToCalendar(row) : null;
+		if (row) return rowToCalendar(row);
+		await stopWhenConfigRemoved(this.db, input.accountConfigId);
+		return null;
 	}
 
 	async get(

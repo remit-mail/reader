@@ -411,9 +411,21 @@ model CalendarFreeBusySpan {
   end: String64;
 }
 
+@doc("The time one occurrence of an event takes, within the requested window.")
+model CalendarFreeBusyEvent {
+  @doc("The event's iCalendar UID. An invitation with the same `icalUid` is another version of this event.")
+  icalUid: String512;
+
+  ...CalendarFreeBusySpan;
+}
+
 @doc("Merged busy spans over the requested window, in start order. An event marked TRANSP:TRANSPARENT or STATUS:CANCELLED is not busy time and never appears here.")
 model CalendarFreeBusyResponse {
+  @pageItems
   items: CalendarFreeBusySpan[];
+
+  @doc("The events that `items` is merged from, in no fixed order. To see if a new version of an invitation clashes with something else, leave out the events with its `icalUid`. Absent from an older server.")
+  events?: CalendarFreeBusyEvent[];
 }
 
 // ============================================

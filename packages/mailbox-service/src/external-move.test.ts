@@ -92,6 +92,20 @@ describe("whether a mail left the folder its row points at", () => {
 		assert.deepEqual([...observed.held], [ids[1]]);
 	});
 
+	it("decides nothing by a folder whose rows still have to be compared", async () => {
+		const ids = await rowsIn(inbox, 2);
+		imap.expunge("INBOX", 1);
+		await store.mailbox.markCursorInvalid(
+			account.accountId,
+			inbox.mailboxId,
+			inbox.uidValidity,
+		);
+
+		const observed = await probe(receipts, ids);
+
+		assert.equal(observed.departed.size + observed.held.size, 0);
+	});
+
 	it("asks nothing about a row whose own move is in flight", async () => {
 		const ids = await rowsIn(inbox, 1);
 		await store.message.transitionPlacement(
