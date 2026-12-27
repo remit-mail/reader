@@ -1154,7 +1154,7 @@ export class ApiClient {
 		);
 	}
 
-	/** Every change in a connected calendar that waits for the person. */
+	/** The changes in connected calendars that are on their way or were put back. */
 	async listOpenCalendarChanges(): Promise<OpenCalendarChange[]> {
 		const result = await this.json<ResultList<OpenCalendarChange>>(
 			"GET",
