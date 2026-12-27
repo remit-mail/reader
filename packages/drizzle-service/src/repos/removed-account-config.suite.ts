@@ -232,7 +232,7 @@ export const removedAccountConfigSuite = (open: OpenTestStores): void => {
 						tokenHash: "a".repeat(64),
 					}),
 				() =>
-					repos.calendarTask.put({
+					repos.calendarTask.create({
 						calendarId,
 						resourceName: "pack.ics",
 						icalUid: "pack",
@@ -252,8 +252,9 @@ export const removedAccountConfigSuite = (open: OpenTestStores): void => {
 			]);
 			const before = await everything();
 
-			for (const write of writes)
-				await assert.rejects(write(), { name: "NotFoundError" });
+			const [address, task] = writes;
+			await assert.rejects(address(), { name: "NotFoundError" });
+			await assert.rejects(task(), CalendarOvertakenError);
 
 			assert.equal(await everything(), before);
 		});
