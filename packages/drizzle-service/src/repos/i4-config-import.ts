@@ -8,13 +8,14 @@ import {
 } from "@remit/data-ports";
 import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { ConfigImportState } from "@remit/domain-enums";
-import { and, desc, eq, getColumns, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
+import { insertRowWhere } from "./sighted-mail.js";
 import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
@@ -79,22 +80,18 @@ export class ConfigImportRepo implements IConfigImportRepository {
 			completedAt: input.completedAt ?? 0,
 			updatedAt: now,
 		};
-		const columns = Object.entries(getColumns(configImportTable)).map(
-			([name, column]) =>
-				sql.param(values[name as keyof typeof values], column),
-		);
-		const [row] = await this.db
-			.insert(configImportTable)
-			.select(
-				sql`select ${sql.join(columns, sql`, `)} where ${keptConfigExists(this.db, input.accountConfigId)} and not exists (
-					select 1 from json_each(${JSON.stringify(heldAccountIds)}) as held
-					where held.value not in (
-						select ${accountTable.accountId} from ${accountTable}
-						where ${accountTable.deletedAt} is null
-					)
-				)`,
-			)
-			.returning();
+		const [row] = await insertRowWhere(
+			this.db,
+			configImportTable,
+			values,
+			sql`${keptConfigExists(this.db, input.accountConfigId)} and not exists (
+				select 1 from json_each(${JSON.stringify(heldAccountIds)}) as held
+				where held.value not in (
+					select ${accountTable.accountId} from ${accountTable}
+					where ${accountTable.deletedAt} is null
+				)
+			)`,
+		).returning();
 		if (!row) throw new AccountOvertakenError();
 		return rowToConfigImport(row);
 	}

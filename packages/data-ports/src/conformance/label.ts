@@ -5,7 +5,10 @@ import type { ILabelRepository } from "../interfaces/label.js";
 import type { RepositoryConformanceHarness } from "./harness.js";
 
 export function labelRepositoryConformance(
-	harness: RepositoryConformanceHarness<ILabelRepository>,
+	harness: RepositoryConformanceHarness<ILabelRepository> & {
+		/** The id of a Remit account that is there. A label needs one. */
+		createAccountConfig(): Promise<string>;
+	},
 ): void {
 	describe("ILabelRepository conformance", () => {
 		let repo: ILabelRepository;
@@ -17,7 +20,7 @@ export function labelRepositoryConformance(
 		after(() => harness.teardown());
 
 		test("create derives normalizedName and defaults color", async () => {
-			const accountConfigId = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
 
 			const label = await repo.create({
 				accountConfigId,
@@ -30,9 +33,12 @@ export function labelRepositoryConformance(
 		});
 
 		test("upsertByName at once leaves one label of exactly that name", async () => {
-			const accountConfigId = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
 			await repo.create({ accountConfigId, name: "work" });
-			await repo.create({ accountConfigId: harness.makeId(), name: "Work" });
+			await repo.create({
+				accountConfigId: await harness.createAccountConfig(),
+				name: "Work",
+			});
 
 			const written = await Promise.all([
 				repo.upsertByName({ accountConfigId, name: "Work" }),
@@ -57,6 +63,13 @@ export function labelRepositoryConformance(
 			assert.equal(last.color, LabelColor.Blue);
 		});
 
+		test("a Remit account that is not there gets no label", async () => {
+			const input = { accountConfigId: harness.makeId(), name: "Work" };
+
+			await assert.rejects(repo.create(input), harness.isNotFoundError);
+			await assert.rejects(repo.upsertByName(input), harness.isNotFoundError);
+		});
+
 		test("get throws a not-found error for a missing label", async () => {
 			await assert.rejects(
 				repo.get(harness.makeId(), harness.makeId()),
@@ -65,7 +78,7 @@ export function labelRepositoryConformance(
 		});
 
 		test("update re-derives normalizedName when the name changes", async () => {
-			const accountConfigId = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
 			const label = await repo.create({ accountConfigId, name: "Old Name" });
 
 			const updated = await repo.update(accountConfigId, label.labelId, {
@@ -84,8 +97,8 @@ export function labelRepositoryConformance(
 		});
 
 		test("listByAccountConfig scopes to the account", async () => {
-			const accountConfigId = harness.makeId();
-			const other = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
+			const other = await harness.createAccountConfig();
 
 			const mine = await repo.create({ accountConfigId, name: "Mine" });
 			await repo.create({ accountConfigId: other, name: "Foreign" });
@@ -96,7 +109,7 @@ export function labelRepositoryConformance(
 		});
 
 		test("findByNormalizedName dedupes case- and whitespace-insensitively", async () => {
-			const accountConfigId = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
 			const label = await repo.create({ accountConfigId, name: "Work" });
 
 			const found = await repo.findByNormalizedName(accountConfigId, "WORK");
@@ -110,8 +123,8 @@ export function labelRepositoryConformance(
 		});
 
 		test("listPageByAccountConfig pages through an account's labels, scoped to the account", async () => {
-			const accountConfigId = harness.makeId();
-			const other = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
+			const other = await harness.createAccountConfig();
 
 			// Created concurrently so their `createdAt` millisecond can tie (as it
 			// reliably does against the synchronous sqlite driver): the keyset's
@@ -151,7 +164,7 @@ export function labelRepositoryConformance(
 		});
 
 		test("delete removes the row", async () => {
-			const accountConfigId = harness.makeId();
+			const accountConfigId = await harness.createAccountConfig();
 			const label = await repo.create({ accountConfigId, name: "Gone" });
 
 			await repo.delete(accountConfigId, label.labelId);

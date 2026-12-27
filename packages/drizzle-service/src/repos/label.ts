@@ -6,12 +6,15 @@ import type {
 	UpdateLabelInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import { and, asc, eq, gt, or, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { labelTable } from "../schema.js";
+import { insertRowWhere } from "./sighted-mail.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -34,19 +37,25 @@ export class LabelRepo implements ILabelRepository {
 
 	private insertion(labelId: string | SQL, input: CreateLabelInput) {
 		const now = Date.now();
-		return this.db.insert(labelTable).values({
-			labelId,
-			accountConfigId: input.accountConfigId,
-			name: input.name,
-			normalizedName: normalize(input.name),
-			color: input.color ?? "Default",
-			createdAt: now,
-			updatedAt: now,
-		});
+		return insertRowWhere(
+			this.db,
+			labelTable,
+			{
+				labelId,
+				accountConfigId: input.accountConfigId,
+				name: input.name,
+				normalizedName: normalize(input.name),
+				color: input.color ?? "Default",
+				createdAt: now,
+				updatedAt: now,
+			},
+			keptConfigExists(this.db, input.accountConfigId),
+		);
 	}
 
 	async create(input: CreateLabelInput): Promise<LabelItem> {
 		const [row] = await this.insertion(randomId(), input).returning();
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
 		return rowToLabel(row);
 	}
 
@@ -71,6 +80,7 @@ export class LabelRepo implements ILabelRepository {
 				set: { color: input.color ?? "Default", updatedAt: Date.now() },
 			})
 			.returning();
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
 		return rowToLabel(row);
 	}
 
