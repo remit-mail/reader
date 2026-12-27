@@ -15,6 +15,7 @@ import {
 	MessageStatus,
 	SpamKind,
 } from "@remit/domain-enums";
+import { findSender, isSameAddress, mergeSenderFlags } from "./find-sender.js";
 import type { FlagPushService } from "./flag-push.js";
 import type { MessageMoveService } from "./message-move.js";
 import { removeSpamLabels } from "./spam/spam-labels.js";
@@ -121,20 +122,6 @@ export class SpamReportService {
 	};
 
 	/**
-	 * The list form answers `[]` for a row that is not there, where the single
-	 * form throws — absence is a case both callers handle, not a fault.
-	 */
-	private senderIsKnown = async (
-		accountConfigId: string,
-		addressId: string,
-	): Promise<boolean> => {
-		const [known] = await this.addressService.getAddress(accountConfigId, [
-			addressId,
-		]);
-		return known !== undefined;
-	};
-
-	/**
 	 * Blocking a sender owns the row it writes to. Harvesting is what ordinarily
 	 * creates it, but a message whose harvest never landed — or whose row was
 	 * taken by a cascade — still has a sender the user is entitled to block, and
@@ -161,7 +148,10 @@ export class SpamReportService {
 				`Sender address ${from.normalizedEmail} is not a usable email address`,
 			);
 		}
-		if (await this.senderIsKnown(accountConfigId, from.addressId)) return;
+		const [known] = await this.addressService.getAddress(accountConfigId, [
+			from.addressId,
+		]);
+		if (known) return;
 		await this.addressService.upsertAddress({
 			addressId: from.addressId,
 			accountConfigId,
@@ -194,12 +184,11 @@ export class SpamReportService {
 
 		const from = await this.resolveFromAddress(accountConfigId, messageId);
 		const account = await this.accountService.get(accountId);
-		const isOwnAddress =
-			from.normalizedEmail.toLowerCase() === account.email.toLowerCase();
+		const isOwnAddress = isSameAddress(from.normalizedEmail, account.email);
 
 		if (!isOwnAddress) {
 			await this.ensureSenderAddress(accountConfigId, from);
-			await this.addressService.mergeFlags(accountConfigId, from.addressId, {
+			await mergeSenderFlags(this.addressService, accountConfigId, from, {
 				blocked: { value: true, setAt: now, setBy },
 			});
 		}
@@ -283,8 +272,13 @@ export class SpamReportService {
 		const { accountConfigId, accountId, messageId, setBy } = params;
 
 		const from = await this.resolveFromAddress(accountConfigId, messageId);
-		if (await this.senderIsKnown(accountConfigId, from.addressId)) {
-			await this.addressService.mergeFlags(accountConfigId, from.addressId, {
+		const sender = await findSender(
+			this.addressService,
+			accountConfigId,
+			from.normalizedEmail,
+		);
+		if (sender) {
+			await mergeSenderFlags(this.addressService, accountConfigId, sender, {
 				blocked: null,
 			});
 		}
@@ -386,11 +380,11 @@ export class SpamReportService {
 		setBy: string,
 	): Promise<NeverSpamGrant | undefined> => {
 		const account = await this.accountService.get(accountId);
-		if (from.normalizedEmail.toLowerCase() === account.email.toLowerCase()) {
+		if (isSameAddress(from.normalizedEmail, account.email)) {
 			return undefined;
 		}
 		await this.ensureSenderAddress(accountConfigId, from);
-		await this.addressService.mergeFlags(accountConfigId, from.addressId, {
+		await mergeSenderFlags(this.addressService, accountConfigId, from, {
 			neverSpam: { value: true, setAt: Date.now(), setBy },
 		});
 		return {

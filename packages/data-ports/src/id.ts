@@ -223,7 +223,8 @@ export const deriveSightedMessageId = (
  * the source message and the destination mailbox so a copy is deterministic:
  * copying the same mail into the same folder twice — a replayed COPY event or a
  * repeated user copy — resolves to one row instead of a fresh unreachable
- * duplicate each time. A random id, which is what the copy path used before,
+ * duplicate each time, for as long as the copy is in that folder
+ * (`deriveCopyMessageIds`). A random id, which is what the copy path used before,
  * gave every attempt a new identity that no later sync or delete could reach.
  *
  * The destination mailbox is part of the name so a copy of one mail into two
@@ -239,6 +240,31 @@ export const deriveCopyMessageId = (
 		`messagecopy:${sourceMessageId}:${destinationMailboxId}`,
 		REMIT_NAMESPACE,
 	);
+
+/** How many copies of one mail, made in the same folder, Remit can tell apart. */
+const COPIES_PER_FOLDER = 10;
+
+/**
+ * Every id a copy of this mail in this folder can have. A copy keeps its id when it
+ * moves on to another folder, so the next one takes the first id that is free. The
+ * list is fixed, so the id of a copy still says which mail it is made from, also
+ * when the copies before it are gone.
+ *
+ * They differ only in their last digit, so one hash gives all of them: an erase asks
+ * for the ids of every mail it takes. The other 24 digits still tell two mails apart.
+ */
+export const deriveCopyMessageIds = (
+	sourceMessageId: string,
+	destinationMailboxId: string,
+): string[] => {
+	const first = deriveCopyMessageId(sourceMessageId, destinationMailboxId);
+	const shared = first.slice(0, -1);
+	const digit = Number.parseInt(first.slice(-1), 36);
+	return Array.from(
+		{ length: COPIES_PER_FOLDER },
+		(_, at) => shared + ((digit + at) % 36).toString(36),
+	);
+};
 
 /**
  * Identity of a conversation (issue #1017). Keyed on the account config, not on

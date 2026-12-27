@@ -612,6 +612,213 @@ describe("a copy that was not made", () => {
 	});
 });
 
+describe("a copy asked for again after the first one moved on", () => {
+	const ask = (a: Arranged): Promise<string> =>
+		a.w.client.messageMove.copyMessage(
+			a.w.account.accountConfigId,
+			a.sourceMessageId,
+			a.projectsId,
+			a.w.account.accountId,
+		);
+	const next = <T>(a: Arranged): T => a.w.queued().at(-1) as T;
+	const startMove = async (
+		a: Arranged,
+		messageId: string,
+	): Promise<{ archiveId: string; move: MessageMoveEvent }> => {
+		const { mailboxId } = await a.w.folder(`Archive-${messageId}`);
+		await a.w.client.messageMove.moveMessage(
+			a.w.account.accountConfigId,
+			messageId,
+			mailboxId,
+			a.w.account.accountId,
+			a.projectsId,
+		);
+		return { archiveId: mailboxId, move: next(a) };
+	};
+	const moveOn = async (a: Arranged, messageId: string): Promise<string> => {
+		const { archiveId, move } = await startMove(a, messageId);
+		await handleMessageMove(move, a.w.ctx(), 1);
+		assert.equal((await a.w.row(messageId))?.mailboxId, archiveId);
+		return archiveId;
+	};
+	const makeAgain = async (a: Arranged): Promise<string> => {
+		const copyId = await ask(a);
+		await handleMessageCopy(next(a), a.w.ctx(), 1);
+		return copyId;
+	};
+
+	it("is made once when it is asked twice, and the first stays as it was", async () => {
+		const a = await arrange();
+		await run(a);
+		await moveOn(a, a.copyId);
+		const { accountConfigId } = a.w.account;
+		const { labelId } = await a.w.client.label.create({
+			accountConfigId,
+			name: "Kept",
+			color: "Blue",
+		});
+		await a.w.client.messageLabel.apply({
+			accountConfigId,
+			messageId: a.copyId,
+			labelId,
+		});
+		const readFirst = () =>
+			Promise.all([
+				a.w.row(a.copyId),
+				a.w.threadRows(a.copyId),
+				a.w.client.messageLabel.listByMessageId(a.copyId),
+			]);
+		const first = await readFirst();
+
+		const secondId = await ask(a);
+		const job = next<MessageCopyEvent>(a);
+		assert.equal(await ask(a), secondId);
+		await handleMessageCopy(job, a.w.ctx(), 1);
+		await handleMessageCopy(next(a), a.w.ctx(), 1);
+
+		assert.notEqual(secondId, a.copyId);
+		const second = await a.w.row(secondId);
+		assert.equal(second?.status, MessageStatus.active);
+		assert.deepEqual(a.w.imap.uids("Projects"), [second?.uid]);
+		assert.deepEqual(await readFirst(), first);
+		assert.equal(await ask(a), secondId);
+	});
+
+	it("is not made a third time when the first is erased and the second is still there", async () => {
+		const a = await arrange();
+		await run(a);
+		await moveOn(a, a.copyId);
+		const secondId = await makeAgain(a);
+		await a.w.client.message.delete(a.copyId, "Gone");
+
+		assert.equal(await makeAgain(a), secondId);
+
+		assert.equal(a.w.imap.uids("Projects").length, 1);
+	});
+
+	it("leaves the first on its way when the job of a second click runs late", async () => {
+		const a = await arrange();
+		await ask(a);
+		const late = next<MessageCopyEvent>(a);
+		await run(a);
+		const { archiveId, move } = await startMove(a, a.copyId);
+
+		await handleMessageCopy(late, a.w.ctx(), 1);
+		await handleMessageMove(move, a.w.ctx(), 1);
+
+		assert.equal(a.w.imap.commands("COPY").length, 1);
+		assert.deepEqual(a.w.imap.uids("Projects"), []);
+		assert.equal((await a.w.row(a.copyId))?.mailboxId, archiveId);
+	});
+
+	it("is not taken for the first, whose move still waits, when it is tried again", async () => {
+		const a = await arrange();
+		await run(a);
+		const { archiveId, move } = await startMove(a, a.copyId);
+		const secondId = await ask(a);
+		const copy = next<MessageCopyEvent>(a);
+		a.w.imap.failNext.COPY = new Error("Connection reset");
+		await assert.rejects(handleMessageCopy(copy, a.w.ctx(), 1));
+
+		await handleMessageCopy(copy, a.w.ctx(), 2);
+		await handleMessageMove(move, a.w.ctx(), 1);
+
+		assert.equal((await a.w.row(a.copyId))?.mailboxId, archiveId);
+		const second = await a.w.row(secondId);
+		assert.deepEqual(a.w.imap.uids("Projects"), [second?.uid]);
+	});
+
+	it("keeps the first on its way back when a try of that move failed", async () => {
+		const a = await arrange();
+		await run(a);
+		const archiveId = await moveOn(a, a.copyId);
+		await a.w.client.messageMove.moveMessage(
+			a.w.account.accountConfigId,
+			a.copyId,
+			a.projectsId,
+			a.w.account.accountId,
+			archiveId,
+		);
+		a.w.imap.failNext.MOVE = new Error("Connection reset");
+		await assert.rejects(handleMessageMove(next(a), a.w.ctx(), 1));
+		const before = await a.w.row(a.copyId);
+		assert.equal(before?.syncStatus, MessageSyncStatus.failed);
+
+		await assert.rejects(ask(a), { statusCode: 409 });
+
+		assert.deepEqual(await a.w.row(a.copyId), before);
+	});
+
+	it("keeps the original until the copy is made", async () => {
+		const a = await arrange();
+		await run(a);
+		await moveOn(a, a.copyId);
+		const secondId = await ask(a);
+		const copy = next<MessageCopyEvent>(a);
+		await a.w.client.messageMove.deleteMessages(
+			a.w.account.accountConfigId,
+			[a.sourceMessageId],
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+
+		await handleMessageDelete(next(a), a.w.ctx(), 1);
+		await handleMessageCopy(copy, a.w.ctx(), 1);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+		assert.equal((await a.w.row(secondId))?.status, MessageStatus.active);
+	});
+
+	it("is made when a permanent delete of the first still waits", async () => {
+		const a = await arrange();
+		await run(a);
+		await a.w.client.messageMove.deleteMessages(
+			a.w.account.accountConfigId,
+			[a.copyId],
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+		const erase = next<MessageDeleteEvent>(a);
+		const secondId = await ask(a);
+		assert.equal(await ask(a), secondId);
+
+		await handleMessageDelete(erase, a.w.ctx(), 1);
+		await handleMessageCopy(next(a), a.w.ctx(), 1);
+
+		assert.equal(await a.w.row(a.copyId), undefined);
+		const second = await a.w.row(secondId);
+		assert.equal(second?.status, MessageStatus.active);
+		assert.deepEqual(a.w.imap.uids("Projects"), [second?.uid]);
+	});
+
+	it("is refused when ten copies made there are all in other folders", async () => {
+		const a = await arrange();
+		await run(a);
+		await moveOn(a, a.copyId);
+		for (let made = 1; made < 10; made += 1) {
+			await moveOn(a, await makeAgain(a));
+		}
+		const other = await a.w.message(await a.w.folder("Work"));
+		const queued = a.w.queued().length;
+
+		await assert.rejects(
+			a.w.client.messageMove.copyMessages(
+				a.w.account.accountConfigId,
+				[other.messageId, a.sourceMessageId],
+				a.projectsId,
+				a.w.account.accountId,
+			),
+			{ statusCode: 409 },
+		);
+
+		assert.equal(a.w.queued().length, queued);
+		assert.deepEqual(
+			await a.w.client.message.listAllByMailbox(a.projectsId),
+			[],
+		);
+	});
+});
+
 describe("a fresh copy acted on before the server confirms it", () => {
 	const isMove = (
 		body: Record<string, unknown>,

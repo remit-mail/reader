@@ -379,7 +379,7 @@ model UpdateCalendarEventInput {
   @doc("How the event repeats, as an iCalendar rule (RRULE) such as `FREQ=WEEKLY;BYDAY=MO` for every Monday. Empty, it no longer repeats. This is for the `scope` `All` or `Following`: one occurrence has no rule of its own.")
   recurrenceRule?: String512;
 
-  @doc("All guests after the change. A new guest gets an invitation, and one who is no longer in it gets a cancellation. Refused (400 `not_organizer`) for an event that you don't organize.")
+  @doc("All guests after the change. A new guest gets an invitation, and one who is no longer in it gets a cancellation. With the `scope` `Following` that guest keeps the earlier dates, and gets a mail that the series ends before this one. Refused (400 `not_organizer`) for an event that you don't organize.")
   attendees?: CalendarAttendeeInput[];
 
   @doc("The account that organizes the event, when it has no organizer yet. Refused (400 `not_organizer`) when it has another one: the organizer never changes.")
@@ -534,6 +534,12 @@ model CalendarTaskListResponse {
 model CreateCalendarTaskInput {
   @doc("The calendar to put the task in. Left out, it goes into your own task calendar. Refused (400) for a calendar that is not for tasks (`VtodoOnly`).")
   calendarId?: UUID;
+
+  @doc("An id of your own for the new task: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same task to what you give now. A task that is done stays done. Left out, the task gets an id from the server. A task that was deleted since is made again. When other changes of the task land at the same moment, nothing is saved (409), and you can save again with the same id.")
+  @minLength(32)
+  @maxLength(32)
+  @pattern("^[0-9a-f]+$")
+  taskId?: string;
 
   @doc("The title of the task")
   summary: String512;

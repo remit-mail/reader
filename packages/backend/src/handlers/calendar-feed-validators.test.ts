@@ -45,7 +45,8 @@ const depsOf = (store: MemoryCalendarStore): CalendarDeps => ({
 	...store.repos,
 	calendarStore: store,
 	calendarTask: {
-		put: unread,
+		create: unread,
+		replace: unread,
 		find: unread,
 		delete: unread,
 		listByDueRange: unread,

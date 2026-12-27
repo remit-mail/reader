@@ -112,24 +112,6 @@ const personAmong = (
 };
 
 /**
- * Who gets which scheduling message after an organizer saves an event.
- *
- * Every guest still on the list gets the event as it now stands: a save is a
- * revision, and a guest who keeps the old one keeps the old time. A guest the
- * save took off the list gets a cancellation, and only them.
- */
-export const planGuestFanOut = (
-	previousGuests: readonly string[],
-	currentGuests: readonly string[],
-): { request: string[]; cancel: string[] } => {
-	const current = new Set(currentGuests);
-	return {
-		request: [...current],
-		cancel: [...new Set(previousGuests)].filter((guest) => !current.has(guest)),
-	};
-};
-
-/**
  * What a delete sends. Removing the whole event cancels it for every guest.
  * Removing one occurrence or the rest of a series leaves an event behind, and
  * the guests get that event — with the EXDATE or the shortened rule — rather
@@ -370,7 +352,8 @@ const touchesSchedule = (patch: Partial<CalendarEventFields>): boolean =>
 /**
  * The bytes an update stores: the guest list on the resource the patch applied
  * to, SEQUENCE moved past the last revision when the organizer reschedules, and
- * the reader's own answer on the occurrence or the series they answered.
+ * the reader's own answer on the occurrence or the series they answered. The
+ * first part of a split ends earlier than it did, so that is a new schedule too.
  *
  * With `guestsFollowScope` an edit of one date changes the guests of that date
  * alone. A provider holds a guest list for each date, and remit's own calendars
@@ -387,7 +370,6 @@ export const shapeScheduledUpdate = async <A extends Account>(
 	guestsFollowScope: boolean,
 ): Promise<CalendarResult<ScopedWrite>> => {
 	const slot = scope === RecurrenceScope.This ? recurrenceId : "";
-	const reschedules = planned.organized && touchesSchedule(patch);
 	const finish = async (
 		icalData: string,
 		patched: boolean,
@@ -401,7 +383,9 @@ export const shapeScheduledUpdate = async <A extends Account>(
 				{ collectionTimezone, recurrenceId: guestsFollowScope ? slot : "" },
 			);
 		}
-		if (reschedules) next = await bumpSequence(next);
+		if (planned.organized && (!patched || touchesSchedule(patch))) {
+			next = await bumpSequence(next);
+		}
 		return next;
 	};
 	if (write.kind === "Split") {
@@ -446,8 +430,8 @@ interface StoredResource {
 
 /**
  * The messages an update owes: the revision to every guest of each resource
- * it wrote, a cancellation to each guest it removed, and the reader's reply to
- * the organizer when they answered as a guest.
+ * it wrote, a cancellation to each guest who is on none of them any more, and the
+ * reader's reply to the organizer when they answered as a guest.
  */
 export const planUpdateSends = async <A extends Account>(
 	planned: PlannedEventUpdate<A>,
@@ -460,26 +444,21 @@ export const planUpdateSends = async <A extends Account>(
 	recurrenceId: string,
 ): Promise<SchedulingSends<A> | null> => {
 	if (planned.organized && planned.organizer) {
-		const fanOut = planGuestFanOut(
-			planned.previousGuests.map((guest) => guest.email),
-			planned.guests.map((guest) => guest.email),
-		);
+		const personOf = personAmong([
+			...planned.guests,
+			...planned.previousGuests,
+		]);
 		const plans: SchedulingSendPlan[] = [];
+		// After a split, a guest who was taken off is still on the earlier dates.
+		const removed = new Set(planned.previousGuests.map(({ email }) => email));
 		for (const resource of written) {
-			const current = new Set(await guestsOfStored(resource.icalData));
+			const guests = new Set(await guestsOfStored(resource.icalData));
+			for (const email of guests) removed.delete(email);
 			plans.push(
-				...requests(
-					fanOut.request
-						.filter((email) => current.has(email))
-						.map(personAmong(planned.guests)),
-					resource,
-					collectionTimezone,
-				),
+				...requests([...guests].map(personOf), resource, collectionTimezone),
 			);
 		}
-		for (const person of fanOut.cancel.map(
-			personAmong(planned.previousGuests),
-		)) {
+		for (const person of [...removed].map(personOf)) {
 			plans.push({
 				method: CalendarInviteMethod.Cancel,
 				calendarObjectId: original.calendarObjectId,

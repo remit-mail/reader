@@ -4,7 +4,11 @@ import {
 	prepareCalendarObject,
 	recordCalendarReply,
 } from "@remit/calendar-service";
-import type { CalendarObjectItem, QueueProducer } from "@remit/data-ports";
+import type {
+	CalendarObjectItem,
+	OutboxSchedulingPartItem,
+	QueueProducer,
+} from "@remit/data-ports";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -112,6 +116,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		let calendarId: string;
 		let jobs: SendMessageEvent[];
 		let mails: string[];
+		let lastPart: Map<string, OutboxSchedulingPartItem>;
 		let onStep: (step: Step) => Promise<void>;
 		let restart: () => void;
 
@@ -214,6 +219,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		beforeEach(async () => {
 			jobs = [];
 			mails = [];
+			lastPart = new Map();
 			onStep = async () => {};
 			({
 				by: caller,
@@ -277,7 +283,9 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				const part = await client.outboxSchedulingPart.find(
 					row.outboxMessageId,
 				);
-				mails.push(`${part?.method} ${row.toAddresses[0]}`);
+				assert.ok(part);
+				mails.push(`${part.method} ${row.toAddresses[0]}`);
+				lastPart.set(part.recipient, part);
 				await client.outboxMessage.delete(accountConfigId, row.outboxMessageId);
 			}
 		};
@@ -793,6 +801,48 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			});
 		});
 
+		it("tells a guest who is taken off from a date on once that the series ends before it", {
+			skip: isSlow,
+		}, async () => {
+			await afterEveryError(async (failing) => {
+				const event = await create(WEEKLY)();
+				await deliver();
+				mails = [];
+				const takeOffCleo: Try = async () =>
+					ask(updateEvent as never, {
+						...addressed(await read(event)),
+						query: {
+							calendarId,
+							scope: "Following",
+							recurrenceId: "2026-09-16T10:00:00Z",
+						},
+						requestBody: { attendees: people(ANNA, BEN) },
+					});
+
+				await failing(takeOffCleo);
+				await takeOffCleo();
+				const parts = await events();
+				assert.equal(parts.length, 2);
+				// A series that was split is refused. Saving a part again sends what is left.
+				for (const part of parts) await update(part, { summary: "Lunch" })();
+				await deliver();
+
+				assert.deepEqual(mails.sort(), [
+					`Request ${ANNA}`,
+					`Request ${ANNA}`,
+					`Request ${BEN}`,
+					`Request ${BEN}`,
+					`Request ${CLEO}`,
+				]);
+				const told = lastPart.get(CLEO);
+				assert.match(told?.icalData ?? "", /;UNTIL=20260916T095959Z\r\n/);
+				// Else a guest's calendar can take it for the invitation it has already.
+				assert.equal(told?.sequence, event.sequence + 1);
+				const left = await outbox();
+				assert.ok(!left.some((row) => row.startsWith(CLEO)));
+			});
+		});
+
 		it("keeps the mails about a date that was taken out in the Outbox, and sends them at the next save of the series", async () => {
 			const event = await create(WEEKLY)();
 			await deliver();
@@ -929,6 +979,99 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				mails.sort(),
 				guests.map((guest) => `Request ${guest}`).sort(),
 			);
+		});
+
+		/** Every date the person sees in September, in all calendars. */
+		const shown = async (): Promise<string[]> => {
+			const { items } = (await ask(listEvents as never, {
+				query: { from: "2026-09-01T00:00:00Z", to: "2026-10-01T00:00:00Z" },
+			})) as unknown as { items: { start: string; summary: string }[] };
+			return items
+				.map(({ start, summary }) => `${start.slice(8, 10)} ${summary}`)
+				.sort();
+		};
+		const DAILY = { recurrenceRule: "FREQ=DAILY;COUNT=6" };
+		/** From the fourth date on it is a dinner without Cleo. */
+		const changeFollowing = (event: CalendarObjectItem) =>
+			ask(updateEvent as never, {
+				...addressed(event),
+				query: {
+					calendarId: event.calendarId,
+					scope: "Following",
+					recurrenceId: "2026-09-05T10:00:00Z",
+				},
+				requestBody: { summary: "Dinner", attendees: people(ANNA, BEN) },
+			});
+		const LUNCHES = ["02 Lunch", "03 Lunch", "04 Lunch"];
+		const DINNERS = ["05 Dinner", "06 Dinner", "07 Dinner"];
+
+		const assertRefused = async (attempt: Try): Promise<void> => {
+			const { statusCode, body } = await attempt();
+			const { code } = body as unknown as { code: string };
+			assert.deepEqual([statusCode, code], [400, "series_has_changed_dates"]);
+		};
+
+		it("refuses to save a series again after a change of this and following", async () => {
+			const eventId = anEventId();
+			const again = (more = {}) => create({ eventId, ...DAILY, ...more });
+			const work = await client.calendarCollection.createExclusive({
+				accountConfigId: caller.identity.accountConfigId,
+				urlSegment: "work",
+				displayName: "Work",
+				source: "UserCreated",
+			});
+			assert.ok(work);
+			const first = await again()();
+			const later = await changeFollowing(first);
+			await deliver();
+			mails = [];
+
+			await assertRefused(again());
+			await assertRefused(again({ recurrenceRule: "FREQ=DAILY;COUNT=10" }));
+			await assertRefused(again({ calendarId: work.calendarId }));
+			await assertRefused(again({ recurrenceRule: "" }));
+			await deliver();
+			assert.deepEqual(await shown(), [...LUNCHES, ...DINNERS]);
+			assert.deepEqual(mails, []);
+
+			await remove(await read(first))();
+			await assertRefused(again());
+			assert.deepEqual(await shown(), DINNERS);
+
+			await remove(later)();
+			await again()();
+			assert.equal((await shown()).length, 6);
+		});
+
+		it("refuses to save a series again when this and following changes during that save", async () => {
+			const eventId = anEventId();
+			const event = await create({ eventId, ...DAILY })();
+			const { calendarObject } = client;
+			let isCut = false;
+			const slow = {
+				...caller,
+				client: {
+					...caller.client,
+					calendarObject: Object.assign(Object.create(calendarObject), {
+						listByUidPrefix: async (
+							...asked: Parameters<typeof calendarObject.listByUidPrefix>
+						) => {
+							const found = await calendarObject.listByUidPrefix(...asked);
+							if (!isCut) {
+								isCut = true;
+								await changeFollowing(event);
+							}
+							return found;
+						},
+					}),
+				},
+			};
+
+			await assertRefused(
+				create({ eventId, ...DAILY, summary: "Brunch" }, slow),
+			);
+
+			assert.deepEqual(await shown(), [...LUNCHES, ...DINNERS]);
 		});
 
 		/** An event of somebody else, with the reader as its guest. */
