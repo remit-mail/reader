@@ -1,6 +1,5 @@
 import type {
 	AccountItem,
-	IAccountRepository,
 	IMailboxRepository,
 	MailboxLease,
 } from "@remit/data-ports";

@@ -313,9 +313,7 @@ describe("a round that misses a mail", () => {
 
 		await round(w, work, undefined, small);
 		for (const left of [3, 1, 0]) {
-			const at = w.queued().findIndex(
-				({ type }) => type === "SYNC_MESSAGES",
-			);
+			const at = w.queued().findIndex(({ type }) => type === "SYNC_MESSAGES");
 			const [{ body }] = w.queue.sent.splice(at, 1);
 			await syncMessages(body as never, small);
 			assert.equal((await listed(w, work)).length, left);
@@ -345,12 +343,14 @@ describe("a round that misses a mail", () => {
 		await w.client.message.renumberUids(work.mailboxId, [
 			{ messageId: wrong.messageId, uid: wrong.uid, newUid: left.uid },
 		]);
+		await label(w, wrong);
 		w.imap.expunge("Work", left.uid);
 
 		await syncFolders(w);
 
 		assert.equal(await w.row(left.messageId), undefined);
 		assert.equal((await w.row(wrong.messageId))?.uid, wrong.uid);
+		assert.equal(await labels(w, wrong), 1, "it never left its folder");
 	});
 });
 
@@ -404,18 +404,18 @@ describe("a mail that another program moved from the inbox to Junk", () => {
 		await round(w, junk);
 		await readTexts();
 
-		assert.ok(
-			w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"),
-		);
+		assert.ok(w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"));
 	});
 });
 
 const runChange = (w: World, ctx = w.ctx(), attempt = 1): Promise<void> => {
-	const job = w.queued().find(({ type }) =>
-		["MESSAGE_MOVE", "MESSAGE_DELETE", "PLACEMENT_MOVE_PUSH"].includes(
-			String(type),
-		),
-	) as never as { type: string };
+	const job = w
+		.queued()
+		.find(({ type }) =>
+			["MESSAGE_MOVE", "MESSAGE_DELETE", "PLACEMENT_MOVE_PUSH"].includes(
+				String(type),
+			),
+		) as never as { type: string };
 	switch (job.type) {
 		case "MESSAGE_MOVE":
 			return handleMessageMove(job as never, ctx, attempt);
@@ -615,10 +615,7 @@ describe("a mail that lost its folder where folders are labels", () => {
 
 		await assert.rejects(round(w, inbox, [archived.messageId]));
 
-		assert.equal(
-			(await w.row(archived.messageId))?.mailboxId,
-			inbox.mailboxId,
-		);
+		assert.equal((await w.row(archived.messageId))?.mailboxId, inbox.mailboxId);
 	});
 
 	it("stays while All Mail is renumbered, and its folder stays due", async () => {
@@ -630,10 +627,7 @@ describe("a mail that lost its folder where folders are labels", () => {
 
 		await round(w, inbox, [archived.messageId]);
 
-		assert.equal(
-			(await w.row(archived.messageId))?.mailboxId,
-			inbox.mailboxId,
-		);
+		assert.equal((await w.row(archived.messageId))?.mailboxId, inbox.mailboxId);
 		for (let syncs = 0; syncs < 3; syncs += 1) await syncFolders(w);
 		assert.equal(
 			(await w.row(archived.messageId))?.mailboxId,
