@@ -49,7 +49,7 @@ export class StartTlsMissingError extends SmtpConnectionError {
 	constructor(cause: unknown) {
 		super(
 			"network",
-			"The outgoing mail server doesn't offer STARTTLS, so this account did not sign in. Choose another security for that server in Settings → Accounts, such as TLS.",
+			"The outgoing mail server doesn't offer STARTTLS, so this account did not sign in. Choose another security for that server in Settings → Accounts, such as TLS, and check its port too.",
 			cause,
 		);
 	}
