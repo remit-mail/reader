@@ -75,7 +75,6 @@ export {
 	planDeleteSends,
 	planEventCreate,
 	planEventUpdate,
-	planGuestFanOut,
 	planUpdateSends,
 	type SchedulingSendPlan,
 	type SchedulingSends,

@@ -4,7 +4,11 @@ import {
 	prepareCalendarObject,
 	recordCalendarReply,
 } from "@remit/calendar-service";
-import type { CalendarObjectItem, QueueProducer } from "@remit/data-ports";
+import type {
+	CalendarObjectItem,
+	OutboxSchedulingPartItem,
+	QueueProducer,
+} from "@remit/data-ports";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -112,6 +116,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		let calendarId: string;
 		let jobs: SendMessageEvent[];
 		let mails: string[];
+		let lastPart: Map<string, OutboxSchedulingPartItem>;
 		let onStep: (step: Step) => Promise<void>;
 		let restart: () => void;
 
@@ -214,6 +219,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		beforeEach(async () => {
 			jobs = [];
 			mails = [];
+			lastPart = new Map();
 			onStep = async () => {};
 			({
 				by: caller,
@@ -277,7 +283,9 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				const part = await client.outboxSchedulingPart.find(
 					row.outboxMessageId,
 				);
-				mails.push(`${part?.method} ${row.toAddresses[0]}`);
+				assert.ok(part);
+				mails.push(`${part.method} ${row.toAddresses[0]}`);
+				lastPart.set(part.recipient, part);
 				await client.outboxMessage.delete(accountConfigId, row.outboxMessageId);
 			}
 		};
@@ -826,6 +834,10 @@ for (const [host, open] of Object.entries(HOSTS)) {
 					`Request ${BEN}`,
 					`Request ${CLEO}`,
 				]);
+				const told = lastPart.get(CLEO);
+				assert.match(told?.icalData ?? "", /;UNTIL=20260916T095959Z\r\n/);
+				// Else a guest's calendar can take it for the invitation it has already.
+				assert.equal(told?.sequence, event.sequence + 1);
 				const left = await outbox();
 				assert.ok(!left.some((row) => row.startsWith(CLEO)));
 			});
