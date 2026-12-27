@@ -1,9 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
-import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { withReadableRefusals } from "./api-refusal.js";
-import { registerAttachmentTool } from "./attachment-tools.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
@@ -12,7 +9,10 @@ import {
 	MCP_READ_SCOPE,
 	MCP_RULES_SCOPE,
 	MCP_SEND_SCOPE,
-} from "./auth/scopes.js";
+} from "@remit/auth-service/scopes";
+import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { withReadableRefusals } from "./api-refusal.js";
+import { registerAttachmentTool } from "./attachment-tools.js";
 import { registerContractTools } from "./contract-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";

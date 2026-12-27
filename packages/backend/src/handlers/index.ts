@@ -43,6 +43,7 @@ import {
 import { ClassificationDefaultOperations } from "./classification-default.js";
 import { ClassificationStatsOperations } from "./classification-stats.js";
 import { configOperations } from "./config.js";
+import { ConnectedAppOperations } from "./connected-apps.js";
 import { FilterDetailOperations, FilterOperations } from "./filter.js";
 import { FolderRoleOperations } from "./folder-role.js";
 import {
@@ -84,6 +85,7 @@ export const handlers = {
 	...ClassificationDefaultOperations,
 	...PersonSettingsOperations,
 	...PeopleOperations,
+	...ConnectedAppOperations,
 	...AccountOperations,
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,

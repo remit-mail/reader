@@ -1309,6 +1309,7 @@ describe("the reports of changes at a provider", () => {
 					identity: async () => ({ kind: "anonymous" }),
 					operator: async () => false,
 					peopleDirectory: async () => null,
+					connectedApps: async () => null,
 				},
 				"report",
 			);

@@ -29,6 +29,14 @@
     "./people": {
       "types": "./src/people.ts",
       "default": "./src/people.ts"
+    },
+    "./connected-apps": {
+      "types": "./src/connected-apps.ts",
+      "default": "./src/connected-apps.ts"
+    },
+    "./scopes": {
+      "types": "./src/scopes.ts",
+      "default": "./src/scopes.ts"
     }
   },
   "scripts": {

@@ -112,6 +112,35 @@ namespace RemitApi {
   }
 
   // ============================================
+  // Connected App Operations
+  // ============================================
+
+  @route("/connected-apps")
+  namespace ConnectedAppOperations {
+    @doc("List the apps connected to your mail, with what each may do. 404 on a server that has no connector.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("One connected app must not see the others, so the list stays on the screen.")
+    @get
+    op listConnectedApps():
+      | ConnectedAppListResponse
+      | NotFoundError
+      | UnauthorizedError;
+
+    @doc("Disconnect an app from your mail. Its next call is refused. An app that is already gone counts as disconnected. 404 only on a server that has no connector.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("One connected app must not sign out the others, so it stays on the screen.")
+    @delete
+    @route("/{clientId}")
+    op disconnectApp(
+      @doc("The `clientId` of the app in the list.")
+      @path
+      clientId: string,
+    ): NoContent | NotFoundError | UnauthorizedError;
+  }
+
+  // ============================================
   // Configuration Operations
   // ============================================
 
