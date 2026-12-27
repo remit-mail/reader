@@ -200,7 +200,7 @@ login, logout, inbox, search, read, write, accounts, config export|import and
 more. Sign in first with '$PROG login <address>'. The program is downloaded
 the first time you use it, and '$PROG upgrade' replaces it with the newest one.
 '$PROG help inbox' explains one command. How to use it:
-https://remit-mail.github.io/reader/getting-started/command-line/
+https://remit.email/reader/getting-started/command-line/
 
 Deployment directory: $REMIT_DIR (override with \$REMIT_DIR)
 Compose file:         $REMIT_DIR/$COMPOSE_FILE

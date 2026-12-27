@@ -25,6 +25,7 @@ import {
 	type AdoptLabelFolderDeps,
 	MailboxQueueService,
 	MailboxSyncService,
+	MailConnectionError,
 	type MailCredentials,
 	type RemitRootDeps,
 	reconcileRemitFolders,
@@ -67,6 +68,7 @@ type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 export const syncMailboxes = async (
 	event: SyncMailboxesEvent,
 	ctx: ProcessContext,
+	receiveCount = 1,
 ): Promise<void> => {
 	const { client, log, queues } = ctx;
 	const {
@@ -165,12 +167,18 @@ export const syncMailboxes = async (
 				await askForMissingTexts(ctx, account, stop);
 			} catch (err) {
 				if (err instanceof AccountRemovedError) throw err;
-				const message = err instanceof Error ? err.message : String(err);
-				await accountService.update(accountId, {
-					syncPhase: SyncPhase.error,
-					syncRequestedAt: event.timestamp,
-					lastError: message,
-				});
+				// The queue tries a failed round again, and that often works, so a first
+				// failure is not in the status yet. A refused password is refused again.
+				const isRefused =
+					err instanceof MailConnectionError && err.kind === "auth";
+				if (receiveCount > 1 || isRefused) {
+					const message = err instanceof Error ? err.message : String(err);
+					await accountService.update(accountId, {
+						syncPhase: SyncPhase.error,
+						syncRequestedAt: event.timestamp,
+						lastError: message,
+					});
+				}
 				throw err;
 			}
 		},
