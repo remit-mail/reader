@@ -213,7 +213,7 @@ const arrived = async (): Promise<string> => {
 };
 
 describe("a sign-in for the calendar beside an app password", () => {
-	it("ends without the mail, and a change goes out once after the new one", async () => {
+	it("ends without the mail and puts a change back, and only an edit after the new one goes out", async () => {
 		await signIn();
 		const eventId = await arrived();
 		const before = await account();
@@ -229,7 +229,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 		assert.equal(ended.oauthRefreshTokenHash, undefined);
 		assert.equal(ended.connectionState, before.connectionState);
 		assert.deepEqual(ended.syncedServices, before.syncedServices);
-		assert.deepEqual(await changes(), ["Pending"]);
+		assert.deepEqual(await changes(), ["Unconfirmed"]);
 		assert.deepEqual(await written(), []);
 
 		const inbox = await w.folder("INBOX");
@@ -246,9 +246,14 @@ describe("a sign-in for the calendar beside an app password", () => {
 		await readCalendars();
 
 		assert.equal(await signInState(), AccountSignInState.Active);
+		assert.deepEqual(await written(), []);
+
+		await rename(eventId, "Supper");
+		await runQueued(DELIVERIES);
+
 		assert.deepEqual(await changes(), []);
 		assert.deepEqual(await written(), [200]);
-		assert.equal(await summaryAtGoogle(eventId), "Breakfast");
+		assert.equal(await summaryAtGoogle(eventId), "Supper");
 		assert.deepEqual(
 			(await google.messages()).map(({ kind, to }) => `${kind} ${to}`),
 			[`Update ${GUEST}`],

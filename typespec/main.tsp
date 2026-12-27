@@ -49,7 +49,7 @@ namespace RemitApi {
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
     @delete
     op deleteMe(
-      @doc("The `confirmation` of the `listMyOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While any mail account of the user has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out.")
+      @doc("Has no effect: calendar changes that are still on their way are erased with or without it.")
       @query(#{ explode: true })
       changesConfirmation?: string,
 
@@ -1158,7 +1158,7 @@ namespace RemitApi {
 
   @route("/calendar-changes")
   namespace CalendarChangeOperations {
-    @doc("List every change in a connected calendar that waits for your answer. A change that only waits for the provider is on its event.")
+    @doc("List the changes in connected calendars that are on their way to the provider, and those that were put back in the last week because they didn't arrive. After a change was put back, the event is as the provider has it. The next edit of the event takes its place in the list.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes list")
@@ -1168,7 +1168,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}/change")
   namespace CalendarEventChangeOperations {
-    @doc("Answer a change in a connected calendar that waits for you. `Mine` sends your version again, and `Theirs` drops it for the one of the provider. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the open change of the event is no longer the one in `changeId`. `Mine` is refused (400 `series_has_changed_dates`) for a deleted series with dates that were changed on their own. The change then keeps waiting.")
+    @doc("Do something with a change in a connected calendar that was put back. `Mine` sends your version again, and `Theirs` only takes the change off the list. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the change of the event is no longer the one in `changeId`, or is on its way.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes resolve")
@@ -1678,7 +1678,7 @@ namespace RemitApi {
     op disconnectSignIn(
       @path accountId: UUID,
 
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user saw. It can be anything: changes that are still on their way are erased in any case. A program with a token always has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
@@ -1726,7 +1726,7 @@ namespace RemitApi {
       @query(#{ explode: true })
       confirmation?: string,
 
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in itself.")
+      @doc("Has no effect: calendar changes that are still on their way are erased with or without it.")
       @query(#{ explode: true })
       changesConfirmation?: string,
     ):

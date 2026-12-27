@@ -254,6 +254,7 @@ export const answerPlaces = async (
 		const other = changes.find(
 			({ change, icalUid: changed }) =>
 				change.calendarId === calendarId &&
+				change.state === CalendarChangeState.Pending &&
 				!isWaitingInvitation(change.resourceName) &&
 				(changed === icalUid ||
 					held.some(
@@ -288,27 +289,29 @@ export const answerPlaces = async (
 			return { ...NOWHERE, replaced: waiting };
 		}
 
-		const isRefused = waiting?.change?.state === CalendarChangeState.Refused;
 		const recurs = hasRecurrence(invitation.value);
 		const found = await firstOf(calendars, (collection) =>
 			findIn(collection, icalUid, recurs),
 		);
 		if (found) {
-			const earlier = isRefused ? null : (waiting?.change ?? null);
-			const change = found.change ?? earlier;
+			const change = found.change ?? waiting?.change ?? null;
 			return { connected: found, replaced: waiting, change };
 		}
 		if (waiting) {
-			const { change } = waiting;
-			return isRefused
-				? { connected: null, replaced: waiting, change }
-				: { connected: waiting, replaced: null, change };
+			return { connected: waiting, replaced: null, change: waiting.change };
 		}
 		const [collection] = calendars.filter(isAsked);
 		if (
 			!collection ||
 			method !== CalendarInviteMethod.Request ||
-			own.some((one) => namesIn(one, icalUid).length > 0)
+			own.some((one) => namesIn(one, icalUid).length > 0) ||
+			// The provider doesn't have it, as an earlier answer found out.
+			changes.some(
+				({ change }) =>
+					change.calendarId === collection.calendarId &&
+					change.resourceName === standIn &&
+					change.state === CalendarChangeState.Refused,
+			)
 		) {
 			return NOWHERE;
 		}

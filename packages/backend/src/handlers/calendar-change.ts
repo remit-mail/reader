@@ -35,7 +35,6 @@ import {
 	calendarDepsOf,
 	findWritableCalendarFor,
 	refuseCalendar,
-	turnedOnOf,
 } from "./calendar.js";
 import {
 	answerRefusal,
@@ -97,28 +96,28 @@ const changedDateOf = async (
 	};
 };
 
-/**
- * Every change that waits for the person. One in a calendar that is off waits
- * until that is on again, and isn't in it.
- */
-const listWaiting = async (
+const LISTED_FOR_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Every change that is on its way, and each that was put back in the last week. */
+const listChanges = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 ): Promise<OpenCalendarChange[]> => {
-	const waiting = (
+	const since = Date.now() - LISTED_FOR_MS;
+	const changes = (
 		await deps.calendarStore.repos.calendarChange.list(accountConfigId)
-	).filter(({ state }) => state !== CalendarChangeState.Pending);
-	if (waiting.length === 0) return [];
+	).filter(
+		({ state, updatedAt }) =>
+			state === CalendarChangeState.Pending || updatedAt > since,
+	);
+	if (changes.length === 0) return [];
 	const calendars = new Map(
-		turnedOnOf(
-			await deps.accounts.listAllByAccountConfig(accountConfigId),
-			await deps.calendarCollection.listByAccountConfig(accountConfigId),
-		)
+		(await deps.calendarCollection.listByAccountConfig(accountConfigId))
 			.filter(isConnected)
 			.map((calendar) => [calendar.calendarId, calendar]),
 	);
 	const items: OpenCalendarChange[] = [];
-	for (const change of waiting) {
+	for (const change of changes) {
 		const { calendarId, calendarObjectId } = change;
 		const calendar = calendars.get(calendarId);
 		if (!calendar) continue;
@@ -140,11 +139,11 @@ const listWaiting = async (
 };
 
 /**
- * Stores the person's answer to a change that waits for them, and queues the job
+ * Stores what the person does with a change that was put back, and queues the job
  * for what goes out. It holds only for the change and the event that they saw:
  * after anything else came in, the answer is refused and changes nothing.
  *
- * When the job can't be queued, the change waits for the person again and the
+ * When the job can't be queued, the change is put back again and the
  * request fails, so the same answer can be given once more.
  */
 const resolveChange = async (
@@ -221,7 +220,7 @@ export const CalendarChangeOperations: Record<
 		_context,
 		ctx: HandlerContext,
 	) => ({
-		items: await listWaiting(
+		items: await listChanges(
 			calendarDepsOf(ctx.client),
 			ctx.identity.accountConfigId,
 		),

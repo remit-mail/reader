@@ -140,7 +140,7 @@ export interface RequireConnectedCalendarWrite {
 	 * was read, and the next commit of the same job expects it.
 	 */
 	fetchedAt?: number;
-	/** Whether the calendar may have no open change, as for taking it away. */
+	/** Whether the calendar may have no pending change, as for taking it away. */
 	withoutChanges?: boolean;
 	/**
 	 * Given when what is written holds for one sign-in only. The account must then
@@ -151,8 +151,8 @@ export interface RequireConnectedCalendarWrite {
 
 /**
  * Fails the whole commit with a `CalendarOvertakenError` unless the event and
- * its open change are still as they were read; `null` when there was none. It
- * comes before the writes to that event.
+ * its change are still as they were read. A `change` of `null` says that none was
+ * pending. It comes before the writes to that event.
  */
 export interface RequireEventWrite {
 	kind: "RequireEvent";
@@ -205,31 +205,24 @@ export interface DeleteCalendarCollectionWrite {
 
 /**
  * Takes the sign-in off an account whose mail uses a password, with its connected
- * calendars, their events and their open changes. Fails the whole commit with a
- * `CalendarOvertakenError` when the account was removed, when its mail uses the
- * sign-in, or when it has an open change that isn't in `changeIds`. Every edit
- * gives a change a new id, so none is lost that the caller hasn't seen.
+ * calendars, their events and their changes. Fails the whole commit with a
+ * `CalendarOvertakenError` when the account was removed, or when its mail uses
+ * the sign-in.
  */
 export interface RemoveSignInWrite {
 	kind: "RemoveSignIn";
 	accountConfigId: string;
 	accountId: string;
-	/** The open changes that go with it, as they were read. */
-	changeIds: readonly string[];
 }
 
 /**
  * Marks a whole Remit account as removed, which starts its removal, and takes the
- * open changes of all its accounts. Somebody who only ever used what needs no row
- * gets one that has the mark from the start: the removal goes by it. Fails the
- * whole commit with a `CalendarOvertakenError` when there is an open change that
- * isn't in `changeIds`.
+ * calendar changes of all its accounts. Somebody who only ever used what needs no
+ * row gets one that has the mark from the start: the removal goes by it.
  */
 export interface RemoveAccountConfigWrite {
 	kind: "RemoveAccountConfig";
 	accountConfigId: string;
-	/** The open changes that go with it, as they were read. */
-	changeIds: readonly string[];
 }
 
 export type CalendarWrite =

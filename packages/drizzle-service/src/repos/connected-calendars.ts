@@ -4,7 +4,6 @@ import {
 	eq,
 	getColumns,
 	inArray,
-	notExists,
 	type SQL,
 	type SQLWrapper,
 	sql,
@@ -65,50 +64,16 @@ export const deleteCalendars = (
 	];
 };
 
-/** Fails the batch when one of these open changes isn't in `changeIds`. */
-export const requireSeenChanges = (
-	db: RepositoryDb,
-	changes: SQL | undefined,
-	changeIds: readonly string[],
-): SqliteBatchItem =>
-	guard(
-		db,
-		notExists(
-			db
-				.select({ changeId: calendarChangeTable.changeId })
-				.from(calendarChangeTable)
-				.where(
-					and(
-						changes,
-						sql`${calendarChangeTable.changeId} not in (select value from json_each(${JSON.stringify(changeIds)}))`,
-					),
-				),
-		),
-	);
-
-/**
- * Takes the calendars of an account with their events and open changes. Fails
- * the batch when it has an open change that isn't in `changeIds`.
- */
+/** Takes the calendars of an account with their events and changes. */
 export const deleteCalendarsOfAccount = (
 	db: RepositoryDb,
 	accountConfigId: string | SQLWrapper,
 	accountId: string,
-	changeIds: readonly string[],
-): SqliteBatchItem[] => [
-	requireSeenChanges(
-		db,
-		and(
-			eq(calendarChangeTable.accountConfigId, accountConfigId),
-			eq(calendarChangeTable.accountId, accountId),
-		),
-		changeIds,
-	),
-	...deleteCalendars(
+): SqliteBatchItem[] =>
+	deleteCalendars(
 		db,
 		and(
 			eq(calendarTable.accountConfigId, accountConfigId),
 			eq(calendarTable.accountId, accountId),
 		),
-	),
-];
+	);

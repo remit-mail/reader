@@ -16,6 +16,7 @@ import {
 import {
 	AccountAuthType,
 	AccountService,
+	CalendarChangeState,
 	CalendarSource,
 } from "@remit/domain-enums";
 import {
@@ -52,7 +53,6 @@ import {
 	deleteCalendars,
 	deleteCalendarsOfAccount,
 	guard,
-	requireSeenChanges,
 	throwOvertaken,
 } from "./connected-calendars.js";
 import { keptConfigExists } from "./still-there.js";
@@ -183,13 +183,14 @@ export class DrizzleCalendarStore implements ICalendarStore {
 		);
 	}
 
-	private changesOf({
+	private pendingChangesOf({
 		accountConfigId,
 		calendarId,
 	}: Pick<CalendarCollectionItem, "accountConfigId" | "calendarId">) {
 		return and(
 			eq(calendarChangeTable.accountConfigId, accountConfigId),
 			eq(calendarChangeTable.calendarId, calendarId),
+			eq(calendarChangeTable.state, CalendarChangeState.Pending),
 		);
 	}
 
@@ -236,7 +237,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 									this.db
 										.select({ id: calendarChangeTable.changeId })
 										.from(calendarChangeTable)
-										.where(this.changesOf(calendar)),
+										.where(this.pendingChangesOf(calendar)),
 								)
 							: undefined,
 					),
@@ -476,7 +477,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 										eq(calendarChangeTable.changeId, change.changeId),
 										eq(calendarChangeTable.updatedAt, change.updatedAt),
 									)
-								: undefined,
+								: eq(calendarChangeTable.state, CalendarChangeState.Pending),
 						),
 					);
 				return [
@@ -537,7 +538,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 					this.collection(write.accountConfigId, write.calendarId),
 				);
 			case "RemoveSignIn": {
-				const { accountConfigId, accountId, changeIds } = write;
+				const { accountConfigId, accountId } = write;
 				const account = and(
 					eq(accountTable.accountId, accountId),
 					eq(accountTable.accountConfigId, accountConfigId),
@@ -553,12 +554,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 								.where(account),
 						),
 					),
-					...deleteCalendarsOfAccount(
-						this.db,
-						accountConfigId,
-						accountId,
-						changeIds,
-					),
+					...deleteCalendarsOfAccount(this.db, accountConfigId, accountId),
 					this.db
 						.update(accountTable)
 						.set({
@@ -574,19 +570,16 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				];
 			}
 			case "RemoveAccountConfig": {
-				const { accountConfigId, changeIds } = write;
-				const changes = eq(
-					calendarChangeTable.accountConfigId,
-					accountConfigId,
-				);
+				const { accountConfigId } = write;
 				const mark = {
 					state: "deleting" as const,
 					deletedAt: now,
 					updatedAt: now,
 				};
 				return [
-					requireSeenChanges(this.db, changes, changeIds),
-					this.db.delete(calendarChangeTable).where(changes),
+					this.db
+						.delete(calendarChangeTable)
+						.where(eq(calendarChangeTable.accountConfigId, accountConfigId)),
 					this.db
 						.insert(accountConfigTable)
 						.values({

@@ -21,7 +21,6 @@ import { calendarAddressOf, organizerOf } from "./participation.js";
 import { projectCalendar } from "./project.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
-import { isWaitingInvitation } from "./waiting-invitation.js";
 
 export const isConnected = ({
 	source,
@@ -118,13 +117,12 @@ export interface PlannedConnectedEdit {
 /**
  * The one commit that stores an edit in a connected calendar together with the
  * change the provider still has to get. It holds only while the calendar, the
- * event and its open change are as they were read.
+ * event and its change are as they were read.
  *
- * One event has one open change. A second edit of the same part goes into it,
- * from the same starting point and with a write that is on its way. An edit of
- * another part waits for it, and so does every edit while the change waits for
- * the person. Only the delete of the whole event takes its place at once, and an
- * answer to an invitation that Remit still looks for: nothing of that one left.
+ * One event has one change. A second edit of the same part goes into a pending
+ * one, from the same starting point and with a write that is on its way. An edit
+ * of another part waits for it. Only the delete of the whole event takes its
+ * place at once. Every edit takes the place of a change that was put back.
  */
 export const planConnectedEdit = async ({
 	collection,
@@ -141,10 +139,9 @@ export const planConnectedEdit = async ({
 	if (!written) throw new Error("only an event that is there can be deleted");
 	const { resourceName } = written;
 	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
-	const samePart = open?.recurrenceId === recurrenceId;
-	const isPending = open?.state === CalendarChangeState.Pending;
-	const isReplaceable = isPending || isWaitingInvitation(resourceName);
-	if (open && write.kind === "PutObject" && !(samePart && isReplaceable)) {
+	const pending = open?.state === CalendarChangeState.Pending ? open : null;
+	const samePart = pending?.recurrenceId === recurrenceId;
+	if (pending && write.kind === "PutObject" && !samePart) {
 		return calendarFailure(
 			"ChangeOpen",
 			"Another change of this event comes first.",
@@ -157,19 +154,14 @@ export const planConnectedEdit = async ({
 		? await partOf(startsFrom ?? object.icalData)
 		: { ok: true as const, value: "" };
 	if (!seen.ok) return seen;
-	// A change that waits for the person shows the provider's version, so that is
-	// what they saw. Unless the provider has none: then it stays a new event.
-	const startsAt =
-		open && samePart && (isPending || open.baseIcalData === "")
-			? open.baseIcalData
-			: seen.value;
+	const startsAt = pending && samePart ? pending.baseIcalData : seen.value;
 	const left =
 		kind === CalendarChangeKind.Put && write.kind === "PutObject"
 			? await partOf(write.object.icalData)
 			: { ok: true as const, value: "" };
 	if (!left.ok) return left;
 
-	const attempt = samePart ? open?.attempt : undefined;
+	const attempt = samePart ? pending?.attempt : undefined;
 	const change: PutCalendarChangeInput = {
 		calendarObjectId,
 		calendarId,

@@ -17,8 +17,8 @@ export type CalendarTokenOf = (signIn: CalendarSignIn) => Promise<string>;
 
 /**
  * Runs `work` with access tokens for the calendar of an account. Null when the
- * sign-in ended. The token is off the account then, what waits for the provider
- * stays, and only the person can go on, so the queue doesn't try again.
+ * sign-in ended. The token is off the account then, and only the person can go
+ * on, so the queue doesn't try again.
  *
  * `work` runs again when the provider refused the access token, because only
  * another refresh tells if the sign-in ended, and when the person signed in again

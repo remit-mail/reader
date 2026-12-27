@@ -89,7 +89,6 @@ import type { MailTransports } from "./create-remit-client.js";
 import type { RemitClient } from "./data-client.js";
 import { fireAndForget } from "./fire-and-forget.js";
 import { testMailLogins } from "./mail-logins.js";
-import { removingSeenChanges } from "./open-changes.js";
 import { unwrap } from "./refusal.js";
 import { hasAddress, serviceAddressOf, toAccountSignIn } from "./sign-in.js";
 import { triggerAccountSync } from "./trigger-sync.js";
@@ -736,7 +735,6 @@ export const deleteAccountFor = async (
 	accountConfigId: string,
 	accountId: string,
 	confirmation?: string,
-	changesConfirmation?: string,
 ): Promise<DeleteAccountResponse> => {
 	const { account } = client;
 
@@ -749,21 +747,10 @@ export const deleteAccountFor = async (
 	}
 
 	const deletedAt = Date.now();
-	await removingSeenChanges(
-		client,
+	await deleteAccount(
+		{ account, queue: client.queues.accountFanout, log: logger },
 		existing,
-		changesConfirmation,
-		(changeIds) =>
-			deleteAccount(
-				{
-					account,
-					queue: client.queues.accountFanout,
-					log: logger,
-				},
-				existing,
-				deletedAt,
-				changeIds,
-			),
+		deletedAt,
 	);
 
 	return {
@@ -777,16 +764,13 @@ export const disconnectSignInFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	accountId: string,
-	confirmation?: string,
 ): Promise<AccountResponse> => {
 	const existing = await client.account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
 	assertMailKeepsWorking(existing);
-	await removingSeenChanges(client, existing, confirmation, (changeIds) =>
-		client.calendarStore.commit([
-			{ kind: "RemoveSignIn", accountConfigId, accountId, changeIds },
-		]),
-	);
+	await client.calendarStore.commit([
+		{ kind: "RemoveSignIn", accountConfigId, accountId },
+	]);
 	return accountResponseFor(client, await client.account.get(accountId));
 };
 

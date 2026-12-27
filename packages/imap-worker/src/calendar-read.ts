@@ -26,7 +26,6 @@ import type {
 	UnreadablePart,
 } from "@remit/mail-oauth-service";
 import pMap from "p-map";
-import { askAnew, besideWaiting } from "./calendar-change.js";
 
 /** How many parts are looked at together. */
 const PARTS_AT_ONCE = 100;
@@ -177,7 +176,6 @@ export const readConnectedCalendar = async (
 		stored: CalendarObjectItem | null,
 		change: CalendarChangeItem | null,
 		icalData: string | null,
-		changeWrites: CalendarWrite[] = [],
 	): Promise<{ ok: true; etag: string | null } | { ok: false }> => {
 		const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
 		const eventWrites: CalendarWrite[] = [];
@@ -204,16 +202,6 @@ export const readConnectedCalendar = async (
 				}),
 			);
 		}
-		eventWrites.push(
-			...(change && change.state !== CalendarChangeState.Pending
-				? await askAnew(
-						change,
-						{ before: stored?.icalData ?? null, after: icalData },
-						changeWrites,
-						calendar,
-					)
-				: changeWrites),
-		);
 		if (eventWrites.length > 0) {
 			await add([
 				{
@@ -265,10 +253,9 @@ export const readConnectedCalendar = async (
 			changedSince || change?.state === CalendarChangeState.Pending;
 		if (event.isLeftAlone) return;
 
-		const beside = change && (await besideWaiting(change, readable));
 		const merged = await mergeEventParts(
 			stored?.icalData ?? null,
-			beside?.parts ?? readable,
+			readable,
 			timezone,
 		);
 		if (!merged.ok) {
@@ -277,13 +264,7 @@ export const readConnectedCalendar = async (
 			return;
 		}
 		needsFullRead ||= merged.value.needsFullRead && !isFull;
-		const written = await put(
-			eventId,
-			stored,
-			change,
-			merged.value.icalData,
-			beside?.writes,
-		);
+		const written = await put(eventId, stored, change, merged.value.icalData);
 		if (written.ok) event.etag = written.etag;
 		else event.dates = null;
 	};

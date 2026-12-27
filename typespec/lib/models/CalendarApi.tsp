@@ -79,7 +79,7 @@ model RefreshCalendarsResponse {
 // Changes in a connected calendar (issue #1817)
 // ============================================
 
-@doc("A change a person made in a connected calendar that the provider doesn't have yet.")
+@doc("A change a person made in a connected calendar that is on its way to the provider, or that was put back.")
 model CalendarEventChange {
   @doc("New on every edit. Goes back in `ResolveCalendarChangeInput`, so an answer can't land on a later edit.")
   changeId: UUID;
@@ -93,14 +93,14 @@ model CalendarEventChange {
   @doc("Whether the provider has the event. False when it never had it, or deleted it: dropping the change then takes the event off the calendar.")
   atProvider: boolean;
 
-  @doc("Why it didn't land, in words a person can read. Empty while it waits for the provider.")
+  @doc("Why it was put back, in words a person can read. Empty while it is on its way.")
   reason: String512;
 
   @doc("What the changed part becomes when the person keeps theirs: their changes on top of what the provider has now. The part is a single event, one date or a whole series, as `recurrenceId` says. Only when one event is read, so a list leaves it out. A delete has none.")
   icalData?: string;
 }
 
-@doc("A change that waits for the person.")
+@doc("A change that is on its way to the provider, or that was put back.")
 model OpenCalendarChange {
   calendarObjectId: UUID;
   calendarId: UUID;
@@ -114,7 +114,7 @@ model OpenCalendarChange {
   change: CalendarEventChange;
 }
 
-@doc("Every change that waits for the person, over all their calendars.")
+@doc("Every change that is on its way, and each one that was put back in the last week, over all calendars of the person.")
 model OpenCalendarChangeList {
   items: OpenCalendarChange[];
 }
@@ -127,7 +127,7 @@ model AccountOpenChange {
   start: String64;
 }
 
-@doc("Every calendar change of one mail account, or of all of them, that may not have reached the provider, oldest first.")
+@doc("Every calendar change of one mail account, or of all of them, that is on its way to the provider, oldest first.")
 model AccountOpenChangesResponse {
   items: AccountOpenChange[];
 
@@ -135,7 +135,7 @@ model AccountOpenChangesResponse {
   confirmation: string;
 }
 
-@doc("The person's answer to a change that waits for the person.")
+@doc("What the person does with a change that was put back.")
 model ResolveCalendarChangeInput {
   @doc("The change the person answers, as `CalendarEventChange.changeId`.")
   changeId: UUID;
@@ -200,7 +200,7 @@ model CalendarEventInstance {
   @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
   organizedElsewhere?: boolean;
 
-  @doc("The open change that touches this occurrence. Absent when the provider has everything.")
+  @doc("The change that touches this occurrence, while it is on its way or once it was put back. Absent when the provider has everything.")
   change?: CalendarEventChange;
 }
 
@@ -283,7 +283,7 @@ model CalendarEventResponse {
   @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
   organizedElsewhere?: boolean;
 
-  @doc("The open change of this event. Absent when the provider has everything.")
+  @doc("The change of this event, while it is on its way or once it was put back. Absent when the provider has everything.")
   change?: CalendarEventChange;
 }
 
@@ -307,7 +307,7 @@ model CreateCalendarEventInput {
   @doc("The calendar to put the event in")
   calendarId: UUID;
 
-  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. The event stays in its calendar, also when you give another `calendarId`. Left out, the event gets an id from the server. An event that was deleted since is made again. In a connected calendar you get a 409 while that delete, or a change that waits for the person, is still open.")
+  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. The event stays in its calendar, also when you give another `calendarId`. Left out, the event gets an id from the server. An event that was deleted since is made again. In a connected calendar you get a 409 while that delete is still on its way.")
   @minLength(32)
   @maxLength(32)
   @pattern("^[0-9a-f]+$")

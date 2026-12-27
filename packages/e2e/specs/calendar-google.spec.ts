@@ -96,24 +96,24 @@ test.describe("A calendar at Google", () => {
 			summary: "Planning for summer",
 		});
 		await google.slowDown(0);
-		const [waiting] = await waitFor(
+		const [putBack] = await waitFor(
 			() => api.listOpenCalendarChanges(),
-			(changes) => changes.length > 0,
-			{ ...SOON, what: "the question which version to keep" },
+			(changes) => changes.some(({ change }) => change.state !== "Pending"),
+			{ ...SOON, what: "the change to be put back" },
 		);
-		expect(waiting?.change).toMatchObject({
+		expect(putBack?.change).toMatchObject({
 			state: "Conflict",
 			atProvider: true,
 		});
 		expect(await titlesAtGoogle(email)).toContain("Planning for summer");
-		await api.resolveCalendarChange(waiting?.calendarObjectId ?? "", {
-			changeId: waiting?.change.changeId ?? "",
+		await api.resolveCalendarChange(putBack?.calendarObjectId ?? "", {
+			changeId: putBack?.change.changeId ?? "",
 			keep: "Mine",
 		});
 		await arrived("Planning for autumn");
 		expect(await titlesAtGoogle(email)).toContain("Planning for autumn");
 
-		// Google ends the sign-in. The change that finds out waits for a new one.
+		// Google ends the sign-in. The change that finds out is put back.
 		await google.endSignIn(email);
 		await rename("Planning for autumn", "Planning for winter");
 		const ended = await waitFor(
@@ -121,14 +121,21 @@ test.describe("A calendar at Google", () => {
 			(one) => one?.signIn?.state === "Ended",
 			{ ...SOON, what: "the end of the sign-in" },
 		);
-		expect(ended?.signIn?.openChanges).toBe(1);
-		expect((await eventOf("Planning for winter"))?.change?.state).toBe(
-			"Pending",
+		const back = await waitFor(
+			() => eventOf("Planning for autumn"),
+			(event) => event !== undefined,
+			{ ...SOON, what: "the event as Google has it" },
 		);
+		expect(back?.change?.state).toBe("Unconfirmed");
 		expect((await eventOf("Lunch"))?.summary).toBe("Lunch");
 
 		const again = await signInAtGoogle(api, email);
 		expect(again.get("oauthError")).toBeNull();
+		await api.updateCalendarEvent(
+			back?.calendarObjectId ?? "",
+			back?.calendarId ?? "",
+			{ summary: "Planning for winter" },
+		);
 		await arrived("Planning for winter");
 		expect((await account())?.accountId).toBe(ended?.accountId);
 

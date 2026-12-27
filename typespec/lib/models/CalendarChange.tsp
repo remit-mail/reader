@@ -21,7 +21,7 @@ model CalendarChangeAttempt {
   sentAgain: boolean;
 }
 
-@doc("One change a person made to an event of a connected calendar, until the provider has it.")
+@doc("One change a person made to an event of a connected calendar, until the provider has it. One that was put back stays to say so, until the next edit of the event.")
 @entity("calendarChange", "remit")
 @index(
   "CalendarChange",
@@ -30,7 +30,7 @@ model CalendarChangeAttempt {
     sk: [],
   }
 )
-// Every open change of a person, or of one of their accounts.
+// Every change of a person, or of one of their accounts.
 @index(
   "byAccountConfig",
   {
@@ -40,7 +40,7 @@ model CalendarChangeAttempt {
   }
 )
 model CalendarChange {
-  @doc("The event. One event has one open change.")
+  @doc("The event. One event has one change.")
   @visibility(Lifecycle.Read)
   calendarObjectId: UUID;
 

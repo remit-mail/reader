@@ -70,16 +70,14 @@ export const AccountDetailOperations = {
 		ctx: HandlerContext<"accountFanout">,
 	): Promise<DeleteAccountResponse> => {
 		const { accountId } = context.request.params as { accountId: string };
-		const { confirmation, changesConfirmation } = context.request.query as {
+		const { confirmation } = context.request.query as {
 			confirmation?: string;
-			changesConfirmation?: string;
 		};
 		return deleteAccountFor(
 			ctx.client,
 			ctx.identity.accountConfigId,
 			accountId,
 			confirmation,
-			changesConfirmation,
 		);
 	},
 } satisfies Record<

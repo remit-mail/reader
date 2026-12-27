@@ -323,7 +323,7 @@ export const registerAccountEraseTools = (
 				return asJson(askToRemove(question, items, expected, confirmation));
 			}
 			return asJson(
-				await deleteAccountFor(client, accountConfigId, accountId, email, seen),
+				await deleteAccountFor(client, accountConfigId, accountId, email),
 			);
 		},
 	);
@@ -360,7 +360,7 @@ export const registerAccountEraseTools = (
 				return asJson(askToRemove(question, items, expected, confirmation));
 			}
 			return asJson(
-				await disconnectSignInFor(client, accountConfigId, accountId, seen),
+				await disconnectSignInFor(client, accountConfigId, accountId),
 			);
 		},
 	);
