@@ -28,7 +28,7 @@ import {
 	trashMailboxAt,
 	UNCONFIRMED_TRASH_FOLDER_REASON,
 } from "@remit/data-ports/folder-role";
-import { deriveCopyMessageId } from "@remit/data-ports/id";
+import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
 	type EmptyTrashEvent,
@@ -47,6 +47,7 @@ import {
 import { settledFolder } from "./ownership.js";
 import {
 	awaitsOwnErase,
+	lacksSource,
 	placementBindingOf,
 	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
@@ -1104,6 +1105,34 @@ export class MessageMoveService {
 		);
 	};
 
+	/**
+	 * The copy that is in the folder, or on its way there, so asking twice makes one.
+	 * A copy that moved on to another folder keeps its row, and the new one gets the
+	 * next id. Reconciles: when that move goes back, both are in the folder.
+	 */
+	private copyIdFor = async (
+		messageId: string,
+		destinationMailboxId: string,
+	): Promise<string> => {
+		const copyIds = deriveCopyMessageIds(messageId, destinationMailboxId);
+		const copies = (await this.messageService.get(copyIds)).filter(
+			({ status }) => status !== MessageStatus.deleted,
+		);
+		const inFolder = copies.find(
+			({ mailboxId }) => mailboxId === destinationMailboxId,
+		);
+		if (inFolder) return inFolder.messageId;
+
+		const taken = new Set(copies.map((copy) => copy.messageId));
+		const free = copyIds.find((id) => !taken.has(id));
+		if (free === undefined) {
+			throw new ConflictError(
+				`Message ${messageId} was not copied: ${copyIds.length} earlier copies made in this folder are now in other folders`,
+			);
+		}
+		return free;
+	};
+
 	private copySettledMessage = async (
 		accountConfigId: string,
 		sourceMessage: MessageItem,
@@ -1126,7 +1155,7 @@ export class MessageMoveService {
 		// resolves to the same row instead of a fresh unreachable duplicate. A
 		// random id (the prior behaviour) left rows no sync or delete could reach
 		// (issue #75).
-		const newMessageId = deriveCopyMessageId(messageId, destinationMailboxId);
+		const newMessageId = await this.copyIdFor(messageId, destinationMailboxId);
 
 		// Upsert, not create: the id is deterministic, so a repeated copy or a
 		// retry after a partial failure (row written, event never delivered)
@@ -1181,7 +1210,8 @@ export class MessageMoveService {
 		const isKept =
 			copyRow.created ||
 			copyRow.item.status !== MessageStatus.moving ||
-			copyRow.item.syncStatus === MessageSyncStatus.failed ||
+			(lacksSource(copyRow.item) &&
+				copyRow.item.syncStatus === MessageSyncStatus.failed) ||
 			(await this.messageService.transitionPlacement(
 				newMessageId,
 				{

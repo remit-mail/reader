@@ -1,5 +1,5 @@
 import type { IMessageRepository, MessageItem } from "@remit/data-ports";
-import { deriveCopyMessageId } from "@remit/data-ports/id";
+import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -194,7 +194,9 @@ const sourcesOf = (
 	return new Set(
 		messageIds.filter((messageId) =>
 			folders.some((mailboxId) =>
-				copyIds.has(deriveCopyMessageId(messageId, mailboxId)),
+				deriveCopyMessageIds(messageId, mailboxId).some((id) =>
+					copyIds.has(id),
+				),
 			),
 		),
 	);
