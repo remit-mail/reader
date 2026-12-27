@@ -931,6 +931,147 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			);
 		});
 
+		/** Every date the person sees in September, in all calendars. */
+		const shown = async (): Promise<string[]> => {
+			const { items } = (await ask(listEvents as never, {
+				query: { from: "2026-09-01T00:00:00Z", to: "2026-10-01T00:00:00Z" },
+			})) as unknown as { items: { start: string; summary: string }[] };
+			return items
+				.map(({ start, summary }) => `${start.slice(8, 10)} ${summary}`)
+				.sort();
+		};
+		const DAILY = { recurrenceRule: "FREQ=DAILY;COUNT=6" };
+		/** From the fourth date on it is a dinner without Cleo. */
+		const changeFollowing = (event: CalendarObjectItem) =>
+			ask(updateEvent as never, {
+				...addressed(event),
+				query: {
+					calendarId: event.calendarId,
+					scope: "Following",
+					recurrenceId: "2026-09-05T10:00:00Z",
+				},
+				requestBody: { summary: "Dinner", attendees: people(ANNA, BEN) },
+			});
+		const DINNERS = ["05 Dinner", "06 Dinner", "07 Dinner"];
+
+		it("shows every date of a series once when it is saved again after a change of this and following", async () => {
+			await afterEveryError(async (failing, check) => {
+				const eventId = anEventId();
+				const later = await changeFollowing(
+					await create({ eventId, ...DAILY })(),
+				);
+				await deliver();
+				mails = [];
+
+				await create({ eventId, ...DAILY })();
+				await check([]);
+				assert.deepEqual(await shown(), [
+					"02 Lunch",
+					"03 Lunch",
+					"04 Lunch",
+					...DINNERS,
+				]);
+
+				const brunch = create({
+					eventId,
+					...DAILY,
+					summary: "Brunch",
+					start: "2026-09-02T09:00:00Z",
+					end: "2026-09-02T10:00:00Z",
+				});
+				await failing(brunch);
+				await brunch();
+
+				await check([`Request ${ANNA}`, `Request ${BEN}`, `Request ${CLEO}`]);
+				assert.deepEqual(await shown(), [
+					"02 Brunch",
+					"03 Brunch",
+					"04 Brunch",
+					...DINNERS,
+				]);
+				assert.equal((await read(later)).icalData, later.icalData);
+			});
+		});
+
+		it("shows every date of a series once when the second save gives another calendar", async () => {
+			const eventId = anEventId();
+			const work = await client.calendarCollection.createExclusive({
+				accountConfigId: caller.identity.accountConfigId,
+				urlSegment: "work",
+				displayName: "Work",
+				source: "UserCreated",
+			});
+			assert.ok(work);
+			const later = await changeFollowing(
+				await create({ eventId, ...DAILY })(),
+			);
+			await deliver();
+			mails = [];
+
+			for (const chosen of [work.calendarId, calendarId]) {
+				await create({ eventId, ...DAILY, calendarId: chosen })();
+				await deliver();
+
+				assert.deepEqual(await shown(), [
+					"02 Lunch",
+					"03 Lunch",
+					"04 Lunch",
+					...DINNERS,
+				]);
+				assert.deepEqual(mails, []);
+			}
+			assert.equal((await read(later)).etag, later.etag);
+		});
+
+		it("makes only the first part again when that was deleted since", async () => {
+			const eventId = anEventId();
+			const attempt = create({ eventId, ...DAILY });
+			await changeFollowing(await attempt());
+			// Twice, because the first part has another UID each time it is made.
+			for (const _time of [1, 2]) {
+				await remove(await attempt())();
+				assert.deepEqual(await shown(), DINNERS);
+			}
+
+			await attempt();
+
+			assert.deepEqual(await shown(), [
+				"02 Lunch",
+				"03 Lunch",
+				"04 Lunch",
+				...DINNERS,
+			]);
+		});
+
+		it("shows every date of a series once when this and following changes during the second save", async () => {
+			for (const [attendees, isCutFirst] of [
+				[people(ANNA, BEN, CLEO), true],
+				[[], false],
+			] as const) {
+				for (const event of await events()) await remove(event)();
+				const eventId = anEventId();
+				const event = await create({ eventId, ...DAILY, attendees })();
+				const cut: Try = () => changeFollowing(event);
+				const again = create({
+					eventId,
+					...DAILY,
+					attendees,
+					summary: "Brunch",
+				});
+
+				await (isCutFirst
+					? overlapping("save", cut, again)
+					: overlapping("save", again, cut));
+
+				assert.deepEqual(await shown(), [
+					"02 Brunch",
+					"03 Brunch",
+					"04 Brunch",
+					...DINNERS,
+				]);
+			}
+		});
+
 		/** An event of somebody else, with the reader as its guest. */
 		const invitation = async (
 			series: string[] = [],
