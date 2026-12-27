@@ -45,7 +45,7 @@ test.afterEach(async ({ api }) => {
 });
 
 const dialable = (webcalUrl: string): string =>
-	webcalUrl.replace(/^webcal:\/\//, "http://");
+	webcalUrl.replace(/^webcal:/, new URL(baseUrl).protocol);
 
 const calendarCard = (page: Page, name: string) =>
 	page.getByRole("region", { name, exact: true });

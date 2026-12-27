@@ -5,13 +5,24 @@
  * which port or which mailbox they mean.
  */
 
+import { rememberMailbox } from "./state.js";
+
 const required = (name: string): string => {
 	const value = process.env[name];
 	if (!value) throw new Error(`${name} is not set — run via \`npm run e2e\``);
 	return value;
 };
 
-export const baseUrl = `http://localhost:${required("E2E_HTTP_PORT")}`;
+/**
+ * The address of a Remit that no lane of this repository started, such as one that
+ * was installed with the manual. Its logins and mailboxes stay, so a run removes
+ * its own at the end (`global-teardown.ts`).
+ */
+const outsideOrigin = process.env.E2E_ORIGIN;
+export const isOutside = outsideOrigin !== undefined;
+
+export const baseUrl =
+	outsideOrigin ?? `http://localhost:${required("E2E_HTTP_PORT")}`;
 
 /**
  * The same web origin as the deployment itself dials it, for a URL the server
@@ -33,8 +44,11 @@ export const imap = {
  * password and hands each one its own empty maildir, so minting a name here is
  * what isolates a run — including on a stack that a previous run left behind.
  */
-export const mintImapUser = (): string =>
-	`run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@remit.test`;
+export const mintImapUser = (): string => {
+	const user = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@remit.test`;
+	if (isOutside) rememberMailbox(user);
+	return user;
+};
 
 /**
  * How the deployment reaches Dovecot. On the image stack the app is a container

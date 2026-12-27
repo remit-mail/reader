@@ -1,0 +1,57 @@
+# The way from a machine that runs the browser tests to a Remit that stands behind
+# a sign-in. The tests then need no key: they open the ordinary address, and `door`
+# adds the key to what goes there. The key can go nowhere else, because `door`
+# connects to that one address only. The browser never has it.
+#
+# On that machine the address has to lead to `door`, in /etc/hosts. That is why these
+# containers ask a DNS server of their own.
+name: remit-stage-door
+
+x-tcp: &tcp
+  image: cloudflare/cloudflared:2026.7.3
+  dns: [1.1.1.1]
+  environment:
+    TUNNEL_SERVICE_TOKEN_ID: ${STAGE_KEY_ID:?set STAGE_KEY_ID}
+    TUNNEL_SERVICE_TOKEN_SECRET: ${STAGE_KEY_SECRET:?set STAGE_KEY_SECRET}
+
+services:
+  door:
+    image: caddy:2-alpine
+    dns: [1.1.1.1]
+    environment:
+      STAGE_URL: ${STAGE_URL:?set STAGE_URL}
+      STAGE_KEY_ID: ${STAGE_KEY_ID:?set STAGE_KEY_ID}
+      STAGE_KEY_SECRET: ${STAGE_KEY_SECRET:?set STAGE_KEY_SECRET}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    ports:
+      - "127.0.0.1:443:443"
+    healthcheck:
+      test: ["CMD", "test", "-s", "/data/caddy/pki/authorities/local/root.crt"]
+      interval: 1s
+      retries: 30
+
+  # The mail servers that the tests put mail in and read it from.
+  imap:
+    <<: *tcp
+    command: access tcp --hostname ${STAGE_IMAP_HOST:?set STAGE_IMAP_HOST} --url 0.0.0.0:1143
+    ports:
+      - "127.0.0.1:${E2E_IMAP_PORT:-11143}:1143"
+
+  mailpit:
+    <<: *tcp
+    command: access tcp --hostname ${STAGE_MAILPIT_HOST:?set STAGE_MAILPIT_HOST} --url 0.0.0.0:8025
+    ports:
+      - "127.0.0.1:${E2E_SMTP_HTTP_PORT:-18025}:8025"
+
+configs:
+  caddyfile:
+    content: |
+      {$$STAGE_URL} {
+        tls internal
+        reverse_proxy {$$STAGE_URL} {
+          header_up CF-Access-Client-Id {$$STAGE_KEY_ID}
+          header_up CF-Access-Client-Secret {$$STAGE_KEY_SECRET}
+        }
+      }

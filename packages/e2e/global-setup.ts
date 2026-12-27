@@ -92,11 +92,11 @@ const cookiesToStorageState = (cookie: string): string =>
 			return {
 				name: pair.slice(0, separator),
 				value: pair.slice(separator + 1),
-				domain: "localhost",
+				domain: new URL(baseUrl).hostname,
 				path: "/",
 				expires: -1,
 				httpOnly: true,
-				secure: false,
+				secure: baseUrl.startsWith("https:"),
 				sameSite: "Lax" as const,
 			};
 		}),

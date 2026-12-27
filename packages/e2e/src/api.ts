@@ -19,7 +19,8 @@ import type {
 	RemitImapResolveCalendarChangeInput,
 	RemitImapUpdateCalendarEventInput,
 } from "@remit/api-http-client";
-import { baseUrl } from "./env.js";
+import { baseUrl, isOutside } from "./env.js";
+import { rememberLogin } from "./state.js";
 
 export interface Credentials {
 	email: string;
@@ -374,7 +375,9 @@ export const signUp = async (credentials: Credentials): Promise<string> => {
 			`sign-up failed: ${response.status} ${await response.text()}`,
 		);
 	}
-	return cookieHeader(response);
+	const cookie = cookieHeader(response);
+	if (isOutside) rememberLogin(credentials.email, cookie);
+	return cookie;
 };
 
 export const signIn = async (

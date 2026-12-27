@@ -28,6 +28,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/playwright-browser.sh"
 env_source="$DEPLOY_DIR/e2e.env"
 [ -f "$DEPLOY_DIR/.env" ] && env_source="$DEPLOY_DIR/.env"
 [ -f "$REPO_ROOT/.remit/e2e-dev/.env" ] && env_source="$REPO_ROOT/.remit/e2e-dev/.env"
+# A Remit that no lane here started has an address of its own in E2E_ORIGIN.
+[ -n "${E2E_ORIGIN:-}" ] && env_source="$E2E_DIR/stage/stage.env"
 while IFS= read -r line; do
 	export "${line?}"
 done < <(grep -E '^E2E_[A-Z_]+=' "$env_source")
@@ -37,4 +39,10 @@ e2e_install
 # `--only-shell` fetches the headless shell and not the full Chrome build. The
 # suite never runs headed, and the shell is a fraction of the download.
 playwright_install ./node_modules/.bin/playwright chromium --only-shell
+
+# The log of a workflow is public, and what a test prints holds mail and logins. So
+# only the lines of src/public-reporter.ts, on descriptor 3, get there.
+if [ -n "${E2E_ORIGIN:-}" ] && [ -n "${CI:-}" ]; then
+	exec 3>&1 >/dev/null 2>&1
+fi
 exec ./node_modules/.bin/playwright test "$@"
