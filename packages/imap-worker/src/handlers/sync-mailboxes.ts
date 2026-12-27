@@ -50,6 +50,7 @@ import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
+import { giveBackMailWaitingIn } from "./give-back-waiting.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
@@ -195,15 +196,7 @@ const syncMailboxesForAccount = async (
 	accountService: IAccountRepository,
 	binder: ConfigBinderDeps,
 	remitFolders: RemitFolderDeps,
-	{
-		flagPush,
-		flagPushQueue,
-		envelope,
-		mailboxLock,
-	}: Pick<
-		ProcessContext["client"],
-		"flagPush" | "flagPushQueue" | "envelope" | "mailboxLock"
-	>,
+	client: ProcessContext["client"],
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
@@ -211,6 +204,7 @@ const syncMailboxesForAccount = async (
 	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
+	const { flagPush, flagPushQueue, envelope, mailboxLock } = client;
 
 	const repairMailboxIds = new Set(
 		await envelope.listStructureRefetchMailboxIds(),
@@ -239,6 +233,7 @@ const syncMailboxesForAccount = async (
 			connection,
 			repairMailboxIds,
 			stop,
+			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
 		);
 	})().finally(() => borrowed.release());
 
