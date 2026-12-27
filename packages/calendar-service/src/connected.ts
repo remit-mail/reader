@@ -21,7 +21,6 @@ import { calendarAddressOf, organizerOf } from "./participation.js";
 import { projectCalendar } from "./project.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
-import { isWaitingInvitation } from "./waiting-invitation.js";
 
 export const isConnected = ({
 	source,
@@ -122,9 +121,8 @@ export interface PlannedConnectedEdit {
  *
  * One event has one open change. A second edit of the same part goes into it,
  * from the same starting point and with a write that is on its way. An edit of
- * another part waits for it, and so does every edit while the change waits for
- * the person. Only the delete of the whole event takes its place at once, and an
- * answer to an invitation that Remit still looks for: nothing of that one left.
+ * another part waits for it. Only the delete of the whole event takes its place
+ * at once.
  */
 export const planConnectedEdit = async ({
 	collection,
@@ -211,13 +209,6 @@ export interface ConnectedUndo {
 	/** What the edit stored: the event and its change. */
 	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 	change: PutCalendarChangeInput;
-	/** The event that a new one took the place of, and its change, as they were before. */
-	replaced?: {
-		object: CalendarObjectItem | null;
-		open: CalendarChangeItem;
-		/** What that event became. */
-		write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
-	};
 	/** The open change as it is now. */
 	stored: CalendarChangeItem | null;
 }
@@ -257,42 +248,26 @@ export const planConnectedUndo = async ({
 	open,
 	write,
 	change,
-	replaced,
 	stored,
 }: ConnectedUndo): Promise<CalendarWrite[] | null> => {
 	const isUntouched =
 		stored?.changeId === change.changeId &&
 		stored.state === change.state &&
-		stored.attempt?.writeId === change.attempt?.writeId &&
-		stored.attempt?.sentAgain === change.attempt?.sentAgain;
+		stored.attempt?.writeId === change.attempt?.writeId;
 	if (!isUntouched) return null;
 	const { accountConfigId, calendarObjectId } = change;
-	/** Puts an event and its change back, while they are as the edit left them. */
-	const putBack = async (
-		id: string,
-		was: Pick<ConnectedUndo, "object" | "open">,
-		left: Pick<ConnectedUndo, "write" | "stored">,
-	): Promise<CalendarWrite[]> => [
+	return [
+		{ kind: "RequireConnectedCalendar", calendar: collection },
 		{
 			kind: "RequireEvent",
 			accountConfigId,
-			calendarObjectId: id,
-			object: left.write.kind === "PutObject" ? left.write.object : null,
-			change: left.stored,
+			calendarObjectId,
+			object: write.kind === "PutObject" ? write.object : null,
+			change: stored,
 		},
-		await restoreEvent(collection, was.object, id),
-		was.open
-			? { kind: "PutChange", change: was.open }
-			: { kind: "DeleteChange", accountConfigId, calendarObjectId: id },
-	];
-	return [
-		{ kind: "RequireConnectedCalendar", calendar: collection },
-		...(await putBack(calendarObjectId, { object, open }, { write, stored })),
-		...(replaced
-			? await putBack(replaced.open.calendarObjectId, replaced, {
-					write: replaced.write,
-					stored: null,
-				})
-			: []),
+		await restoreEvent(collection, object, calendarObjectId),
+		open
+			? { kind: "PutChange", change: open }
+			: { kind: "DeleteChange", accountConfigId, calendarObjectId },
 	];
 };

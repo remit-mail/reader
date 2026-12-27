@@ -382,7 +382,6 @@ export function calendarStoreConformance(
 								writeId: harness.makeId(),
 								version: "7",
 								icalData: "sent",
-								sentAgain: false,
 							},
 							reason: "refused",
 						}),
@@ -434,36 +433,6 @@ export function calendarStoreConformance(
 				);
 			});
 
-			test("is counted for its own person and account only", async () => {
-				const first = account.accountId;
-				await store.commit([
-					putChange(changeOf("ferry")),
-					putChange(changeOf("lock")),
-				]);
-				account = { ...account, accountId: harness.makeId() };
-				await harness.saveAccount(account);
-				await connect();
-				const second = (await calendars()).find(
-					({ accountId }) => accountId === account.accountId,
-				);
-				assert.ok(second);
-				calendar = second;
-				await store.commit([putChange(changeOf("ferry"))]);
-				const { calendarChange } = store.repos;
-
-				assert.deepEqual(
-					await calendarChange.countByAccount(calendar.accountConfigId),
-					new Map([
-						[first, 2],
-						[account.accountId, 1],
-					]),
-				);
-				assert.deepEqual(
-					await calendarChange.countByAccount(harness.makeId()),
-					new Map(),
-				);
-			});
-
 			test("goes with its calendar, unless the calendar has to be without one", async () => {
 				const takeAway: CalendarWrite = {
 					kind: "DeleteCollection",
@@ -484,11 +453,10 @@ export function calendarStoreConformance(
 		});
 
 		describe("taking the sign-in off an account", () => {
-			const removeSignIn = (...changeIds: string[]): CalendarWrite => ({
+			const removeSignIn = (): CalendarWrite => ({
 				kind: "RemoveSignIn",
 				accountConfigId: account.accountConfigId,
 				accountId: account.accountId,
-				changeIds,
 			});
 
 			test("takes its calendars and their open changes, and no other", async () => {
@@ -499,23 +467,14 @@ export function calendarStoreConformance(
 					color: "Cal1",
 					timezone: "Europe/Amsterdam",
 				});
-				const { changeId, ...change } = changeOf("ferry");
-				const first = harness.makeId();
-				await store.commit([
-					put("ferry", "Ferry"),
-					putChange({ ...change, changeId: first }),
-				]);
-				// Edited again: the same change, under another id.
-				await store.commit([putChange({ ...change, changeId })]);
+				await store.commit([put("ferry", "Ferry"), putChange(changeOf("ferry"))]);
 				const other = calendar;
 				account = { ...account, accountId: harness.makeId() };
 				await harness.saveAccount(account);
 				await connect();
 				account = { ...account, accountId: other.accountId };
 
-				await writesNothing([removeSignIn()]);
-				await writesNothing([removeSignIn(first)]);
-				await store.commit([removeSignIn(changeId)]);
+				await store.commit([removeSignIn()]);
 
 				const left = await calendars();
 				assert.equal(left.length, 2);
@@ -648,7 +607,6 @@ export function calendarStoreConformance(
 								writeId: harness.makeId(),
 								version: "7",
 								icalData: "sent",
-								sentAgain: false,
 							},
 						}),
 					]);
@@ -747,7 +705,6 @@ export function calendarStoreConformance(
 									writeId,
 									version: "7",
 									icalData: "sent",
-									sentAgain: false,
 								},
 							}),
 						]),

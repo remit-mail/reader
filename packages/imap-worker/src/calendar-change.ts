@@ -1,27 +1,14 @@
 import {
-	attendeesOf,
 	type CalendarResult,
-	calendarAddressOf,
-	changedAtProvider,
-	type EventPart,
-	organizedElsewhere,
-	parseEventPart,
-	shownPartOf,
 	withoutGuests,
 	withProviderFieldsOf,
 } from "@remit/calendar-service";
 import type {
 	CalendarChangeItem,
-	CalendarCollectionItem,
-	CalendarWrite,
 	PutCalendarChangeWrite,
 } from "@remit/data-ports";
-import {
-	base36uuid,
-	deriveCalendarWriteId,
-	deriveCalendarWriter,
-} from "@remit/data-ports/id";
-import { CalendarChangeKind, CalendarChangeState } from "@remit/domain-enums";
+import { deriveCalendarWriter } from "@remit/data-ports/id";
+import { CalendarChangeState } from "@remit/domain-enums";
 import type { RemotePart } from "@remit/mail-oauth-service";
 
 /** Stores an open change with another state of it. */
@@ -35,27 +22,15 @@ export const putChange = ({
 	change,
 });
 
-const REASON_MAX_LENGTH = 512;
-
-/** What the person is told when the provider deleted an event they had changed. */
-export const DELETED_REASON = "You had changed it here.";
-
-/** Why a change waits, with what of a repeating event it is about. */
-export const reasonFor = async (
-	{ recurrenceId, baseIcalData, icalData, attempt }: CalendarChangeItem,
+/** What stays of a change that didn't get there: the message for the person. */
+export const asPutBack = (
+	{ attempt: _, ...change }: CalendarChangeItem,
 	reason: string,
-): Promise<string> => {
-	const part = await parseEventPart(
-		baseIcalData || icalData || attempt?.icalData || "",
-	);
-	const repeats =
-		part.ok &&
-		["rrule", "rdate"].some((line) => part.value.master.hasProperty(line));
-	const ofSeries = repeats ? " This is about every date." : "";
-	const about =
-		recurrenceId === "" ? ofSeries : " This is about this date only.";
-	return reason.slice(0, REASON_MAX_LENGTH - about.length) + about;
-};
+): CalendarChangeItem => ({
+	...change,
+	state: CalendarChangeState.PutBack,
+	reason,
+});
 
 const readable = (text: CalendarResult<string>): string => {
 	if (text.ok) return text.value;
@@ -66,33 +41,12 @@ const readable = (text: CalendarResult<string>): string => {
 export const withoutGuestsOf = async (icalData: string): Promise<string> =>
 	readable(await withoutGuests(icalData));
 
-/** The last write that this account left on a part. Empty when there is none. */
-export const ownWriteIn = (
-	{ accountId }: Pick<CalendarChangeItem, "accountId">,
-	writtenBy: RemotePart["writtenBy"],
-): string => writtenBy[deriveCalendarWriter(accountId)] ?? "";
-
-const landedTextOf = async (
-	{ attempt, changeId, icalData }: CalendarChangeItem,
-	writeId: string,
-): Promise<string | null> => {
-	if (writeId === "") return null;
-	if (writeId === attempt?.writeId) return attempt.icalData;
-	const texts = [icalData, icalData && (await withoutGuestsOf(icalData))];
-	return (
-		texts.find((text) => writeId === deriveCalendarWriteId(changeId, text)) ??
-		null
-	);
-};
-
 /**
  * The write of this change that landed on the part, also when somebody changed
- * the event since or brought a deleted one back. Null when the last
- * write of this account there is another one. A change can have no attempt and still have landed: the
- * database was put back to an earlier moment then.
+ * the event since. Null when the last write of this account there is another one.
  */
 export const landedOn = async (
-	change: CalendarChangeItem,
+	{ accountId, attempt, icalData: mine }: CalendarChangeItem,
 	{ writtenBy, icalData }: RemotePart,
 ): Promise<{
 	/** Nothing of the change is left to send. */
@@ -100,10 +54,15 @@ export const landedOn = async (
 	/** What the rest of the change starts from. It holds the id of the write. */
 	baseIcalData: string;
 } | null> => {
-	const text = await landedTextOf(change, ownWriteIn(change, writtenBy));
-	if (text === null) return null;
+	if (
+		!attempt ||
+		writtenBy[deriveCalendarWriter(accountId)] !== attempt.writeId
+	) {
+		return null;
+	}
+	const text = attempt.icalData;
 	return {
-		isWhole: text === change.icalData,
+		isWhole: text === mine,
 		baseIcalData: text && readable(await withProviderFieldsOf(text, icalData)),
 	};
 };

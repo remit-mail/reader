@@ -16,12 +16,9 @@ model CalendarChangeAttempt {
 
   @doc("What this write says. It becomes the new `baseIcalData` once it landed. Empty for a delete.")
   icalData: string;
-
-  @doc("Whether more than one copy may have left. Then a refusal of one copy doesn't say that none landed.")
-  sentAgain: boolean;
 }
 
-@doc("One change a person made to an event of a connected calendar, until the provider has it.")
+@doc("One change a person made to an event of a connected calendar, until the provider has it. One that was put back stays as a message until the next edit of its event.")
 @entity("calendarChange", "remit")
 @index(
   "CalendarChange",

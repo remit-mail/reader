@@ -943,92 +943,14 @@ describe("a person's change that waits", () => {
 		});
 	}
 
-	for (const state of [
-		CalendarChangeState.Conflict,
-		CalendarChangeState.Refused,
-	]) {
-		it(`stays beside the provider's version when it is ${state}`, async () => {
-			await changeInRemit("event", MINE, { state });
-			provider.put("event", planning("event", "SUMMARY:Theirs"));
+	it("holds up nothing once it was put back", async () => {
+		await changeInRemit("event", MINE, { state: CalendarChangeState.PutBack });
+		provider.put("event", planning("event", "SUMMARY:Theirs"));
 
-			await run(job());
-
-			assert.deepEqual(await summaries(), ["Theirs"]);
-			assert.equal((await changeOf("event"))?.icalData, MINE);
-			assert.deepEqual(queuedOf("PUSH_CALENDAR_CHANGE"), []);
-		});
-	}
-
-	const DELETED = {
-		kind: CalendarChangeKind.Delete,
-		state: CalendarChangeState.Refused,
-	};
-	const deletions = [
-		["the changes", () => provider.cancel("event")],
-		[
-			"the whole calendar",
-			() => {
-				provider.forget("event");
-				provider.expireCursors();
-			},
-		],
-	] as const;
-
-	for (const [read, deleteThere] of deletions) {
-		it(`keeps the person's version of an event that the provider deleted, until it is back, with a read of ${read}`, async () => {
-			await changeInRemit("event", MINE, {
-				state: CalendarChangeState.Conflict,
-			});
-			deleteThere();
-			await run(job());
-
-			assert.deepEqual(await summaries(), ["Mine"]);
-			assert.equal((await changeOf("event"))?.baseIcalData, "");
-
-			const back = planning("event", "SUMMARY:Back");
-			provider.put("event", back);
-			await run(job());
-
-			assert.deepEqual(await summaries(), ["Back"]);
-			assert.equal((await changeOf("event"))?.baseIcalData, back);
-		});
-
-		it(`is done when both deleted the event, with a read of ${read}`, async () => {
-			await changeInRemit("event", MINE, DELETED);
-			await deleteInRemit("event");
-			deleteThere();
-
-			await run(job());
-
-			assert.deepEqual(await summaries(), []);
-			assert.equal(await changeOf("event"), null);
-		});
-
-		it(`is done when the provider deleted an event that it kept from a delete, with a read of ${read}`, async () => {
-			await changeInRemit("event", MINE, DELETED);
-			deleteThere();
-
-			await run(job());
-
-			assert.deepEqual(await summaries(), []);
-			assert.equal(await changeOf("event"), null);
-		});
-	}
-
-	it("keeps a delete that waits while the provider has its event, also when it can't be read", async () => {
-		await changeInRemit("event", MINE, DELETED);
-		await deleteInRemit("event");
-		provider.garble("event");
-		provider.expireCursors();
 		await run(job());
 
-		assert.ok(await changeOf("event"));
-
-		provider.put("event", planning("event", "SUMMARY:Planning"));
-		await run(job());
-
-		assert.deepEqual(await summaries(), ["Planning"]);
-		assert.ok(await changeOf("event"));
+		assert.deepEqual(await summaries(), ["Theirs"]);
+		assert.deepEqual(queuedOf("PUSH_CALENDAR_CHANGE"), []);
 	});
 
 	it("doesn't keep a changed date that the provider no longer has", async () => {
@@ -1041,7 +963,7 @@ describe("a person's change that waits", () => {
 		);
 		await run(job());
 		await changeInRemit("event", (await storedAs("event")).icalData, {
-			state: CalendarChangeState.Refused,
+			state: CalendarChangeState.PutBack,
 		});
 		provider.forget("event", DAY_2);
 		provider.expireCursors();

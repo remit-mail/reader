@@ -264,12 +264,7 @@ export const readConnectedCalendar = async (
 			return;
 		}
 		needsFullRead ||= merged.value.needsFullRead && !isFull;
-		const written = await put(
-			eventId,
-			stored,
-			change,
-			merged.value.icalData,
-		);
+		const written = await put(eventId, stored, change, merged.value.icalData);
 		if (written.ok) event.etag = written.etag;
 		else event.dates = null;
 	};

@@ -52,7 +52,6 @@ import {
 	answerRefusal,
 	decidingAgain,
 	pickEventUpdate,
-	toChangeResponse,
 } from "./calendar-event.js";
 
 /**
@@ -111,11 +110,10 @@ const respond = async (
 		Promise.all(items.map(await answerPlaces(client, accountConfigId, items))),
 	);
 	return responses.map((response, index) => {
-		const { connected, change } = places[index];
+		const { connected } = places[index];
 		return {
 			...response,
 			...(connected && { answersIn: connected.collection.calendarId }),
-			...(change && { change: toChangeResponse(change) }),
 		};
 	});
 };

@@ -364,7 +364,7 @@ const assertAnswered = async (
 	suggestionId: string,
 	state: string,
 ): Promise<void> => {
-	assert.deepEqual(await changes(), []);
+	assert.ok((await changes()).every(({ state }) => state === "PutBack"));
 	assert.equal(await inRemit(STAND_IN), null);
 	const card = await cardOf(suggestionId);
 	assert.equal(card.state, state);
@@ -388,7 +388,6 @@ describe("an answer to an invitation whose event is in the calendar", () => {
 			assert.equal((await shownOn(card)).answersIn, calendar.calendarId);
 
 			assert.equal((await run(card)).state, state);
-			assert.equal((await shownOn(card)).change?.state, "Pending");
 			await send();
 
 			assert.equal(await answerAtGoogle(event), `confirmed ${given}`);
@@ -518,7 +517,6 @@ describe("an answer that is there before its event", () => {
 
 			await accept(card);
 			assert.deepEqual(await drawn(), ["09-01 Planning"]);
-			assert.equal((await shownOn(card)).change?.state, "Pending");
 			await send();
 
 			assert.equal(await answerAtGoogle(event), "confirmed accepted");
@@ -581,7 +579,7 @@ describe("an answer that is there before its event", () => {
 		assert.equal(await inRemit(STAND_IN), null);
 	});
 
-	it("asks the person again when a change of one date comes first", async () => {
+	it("is asked again when a change of one date comes first", async () => {
 		const event = await invited({ recurrence: [WEEKLY] });
 		const card = await mailed(invitation({ rule: WEEKLY }));
 		await accept(card);
@@ -592,12 +590,13 @@ describe("an answer that is there before its event", () => {
 		await deliver(job);
 
 		assert.equal((await changes()).length, 2);
-		assert.equal((await inRemit(STAND_IN))?.icalUid, UID);
+		assert.equal(await inRemit(STAND_IN), null);
 		await send();
 		assert.deepEqual(
 			(await changes()).map(({ state, reason }) => [state, reason]),
-			[["Unconfirmed", "Another change of this event comes first."]],
+			[["PutBack", "Another change of this event comes first."]],
 		);
+		assert.equal((await cardOf(card)).state, Pending);
 		await accept(card);
 		await send();
 		assert.equal(await answerAtGoogle(event), "confirmed accepted");
@@ -608,9 +607,9 @@ describe("an answer that is there before its event", () => {
 		const card = await mailed();
 		await accept(card);
 		await send();
+		assert.deepEqual(await drawn(), []);
 		const event = await invited();
 		await read();
-		assert.deepEqual(await drawn(), ["09-01 Planning"]);
 
 		await accept(card);
 		await send();
@@ -618,36 +617,6 @@ describe("an answer that is there before its event", () => {
 		assert.equal(await answerAtGoogle(event), "confirmed accepted");
 		await assertAnswered(event, card, Accepted);
 	});
-
-	for (const keep of ["Mine", "Theirs"] as const) {
-		it(`can be settled in the calendar after Google didn't have it, with ${keep}`, async () => {
-			const card = await mailed();
-			await accept(card);
-			await send();
-			const event = await invited();
-			await read();
-			const [{ changeId, calendarObjectId } = assert.fail("no change")] =
-				await changes();
-			const settled = await api(
-				"CalendarEventChangeOperations_resolveCalendarChange",
-				{ params: { calendarObjectId }, requestBody: { changeId, keep } },
-			);
-			assert.ok((settled.statusCode ?? 200) < 300, JSON.stringify(settled));
-
-			if (keep === "Theirs") {
-				assert.equal(await inRemit(STAND_IN), null);
-				assert.deepEqual(await changes(), []);
-				assert.deepEqual(await writes(), []);
-				assert.deepEqual(await drawn(), ["09-01 Planning"]);
-				assert.equal(await answerAtGoogle(event), "confirmed needsAction");
-				await accept(card);
-			}
-			await send();
-			assert.equal(await answerAtGoogle(event), "confirmed accepted");
-			assert.deepEqual(await writes(), ["PATCH 200"]);
-			await assertAnswered(event, card, Accepted);
-		});
-	}
 
 	it("is taken back before it left", async () => {
 		const event = await invited({}, true);
@@ -749,20 +718,16 @@ describe("an answer that is there before its event", () => {
 			await send();
 
 			const told = await shownOn(card);
-			assert.equal(told.state, Accepted);
+			assert.equal(told.state, Pending);
 			assert.equal(told.answersIn, undefined);
-			assert.equal(told.change?.state, "Refused");
-			assert.match(told.change?.reason ?? "", reason);
+			const [change] = await changes();
+			assert.equal(change?.state, "PutBack");
+			assert.match(change?.reason ?? "", reason);
 			assert.deepEqual(await writes(), []);
-			google.expireCursors(HOME);
-			await read();
-			assert.deepEqual(await drawn(), ["09-01 Planning"]);
+			assert.deepEqual(await drawn(), []);
 
 			await accept(card, {}, own.calendarId);
 
-			assert.equal((await shownOn(card)).change, undefined);
-			assert.equal(await inRemit(STAND_IN), null);
-			assert.deepEqual(await changes(), []);
 			assert.deepEqual(await drawn(), ["09-01 Planning"]);
 			await takeBack(card);
 			assert.deepEqual(await drawn(), []);

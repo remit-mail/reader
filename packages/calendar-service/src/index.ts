@@ -136,12 +136,6 @@ export {
 	replyOvertakes,
 } from "./reply.js";
 export {
-	type ConnectedAnswer,
-	planConnectedAnswer,
-	shownPartOf,
-	versionOfPerson,
-} from "./resolve.js";
-export {
 	isAboutOneDate,
 	messageSubjectOf,
 	saysTheSame,

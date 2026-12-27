@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type {
-	CalendarEventChange,
 	CalendarEventInstance,
 	CalendarEventResponse,
 	CalendarFreeBusyResponse,
@@ -57,7 +56,6 @@ import {
 	shapeShortenedSeries,
 	toOffsetIso,
 	toUtcIso,
-	versionOfPerson,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
@@ -255,44 +253,8 @@ const organizersIn = async (
 const selfOf = (accounts: readonly AccountItem[]): ReadonlySet<string> =>
 	selfAddressSet(accounts.map((account) => account.email));
 
-/** An open change as the API returns it, without what the person's version holds. */
-export const toChangeResponse = (
-	change: CalendarChangeItem,
-): Omit<CalendarEventChange, "icalData"> => ({
-	changeId: change.changeId,
-	recurrenceId: change.recurrenceId,
-	kind: change.kind,
-	state: change.state,
-	atProvider: change.baseIcalData !== "",
-	reason: change.reason,
-});
-
-/** The open changes of these collections, by their event. */
-const openChangesOf = async (
-	deps: CalendarDeps,
-	accountConfigId: string,
-	collections: CalendarCollectionItem[],
-): Promise<Map<string, CalendarChangeItem>> => {
-	if (!collections.some(isConnected)) return new Map();
-	const changes =
-		await deps.calendarStore.repos.calendarChange.list(accountConfigId);
-	return new Map(changes.map((change) => [change.calendarObjectId, change]));
-};
-
-/** The open change that touches this occurrence. One of a whole series touches all. */
-const changeOf = (
-	{ calendarObjectId, recurrenceId }: CalendarInstance,
-	changes: ReadonlyMap<string, CalendarChangeItem>,
-): CalendarChangeItem | undefined => {
-	const change = changes.get(calendarObjectId);
-	return change?.recurrenceId === "" || change?.recurrenceId === recurrenceId
-		? change
-		: undefined;
-};
-
 const toInstanceResponse = (
 	instance: CalendarInstance,
-	change: CalendarChangeItem | undefined,
 ): CalendarEventInstance => ({
 	calendarId: instance.calendarId,
 	calendarObjectId: instance.calendarObjectId,
@@ -309,7 +271,6 @@ const toInstanceResponse = (
 	hasRecurrence: instance.hasRecurrence,
 	participation: instance.participation,
 	...(instance.organizedElsewhere && { organizedElsewhere: true }),
-	...(change && { change: toChangeResponse(change) }),
 });
 
 const parsedOrThrow = async (
@@ -339,12 +300,6 @@ export const toEventResponse = async (
 	const { master } = parsed;
 	const attendees = attendeesOf(master);
 	const self = selfOf(await accountsOf(deps, accountConfigId));
-	const change = isConnected(collection)
-		? await deps.calendarStore.repos.calendarChange.find(
-				accountConfigId,
-				object.calendarObjectId,
-			)
-		: null;
 	return {
 		calendarObjectId: object.calendarObjectId,
 		calendarId: object.calendarId,
@@ -371,14 +326,6 @@ export const toEventResponse = async (
 		attendeeCounts: countAttendees(attendees),
 		sends,
 		...(organizedElsewhere(collection, parsed) && { organizedElsewhere: true }),
-		...(change && {
-			change: {
-				...toChangeResponse(change),
-				...(change.kind === CalendarChangeKind.Put && {
-					icalData: await versionOfPerson(change, object, collection.timezone),
-				}),
-			},
-		}),
 	};
 };
 
@@ -1428,9 +1375,6 @@ export const CalendarEventOperations: Record<
 		const accounts = await accountsOf(deps, accountConfigId);
 		const shown = turnedOnOf(accounts, collections.value);
 		const self = selfOf(accounts);
-		const changes = await openChangesOf(deps, accountConfigId, shown);
-		const toResponse = (instance: CalendarInstance) =>
-			toInstanceResponse(instance, changeOf(instance, changes));
 
 		if (query.calendarObjectId) {
 			const located = await locateResource(deps, shown, query.calendarObjectId);
@@ -1442,7 +1386,7 @@ export const CalendarEventOperations: Record<
 				window.value,
 				self,
 			);
-			return { items: own.map(toResponse) };
+			return { items: own.map(toInstanceResponse) };
 		}
 
 		const instances = await listCalendarInstances(
@@ -1451,7 +1395,7 @@ export const CalendarEventOperations: Record<
 			window.value,
 			self,
 		);
-		return { items: instances.map(toResponse) };
+		return { items: instances.map(toInstanceResponse) };
 	},
 
 	CalendarEventOperations_createCalendarEvent: async (

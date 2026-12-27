@@ -117,7 +117,7 @@ const account = (): Promise<AccountItem> =>
 	w.client.account.get(w.account.accountId);
 
 const signInState = async () =>
-	toAccountSignIn(await account(), [listed], 0, {
+	toAccountSignIn(await account(), [listed], {
 		settings: [],
 		baseUrl: undefined,
 	})?.state;
@@ -213,7 +213,7 @@ const arrived = async (): Promise<string> => {
 };
 
 describe("a sign-in for the calendar beside an app password", () => {
-	it("ends without the mail, and a change goes out once after the new one", async () => {
+	it("ends without the mail, and a change is put back", async () => {
 		await signIn();
 		const eventId = await arrived();
 		const before = await account();
@@ -229,7 +229,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 		assert.equal(ended.oauthRefreshTokenHash, undefined);
 		assert.equal(ended.connectionState, before.connectionState);
 		assert.deepEqual(ended.syncedServices, before.syncedServices);
-		assert.deepEqual(await changes(), ["Pending"]);
+		assert.deepEqual(await changes(), ["PutBack"]);
 		assert.deepEqual(await written(), []);
 
 		const inbox = await w.folder("INBOX");
@@ -246,13 +246,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 		await readCalendars();
 
 		assert.equal(await signInState(), AccountSignInState.Active);
-		assert.deepEqual(await changes(), []);
-		assert.deepEqual(await written(), [200]);
-		assert.equal(await summaryAtGoogle(eventId), "Breakfast");
-		assert.deepEqual(
-			(await google.messages()).map(({ kind, to }) => `${kind} ${to}`),
-			[`Update ${GUEST}`],
-		);
+		assert.deepEqual(await written(), []);
 	});
 
 	it("goes on with the new sign-in in a job that heard the old one ended", async () => {

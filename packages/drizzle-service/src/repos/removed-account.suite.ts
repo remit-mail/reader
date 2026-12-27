@@ -320,7 +320,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			return changeId;
 		};
 
-		test("no calendar and no open change from the moment it is marked, and nothing goes before those were seen", async () => {
+		test("no calendar and no open change from the moment it is marked", async () => {
 			const accountConfigId = randomId();
 			const { calendarChange, calendarCollection } = repos.calendarStore.repos;
 			const kept = await seedMailbox(accountConfigId, "kept");
@@ -329,20 +329,11 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				await repos.account.get(kept.accountId),
 				"kept",
 			);
-			const change = await connect(
+			await connect(
 				await repos.account.get(removed.accountId),
 				SECRET,
 			);
-			const before = await everything();
-
-			for (const seen of [undefined, [], [keptChange]]) {
-				await assert.rejects(
-					repos.account.markRemoved(removed.accountId, Date.now(), seen),
-					CalendarOvertakenError,
-				);
-				assert.equal(await everything(), before);
-			}
-			await repos.account.markRemoved(removed.accountId, Date.now(), [change]);
+			await repos.account.markRemoved(removed.accountId, Date.now());
 
 			const calendars =
 				await calendarCollection.listByAccountConfig(accountConfigId);

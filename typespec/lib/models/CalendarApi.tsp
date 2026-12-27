@@ -1,7 +1,6 @@
 import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
-import "../enums/CalendarChangeChoice.tsp";
 import "../enums/CalendarChangeKind.tsp";
 import "../enums/CalendarChangeState.tsp";
 import "../enums/CalendarColor.tsp";
@@ -79,68 +78,29 @@ model RefreshCalendarsResponse {
 // Changes in a connected calendar (issue #1817)
 // ============================================
 
-@doc("A change a person made in a connected calendar that the provider doesn't have yet.")
-model CalendarEventChange {
-  @doc("New on every edit. Goes back in `ResolveCalendarChangeInput`, so an answer can't land on a later edit.")
-  changeId: UUID;
-
-  @doc("The date that changed. Empty for a single event or a whole series.")
-  recurrenceId: String64;
-
-  kind: CalendarChangeKind;
-  state: CalendarChangeState;
-
-  @doc("Whether the provider has the event. False when it never had it, or deleted it: dropping the change then takes the event off the calendar.")
-  atProvider: boolean;
-
-  @doc("Why it didn't land, in words a person can read. Empty while it waits for the provider.")
-  reason: String512;
-
-  @doc("What the changed part becomes when the person keeps theirs: their changes on top of what the provider has now. The part is a single event, one date or a whole series, as `recurrenceId` says. Only when one event is read, so a list leaves it out. A delete has none.")
-  icalData?: string;
-}
-
-@doc("A change that waits for the person.")
+@doc("A change a person made in a connected calendar that is on its way, or that was put back.")
 model OpenCalendarChange {
   calendarObjectId: UUID;
   calendarId: UUID;
+  kind: CalendarChangeKind;
+  state: CalendarChangeState;
 
   @doc("SUMMARY of the event")
   summary: String512;
 
-  @doc("When the changed date starts, as an ISO 8601 date-time with zone offset. For a whole series its next date, or its last one when it is over.")
+  @doc("When the changed part starts, as an ISO 8601 date-time with zone offset. For a whole series its first date.")
   start: String64;
 
-  change: CalendarEventChange;
+  @doc("Why it was put back, in words a person can read. Empty while it is on its way.")
+  reason: String512;
+
+  @unixTime("milliseconds")
+  updatedAt: int64;
 }
 
-@doc("Every change that waits for the person, over all their calendars.")
+@doc("The changes of the person over all their calendars, oldest first.")
 model OpenCalendarChangeList {
   items: OpenCalendarChange[];
-}
-
-@doc("A calendar change that is lost when its mail account goes, or the sign-in of that account, or everything of the user.")
-model AccountOpenChange {
-  ...OmitProperties<OpenCalendarChange, "start">;
-
-  @doc("When the changed part starts, as an ISO 8601 date-time with zone offset. For a whole series its first date. It is empty, and so is `summary`, for an event that the provider doesn't have and that is deleted again.")
-  start: String64;
-}
-
-@doc("Every calendar change of one mail account, or of all of them, that may not have reached the provider, oldest first.")
-model AccountOpenChangesResponse {
-  items: AccountOpenChange[];
-
-  @doc("Stands for exactly these changes. Opaque: hand it back as it is.")
-  confirmation: string;
-}
-
-@doc("The person's answer to a change that waits for the person.")
-model ResolveCalendarChangeInput {
-  @doc("The change the person answers, as `CalendarEventChange.changeId`.")
-  changeId: UUID;
-
-  keep: CalendarChangeChoice;
 }
 
 // ============================================
@@ -200,8 +160,6 @@ model CalendarEventInstance {
   @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
   organizedElsewhere?: boolean;
 
-  @doc("The open change that touches this occurrence. Absent when the provider has everything.")
-  change?: CalendarEventChange;
 }
 
 @doc("""
@@ -283,8 +241,6 @@ model CalendarEventResponse {
   @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
   organizedElsewhere?: boolean;
 
-  @doc("The open change of this event. Absent when the provider has everything.")
-  change?: CalendarEventChange;
 }
 
 @doc("What deleting an event sent: one cancellation per guest when the reader organizes it, nothing otherwise.")

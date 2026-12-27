@@ -41,7 +41,7 @@ interface FoundEvent {
  */
 export type SoughtInvitation =
 	| { kind: "Move" | "Overtaken"; event: FoundEvent; part: RemotePart }
-	| { kind: "Ask"; state: CalendarChangeItem["state"]; reason: string };
+	| { kind: "PutBack"; reason: string };
 
 export const invitationUidOf = async ({
 	icalData,
@@ -75,8 +75,7 @@ export const seekInvitation = async (
 	provider: string,
 ): Promise<SoughtInvitation> => {
 	const refuse = (reason: string): SoughtInvitation => ({
-		kind: "Ask",
-		state: CalendarChangeState.Refused,
+		kind: "PutBack",
 		reason,
 	});
 	if (part?.state === "Unreadable") {
@@ -108,16 +107,13 @@ export const seekInvitation = async (
 
 	const resourceName = part.at.eventId;
 	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
-	const open = await repos.calendarChange.find(
+	const found = await repos.calendarChange.find(
 		accountConfigId,
 		calendarObjectId,
 	);
+	const open = found?.state === CalendarChangeState.Pending ? found : null;
 	if (open && open.recurrenceId !== "") {
-		return {
-			kind: "Ask",
-			state: CalendarChangeState.Unconfirmed,
-			reason: "Another change of this event comes first.",
-		};
+		return refuse("Another change of this event comes first.");
 	}
 	const event = {
 		calendarObjectId,

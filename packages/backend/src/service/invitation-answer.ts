@@ -61,8 +61,6 @@ export interface AnswerPlace {
 	 * once there is a new answer in its place.
 	 */
 	replaced: ConnectedEvent | null;
-	/** The open change that the card shows. */
-	change: CalendarChangeItem | null;
 }
 
 type PlaceClient = Pick<
@@ -79,7 +77,6 @@ type PlaceClient = Pick<
 const NOWHERE: AnswerPlace = {
 	connected: null,
 	replaced: null,
-	change: null,
 };
 
 const HAS_ANSWER_LINE: ReadonlySet<string> = new Set([
@@ -294,11 +291,10 @@ export const answerPlaces = async (
 			findIn(collection, icalUid, recurs),
 		);
 		if (found) {
-			const change = found.change ?? waiting?.change ?? null;
-			return { connected: found, replaced: waiting, change };
+			return { connected: found, replaced: waiting };
 		}
 		if (waiting) {
-			return { connected: waiting, replaced: null, change: waiting.change };
+			return { connected: waiting, replaced: null };
 		}
 		const [collection] = calendars.filter(isAsked);
 		if (
@@ -310,7 +306,7 @@ export const answerPlaces = async (
 				({ change }) =>
 					change.calendarId === collection.calendarId &&
 					change.resourceName === standIn &&
-					change.state === CalendarChangeState.Refused,
+					change.state === CalendarChangeState.PutBack,
 			)
 		) {
 			return NOWHERE;

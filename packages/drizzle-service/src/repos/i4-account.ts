@@ -325,23 +325,14 @@ export class AccountRepo implements IAccountRepository {
 		return rowToAccount(row);
 	}
 
-	async markRemoved(
-		accountId: string,
-		deletedAt: number,
-		changeIds: readonly string[] = [],
-	): Promise<void> {
+	async markRemoved(accountId: string, deletedAt: number): Promise<void> {
 		const row = eq(accountTable.accountId, accountId);
 		const accountConfigId = sql`(${this.db
 			.select({ accountConfigId: accountTable.accountConfigId })
 			.from(accountTable)
 			.where(row)})`;
 		await this.batch([
-			...deleteCalendarsOfAccount(
-				this.db,
-				accountConfigId,
-				accountId,
-				changeIds,
-			),
+			...deleteCalendarsOfAccount(this.db, accountConfigId, accountId),
 			this.db
 				.update(accountTable)
 				.set({
