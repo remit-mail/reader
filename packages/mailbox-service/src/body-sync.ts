@@ -1,5 +1,4 @@
 import { buffer } from "node:stream/consumers";
-import { domainToASCII, domainToUnicode } from "node:url";
 import { inspect } from "node:util";
 import {
 	CalendarWork,
@@ -33,7 +32,6 @@ import {
 	AccountRemovedError,
 	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
-	NotFoundError,
 } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveBodyPartId } from "@remit/data-ports/id";
 import {
@@ -85,6 +83,7 @@ import {
 	type PreparedFilters,
 } from "./filters/pipeline.js";
 import type { FilterMessage } from "./filters/rule.js";
+import { findSender } from "./find-sender.js";
 import type { FlagQueueService } from "./flag-queue.js";
 import {
 	type FolderPlacementLookup,
@@ -1581,10 +1580,8 @@ export class BodySyncService {
 	 * filed in Junk cannot earn sender trust (#1428), and neither can junk that
 	 * stays out of a Junk folder the server empties.
 	 *
-	 * The address book is filled from the envelope, which has an international
-	 * domain in ASCII where the parsed mail has it decoded. So both spellings are
-	 * looked up, and the one in the mail goes first. The address book takes no
-	 * address without a full domain, and that sender is not counted.
+	 * The address book takes no address without a full domain, and that sender is
+	 * not counted.
 	 */
 	private async countSender(
 		lookups: BatchLookups,
@@ -1604,25 +1601,11 @@ export class BodySyncService {
 			return;
 		}
 
-		const domainAt = fromEmail.lastIndexOf("@") + 1;
-		const domain = fromEmail.slice(domainAt);
-		const asciiDomain = domainToASCII(domain);
-		const addressId = deriveAddressId(accountConfigId, fromEmail);
-		const addressIds = [addressId];
-		// It also normalizes, and what doesn't decode back is another domain.
-		if (domainToUnicode(asciiDomain) === domain) {
-			addressIds.push(
-				deriveAddressId(
-					accountConfigId,
-					fromEmail.slice(0, domainAt) + asciiDomain,
-				),
-			);
-		}
-		const rows = await this.addressService.getAddress(
+		const sender = await findSender(
+			this.addressService,
 			accountConfigId,
-			addressIds,
+			fromEmail,
 		);
-		const sender = rows.find((row) => row.addressId === addressId) ?? rows[0];
 		if (!sender) {
 			this.log.debug?.(
 				{ messageId },
@@ -1664,11 +1647,12 @@ export class BodySyncService {
 		const fromEmail = extractPrimaryFromEmail(parsed);
 		if (!fromEmail) return;
 
-		const unsubscribed = await this.deriveSenderUnsubscribed(
+		const sender = await findSender(
+			this.addressService,
 			accountConfigId,
 			fromEmail,
 		);
-		if (!unsubscribed) return;
+		if (sender?.flags?.unsubscribed?.value !== true) return;
 
 		await this.unsubscribeConfig.flagQueueService.markAsRead(
 			accountConfigId,
@@ -1789,27 +1773,6 @@ export class BodySyncService {
 					"Message carries iCalendar this cannot read; no suggestion offered",
 				);
 			}
-		}
-	}
-
-	private async deriveSenderUnsubscribed(
-		accountConfigId: string,
-		fromEmail: string,
-	): Promise<boolean> {
-		try {
-			const addressId = deriveAddressId(accountConfigId, fromEmail);
-			const address = await this.addressService.getAddress(
-				accountConfigId,
-				addressId,
-			);
-			return address.flags?.unsubscribed?.value === true;
-		} catch (err) {
-			// A genuinely-absent address means "not unsubscribed". Any other
-			// failure (AccessDenied, throttle, infra) must NOT be silently
-			// downgraded — let it crash so the read-state decision isn't made on
-			// bad data.
-			if (!(err instanceof NotFoundError)) throw err;
-			return false;
 		}
 	}
 
