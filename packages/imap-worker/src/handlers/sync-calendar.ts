@@ -28,10 +28,13 @@ const connectedCalendarsOf = async (
 		await calendarCollection.listByAccountConfig(accountConfigId),
 	);
 
-const openChangesOf = (
+const pendingChangesOf = async (
 	{ calendarStore }: ProcessContext["client"],
 	{ accountConfigId, accountId }: SyncCalendarEvent,
-) => calendarStore.repos.calendarChange.list(accountConfigId, accountId);
+) =>
+	(
+		await calendarStore.repos.calendarChange.list(accountConfigId, accountId)
+	).filter(({ state }) => state === CalendarChangeState.Pending);
 
 /**
  * Makes the account hold the calendars that the provider lists, where `held` is
@@ -92,7 +95,7 @@ const storeCalendarList = async (
 
 	const isListed = new Set(listed.map((remote) => remote.calendarId));
 	const withChanges = new Set(
-		(await openChangesOf(client, event)).map((change) => change.calendarId),
+		(await pendingChangesOf(client, event)).map((change) => change.calendarId),
 	);
 	for (const calendar of held) {
 		const { calendarId, remoteCalendarId } = calendar;
@@ -136,9 +139,8 @@ const queuePendingChanges = async (
 	{ client }: ProcessContext,
 ): Promise<void> => {
 	const push = pushCalendarChange(client.queues.calendar);
-	for (const change of await openChangesOf(client, event)) {
-		if (change.calendarId !== event.calendarId) continue;
-		if (change.state === CalendarChangeState.Pending) await push(change);
+	for (const change of await pendingChangesOf(client, event)) {
+		if (change.calendarId === event.calendarId) await push(change);
 	}
 };
 

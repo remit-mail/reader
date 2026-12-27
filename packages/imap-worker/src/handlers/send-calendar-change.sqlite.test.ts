@@ -33,7 +33,7 @@ import { putChange } from "../calendar-change.js";
 import type { ProcessContext } from "../context.js";
 import { processEvent } from "../processor.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
-import { leaveChangeUnconfirmed } from "./send-calendar-change.js";
+import { putChangeBack } from "./send-calendar-change.js";
 
 /**
  * A person's changes from the API to the stand-in for Google, over the real
@@ -1818,11 +1818,11 @@ describe("a change that waits for the person", () => {
 			const id = await arrived();
 			await update(id, { summary: "Retro" });
 			const { client, log } = jobContext();
-			await leaveChangeUnconfirmed(client, lastJob(), log);
+			await putChangeBack(client, lastJob(), log);
 			const left = await openChange(id);
 			assert.equal(left.state, "Unconfirmed");
 
-			await leaveChangeUnconfirmed(client, lastJob(), log);
+			await putChangeBack(client, lastJob(), log);
 			assert.deepEqual(await openChange(id), left);
 		});
 	});
@@ -1910,7 +1910,7 @@ describe("a change that waits for a sign-in or a calendar", () => {
 			await turnOff();
 			await send(DELIVERIES);
 			const { client, log } = jobContext();
-			await leaveChangeUnconfirmed(client, lastJob(), log);
+			await putChangeBack(client, lastJob(), log);
 
 			assert.equal((await openChange(id)).state, "Pending");
 			assert.deepEqual(await writes(), []);

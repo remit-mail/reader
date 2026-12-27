@@ -35,7 +35,6 @@ import {
 	calendarDepsOf,
 	findWritableCalendarFor,
 	refuseCalendar,
-	turnedOnOf,
 } from "./calendar.js";
 import {
 	answerRefusal,
@@ -97,23 +96,23 @@ const changedDateOf = async (
 	};
 };
 
-/**
- * Every change that waits for the person. One in a calendar that is off waits
- * until that is on again, and isn't in it.
- */
+const LISTED_FOR_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Every change that is on its way, and each that was put back in the last week. */
 const listWaiting = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 ): Promise<OpenCalendarChange[]> => {
+	const since = Date.now() - LISTED_FOR_MS;
 	const waiting = (
 		await deps.calendarStore.repos.calendarChange.list(accountConfigId)
-	).filter(({ state }) => state !== CalendarChangeState.Pending);
+	).filter(
+		({ state, updatedAt }) =>
+			state === CalendarChangeState.Pending || updatedAt > since,
+	);
 	if (waiting.length === 0) return [];
 	const calendars = new Map(
-		turnedOnOf(
-			await deps.accounts.listAllByAccountConfig(accountConfigId),
-			await deps.calendarCollection.listByAccountConfig(accountConfigId),
-		)
+		(await deps.calendarCollection.listByAccountConfig(accountConfigId))
 			.filter(isConnected)
 			.map((calendar) => [calendar.calendarId, calendar]),
 	);
