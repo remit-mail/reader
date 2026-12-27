@@ -173,7 +173,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 
 		describe("a row that gives its labels to a copy", () => {
 			const arrange = async () => {
-				const old = await mailIn("inbox", 1, []);
+				const old = await mailIn("inbox", 1, [Pending]);
 				const copy = await mailIn("archive", 2, []);
 				const labelsOf = (messageId: string) =>
 					repos.messageLabel.listByMessageId(messageId);
@@ -247,6 +247,14 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				"one label took the place of another": async (old) => {
 					await takeLabelOff(old);
 					await addLabel(old);
+				},
+				"its invitation was answered": async (old) => {
+					const [{ suggestionId }] =
+						await repos.calendarSuggestion.listByMessage(accountConfigId, old);
+					await repos.calendarSuggestion.settle(accountConfigId, suggestionId, {
+						state: Accepted,
+						acceptedCalendarObjectId: "",
+					});
 				},
 			};
 			for (const [name, other] of Object.entries(others)) {

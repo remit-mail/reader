@@ -65,7 +65,8 @@ export interface IMessageRepository {
 	/**
 	 * The same, and the copy gets the labels of the row in that commit. A label the
 	 * copy already has stays as it is. Nothing is written unless both rows still
-	 * match and the row has exactly the labels it had when this call read them.
+	 * match, the row has exactly the labels it had when this call read them, and
+	 * nobody answered an invitation in it.
 	 */
 	deleteIfPlacement(
 		messageId: string,
