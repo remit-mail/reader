@@ -18,7 +18,6 @@ import {
 	isBeingErased,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
-	mayBeErased,
 	REFUSED_SYNC_STATUS,
 	recognisedUids,
 	sourcesOfWaitingCopies,
@@ -32,7 +31,6 @@ import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { requestSearch } from "./departed-message.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
 import { emitMailboxResync } from "./message-move.js";
 import { gatherRows } from "./second-row.js";
@@ -49,18 +47,6 @@ const UNTOUCHED: HandedBackAs = {
 
 const NOT_DELETED: HandedBackAs = {
 	syncStatus: REFUSED_SYNC_STATUS,
-	abandonedMutation: MessageMutation.delete,
-};
-
-/** Shown as not deleted, until the search of a sync round has its answer. */
-const NO_ANSWER_YET: HandedBackAs = {
-	syncStatus: MessageSyncStatus.failed,
-	abandonedMutation: MessageMutation.delete,
-};
-
-/** Listed as an ordinary mail, so that the sync rounds look for it as well. */
-const MAYBE_ERASED: HandedBackAs = {
-	syncStatus: MessageSyncStatus.synced,
 	abandonedMutation: MessageMutation.delete,
 };
 
@@ -325,11 +311,6 @@ export const handleEmptyTrash = async (
 					);
 					const held: MessageItem[] = [];
 					const notOnServer: MessageItem[] = [];
-					const erasedBefore: MessageItem[] = [];
-					const leftBefore: MessageItem[] = [];
-					// No erase of Remit's took these, so a copy of one may get its labels.
-					const isMarkedHere = (row: MessageItem): boolean =>
-						row.status === MessageStatus.deleting && !awaitsOwnErase(row);
 					for (const message of rows) {
 						// A row whose move INTO Trash has not settled carries a uid of the
 						// folder it left, and here that number names another mail.
@@ -338,13 +319,7 @@ export const handleEmptyTrash = async (
 							!onServer.has(message.uid)
 						) {
 							if (message.mailboxId === trashMailboxId) {
-								// A row without a UID is for the rebuild that took it.
-								const hasLeft =
-									message.uid > 0 && uidMailboxIdOf(message) === trashMailboxId;
-								if (hasLeft && mayBeErased(message)) erasedBefore.push(message);
-								else if (hasLeft && isMarkedHere(message))
-									leftBefore.push(message);
-								else notOnServer.push(message);
+								notOnServer.push(message);
 							}
 							continue;
 						}
@@ -405,18 +380,6 @@ export const handleEmptyTrash = async (
 						"MayReturn",
 					);
 
-					// The claim doesn't say whether the erase left, and another program can
-					// have taken the mail. So the search of every folder decides (R3). It is
-					// the search of a sync round, so a later round finishes what it leaves.
-					await handBackMarkedRows(erasedBefore, MAYBE_ERASED);
-					await handBackMarkedRows(leftBefore, NO_ANSWER_YET);
-					const [first] = [...erasedBefore, ...leftBefore];
-					if (first) {
-						await requestSearch(emitFrom(ctx), account, first.messageId, {
-							departedFrom: trashMailboxId,
-						});
-					}
-
 					const unprovenRows = held.filter(({ uid }) => unproven.has(uid));
 					// These rows and the server don't agree. The rebuild gives each row its
 					// own uid, and the user can empty Trash again. The folder is marked
@@ -429,7 +392,8 @@ export const handleEmptyTrash = async (
 					const revertedCount =
 						(await handBackMarkedRows(notOnServer)) +
 						(await handBackMarkedRows(unprovenRows, NOT_DELETED));
-					if (unprovenRows.length > 0) {
+					// A round of Trash settles them by what the server lists.
+					if (unprovenRows.length + notOnServer.length > 0) {
 						await emitMailboxResync(emitFrom(ctx), {
 							accountId,
 							mailboxId: trashMailboxId,

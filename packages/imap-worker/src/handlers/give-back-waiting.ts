@@ -51,11 +51,7 @@ export const giveBackMailWaitingIn = async (
 				messageId,
 				sourceMailboxId: mailboxId,
 				uid,
-				// Nobody asked for a filing, so its mail is like any other mail of the folder.
-				syncStatus:
-					change === MessageMutation.none
-						? MessageSyncStatus.synced
-						: MessageSyncStatus.failed,
+				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation:
 					status === MessageStatus.deleting ? row.abandonedMutation : change,
 				expected: { status, mailboxId: row.mailboxId, uid },

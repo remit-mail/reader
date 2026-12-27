@@ -144,8 +144,11 @@ const pushMove = (
 	receiveCount = 1,
 ) => handlePlacementMovePush(event, a.w.ctx(), receiveCount);
 
-const pushesOf = (a: Arranged): number =>
-	a.w.queued().filter((body) => body.type === "PLACEMENT_MOVE_PUSH").length;
+const roundsOf = (a: Arranged): unknown[] =>
+	a.w
+		.queued()
+		.filter((body) => body.type === "SYNC_MESSAGES")
+		.map((body) => body.mailboxId);
 
 const seenOnServer = (a: Arranged, path: string): boolean[] =>
 	a.w.imap
@@ -1130,7 +1133,7 @@ describe("a placement move push", () => {
 		);
 	});
 
-	it("gives the row back once neither folder holds the message, and asks for a search", async () => {
+	it("gives the row back once neither folder holds the message, and has both folders read", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);
 		a.w.imap.uidplus = false;
@@ -1147,7 +1150,7 @@ describe("a placement move push", () => {
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
 		);
-		assert.equal(pushesOf(a), 2);
+		assert.deepEqual(roundsOf(a), [a.junk.mailboxId, a.inbox.mailboxId]);
 	});
 
 	it("gives the row back when the last attempt breaks and neither folder holds the message", async () => {
@@ -1161,7 +1164,7 @@ describe("a placement move push", () => {
 		const row = await a.w.row(a.message.messageId);
 		assert.equal(row?.mailboxId, a.inbox.mailboxId);
 		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
-		assert.equal(pushesOf(a), 2);
+		assert.deepEqual(roundsOf(a), [a.junk.mailboxId, a.inbox.mailboxId]);
 	});
 
 	it("settles at the destination when the last attempt breaks after the message landed", async () => {
@@ -1179,15 +1182,10 @@ describe("a placement move push", () => {
 		assert.equal(row?.status, MessageStatus.active);
 	});
 
-	it("still searches when the worker stopped before it dropped the marker", async () => {
+	it("has both folders read once when the worker stopped before it dropped the marker", async () => {
 		const a = await arrange();
-		const projects = await a.w.folder("Projects");
 		const event = await moveToJunk(a);
 		a.w.imap.empty("INBOX");
-		const movedTo = a.w.imap.deliver(
-			"Projects",
-			mail(a.message.messageIdHeader),
-		);
 		beforeNext(a.w.client.placementMove, "delete", async () => {
 			throw new Error("stopped");
 		});
@@ -1196,9 +1194,7 @@ describe("a placement move push", () => {
 
 		await pushMove(a, event, 2);
 
-		const row = await a.w.row(a.message.messageId);
-		assert.equal(row?.mailboxId, projects.mailboxId);
-		assert.equal(row?.uid, movedTo);
+		assert.deepEqual(roundsOf(a), [a.junk.mailboxId, a.inbox.mailboxId]);
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
