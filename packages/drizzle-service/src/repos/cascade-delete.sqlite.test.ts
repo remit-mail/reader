@@ -68,6 +68,7 @@ describe("createSqliteCascadeDeleter", () => {
 			smtpPort: 587,
 			isActive: true,
 			connectionState: "authenticated",
+			deletedAt: NOW,
 			createdAt: NOW,
 			updatedAt: NOW,
 		});

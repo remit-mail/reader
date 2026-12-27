@@ -73,6 +73,7 @@ const sweep = (
 		new Set(),
 		async () => {},
 		beforeRemoval,
+		async () => {},
 		0,
 	);
 

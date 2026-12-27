@@ -138,12 +138,44 @@ const mailLeftIn = async (
 };
 
 /**
+ * Deletes the mail of the account that no folder leads to. Mail that doesn't say
+ * which account it is of goes with the person's last one. That is asked after each
+ * page is read, so the page holds no mail of an account that is added meanwhile.
+ */
+const deleteMailWithoutFolder = async (
+	{ accountId, accountConfigId }: AccountDataPurgeFinalizeEvent,
+	deps: PurgeFinalizeDeps,
+): Promise<void> => {
+	const { accountService, messageService } = deps.services;
+	let continuationToken: string | undefined;
+	do {
+		const page = await messageService.listWithoutFolder(
+			{ accountConfigId, accountId },
+			{ continuationToken },
+		);
+		await readRemovedAccount(accountId, deps);
+		const accounts =
+			await accountService.listAllByAccountConfig(accountConfigId);
+		const isLast = accounts.every(
+			(account) =>
+				account.accountId === accountId || account.deletedAt !== undefined,
+		);
+		await messageService.deleteWithoutFolder(
+			page.items
+				.filter(({ isOfAccount }) => isOfAccount || isLast)
+				.map(({ messageId }) => messageId),
+		);
+		continuationToken = page.continuationToken;
+	} while (continuationToken !== undefined);
+};
+
+/**
  * The container leftover. Deletes the mail that is still in the account's
- * folders, the container rows (mailboxes, locks), the
- * storage prefix `accounts/{cfg}/{acct}/`, and then the account row with the
- * account's settings. Cached content is invalidated first, the mail goes before
- * the folders that lead to it, storage after the rows, and the account row last.
- * The tenant-shared Address rows, the AccountConfig and sibling accounts are
+ * folders, the container rows (mailboxes, locks), the mail that no folder leads
+ * to, the storage prefix `accounts/{cfg}/{acct}/`, and then the account row with
+ * the account's settings. Cached content is invalidated first, the mail goes
+ * before the folders that lead to it, storage after the rows, and the account row
+ * last. The tenant-shared Address rows, the AccountConfig and sibling accounts are
  * kept.
  */
 const processPurgeContainer = async (
@@ -219,7 +251,10 @@ const processPurgeContainer = async (
 	// A running sync could store until its folder was gone, and not after that.
 	await deleteMailLeft();
 
-	// Step 4: storage prefix cleanup scoped to this account only. The steps above
+	// Step 4: the mail that no folder leads to.
+	await deleteMailWithoutFolder(event, deps);
+
+	// Step 5: storage prefix cleanup scoped to this account only. The steps above
 	// can take long, and a second delivery can have ended the purge meanwhile. The
 	// mailbox may be back by then, so the mark is read again before each delete
 	// that goes by the account id alone.
@@ -229,7 +264,7 @@ const processPurgeContainer = async (
 		log,
 	);
 
-	// Step 5: the account row, its outbox and the settings that name the account.
+	// Step 6: the account row, its outbox and the settings that name the account.
 	await readRemovedAccount(accountId, deps);
 	await capabilities.cascadeDelete(
 		[{ entityType: "Account", key: { accountId } }],

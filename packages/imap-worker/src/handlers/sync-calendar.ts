@@ -200,8 +200,9 @@ const syncOneCalendar = async (
 		// Before the read, so no change falls between the two.
 		await askForReports(calendar, ctx, signIn, token);
 	}
+	let followsFullRead = false;
 	while (calendar) {
-		const { remoteCalendarId } = calendar;
+		const { remoteCalendarId, syncCursor } = calendar;
 		const outcome = await readConnectedCalendar(
 			{
 				store: ctx.client.calendarStore,
@@ -216,10 +217,14 @@ const syncOneCalendar = async (
 				// Whoever asked waits for a read at or past that moment, which came
 				// from another clock that may run ahead of this one.
 				now: Math.max(Date.now(), event.timestamp),
+				followsFullRead,
 			},
 			calendar,
 		);
-		if (outcome === "Done") return;
+		const isDone = outcome === "Done";
+		// Once more after a full read, for what changed or was left alone meanwhile.
+		if (isDone && (followsFullRead || syncCursor !== "")) return;
+		followsFullRead ||= isDone;
 		calendar = await findEnabled();
 	}
 };

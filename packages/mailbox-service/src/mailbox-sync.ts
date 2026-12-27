@@ -161,6 +161,9 @@ export class MailboxSyncService {
 	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
 	 *   longer has, or only keeps for its subfolders. While the row is there, it
 	 *   leads to the mail that waits in it.
+	 * @param afterRename - Runs as soon as the rows of a rename that had already
+	 *   happened on the server have their new path, so it runs also when a later
+	 *   step fails the round
 	 * @param changesEndedBefore - No job is left for a rename or a delete that was
 	 *   recorded before this moment
 	 */
@@ -170,6 +173,7 @@ export class MailboxSyncService {
 		repairMailboxIds: ReadonlySet<string>,
 		stopWhenRemoved: () => Promise<void>,
 		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
+		afterRename: (renamed: RenamedFolder) => Promise<void>,
 		changesEndedBefore: number,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
@@ -177,7 +181,6 @@ export class MailboxSyncService {
 			updated: 0,
 			deleted: 0,
 			unsyncedMailboxIds: [],
-			renamed: [],
 		};
 
 		// Get existing mailboxes from database
@@ -190,14 +193,14 @@ export class MailboxSyncService {
 			namespaces,
 		);
 
-		const { renamed, settledIds } = await this.settleRecordedChanges(
+		const settledIds = await this.settleRecordedChanges(
 			account.accountId,
 			storedMailboxes,
 			remoteMailboxes,
 			connection,
+			afterRename,
 			changesEndedBefore,
 		);
-		result.renamed = renamed;
 		// Only those are read again. A folder that arrived since the LIST above
 		// would look like one the server doesn't have.
 		const existingMailboxes = [
@@ -427,21 +430,23 @@ export class MailboxSyncService {
 	 * one like any other again, also when it is gone later. So does a delete of a
 	 * folder that mail is still on its way into or out of: our own delete leaves
 	 * such a folder alone, so another program took it.
+	 *
+	 * @returns The ids of the rows it wrote
 	 */
 	private settleRecordedChanges = async (
 		accountId: string,
 		stored: readonly MailboxItem[],
 		remote: readonly FlatMailboxInfo[],
 		connection: IImapConnection,
+		afterRename: (renamed: RenamedFolder) => Promise<void>,
 		changesEndedBefore: number,
-	): Promise<{ renamed: RenamedFolder[]; settledIds: ReadonlySet<string> }> => {
+	): Promise<ReadonlySet<string>> => {
 		const listed = new Set(remote.map(({ fullPath }) => fullPath));
 		const folders = new Set(
 			remote
 				.filter(({ attributes }) => !isNoSelect(attributes))
 				.map(({ fullPath }) => fullPath),
 		);
-		const renamed: RenamedFolder[] = [];
 		const done = new Set<string>();
 
 		// A parent before its children, so a branch settles as the one rename it is.
@@ -488,7 +493,7 @@ export class MailboxSyncService {
 			);
 			for (const { mailboxId } of [row, ...branch]) done.add(mailboxId);
 			if (settled.some((moved) => moved.mailboxId === mailboxId)) {
-				renamed.push({
+				await afterRename({
 					mailboxId,
 					oldPath: fullPath,
 					newPath: landed,
@@ -540,7 +545,7 @@ export class MailboxSyncService {
 			);
 		}
 
-		return { renamed, settledIds: done };
+		return done;
 	};
 
 	/**

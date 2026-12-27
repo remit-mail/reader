@@ -66,10 +66,10 @@ When the worker dies during the last attempt, or the outcome itself cannot be wr
 
 **A rename or a delete always ends, also when no attempt is left to end it.** Two things see to that, and neither needs a person at the database:
 
-- The folder sync. It compares the change with the server before it does anything else with the row. A change that happened on the server is finished (D8, D14). Any other change turns `failed` when no job can be left for it, and the person asks again. The sync knows that from the time the change was recorded. On a queue that keeps the jobs of an account in order, every change recorded before the sync was asked for has had its turn. On a queue without an order a job can still come for as long as the queue keeps it, so the host sets that time in `folderChangeOutlivesMs`.
+- The folder sync. It compares the change with the server before it does anything else with the row. A change that happened on the server is finished (D8, D14). Any other change turns `failed` when no job can be left for it, and the person asks again. The sync knows that from the time the change was recorded. On a queue that keeps the jobs of an account in order, every change recorded before the sync was asked for has had its turn. There is one exception: the row is written first and the job is sent after that, so a sync that is asked for in between runs before the job. The change then turns `failed`, and its job does nothing when it comes. Nothing is lost, and the person asks again. On a queue without an order a job can still come for as long as the queue keeps it, so the host sets that time in `folderChangeOutlivesMs`.
 - A host whose own code reads the dead-letter queue. It calls `recordGivenUpChange` with the event, and the folder reads as `failed` at once.
 
-A change that was given up this way and did happen on the server is `failed` only until the next folder sync, which finishes it. An event that comes after that is an old one, and D10 says why it does nothing.
+A rename that was given up this way and did happen on the server is `failed` only until the next folder sync, which finishes it. After such a delete the sync only removes the folder's row (D8). An event that comes after that is an old one, and D10 says why it does nothing.
 
 ### D8. A confirmed delete removes the folder's local mail
 
@@ -122,9 +122,9 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | `account-export` | **Immune** — keys export object paths on `fullPath`, which D2 keeps confirmed | An export taken mid-rename names the folder by the path the server held when it ran. |
 | `SYNC_MESSAGES`, `SYNC_MESSAGE_BODY` | **Reconcile** | Skip an unsettled folder and resolve terminally; the next sync round is the repair. |
 | The mailbox sweep | **Reconcile** — finish a rename or delete that happened on the server, end one that no job is left for, leave every other unsettled row alone, and do not claim a path a recorded rename owns | See D7 and D14. |
-| A host that ends a given-up rename or delete (`recordGivenUpChange`) | **Reconcile** — record `failed` without asking the server; the next folder sync corrects it when the change did happen | It has no connection to the mail server, and waiting for one could be cut off again. |
+| A host that ends a given-up rename or delete (`recordGivenUpChange`) | **Reconcile** — record `failed` without asking the server; when the change did happen, the next folder sync finishes a rename, and after a delete it removes the folder's row (D8) | It has no connection to the mail server, and waiting for one could be cut off again. |
 | A failure that comes late | **Reconcile** — it counts only for the change it belongs to | See D10. |
-| The labels of role appointments, after the sweep finished a rename | **Reconcile** — moved right after the sync, and logged when that fails | See D15. |
+| The labels of role appointments, after the sweep finished a rename | **Reconcile** — moved as soon as the sweep has written the rename, also when the round fails later, and logged when the move itself fails | See D15. |
 | Folder list reads | **Reconcile** — show the state | D11. |
 
 A rename-pending folder is skipped by message sync even though its `fullPath` is live on the server. That keeps `pending || deleting` as the single off-server test and costs a few seconds of sync for one folder.

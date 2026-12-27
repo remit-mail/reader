@@ -65,6 +65,14 @@ export interface IAddressRepository {
 		addressId: string,
 		now: number,
 	): Promise<void>;
+	/**
+	 * Ends a write of addresses that nothing else ties to the Remit account. The
+	 * addresses go when it is being removed, and this throws.
+	 */
+	takeBackWhenRemoved(
+		accountConfigId: string,
+		addressIds: string[],
+	): Promise<void>;
 	deleteManyAddresses(
 		accountConfigId: string,
 		addressIds: string[],

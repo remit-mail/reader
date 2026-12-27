@@ -658,8 +658,9 @@ describe("a permanent delete", () => {
 			accountConfigId,
 			name: "Bills",
 		});
+		const copies: Array<{ messageId: string }> = [];
 		for (const { messageId, messageIdHeader } of gone) {
-			await w.message(projects, { messageIdHeader });
+			copies.push(await w.message(projects, { messageIdHeader }));
 			await w.client.messageLabel.apply({
 				accountConfigId,
 				messageId,
@@ -686,6 +687,13 @@ describe("a permanent delete", () => {
 			assert.equal(await w.row(messageId), undefined);
 		}
 		assert.equal(w.imap.uids("Projects").length, 2);
+		for (const { messageId } of copies) {
+			assert.deepEqual(
+				await w.client.messageLabel.listByMessageId(messageId),
+				[],
+				"the person erased that mail, so nothing of it goes to a copy",
+			);
+		}
 	});
 
 	// The server renumbered the folder and a sync took the new numbers over, so

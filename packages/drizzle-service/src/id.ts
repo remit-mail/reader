@@ -51,3 +51,6 @@ export const messageReferenceId = (
 	deterministicBase36Id(
 		`msgref:${messageId}:${referenceType}:${referenceOrder}`,
 	);
+
+export const messageFlagId = (messageId: string, flagName: string): string =>
+	deterministicBase36Id(`msgflag:${messageId}:${flagName}`);

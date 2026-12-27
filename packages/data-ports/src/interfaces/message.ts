@@ -3,6 +3,7 @@ import type {
 	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
+	MailWithoutFolder,
 	MailWithoutText,
 	MessageDescription,
 	MessageItem,
@@ -11,6 +12,7 @@ import type {
 	ResultList,
 	RowPlacement,
 	RowToRebuild,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	UpdateMessageInput,
 	WhichPlacements,
@@ -62,6 +64,18 @@ export interface IMessageRepository {
 		expected: PlacementPredicate,
 		mail: RemovedMail,
 	): Promise<boolean>;
+	/**
+	 * The same, and the copy gets the labels of the row in that commit. A label the
+	 * copy already has stays as it is. Nothing is written unless both rows still
+	 * match, the row has exactly the labels it had when this call read them, and
+	 * nobody answered an invitation in it.
+	 */
+	deleteIfPlacement(
+		messageId: string,
+		expected: PlacementPredicate,
+		mail: "MayReturn",
+		copy: { messageId: string; expected: PlacementPredicate },
+	): Promise<boolean>;
 	listByMailbox(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string },
@@ -79,6 +93,16 @@ export interface IMessageRepository {
 		accountIds: readonly string[],
 		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<AccountMail>>;
+	/**
+	 * The mail of this account and of the person it belongs to that no folder leads
+	 * to. A page can be empty and still have a token.
+	 */
+	listWithoutFolder(
+		account: { accountConfigId: string; accountId: string },
+		options?: { limit?: number; continuationToken?: string | undefined },
+	): Promise<ResultList<MailWithoutFolder>>;
+	/** Delete these mails with all that hangs off them, each only while no folder leads to it. */
+	deleteWithoutFolder(messageIds: string[]): Promise<void>;
 	/**
 	 * Mail of this account that has been without its text for longer than
 	 * `lateAfterMs`, in folders that can be read now. Leaves out mail that is
@@ -234,6 +258,12 @@ export interface IMessageRepository {
 	 * Resolves `undefined` when the row is elsewhere and nothing was written.
 	 */
 	saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined>;
+	/**
+	 * Store the flags that a sync read, in the flags of the mail and in the list,
+	 * in one commit and only while the row stands where they were read. Resolves
+	 * `false` when it doesn't and nothing was written.
+	 */
+	saveServerFlags(write: ServerFlagsWrite): Promise<boolean>;
 	/**
 	 * Every row whose UID this folder gave out: the rows that stand in it, and
 	 * the rows a move or delete of our own is taking out of it. A row without a UID

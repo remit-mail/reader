@@ -13,6 +13,7 @@ import {
 	readSpamScoreBands,
 	readStoredClassifierScores,
 	readStoredSpamVerdict,
+	type ServerFlagsWrite,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
 	type WhichPlacements,
@@ -38,6 +39,7 @@ import {
 	lt,
 	ne,
 	not,
+	notExists,
 	notInArray,
 	or,
 	type SQL,
@@ -57,6 +59,7 @@ import {
 	bodyPartParameterId as deriveBodyPartParameterId,
 	envelopeAddressId as deriveEnvelopeAddressId,
 	envelopeId as deriveEnvelopeId,
+	messageFlagId as deriveMessageFlagId,
 	messageReferenceId as deriveMessageReferenceId,
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
@@ -82,6 +85,7 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
+import { hasNoFolder, readMailWithoutFolder } from "./mail-without-folder.js";
 import {
 	toBodyPartItems,
 	toBodyPartParameterItem,
@@ -90,6 +94,7 @@ import {
 	toMessageReferenceItem,
 	toRawMessageStorageItem,
 } from "./mappers.js";
+import { MessageLabelRepo } from "./message-label.js";
 import type { MessageObjects } from "./message-objects.js";
 import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
 import { isFolderHere } from "./still-there.js";
@@ -1028,9 +1033,71 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageId: string,
 		expected: PlacementPredicate,
 		mail: RemovedMail,
+		copy?: { messageId: string; expected: PlacementPredicate },
 	): Promise<boolean> {
 		const placed = this.isPlaced(messageId, expected);
-		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
+		if (!copy) {
+			return (await this.removeMessages([messageId], mail, () => placed)) > 0;
+		}
+		const labels = await this.db
+			.select()
+			.from(messageLabelTable)
+			.where(eq(messageLabelTable.messageId, messageId));
+		const hasAsManyAsRead = (which?: SQL) =>
+			sql`(select count(*) from ${messageLabelTable} where ${and(
+				eq(messageLabelTable.messageId, messageId),
+				which,
+			)}) = ${labels.length}`;
+		// The listing leads to the account of an invitation.
+		const answer = this.db
+			.select({ suggestionId: calendarSuggestionTable.suggestionId })
+			.from(calendarSuggestionTable)
+			.where(
+				and(
+					inArray(
+						calendarSuggestionTable.accountConfigId,
+						this.db
+							.select({ accountConfigId: threadMessageTable.accountConfigId })
+							.from(threadMessageTable)
+							.where(eq(threadMessageTable.messageId, messageId)),
+					),
+					eq(calendarSuggestionTable.messageId, messageId),
+					ne(calendarSuggestionTable.state, CalendarSuggestionState.Pending),
+				),
+			);
+		const guard = and(
+			placed,
+			this.isPlaced(copy.messageId, copy.expected),
+			notExists(answer),
+			hasAsManyAsRead(),
+			hasAsManyAsRead(
+				inList(
+					messageLabelTable.labelId,
+					labels.map(({ labelId }) => labelId),
+				),
+			),
+		) as SQL;
+		const now = Date.now();
+		const labelsOnCopy = insertWhere(
+			this.db,
+			messageLabelTable,
+			labels.map((label) => ({
+				...label,
+				messageLabelId: MessageLabelRepo.deriveId(
+					copy.messageId,
+					label.labelId,
+				),
+				messageId: copy.messageId,
+				createdAt: now,
+				updatedAt: now,
+			})),
+			guard,
+		).onConflictDoNothing();
+		return (
+			(await this.removeMessages([messageId], mail, () => guard, [
+				labelsOnCopy,
+			])) > 0
+		);
 	}
 
 	async deleteMany(messageIds: string[], mail: RemovedMail): Promise<void> {
@@ -1081,6 +1148,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageIds: readonly string[],
 		mail: RemovedMail,
 		guard?: SubtreeGuard,
+		before: readonly SqliteBatchItem[] = [],
 	): Promise<number> {
 		let removedCount = 0;
 		for (const batch of chunk(messageIds, MAIL_DELETE_BATCH_SIZE)) {
@@ -1092,6 +1160,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
+				...before,
 				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
@@ -1213,6 +1282,41 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			),
 			continuationToken: last && encodeToken({ row: last.row }),
 		};
+	}
+
+	async listWithoutFolder(
+		{
+			accountConfigId,
+			accountId,
+		}: Parameters<IMessageRepository["listWithoutFolder"]>[0],
+		options?: Parameters<IMessageRepository["listWithoutFolder"]>[1],
+	): ReturnType<IMessageRepository["listWithoutFolder"]> {
+		const { mails, last } = await readMailWithoutFolder(
+			this.db,
+			{ accountConfigId, accountIds: [accountId] },
+			{
+				after: options?.continuationToken
+					? (decodeToken(options.continuationToken).messageId as string)
+					: "",
+				limit: options?.limit ?? 1_000,
+			},
+		);
+		return {
+			items: mails,
+			continuationToken: last && encodeToken({ messageId: last }),
+		};
+	}
+
+	/** The search documents go first, while the listings still lead to them. */
+	async deleteWithoutFolder(messageIds: string[]): Promise<void> {
+		const listings = await this.db
+			.select({ threadMessageId: threadMessageTable.threadMessageId })
+			.from(threadMessageTable)
+			.where(inList(threadMessageTable.messageId, messageIds));
+		await this.search.remove(listings.map((row) => row.threadMessageId));
+		await this.removeMessages(messageIds, "Gone", (messageId) =>
+			hasNoFolder(this.db, messageId),
+		);
 	}
 
 	async listWithoutText(
@@ -1936,6 +2040,74 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 		await this.search.sync(listings.map((listing) => listing.threadMessageId));
 		return stored && toMessageItem(stored);
+	}
+
+	async saveServerFlags({
+		messageId,
+		at,
+		added,
+		removed,
+		listing,
+	}: ServerFlagsWrite): Promise<boolean> {
+		const now = Date.now();
+		const row = this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.messageId, messageId), ...placementTerms(at)));
+		const standsThere = exists(row);
+		const holds = (flagNames: string[]) =>
+			and(
+				eq(messageFlagTable.messageId, messageId),
+				inArray(messageFlagTable.flagName, flagNames),
+			);
+		const writes: SqliteBatchItem[] = added.map((flagName) =>
+			insertWhere(
+				this.db,
+				messageFlagTable,
+				[
+					{
+						messageFlagId: deriveMessageFlagId(messageId, flagName),
+						messageId,
+						flagName,
+						setAt: now,
+						createdAt: now,
+						updatedAt: now,
+					},
+				],
+				and(
+					standsThere,
+					notExists(
+						this.db
+							.select({ flagName: messageFlagTable.flagName })
+							.from(messageFlagTable)
+							.where(holds([flagName])),
+					),
+				) as SQL,
+			),
+		);
+		if (removed.length > 0) {
+			writes.push(
+				this.db
+					.delete(messageFlagTable)
+					.where(and(holds(removed), standsThere)),
+			);
+		}
+		if (listing) {
+			const { threadMessageId, ...shown } = listing;
+			writes.push(
+				this.db
+					.update(threadMessageTable)
+					.set({ ...shown, updatedAt: now })
+					.where(
+						and(
+							eq(threadMessageTable.threadMessageId, threadMessageId),
+							standsThere,
+						),
+					),
+			);
+		}
+		const [placed] = await this.batch([row, ...writes]);
+		return placed.length > 0;
 	}
 
 	async updateUid(

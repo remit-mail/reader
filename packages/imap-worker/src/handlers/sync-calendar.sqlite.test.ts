@@ -264,6 +264,10 @@ const settle = async (eventId: string): Promise<void> => {
 	]);
 };
 
+/** Of each read, whether it asked the provider for the whole calendar. */
+const readsInFull = (): boolean[] =>
+	provider.reads.map(({ cursor }) => cursor === "");
+
 const queuedOf = (type: string) =>
 	w.queue.sent.filter(({ body }) => body.type === type);
 
@@ -289,11 +293,8 @@ describe("a read of a connected calendar", () => {
 		assert.deepEqual(await storedAs("kept"), before);
 		const { syncCursor, subscriptionCheckedAt, subscriptionError } =
 			await row();
-		assert.deepEqual(
-			provider.reads.map(({ cursor }) => cursor === ""),
-			[true, false],
-		);
-		assert.notEqual(syncCursor, provider.reads[1]?.cursor);
+		assert.deepEqual(readsInFull(), [true, false, false]);
+		assert.notEqual(syncCursor, provider.reads[2]?.cursor);
 		// Whoever asked has a clock that runs ahead.
 		assert.equal(subscriptionCheckedAt, requestedAt);
 		assert.equal(subscriptionError, "");
@@ -403,8 +404,72 @@ describe("a read of a connected calendar", () => {
 
 		await run(job());
 
-		assert.deepEqual(during, [["a", "b", "c"]]);
+		assert.deepEqual(during[0], ["a", "b", "c"]);
 		assert.deepEqual(await summaries(), ["a", "c"]);
+	});
+
+	/** The provider changes while it hands over the whole calendar. */
+	const changeMeanwhile = (): void => {
+		for (const name of ["changed", "dropped"]) {
+			provider.put(name, planning(name, `SUMMARY:${name}`));
+		}
+		provider.beforeDone = () => {
+			provider.beforeDone = () => {};
+			provider.put("changed", planning("changed", "SUMMARY:Changed"));
+			provider.put("made", planning("made", "SUMMARY:Made"));
+			provider.cancel("dropped");
+		};
+	};
+
+	it("brings in what changed while it read the whole calendar", async () => {
+		changeMeanwhile();
+
+		await run(job());
+
+		assert.deepEqual(await summaries(), ["Changed", "Made"]);
+		assert.deepEqual(readsInFull(), [true, false]);
+	});
+
+	it("reads the whole calendar once more when a person wrote in it meanwhile", async () => {
+		changeMeanwhile();
+		const { beforeDone } = provider;
+		provider.beforeDone = async () => {
+			await beforeDone();
+			await changeInRemit("mine", planning("mine", "SUMMARY:Mine"));
+		};
+
+		await run(job());
+
+		assert.deepEqual(await summaries(), ["Changed", "Made", "Mine"]);
+		assert.deepEqual(readsInFull(), [true, true]);
+	});
+
+	it("goes on from the cursor when it was cut off after it read the whole calendar", async () => {
+		changeMeanwhile();
+		const { beforeDone } = provider;
+		provider.beforeDone = async () => {
+			await beforeDone();
+			provider.beforeDone = () => {
+				throw new Error("the line was cut");
+			};
+		};
+		await assert.rejects(run(job()), /the line was cut/);
+		provider.beforeDone = () => {};
+
+		await run(job());
+
+		assert.deepEqual(await summaries(), ["Changed", "Made"]);
+		assert.deepEqual(readsInFull(), [true, false, false]);
+	});
+
+	it("ends when the provider takes back every cursor it gave", async () => {
+		provider.put("event", planning("event", "SUMMARY:Event"));
+		provider.beforeDone = () => provider.expireCursors();
+
+		await run(job());
+
+		assert.deepEqual(readsInFull(), [true, false, true]);
+		assert.deepEqual(await summaries(), ["Event"]);
 	});
 
 	it("takes nothing away when a read of the whole calendar fails", async () => {
@@ -561,6 +626,7 @@ describe("a read of a whole calendar in pages", () => {
 		).filter((name) => idOf(name) > idOf(names[199] ?? ""));
 		await changeInRemit(sent, planning(sent, `SUMMARY:${sent}`));
 		watchPages(t, async () => {
+			provider.put(sent, planning(sent, `SUMMARY:${sent}`));
 			await settle(sent);
 			await changeInRemit(made, planning(made, `SUMMARY:${made}`));
 		});
@@ -602,7 +668,7 @@ describe("a read of a whole calendar in pages", () => {
 			);
 
 			await run(job());
-			assert.equal((await row()).syncCursor, "");
+			assert.deepEqual(readsInFull().slice(-2), [true, true]);
 			for (const name of [gone, daily]) {
 				if (await changeOf(name)) await settle(name);
 			}
@@ -702,7 +768,7 @@ describe("a read of a whole calendar in pages", () => {
 			});
 
 			await run(job());
-			assert.equal((await row()).syncCursor, "");
+			assert.deepEqual(readsInFull().slice(-2), [true, true]);
 			if (await changeOf(name)) await settle(name);
 			await run(job());
 
@@ -779,7 +845,7 @@ describe("a series", () => {
 			"2026-09-02T10:00 Daily",
 			"2026-09-03T10:00 Daily",
 		]);
-		assert.equal(provider.reads.at(-1)?.cursor, "");
+		assert.deepEqual(readsInFull().slice(-2), [true, false]);
 	});
 
 	it("keeps its dates when a read of the whole calendar can't read it", async () => {
@@ -1086,7 +1152,7 @@ describe("the list of calendars", () => {
 		await run(job());
 
 		assert.deepEqual([timezone, readOnly], ["Asia/Tokyo", true]);
-		assert.equal(provider.reads.at(-1)?.cursor, "");
+		assert.deepEqual(readsInFull().slice(-2), [true, false]);
 		assert.deepEqual(await shown(), ["2026-08-31T15:00 Off"]);
 	});
 
@@ -1170,7 +1236,7 @@ describe("the reports of changes at a provider", () => {
 				asked.address,
 				asked.after,
 			]),
-			[0, 3].map((after) => [
+			[0, 4].map((after) => [
 				TEAM,
 				`https://remit.example/api/calendar-notifications/${PROVIDER}`,
 				after,
@@ -1211,7 +1277,7 @@ describe("the reports of changes at a provider", () => {
 		});
 		await run(job());
 
-		assert.equal(provider.reads.length, 1);
+		assert.equal(provider.reads.length, 2);
 		assert.deepEqual(provider.watches, []);
 	});
 

@@ -55,6 +55,13 @@ export interface ImapWorkerConfig {
 	 * order. On any other queue it is how long that queue keeps a job.
 	 */
 	readonly folderChangeOutlivesMs: number;
+	/**
+	 * Whether every folder is asked for mail that left its folder without Remit.
+	 * Apart from the row of a copy that never landed, only that search removes a row
+	 * because its mail wasn't found. While it is off such a row stays as it is, and a
+	 * sync round finds it once the search is on.
+	 */
+	readonly isDepartedMailSearched: boolean;
 	readonly workerVersion: string;
 }
 
@@ -85,6 +92,7 @@ export const defaultImapWorkerConfig: Omit<
 	| "bodyProcessConcurrency"
 	| "bodyProcessBytesInFlight"
 	| "folderChangeOutlivesMs"
+	| "isDepartedMailSearched"
 > = {
 	attempts: {
 		body: SYNC_WARNING_SURFACE_ATTEMPTS,

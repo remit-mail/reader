@@ -163,7 +163,11 @@ export interface RequireEventWrite {
 	change: Pick<CalendarChangeItem, "changeId" | "updatedAt"> | null;
 }
 
-/** Stores the one open change of an event, in the place of an earlier one. */
+/**
+ * Stores the one open change of an event, in the place of an earlier one. Fails
+ * the whole commit with a `CalendarOvertakenError` once the Remit account is
+ * being removed: the change would go with it, and nobody has seen it.
+ */
 export interface PutCalendarChangeWrite {
 	kind: "PutChange";
 	change: PutCalendarChangeInput;
@@ -214,6 +218,20 @@ export interface RemoveSignInWrite {
 	changeIds: readonly string[];
 }
 
+/**
+ * Marks a whole Remit account as removed, which starts its removal, and takes the
+ * open changes of all its accounts. Somebody who only ever used what needs no row
+ * gets one that has the mark from the start: the removal goes by it. Fails the
+ * whole commit with a `CalendarOvertakenError` when there is an open change that
+ * isn't in `changeIds`.
+ */
+export interface RemoveAccountConfigWrite {
+	kind: "RemoveAccountConfig";
+	accountConfigId: string;
+	/** The open changes that go with it, as they were read. */
+	changeIds: readonly string[];
+}
+
 export type CalendarWrite =
 	| PutCalendarObjectWrite
 	| ReprojectCalendarObjectWrite
@@ -228,7 +246,8 @@ export type CalendarWrite =
 	| DeleteCalendarChangeWrite
 	| EmptySyncCursorWrite
 	| DeleteCalendarCollectionWrite
-	| RemoveSignInWrite;
+	| RemoveSignInWrite
+	| RemoveAccountConfigWrite;
 
 /**
  * The calendar store (issue #15). Reads go through `repos`; a write set is a
