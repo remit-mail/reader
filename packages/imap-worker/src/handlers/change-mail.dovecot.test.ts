@@ -1,6 +1,7 @@
 /**
  * Moves and erases in Remit while another mail program works on the same mail, on a
- * real mail server. Jobs run in any order, some twice, and some lose their answer.
+ * real mail server. Jobs run in any order, some twice, some never, and some lose their
+ * answer.
  *
  *   IMAP_PORT=11143 node --env-file=../../localhost-test-unit.env --test \
  *     src/handlers/change-mail.dovecot.test.ts
@@ -9,7 +10,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
-import { eraseMails, moveMails } from "@remit/mailbox-service";
+import { endLostChanges, eraseMails, moveMails } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { ImapFlow } from "imapflow";
 import { createConnectionPool } from "../connection-pool.js";
@@ -101,7 +102,15 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 	const delivered = new Set<string>();
 	/** Confirmed by the person, or erased on the phone. */
 	const mayBeGone = new Set<string>();
-	const counts = { moved: 0, erased: 0, phone: 0, lost: 0, twice: 0, both: 0 };
+	const counts = {
+		moved: 0,
+		erased: 0,
+		phone: 0,
+		lost: 0,
+		dropped: 0,
+		twice: 0,
+		both: 0,
+	};
 	/** The moves of either program, by folder and number, with when each one ran. */
 	const moves: { who: string; at: string; from: number; to: number }[] = [];
 	const timed = async <T>(who: string, at: string, act: () => Promise<T>) => {
@@ -202,6 +211,11 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 	const takeJobs = () => {
 		for (const { body } of queue.sent.splice(0)) {
 			if (body.type === "SYNC_MESSAGE_BODY") continue;
+			const isChange = body.type === "MOVE_MAIL" || body.type === "ERASE_MAIL";
+			if (isChange && isBusy && chance(0.05)) {
+				counts.dropped += 1;
+				continue;
+			}
 			waiting.push({ event: body as unknown as WorkerEvent, tries: 1 });
 		}
 	};
@@ -315,7 +329,8 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 			);
 			// It was there when the phone took it, so what was confirmed before no longer
 			// counts.
-			if (moved?.uidMap?.has(uid)) mayBeGone.delete(subject);
+			if (typeof moved === "object" && moved.uidMap?.has(uid))
+				mayBeGone.delete(subject);
 		} finally {
 			lock.release();
 		}
@@ -340,6 +355,8 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 		isOpen = false;
 	});
 	await Promise.all(workers);
+	await endLostChanges(deps, accountId, FOLDERS.map(idOf), Date.now());
+	while (await work());
 	for (let round = 0; round < 3; round += 1) {
 		for (const folder of FOLDERS)
 			event("SYNC_MESSAGES", { mailboxId: idOf(folder) });
@@ -364,6 +381,10 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 		assert.deepEqual(listed, server, `${folder} lists what the server has`);
 		const rows = await client.message.listAllByMailbox(idOf(folder));
 		assert.equal(rows.length, server.length, `${folder} has no other rows`);
+		assert.ok(
+			rows.every(({ status }) => status === "active"),
+			`nothing waits in ${folder}`,
+		);
 	}
 	const missing = [...delivered].filter((subject) => !onServer.has(subject));
 	assert.deepEqual(

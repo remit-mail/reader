@@ -21,9 +21,10 @@ import { emitMoveResync } from "./message-move.js";
  * - `Moved`: the server has the mail in the folder that lists it.
  * - `Left`: it is no longer in its folder, and the server didn't say where it is. The
  *   rounds of both folders find it, so its listing stays.
+ * - `Waits`: the folder has to be read again first. That round sends the job again.
  * - `NotMoved`: it is still where it was.
  */
-type Outcome = "Moved" | "Left" | "NotMoved";
+type Outcome = "Moved" | "Left" | "Waits" | "NotMoved";
 
 /** Where a mail is and where the person wants it, or nothing when it is there. */
 const waitingMove = async (
@@ -105,9 +106,8 @@ const moveOne = async (
 	const source = await findMailboxRow(client.mailbox, accountId, mailboxId);
 	const target = await findMailboxRow(client.mailbox, accountId, listedIn);
 	if (source.kind === "gone" || target.kind === "gone") return "NotMoved";
-	if (uid === 0 || isCursorRebuildNeeded(source.mailbox.cursorState)) {
-		return "NotMoved";
-	}
+	if (isCursorRebuildNeeded(source.mailbox.cursorState)) return "Waits";
+	if (uid === 0) return "NotMoved";
 
 	const connection = guardConnectionCursor(
 		await scope.getConnection(),
@@ -124,7 +124,7 @@ const moveOne = async (
 				throw error;
 			},
 		);
-	if (!isSameFolder) return "NotMoved";
+	if (!isSameFolder) return "Waits";
 
 	const { uidMap } = await connection.moveMessages(
 		[uid],
@@ -143,9 +143,9 @@ const moveOne = async (
 		return "Moved";
 	}
 	await connection.openBox(source.mailbox.fullPath, true, true);
-	return (await isMessageGoneFromOpenMailbox(connection, uid))
-		? "Left"
-		: "NotMoved";
+	if (!(await isMessageGoneFromOpenMailbox(connection, uid))) return "NotMoved";
+	await client.message.leaveToRounds(place);
+	return "Left";
 };
 
 const listBack = async (

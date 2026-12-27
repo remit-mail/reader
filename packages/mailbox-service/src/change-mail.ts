@@ -94,16 +94,27 @@ const sendMoves = async (
 };
 
 /**
- * Sends the jobs of all moves out of these folders again. A job over many mails that
- * was cut off and runs again no longer finds the mails that it listed elsewhere.
+ * Ends the changes of these folders that nothing was heard of after `since`, because
+ * their job was lost. A move goes out again. An erase doesn't: its mail is listed again
+ * as not deleted. Resolves with the number of those.
  */
-export const sendWaitingMoves = async (
+export const endLostChanges = async (
 	deps: ChangeMailDeps,
 	accountId: string,
 	mailboxIds: readonly string[],
-): Promise<void> => {
-	const waiting = await deps.message.listWaitingMoves(mailboxIds);
-	await sendMoves(deps, accountId, waiting);
+	since: number,
+): Promise<number> => {
+	const waiting = await deps.message.takeWaiting(mailboxIds, since);
+	const erases = waiting.filter(({ isHidden }) => isHidden);
+	for (const { messageId, listedIn } of erases) {
+		await deps.message.listBack(messageId, listedIn, "delete");
+	}
+	await sendMoves(
+		deps,
+		accountId,
+		waiting.filter(({ isHidden }) => !isHidden),
+	);
+	return erases.length;
 };
 
 /**

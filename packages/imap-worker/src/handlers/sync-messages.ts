@@ -7,6 +7,8 @@ import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus, SyncPhase } from "@remit/domain-enums";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
+	endLostChanges,
+	isCursorRebuildNeeded,
 	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
 	MailboxCursorPausedError,
@@ -352,6 +354,14 @@ const syncMailboxMessages = async (
 		return round;
 	})().finally(() => borrowed.release());
 	await lease.renew();
+	if (isCursorRebuildNeeded(mailbox.cursorState)) {
+		await endLostChanges(
+			{ ...ctx.client, queue: ctx.queues.mailboxes },
+			account.accountId,
+			[mailboxId],
+			Date.now(),
+		);
+	}
 	log.info(
 		{
 			syncedCount: result.syncedCount,

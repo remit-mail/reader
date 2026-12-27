@@ -547,7 +547,10 @@ export type RowPlacement = Pick<
 	| "status"
 	| "syncStatus"
 	| "abandonedMutation"
->;
+> & {
+	/** The folder that lists the mail, see {@link MailPlace}. */
+	listedIn: string | null;
+};
 
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<

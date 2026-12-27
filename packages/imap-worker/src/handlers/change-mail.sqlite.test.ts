@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
-import {
-	eraseMails,
-	moveMails,
-	sendWaitingMoves,
-} from "@remit/mailbox-service";
+import { endLostChanges, eraseMails, moveMails } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type {
 	EraseMailEvent,
@@ -483,22 +479,77 @@ describe("a move that Remit decides", () => {
 		assert.equal(await s.place(m), "Archive/1 listed in Archive");
 		assert.equal((await s.w.row(m.messageId))?.movedByRemit, false);
 	});
+});
 
-	it("sends the jobs again after a stop before they were sent", async () => {
+describe("a folder that has to be read again", () => {
+	it("lets a move wait, and sends it when the folder was read", async () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
-		await file(s, m, s.projects);
-		s.jobs();
-		const { message, mailbox } = s.w.client;
-		await sendWaitingMoves(
-			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
-				typeof sendWaitingMoves
-			>[0],
-			s.w.account.accountId,
-			[s.inbox.mailboxId],
-		);
+		await s.w.client.mailbox.update(s.w.account.accountId, s.inbox.mailboxId, {
+			cursorState: "cursor_invalid",
+		});
+		await s.move(m, s.projects);
+		for (const job of s.jobs()) await s.run(job);
+		assert.equal(await s.place(m), "INBOX/1 listed in Projects");
+		assert.equal(await s.notMade(m), "none");
+		await s.w.syncQueued();
 		await s.settle();
 		assert.equal(await s.place(m), "Projects/1 listed in Projects");
+	});
+});
+
+describe("a change whose job was lost", () => {
+	const end = (s: Setup, since: number) => {
+		const { message, mailbox } = s.w.client;
+		return endLostChanges(
+			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
+				typeof endLostChanges
+			>[0],
+			s.w.account.accountId,
+			[s.inbox.mailboxId, s.trash.mailboxId],
+			since,
+		);
+	};
+
+	it("goes out again when it is a move, once for each time it waited", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await s.move(m, s.projects);
+		s.jobs();
+		await end(s, Date.now() - 60_000);
+		assert.deepEqual(s.jobs(), []);
+		await end(s, Date.now());
+		await s.settle();
+		assert.equal(await s.place(m), "Projects/1 listed in Projects");
+		await end(s, Date.now() + 1);
+		assert.deepEqual(s.jobs(), []);
+	});
+
+	it("shows a mail again when it is an erase", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.trash);
+		await s.erase(s.trash, m);
+		s.jobs();
+		assert.equal(await end(s, Date.now()), 1);
+		assert.equal(await s.place(m), "Trash/1 listed in Trash");
+		assert.equal(await s.notMade(m), "delete");
+		assert.deepEqual(s.jobs(), []);
+	});
+
+	it("does not wait any more once it was taken back or answered", async () => {
+		const s = await setup();
+		const back = await s.w.message(s.inbox);
+		const gone = await s.w.message(s.inbox);
+		await s.move(back, s.projects);
+		await s.move(back, s.inbox);
+		await s.move(gone, s.projects);
+		s.w.imap.expunge("INBOX", gone.uid);
+		for (const job of s.jobs()) await s.run(job);
+		for (const m of [back, gone]) {
+			assert.equal((await s.w.row(m.messageId))?.status, "active");
+		}
+		await s.settle();
+		assert.equal(await s.place(gone), "gone");
 	});
 });
 

@@ -8,10 +8,7 @@ import {
 } from "@remit/data-ports/id";
 import { MessageStatus } from "@remit/domain-enums";
 import type { Departures } from "./external-move.js";
-import {
-	carriesForeignUid,
-	isPlacementUnsettled,
-} from "./placement-settled.js";
+import { carriesForeignUid, lacksSource } from "./placement-settled.js";
 import type { ImapAddress, ImapEnvelope, ImapMessage } from "./types.js";
 
 // Some IMAP servers (e.g. Hostnet) emit these literal placeholders in the
@@ -217,7 +214,9 @@ export const resolveSighting = (
 	if (
 		candidates.some(
 			(row) =>
-				(isPlacementUnsettled(row) || isOnItsWayTo(row, folder)) &&
+				(carriesForeignUid(row) ||
+					lacksSource(row) ||
+					isOnItsWayTo(row, folder)) &&
 				!departed.includes(row),
 		)
 	) {

@@ -39,7 +39,12 @@ export const handleEraseMail = async (
 	const account = await client.account.get(accountId);
 	if (isAccountDeleted(account, log)) return;
 	const folder = await findMailboxRow(client.mailbox, accountId, mailboxId);
-	if (folder.kind === "gone") return;
+	if (folder.kind === "gone") {
+		for (const place of await client.message.listHidden(mailboxId)) {
+			await client.message.leaveToRounds(place);
+		}
+		return;
+	}
 
 	const isDone = await withOAuthLifecycle(
 		buildLifecycleDeps(client.secrets, client.account, ctx.oauth),
@@ -98,7 +103,8 @@ const eraseHidden = async (
 	const confirmed = await message.listHidden(mailboxId);
 	for (let at = 0; at < confirmed.length; at += MAILS_PER_ERASE) {
 		const batch = confirmed.slice(at, at + MAILS_PER_ERASE);
-		const { own, others } = await look(ctx, account, connection, batch);
+		const { own, others, left } = await look(ctx, account, connection, batch);
+		for (const place of left) await message.leaveToRounds(place);
 		if (others.length > 0) {
 			await mailbox.update(accountId, mailboxId, {
 				cursorState: MailboxCursorState.cursor_invalid,
@@ -125,14 +131,14 @@ const eraseHidden = async (
 
 /**
  * One look at the mails before they are erased. `others` have another mail at their
- * number, so nothing says where their own mail is.
+ * number, so nothing says where their own mail is. The number of `left` has no mail.
  */
 const look = async (
 	{ client, log }: ProcessContext,
 	account: AccountItem,
 	connection: IImapConnection,
 	batch: readonly MailPlace[],
-): Promise<{ own: MailPlace[]; others: MailPlace[] }> => {
+): Promise<{ own: MailPlace[]; others: MailPlace[]; left: MailPlace[] }> => {
 	const present = new Set(
 		await connection.search([["UID", batch.map(({ uid }) => uid).join(",")]]),
 	);
@@ -157,7 +163,7 @@ const look = async (
 			)) === "Yes";
 		(isOwn ? own : others).push(place);
 	}
-	return { own, others };
+	return { own, others, left: batch.filter((place) => !here.includes(place)) };
 };
 
 const showAgain = async (

@@ -228,14 +228,25 @@ export interface IMessageRepository {
 		to: string,
 		reason?: MoveReason,
 	): Promise<boolean>;
-	/** The mails that the server has in these folders and another folder lists. */
-	listWaitingMoves(mailboxIds: readonly string[]): Promise<MailPlace[]>;
+	/**
+	 * The mails of these folders whose move or erase waits for an answer, written last
+	 * at `since` or before. Their clock starts again, so another call doesn't get them.
+	 */
+	takeWaiting(
+		mailboxIds: readonly string[],
+		since: number,
+	): Promise<MailPlace[]>;
 	/** The server moved a mail. Its listing stays as the person wants it by now. */
 	saveMoved(
 		messageId: string,
 		from: Pick<MailPlace, "mailboxId" | "uid">,
 		to: Pick<MailPlace, "mailboxId" | "uid">,
 	): Promise<boolean>;
+	/**
+	 * The mail is no longer where its row says, and the server didn't say more. So no
+	 * change waits any more, and the rounds of the folders find the mail or remove it.
+	 */
+	leaveToRounds(place: MailPlace): Promise<void>;
 	/**
 	 * List a mail where the server has it, while `listedIn` still lists it. `notMade`
 	 * says which change the person hears was not made.

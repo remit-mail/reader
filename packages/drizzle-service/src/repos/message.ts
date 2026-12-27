@@ -38,6 +38,7 @@ import {
 	isNotNull,
 	isNull,
 	lt,
+	lte,
 	ne,
 	not,
 	notExists,
@@ -432,6 +433,15 @@ const toMailFacts = (
 const RENUMBER_BATCH_SIZE = 500;
 const REBUILD_PAGE_SIZE = 1000;
 const MAIL_ERASE_BATCH_SIZE = 500;
+
+/**
+ * A change of the mail waits for the server's answer. Written as the partial index
+ * `message_by_pending_placement` has it, with literals, or SQLite doesn't read that.
+ */
+const isWaiting = sql`${messageTable.status} IN ('moving', 'deleting')`;
+
+const waitsUnlessIn = (mailboxId: string): SQL =>
+	sql`case when ${messageTable.mailboxId} = ${mailboxId} then 'active' else 'moving' end`;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
 	eq(messageTable.mailboxId, junkMailboxId),
@@ -1400,14 +1410,28 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			)
 			.limit(1);
 		if (old.length > 0) return true;
-		const rows = await this.places()
+		// Not a join: SQLite would begin with the listings of all mail.
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
 			.where(
 				and(
-					or(
-						eq(messageTable.mailboxId, mailboxId),
-						eq(threadMessageTable.mailboxId, mailboxId),
+					isWaiting,
+					exists(
+						this.db
+							.select({ one: sql`1` })
+							.from(threadMessageTable)
+							.where(
+								and(
+									eq(threadMessageTable.messageId, messageTable.messageId),
+									ne(threadMessageTable.mailboxId, messageTable.mailboxId),
+									or(
+										eq(messageTable.mailboxId, mailboxId),
+										eq(threadMessageTable.mailboxId, mailboxId),
+									),
+								),
+							),
 					),
-					ne(messageTable.mailboxId, threadMessageTable.mailboxId),
 				),
 			)
 			.limit(1);
@@ -1545,8 +1569,13 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				status: messageTable.status,
 				syncStatus: messageTable.syncStatus,
 				abandonedMutation: messageTable.abandonedMutation,
+				listedIn: threadMessageTable.mailboxId,
 			})
 			.from(messageTable)
+			.leftJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
 			.where(
 				and(
 					standsIn(mailboxId),
@@ -2115,14 +2144,22 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return this.places().where(inList(messageTable.messageId, messageIds));
 	}
 
-	async listWaitingMoves(mailboxIds: readonly string[]): Promise<MailPlace[]> {
-		return this.places().where(
-			and(
-				inList(messageTable.mailboxId, mailboxIds),
-				ne(threadMessageTable.mailboxId, messageTable.mailboxId),
-				eq(threadMessageTable.isDeleted, false),
-			),
-		);
+	async takeWaiting(
+		mailboxIds: readonly string[],
+		since: number,
+	): Promise<MailPlace[]> {
+		const taken = await this.db
+			.update(messageTable)
+			.set({ updatedAt: Date.now() })
+			.where(
+				and(
+					isWaiting,
+					lte(messageTable.updatedAt, since),
+					inList(messageTable.mailboxId, mailboxIds),
+				),
+			)
+			.returning({ messageId: messageTable.messageId });
+		return this.placesOf(taken.map(({ messageId }) => messageId));
 	}
 
 	async listIn(
@@ -2142,6 +2179,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			{
 				movedByRemit: false,
 				...reason,
+				status: waitsUnlessIn(to),
 				abandonedMutation: "none",
 				originalMailboxId: from,
 			},
@@ -2157,7 +2195,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	): Promise<boolean> {
 		return this.relist(
 			messageId,
-			{ movedByRemit: false, abandonedMutation: notMade },
+			{ movedByRemit: false, status: "active", abandonedMutation: notMade },
 			{
 				mailboxId: sql`(select ${messageTable.mailboxId} from ${messageTable} where ${messageTable.messageId} = ${messageId})`,
 				isDeleted: false,
@@ -2169,11 +2207,24 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
+	async leaveToRounds({ messageId, listedIn }: MailPlace): Promise<void> {
+		await this.relist(
+			messageId,
+			{ status: "active" },
+			{ mailboxId: listedIn },
+			and(
+				eq(threadMessageTable.messageId, messageId),
+				eq(threadMessageTable.mailboxId, listedIn),
+			) as SQL,
+		);
+	}
+
 	/** Writes a mail and its listing in one commit, only while the listing is `as` read. */
 	private async relist(
 		messageId: string,
 		mail: MoveReason & {
-			abandonedMutation: "none" | "move" | "delete";
+			status: "active" | SQL;
+			abandonedMutation?: "none" | "move" | "delete";
 			originalMailboxId?: string;
 		},
 		listing: { mailboxId: string | SQL; isDeleted?: boolean },
@@ -2212,7 +2263,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	): Promise<boolean> {
 		const moved = await this.db
 			.update(messageTable)
-			.set({ mailboxId: to.mailboxId, uid: to.uid, updatedAt: Date.now() })
+			.set({
+				mailboxId: to.mailboxId,
+				uid: to.uid,
+				status: sql`(select case when ${threadMessageTable.mailboxId} = ${to.mailboxId} then 'active' else 'moving' end from ${threadMessageTable} where ${threadMessageTable.messageId} = ${messageId})`,
+				updatedAt: Date.now(),
+			})
 			.where(
 				and(
 					eq(messageTable.messageId, messageId),
@@ -2230,31 +2286,54 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	): Promise<string[]> {
 		const hidden: { messageId: string; threadMessageId: string }[] = [];
 		for (const batch of chunk(messageIds, MAIL_ERASE_BATCH_SIZE)) {
-			const rows = await this.db
-				.update(threadMessageTable)
-				.set({ isDeleted: true, updatedAt: Date.now() })
-				.where(
-					and(
-						inList(threadMessageTable.messageId, batch),
-						eq(threadMessageTable.mailboxId, mailboxId),
-						inArray(
-							threadMessageTable.messageId,
-							this.db
-								.select({ messageId: messageTable.messageId })
-								.from(messageTable)
-								.where(
-									and(
-										inList(messageTable.messageId, batch),
-										eq(messageTable.mailboxId, mailboxId),
+			const updatedAt = Date.now();
+			const standsHere = and(
+				inList(messageTable.messageId, batch),
+				eq(messageTable.mailboxId, mailboxId),
+			);
+			const [rows] = await this.batch([
+				this.db
+					.update(threadMessageTable)
+					.set({ isDeleted: true, updatedAt })
+					.where(
+						and(
+							inList(threadMessageTable.messageId, batch),
+							eq(threadMessageTable.mailboxId, mailboxId),
+							inArray(
+								threadMessageTable.messageId,
+								this.db
+									.select({ messageId: messageTable.messageId })
+									.from(messageTable)
+									.where(standsHere),
+							),
+						),
+					)
+					.returning({
+						messageId: threadMessageTable.messageId,
+						threadMessageId: threadMessageTable.threadMessageId,
+					}),
+				this.db
+					.update(messageTable)
+					.set({ status: "deleting", updatedAt })
+					.where(
+						and(
+							standsHere,
+							inArray(
+								messageTable.messageId,
+								this.db
+									.select({ messageId: threadMessageTable.messageId })
+									.from(threadMessageTable)
+									.where(
+										and(
+											inList(threadMessageTable.messageId, batch),
+											eq(threadMessageTable.mailboxId, mailboxId),
+											eq(threadMessageTable.isDeleted, true),
+										),
 									),
-								),
+							),
 						),
 					),
-				)
-				.returning({
-					messageId: threadMessageTable.messageId,
-					threadMessageId: threadMessageTable.threadMessageId,
-				});
+			] as const);
 			hidden.push(...rows);
 		}
 		await this.search.sync(hidden.map((row) => row.threadMessageId));
@@ -2267,7 +2346,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const otherListing = alias(threadMessageTable, "other_listing");
 		return this.places().where(
 			and(
-				eq(messageTable.mailboxId, mailboxId),
+				isWaiting,
+				// The plus keeps SQLite off the index of the folder, which has all its mail.
+				sql`+${messageTable.mailboxId} = ${mailboxId}`,
 				gt(messageTable.uid, 0),
 				eq(threadMessageTable.mailboxId, mailboxId),
 				eq(threadMessageTable.isDeleted, true),
