@@ -29,7 +29,7 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import type { MailFailureKind } from "@remit/logger";
+import { type MailFailureKind, noopLogger } from "@remit/logger";
 import {
 	providersFromSettings,
 	RefreshTokenError,
@@ -115,7 +115,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 				return { accessToken: "access-token", expiresAt: 0, grantedScopes: [] };
 			},
 		},
-		providers: providersFromSettings(providerPlugins, {}),
+		providers: providersFromSettings(providerPlugins, {}, noopLogger),
 		getSocket: (request, callback) => {
 			requests.push({ host: request.host, port: request.port });
 			const connection = net.connect(smtp.port, "127.0.0.1", () =>

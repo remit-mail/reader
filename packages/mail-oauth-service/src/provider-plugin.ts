@@ -1,5 +1,5 @@
 import { AccountService } from "@remit/domain-enums";
-import { logger } from "@remit/logger";
+import type { Logger } from "@remit/logger";
 import type { AccountProvider, AccountServiceName } from "./provider.js";
 import type {
 	ListedProvider,
@@ -64,6 +64,7 @@ const overridesIn = (name: string, json: string): object => {
 export const providersFromSettings = (
 	plugins: readonly ProviderPlugin[],
 	settings: object,
+	logger: Pick<Logger, "error">,
 ): ProviderList => {
 	const read = async (name: string): Promise<string | undefined> => {
 		const setting = (settings as Record<string, Setting>)[name];

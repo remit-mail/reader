@@ -40,7 +40,7 @@ import {
 	applyMigration,
 	createShippedSqliteFiles,
 } from "@remit/drizzle-service/test-sqlite";
-import type { Logger } from "@remit/logger";
+import { type Logger, noopLogger } from "@remit/logger";
 import {
 	type ProviderList,
 	providersFromSettings,
@@ -132,7 +132,11 @@ export interface SeededMessage {
  * delivered to the server, then synced.
  */
 export const openStore = async (
-	providers: ProviderList = providersFromSettings(providerPlugins, {}),
+	providers: ProviderList = providersFromSettings(
+		providerPlugins,
+		{},
+		noopLogger,
+	),
 ): Promise<{
 	client: RemitClient;
 	world: (

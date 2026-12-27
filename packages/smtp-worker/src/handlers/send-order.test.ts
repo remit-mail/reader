@@ -21,6 +21,7 @@ import {
 	savedAccount,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
+import { noopLogger } from "@remit/logger";
 import {
 	providersFromSettings,
 	RefreshTokenError,
@@ -778,7 +779,7 @@ describe("a person who signs in again in the middle of a send", () => {
 				outboxMessage: stepping(w.repos.outboxMessage),
 			},
 			messageManagement: stepping(w.ctx.messageManagement),
-			providers: providersFromSettings(providerPlugins, {}),
+			providers: providersFromSettings(providerPlugins, {}, noopLogger),
 			tokenService: {
 				getAccessToken: counted(async ({ refreshToken }) => {
 					token = refreshToken;

@@ -1,4 +1,5 @@
 import { spamPipelineFromEnv } from "@remit/data-ports";
+import { logger } from "@remit/logger";
 import { providersFromSettings } from "@remit/mail-oauth-service";
 import { providerPlugins } from "../config/provider-plugins.js";
 import type { RemitClient } from "./create-remit-client.js";
@@ -44,7 +45,7 @@ const buildRelationalClient = async (): Promise<RemitClient> => {
 	const composition = await import("./compose-sqlite.js");
 	return composition.buildSqliteClient(
 		spamPipeline,
-		providersFromSettings(providerPlugins, process.env),
+		providersFromSettings(providerPlugins, process.env, logger),
 	);
 };
 

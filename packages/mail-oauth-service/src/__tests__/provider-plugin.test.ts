@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { inspect } from "node:util";
-import { createLogger, setLogger } from "@remit/logger";
 import {
 	type AccountProvider,
 	type ProviderPlugin,
@@ -35,21 +34,19 @@ const CLIENT: SignInClient = {
 	services: ["Mail", "Calendar"],
 };
 
+const alerts: unknown[] = [];
+const logger = { error: (...args: unknown[]) => void alerts.push(args) };
+
 const clientsWith = async (settings: object) =>
 	Object.fromEntries(
-		(await providersFromSettings(PLUGINS, settings)()).map(
+		(await providersFromSettings(PLUGINS, settings, logger)()).map(
 			({ provider, client }) => [provider.key, client],
 		),
 	);
 
-const alerts: unknown[] = [];
 beforeEach(() => {
 	alerts.length = 0;
 	connected.length = 0;
-	setLogger({
-		...createLogger(),
-		error: (...args: unknown[]) => alerts.push(args),
-	} as ReturnType<typeof createLogger>);
 });
 
 test("connects a plugin from its settings, as text or as a binding", async () => {
@@ -68,10 +65,11 @@ test("takes a client that arrives while the host runs", async () => {
 	const EXAMPLE_CLIENT_SECRET = {
 		get: async () => secret ?? Promise.reject(new Error("no such secret")),
 	};
-	const list = providersFromSettings(PLUGINS, {
-		...SETTINGS,
-		EXAMPLE_CLIENT_SECRET,
-	});
+	const list = providersFromSettings(
+		PLUGINS,
+		{ ...SETTINGS, EXAMPLE_CLIENT_SECRET },
+		logger,
+	);
 	assert.equal((await list())[0]?.client, undefined);
 	secret = "secret";
 	assert.deepEqual((await list())[0]?.client, CLIENT);

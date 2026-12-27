@@ -21,7 +21,7 @@ export const getSendMessageMaxAttempts = (
 ): number => attemptBudget("SEND_MESSAGE_MAX_ATTEMPTS", 3, processEnv);
 
 export const buildLambdaSendContext = async (): Promise<SendMessageContext> => {
-	const providers = providersFromSettings(providerPlugins, process.env);
+	const providers = providersFromSettings(providerPlugins, process.env, logger);
 	return {
 		ports: await buildDataPortsFromEnv(),
 		secrets: createSecretsService(createKmsDataKeyProvider(env.KMS_KEY_ID)),

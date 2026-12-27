@@ -3,6 +3,7 @@ import {
 	resolveSelfSignUpEnabled,
 	resolveSignInEnabled,
 } from "@remit/auth-service/verifier";
+import { logger } from "@remit/logger";
 import { providersFromSettings } from "@remit/mail-oauth-service";
 import type { ApiConfig, AuthConfig, Switch } from "./api-config.js";
 import { optional, required } from "./env-keys.js";
@@ -65,7 +66,7 @@ export const configFromEnv = (env: NodeJS.ProcessEnv): ApiConfig => {
 			auth,
 			publicOrigin,
 		),
-		providers: providersFromSettings(providerPlugins, env),
+		providers: providersFromSettings(providerPlugins, env, logger),
 		selfUpdate: optional(env, "REMIT_UPDATE_MANIFEST_URL")
 			? "Enabled"
 			: "Disabled",
