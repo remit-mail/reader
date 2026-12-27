@@ -1653,17 +1653,17 @@ class LoginUnavailableError extends MailConnectionError {
 	}
 }
 
-/** The account needs STARTTLS, and the server doesn't have it. */
+/** The account needs STARTTLS. The server doesn't have it, or can't do it right now: imapflow doesn't say which. */
 class StartTlsMissingError extends MailConnectionError {
 	constructor() {
 		super(
 			"network",
-			"The incoming mail server doesn't offer STARTTLS, so this account did not sign in. Choose another security for that server in Settings → Accounts, such as TLS.",
+			"The incoming mail server doesn't offer STARTTLS, or can't use it right now, so this account did not sign in. If this keeps happening, choose another security for that server in Settings → Accounts, such as TLS, and check its port too.",
 		);
 	}
 }
 
-/** What imapflow says when STARTTLS is required and it can't ask for it. */
+/** What imapflow says when STARTTLS is required and the server doesn't offer it or refuses it. */
 const STARTTLS_MISSING_MESSAGES = new Set([
 	"Server does not support STARTTLS",
 	"STARTTLS is not possible after a PREAUTH greeting",

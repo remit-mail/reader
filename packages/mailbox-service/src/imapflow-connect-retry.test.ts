@@ -146,16 +146,26 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 		}
 	}
 
-	for (const greeting of [undefined, "PREAUTH ready"]) {
+	for (const greeting of [
+		undefined,
+		"PREAUTH ready",
+		"OK [CAPABILITY IMAP4rev1 STARTTLS] ready",
+	]) {
 		it(`stops before the login, and doesn't ask again, without a required STARTTLS (${greeting ?? "OK"})`, async () => {
-			const { port, state } = await imapServer({}, greeting);
+			const { port, state } = await imapServer(
+				{ STARTTLS: "TAG NO not now" },
+				greeting,
+			);
 
 			await assert.rejects(
 				connectionTo(port, undefined, undefined, true).connect(),
 				(error: unknown) => {
 					assert.ok(error instanceof MailConnectionError);
 					assert.equal(error.kind, "network");
-					assert.match(error.message, /doesn't offer STARTTLS/);
+					assert.match(
+						error.message,
+						/doesn't offer STARTTLS, or can't use it right now/,
+					);
 					return true;
 				},
 			);
