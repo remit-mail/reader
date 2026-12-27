@@ -103,14 +103,19 @@ const eraseHidden = async (
 	const confirmed = await message.listHidden(mailboxId);
 	for (let at = 0; at < confirmed.length; at += MAILS_PER_ERASE) {
 		const batch = confirmed.slice(at, at + MAILS_PER_ERASE);
-		const { own, others, left } = await look(ctx, account, connection, batch);
+		const { own, unsure, left, isRenumbered } = await look(
+			ctx,
+			account,
+			connection,
+			batch,
+		);
 		for (const place of left) await message.leaveToRounds(place);
-		if (others.length > 0) {
+		if (isRenumbered) {
 			await mailbox.update(accountId, mailboxId, {
 				cursorState: MailboxCursorState.cursor_invalid,
 			});
-			await showAgain(ctx, account, others);
 		}
+		await showAgain(ctx, account, unsure);
 		const { erased, unmarked } = await connection.deleteMessages(
 			own.map(({ uid }) => uid),
 		);
@@ -130,15 +135,21 @@ const eraseHidden = async (
 };
 
 /**
- * One look at the mails before they are erased. `others` have another mail at their
- * number, so nothing says where their own mail is. The number of `left` has no mail.
+ * One look at the mails before they are erased. Of `unsure` nothing proves that the
+ * mail at their number is theirs. The number of `left` has no mail.
  */
 const look = async (
 	{ client, log }: ProcessContext,
 	account: AccountItem,
 	connection: IImapConnection,
 	batch: readonly MailPlace[],
-): Promise<{ own: MailPlace[]; others: MailPlace[]; left: MailPlace[] }> => {
+): Promise<{
+	own: MailPlace[];
+	unsure: MailPlace[];
+	left: MailPlace[];
+	/** A number of this folder has another mail than Remit stored for it. */
+	isRenumbered: boolean;
+}> => {
 	const present = new Set(
 		await connection.search([["UID", batch.map(({ uid }) => uid).join(",")]]),
 	);
@@ -150,20 +161,27 @@ const look = async (
 		here,
 	);
 	const own: MailPlace[] = [];
-	const others: MailPlace[] = [];
+	const unsure: MailPlace[] = [];
+	let isRenumbered = false;
 	for (const place of here) {
-		const isOwn =
-			recognised.has(place.uid) ||
-			(await isStoredMailAt(
-				{ messageService: client.message, storageService: client.storage, log },
-				account,
-				place.messageId,
-				connection,
-				place.uid,
-			)) === "Yes";
-		(isOwn ? own : others).push(place);
+		const answer = recognised.has(place.uid)
+			? "Yes"
+			: await isStoredMailAt(
+					{
+						messageService: client.message,
+						storageService: client.storage,
+						log,
+					},
+					account,
+					place.messageId,
+					connection,
+					place.uid,
+				);
+		(answer === "Yes" ? own : unsure).push(place);
+		if (answer === "No") isRenumbered = true;
 	}
-	return { own, others, left: batch.filter((place) => !here.includes(place)) };
+	const left = batch.filter((place) => !here.includes(place));
+	return { own, unsure, left, isRenumbered };
 };
 
 const showAgain = async (

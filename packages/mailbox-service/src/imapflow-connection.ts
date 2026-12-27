@@ -1289,10 +1289,8 @@ export class ImapFlowConnection {
 
 		// Without MOVE, imapflow copies the mail and erases the original. A move
 		// that did nothing answers like one the server left out: unconfirmed.
-		if (
-			!client.capabilities.has("MOVE") &&
-			(await this.erasesOthers(client, uids))
-		) {
+		const isOneStep = client.capabilities.has("MOVE");
+		if (!isOneStep && (await this.erasesOthers(client, uids))) {
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
 
@@ -1303,6 +1301,9 @@ export class ImapFlowConnection {
 
 		// messageMove returns false if no messages were moved
 		if (result === false) {
+			if (!isOneStep && !client.usable) {
+				throw new MoveBrokenOffError(this.currentMailbox, destination);
+			}
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
 

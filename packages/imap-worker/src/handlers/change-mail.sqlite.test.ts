@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
-import { endLostChanges, eraseMails, moveMails } from "@remit/mailbox-service";
+import {
+	endLostChanges,
+	eraseMails,
+	MoveBrokenOffError,
+	moveMails,
+} from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type {
 	EraseMailEvent,
@@ -436,6 +441,19 @@ describe("one way to erase mail", () => {
 		await s.settle();
 		assert.equal(s.w.imap.uids("Trash").length, 2);
 		assert.equal(await s.notMade(m), "delete");
+	});
+});
+
+describe("a server without MOVE", () => {
+	it("gets no second copy when the first move stopped halfway", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await s.move(m, s.archive);
+		const [job] = s.jobs();
+		s.w.imap.failNext.MOVE = new MoveBrokenOffError("INBOX", "Archive");
+		await s.run(job as Job, 1);
+		assert.equal(await s.notMade(m), "move");
+		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
 	});
 });
 
