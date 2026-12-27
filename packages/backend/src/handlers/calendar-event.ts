@@ -57,6 +57,7 @@ import {
 	toOffsetIso,
 	toUtcIso,
 	versionOfPerson,
+	withoutLaterParts,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
@@ -801,6 +802,38 @@ const findMadeBefore = async (
 	return { ok: true, value: null };
 };
 
+/** The UID of a new event starts with its `eventId`, and so do those of its later parts. */
+const uidPrefixOf = (eventId: string): string => `${eventId}-`;
+
+/**
+ * What the input says, without the dates that a change of this and following
+ * made an event of their own since an earlier try. Those stay as they are.
+ *
+ * Read after the event itself. A split writes both parts in one commit, so an
+ * event that is still as it was read has no later part but these.
+ */
+const fieldsOfFirstPart = async (
+	deps: CalendarDeps,
+	{ accountConfigId, timezone }: CalendarCollectionItem,
+	input: CreateCalendarEventInput,
+): Promise<CalendarOutcome<CalendarEventFields>> => {
+	const fields = eventFieldsOf(input);
+	if (input.eventId === undefined) return { ok: true, value: fields };
+	const uids: string[] = [];
+	for (const { collection } of await placesOf(
+		deps,
+		accountConfigId,
+		input.eventId,
+	)) {
+		const found = await deps.calendarObject.listByUidPrefix(
+			collection.calendarId,
+			uidPrefixOf(input.eventId),
+		);
+		uids.push(...found.map(({ icalUid }) => icalUid));
+	}
+	return withoutLaterParts(fields, timezone, uids);
+};
+
 /**
  * Creates an event. An `eventId` that an earlier try made an event under is an
  * edit of that event, so the last text counts and there is one event.
@@ -843,9 +876,12 @@ export const createCalendarEventFor = async (
 	// Every provider gets the same form: 32 hex digits, because a provider can
 	// refuse some of the letters in remit's own ids.
 	const id = connected ? randomUUID().replaceAll("-", "") : deps.newId();
+	const fields = await fieldsOfFirstPart(deps, collection.value, input);
+	if (!fields.ok) return fields;
+	const prefix = input.eventId === undefined ? "" : uidPrefixOf(input.eventId);
 	const built = await buildEventCalendar(
-		eventFieldsOf(input),
-		`${id}@reader.remit`,
+		fields.value,
+		`${prefix}${id}@reader.remit`,
 		deps.now(),
 	);
 	if (!built.ok) return built;
@@ -906,6 +942,8 @@ const makeAgain = async (
 ): Promise<CalendarOutcome<ScheduledWrite<CalendarObjectItem>>> => {
 	const { attendees, organizerAccountId } = input;
 	const { master } = await parsedOrThrow(object);
+	const fields = await fieldsOfFirstPart(deps, collection, input);
+	if (!fields.ok) return fields;
 	const again = await updateCalendarEventFor(
 		deps,
 		collection.accountConfigId,
@@ -916,7 +954,7 @@ const makeAgain = async (
 			recurrenceId: "",
 			ifMatch: undefined,
 		},
-		eventFieldsOf(input),
+		fields.value,
 		{
 			...(attendees &&
 				(attendees.length > 0 || attendeesOf(master).length > 0) && {

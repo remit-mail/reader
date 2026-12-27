@@ -1,6 +1,10 @@
 import { RecurrenceScope } from "@remit/domain-enums";
 import ICAL from "ical.js";
-import { applyEventFields, type CalendarEventFields } from "./build.js";
+import {
+	applyEventFields,
+	buildEventCalendar,
+	type CalendarEventFields,
+} from "./build.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import {
 	CALENDAR_EXPANSION_HORIZON_DAYS,
@@ -10,6 +14,7 @@ import {
 	occurrenceTimes,
 	overridesBySlot,
 	type RuleProgress,
+	type SeriesDate,
 } from "./expand.js";
 import {
 	type ParsedCalendar,
@@ -53,7 +58,10 @@ export interface ScopedWriteInput {
 	scope: RecurrenceScopeValue;
 	/** ISO 8601 UTC instant naming the occurrence the write was made from, or `""`. */
 	recurrenceId: string;
-	/** UID the resource a `Following` split creates is written under. */
+	/**
+	 * UID the resource a `Following` split creates is written under. The date it
+	 * was split at comes behind it.
+	 */
 	followingUid: string;
 }
 
@@ -64,6 +72,9 @@ export const followingUidPrefix = (icalUid: string): string =>
 
 export const followingUidOf = (icalUid: string, id: string): string =>
 	`${followingUidPrefix(icalUid)}${id}`;
+
+/** The date in the UID of a later part, which no later edit of it changes. */
+const SPLIT_AT = /\/following\/.+\/(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z)?)$/;
 
 interface FoundOccurrence {
 	/** The rule slot, in whatever form the master's DTSTART is written in. */
@@ -1288,9 +1299,11 @@ const scopedUpdate = async (
 		);
 		if (!rest.ok) return rest;
 	}
+	const { slot, slotUtc } = occurrence;
+	const uid = `${input.followingUid}/${slot.isDate ? slot.toString() : slotUtc}`;
 	for (const component of [tail.value.master, ...tail.value.overrides]) {
 		component.removeAllProperties("uid");
-		component.addPropertyWithValue("uid", input.followingUid);
+		component.addPropertyWithValue("uid", uid);
 	}
 
 	const following = await applyToAll(
@@ -1380,3 +1393,62 @@ export const applyScopedDelete = (
 	input: ScopedWriteInput,
 ): Promise<CalendarResult<ScopedWrite>> =>
 	refusing(() => scopedDelete(calendar, collectionTimezone, input));
+
+const GIVES_SEVERAL_A_DAY =
+	/FREQ=(HOURLY|MINUTELY|SECONDLY)|BY(HOUR|MINUTE|SECOND)=\d+,/i;
+
+/**
+ * An event that is saved again as it was before a split, without the dates that
+ * are in a later part now. `uids` are those of the later parts.
+ *
+ * The first part ends before the day it was split at, because the new text can
+ * have another hour. Only a series with several dates a day ends at the moment
+ * itself.
+ */
+export const withoutLaterParts = (
+	fields: CalendarEventFields,
+	collectionTimezone: string,
+	uids: readonly string[],
+): Promise<CalendarResult<CalendarEventFields>> =>
+	refusing(async () => {
+		const splits = uids.flatMap((uid) => SPLIT_AT.exec(uid)?.[1] ?? []);
+		if (splits.length === 0 || fields.recurrenceRule === "") {
+			return { ok: true, value: fields };
+		}
+		const built = await buildEventCalendar(fields, "series");
+		if (!built.ok) return built;
+		const series = await parseCalendar(built.value);
+		if (!series.ok) return series;
+
+		const zone = fields.allDay ? collectionTimezone : fields.timeZone;
+		const byMoment = GIVES_SEVERAL_A_DAY.test(fields.recurrenceRule);
+		const isLater = ({ time, instantMs }: SeriesDate): boolean =>
+			splits.some((split) => {
+				const splitMs = Date.parse(split);
+				if (split.length === 10) return time.toString().slice(0, 10) >= split;
+				if (byMoment) return instantMs >= splitMs;
+				return civilDay(time) >= civilDay(onClockOf(zone, splitMs));
+			});
+		let first: SeriesDate | undefined;
+		for (const date of datesOf(series.value, collectionTimezone)) {
+			if (!isLater(date)) continue;
+			first = date;
+			break;
+		}
+		if (!first) return { ok: true, value: fields };
+
+		const kept = await scopedDelete(series.value, collectionTimezone, {
+			scope: RecurrenceScope.Following,
+			recurrenceId: first.isoUtc,
+			followingUid: "",
+		});
+		if (!kept.ok) return kept;
+		if (kept.value.kind === "Delete") {
+			return calendarFailure(
+				"UnsplittableSeries",
+				"The later dates of this series are an event of their own, so it has to start before them.",
+			);
+		}
+		const rule = series.value.master.getFirstPropertyValue("rrule");
+		return { ok: true, value: { ...fields, recurrenceRule: String(rule) } };
+	});

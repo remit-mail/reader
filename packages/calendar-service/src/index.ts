@@ -167,6 +167,7 @@ export {
 	type RecurrenceScopeValue,
 	type ScopedWrite,
 	type ScopedWriteInput,
+	withoutLaterParts,
 } from "./scope.js";
 export {
 	askCalendarFeed,
