@@ -15,6 +15,7 @@ import {
 	MessageStatus,
 	SpamKind,
 } from "@remit/domain-enums";
+import { findSender, isSameAddress, mergeSenderFlags } from "./find-sender.js";
 import type { FlagPushService } from "./flag-push.js";
 import type { MessageMoveService } from "./message-move.js";
 import { removeSpamLabels } from "./spam/spam-labels.js";
@@ -122,7 +123,7 @@ export class SpamReportService {
 
 	/**
 	 * The list form answers `[]` for a row that is not there, where the single
-	 * form throws — absence is a case both callers handle, not a fault.
+	 * form throws — absence is a case the caller handles, not a fault.
 	 */
 	private senderIsKnown = async (
 		accountConfigId: string,
@@ -194,12 +195,11 @@ export class SpamReportService {
 
 		const from = await this.resolveFromAddress(accountConfigId, messageId);
 		const account = await this.accountService.get(accountId);
-		const isOwnAddress =
-			from.normalizedEmail.toLowerCase() === account.email.toLowerCase();
+		const isOwnAddress = isSameAddress(from.normalizedEmail, account.email);
 
 		if (!isOwnAddress) {
 			await this.ensureSenderAddress(accountConfigId, from);
-			await this.addressService.mergeFlags(accountConfigId, from.addressId, {
+			await mergeSenderFlags(this.addressService, accountConfigId, from, {
 				blocked: { value: true, setAt: now, setBy },
 			});
 		}
@@ -283,8 +283,13 @@ export class SpamReportService {
 		const { accountConfigId, accountId, messageId, setBy } = params;
 
 		const from = await this.resolveFromAddress(accountConfigId, messageId);
-		if (await this.senderIsKnown(accountConfigId, from.addressId)) {
-			await this.addressService.mergeFlags(accountConfigId, from.addressId, {
+		const sender = await findSender(
+			this.addressService,
+			accountConfigId,
+			from.normalizedEmail,
+		);
+		if (sender) {
+			await mergeSenderFlags(this.addressService, accountConfigId, sender, {
 				blocked: null,
 			});
 		}
@@ -386,11 +391,11 @@ export class SpamReportService {
 		setBy: string,
 	): Promise<NeverSpamGrant | undefined> => {
 		const account = await this.accountService.get(accountId);
-		if (from.normalizedEmail.toLowerCase() === account.email.toLowerCase()) {
+		if (isSameAddress(from.normalizedEmail, account.email)) {
 			return undefined;
 		}
 		await this.ensureSenderAddress(accountConfigId, from);
-		await this.addressService.mergeFlags(accountConfigId, from.addressId, {
+		await mergeSenderFlags(this.addressService, accountConfigId, from, {
 			neverSpam: { value: true, setAt: Date.now(), setBy },
 		});
 		return {

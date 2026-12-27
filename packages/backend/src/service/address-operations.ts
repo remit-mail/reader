@@ -10,6 +10,7 @@ import type {
 } from "@remit/data-ports";
 import { ForbiddenError } from "@remit/data-ports/errors";
 import { AddressFlagKey } from "@remit/domain-enums";
+import { mergeSenderFlags } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
 import { requestNeverSpamBackApply } from "./never-spam.js";
 
@@ -85,9 +86,10 @@ export const updateAddressFor = async (
 	}
 	const patch = buildFlagsPatch(input);
 	if (Object.keys(patch).length === 0) return toAddressResponse(existing);
-	const updated = await client.address.mergeFlags(
+	const updated = await mergeSenderFlags(
+		client.address,
 		accountConfigId,
-		addressId,
+		existing,
 		patch,
 	);
 	const flag = backApplyCategoryFlag(patch);

@@ -130,6 +130,7 @@ export {
 	soughtMailsOf,
 	strayRowsOf,
 } from "./find-mail.js";
+export { mergeSenderFlags } from "./find-sender.js";
 export {
 	type FlagPushConfig,
 	type FlagPushEvent,

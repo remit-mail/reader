@@ -1219,6 +1219,34 @@ describe("body sync and the quarantine", () => {
 	});
 });
 
+describe("the choices for a sender whose domain has special letters", () => {
+	const PUNY = "info@xn--bcher-kva.example";
+	const FROM_PUNY = eml({ From: `Shop <${PUNY}>` });
+
+	it("files a blocked sender's mail to Junk", async () => {
+		await flagSender(PUNY, { blocked: { value: true, setAt: 1 } });
+		const messageId = await arrive(FROM_PUNY);
+
+		await sync(bodySync({ placement: true }), [messageId]);
+
+		assert.equal((await messageRow(messageId)).mailboxId, world.junk.mailboxId);
+	});
+
+	it("applies the category and the unsubscribe choice", async () => {
+		await flagSender(PUNY, {
+			category: { value: MessageCategory.social, setAt: 1 },
+			unsubscribed: { value: true, setAt: 1 },
+		});
+		const messageId = await arrive(FROM_PUNY);
+
+		await sync(bodySync({ unsubscribe: true }), [messageId]);
+
+		const [thread] = await threadRows(messageId);
+		assert.equal(thread.category, MessageCategory.social);
+		assert.equal(thread.isRead, true);
+	});
+});
+
 describe("counting the sender of a stored mail", () => {
 	const inboundCounts = async (email: string): Promise<number[]> => {
 		const { accountConfigId } = world.account;
