@@ -52,7 +52,8 @@ describe("resolveSmtpConfig", () => {
 			stubSecrets([]),
 		);
 		assert.equal(result.ok, false);
-		if (!result.ok) assert.match(result.reason, /SMTP not configured/);
+		if (!result.ok)
+			assert.match(result.reason, /has no mail server to send with/);
 	});
 
 	it("returns missing when smtpEnabled is absent (legacy row not yet backfilled)", async () => {

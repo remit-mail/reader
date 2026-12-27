@@ -113,9 +113,9 @@ describe("filing a sent message", () => {
 		assert.equal(a.w.imap.connections, 0);
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);
-		assert.match(
-			String(row?.lastError),
-			/no folder appointed to the Sent role/,
+		assert.equal(
+			row?.lastError,
+			"This message was sent, but remit found no Sent folder in this account for the copy. Choose one in Settings for your next messages.",
 		);
 	});
 
@@ -144,13 +144,18 @@ describe("filing a sent message", () => {
 
 	it("settles the row as unfiled on the last attempt instead of dead-lettering it", async () => {
 		const a = await arrange();
-		a.w.imap.failNext.APPEND = new Error("Mailbox is full");
+		a.w.imap.failNext.APPEND = Object.assign(new Error("Command failed"), {
+			responseText: "Mailbox is full",
+		});
 
 		await run(a, 3);
 
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);
-		assert.match(String(row?.lastError), /Mailbox is full/);
+		assert.equal(
+			row?.lastError,
+			"This message was sent, but remit couldn't store a copy in Sent. You don't need to send it again. The server said: Mailbox is full",
+		);
 	});
 
 	it("names a file that is gone on the row, and by its id in the log", async () => {

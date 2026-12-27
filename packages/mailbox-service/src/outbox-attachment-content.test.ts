@@ -120,10 +120,8 @@ describe("loadOutboxAttachmentContents", () => {
 			() => loadOutboxAttachmentContents(deps, OWNER, NOW),
 			(error: unknown) => {
 				assert.ok(error instanceof OutboxAttachmentUnavailableError);
-				assert.equal(
-					error.answer,
-					'"gone.txt" could not be read: nothing is stored at key/gone',
-				);
+				assert.equal(error.filename, "gone.txt");
+				assert.match(error.message, /nothing is stored at key\/gone$/);
 				return true;
 			},
 		);
@@ -143,10 +141,7 @@ describe("loadOutboxAttachmentContents", () => {
 			() => loadOutboxAttachmentContents(deps, OWNER, NOW),
 			(error: unknown) => {
 				assert.ok(error instanceof OutboxAttachmentUnavailableError);
-				assert.equal(
-					error.answer,
-					'"payroll.txt" could not be read: storage failed (S3 is down)',
-				);
+				assert.equal(error.filename, "payroll.txt");
 				assert.equal(
 					error.message,
 					"Attachment payroll could not be read: storage failed (S3 is down)",

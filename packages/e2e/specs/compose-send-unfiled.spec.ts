@@ -55,6 +55,10 @@ const QUIET_WINDOW_MS = 6_000;
 
 const SENT_FOLDER = "Sent";
 
+/** The server's own sentence, which the app shows word for word. */
+const REASON =
+	"This message was sent, but remit found no Sent folder in this account for the copy. Choose one in Settings for your next messages.";
+
 const BODY = "Delivered to a recipient, and filed in no folder of mine.";
 
 /**
@@ -250,7 +254,7 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 				what: "the outbox row to settle as sent but unfiled",
 			},
 		);
-		expect(settled.lastError ?? "").toContain("Sent, but not filed");
+		expect(settled.lastError).toBe(REASON);
 
 		openTheGate?.();
 
@@ -294,7 +298,7 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 		const row = page.locator("[data-list-row]").filter({ hasText: subject });
 		await expect(row).toBeVisible({ timeout: 30_000 });
 		await expect(row).toContainText("Sent, not filed");
-		await expect(row).toContainText("no folder appointed to the Sent role");
+		await expect(row).toContainText(REASON);
 		await expectNoFatalOverlay(page);
 	});
 });

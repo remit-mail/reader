@@ -140,7 +140,7 @@ const savesSentCopy = async (
 };
 
 const UNFILED_NOT_QUEUED =
-	"Sent, but not filed: the copy for the Sent folder could not be queued.";
+	"This message was sent, but remit couldn't store a copy in Sent. You don't need to send it again.";
 
 /**
  * Every re-auth branch settles the row with this, because the row is the only
@@ -151,7 +151,7 @@ const REAUTH_REQUIRED =
 	"This account needs to be reconnected before it can send. Open Settings → Accounts and choose Reconnect, then send this message again.";
 
 const UNFILED_CONNECTION_LOST =
-	"The connection to the outgoing server dropped during the send, so this message may already have been delivered. Check with the recipient before sending it again.";
+	"The connection to the mail server dropped during the send, so this message may already have been delivered. Check with the recipient before sending it again.";
 
 /**
  * Why a message stopped at its files, in words the Outbox can show. A `failed`
@@ -160,14 +160,36 @@ const UNFILED_CONNECTION_LOST =
  */
 const attachmentFailureReason = (error: unknown): string =>
 	error instanceof OutboxAttachmentUnavailableError
-		? `${error.answer}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
-		: `The files on this message could not be read (${error instanceof Error ? error.message : String(error)}), so it was not sent. Send it again.`;
+		? `"${error.filename}" could not be read, so this message was not sent. Remove it, attach it again, and send.`
+		: "The files on this message could not be read, so it was not sent. Send it again.";
 
 const UNFILED_SEND_STOPPED =
 	"Sending stopped before the result was stored, so this message may already have been delivered. Check with the recipient before sending it again.";
 
 const FAILED_BEFORE_SENDING =
 	"Something went wrong before this message could be sent, so it was not sent. Send it again.";
+
+const UNREACHABLE =
+	"Remit couldn't connect to the mail server. Send this message again later.";
+
+const UNAVAILABLE =
+	"The mail server can't take this message right now. Send it again later.";
+
+const SIGN_IN_REFUSED =
+	"The mail server refused the sign-in. Check the password of this account in Settings, then send this message again.";
+
+/** Why nothing of a message left. The system code is for the log. */
+const connectionFailureReason = (error: SmtpConnectionError): string => {
+	if (error instanceof StartTlsMissingError) return error.message;
+	const { kind, response } = error;
+	if (!response) return kind === "auth" ? SIGN_IN_REFUSED : UNREACHABLE;
+	return `${kind === "auth" ? SIGN_IN_REFUSED : UNAVAILABLE} The server said: ${response}`;
+};
+
+const refusalReason = ({ response }: SendResult): string =>
+	response
+		? `The mail server refused this message: ${response}`
+		: FAILED_BEFORE_SENDING;
 
 /**
  * Write how a message stands, and throw when its row changed since it was read.
@@ -579,9 +601,12 @@ const sendQueued = async (
 			const settled = err.afterData
 				? {
 						status: OutboxMessageStatus.unfiled,
-						lastError: `${UNFILED_CONNECTION_LOST} (${err.message})`,
+						lastError: UNFILED_CONNECTION_LOST,
 					}
-				: { status: OutboxMessageStatus.failed, lastError: err.message };
+				: {
+						status: OutboxMessageStatus.failed,
+						lastError: connectionFailureReason(err),
+					};
 			await settleClaim(settled);
 			// Terminal and never re-thrown, so the handler-outcome series
 			// records this record as a success. Counted here or it is invisible.
@@ -590,6 +615,7 @@ const sendQueued = async (
 				{
 					outboxMessageId,
 					errorKind: err.kind,
+					error: err.message,
 					receiveCount,
 					status: settled.status,
 				},
@@ -686,7 +712,7 @@ const sendQueued = async (
 
 		await settleClaim({
 			status: OutboxMessageStatus.failed,
-			lastError: result.error?.message,
+			lastError: refusalReason(result),
 			lastSmtpCode: result.smtpCode,
 		});
 		// Terminal and never re-thrown, so the handler-outcome series records
@@ -707,7 +733,7 @@ const sendQueued = async (
 	// Permanent failure - mark as failed, don't throw (no retry)
 	await settleClaim({
 		status: OutboxMessageStatus.failed,
-		lastError: result.error?.message,
+		lastError: refusalReason(result),
 		lastSmtpCode: result.smtpCode,
 	});
 	log.error(

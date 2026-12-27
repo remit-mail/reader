@@ -375,9 +375,9 @@ describe("handleSendMessage", () => {
 		assert.deepEqual(w.requests, []);
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
-		assert.match(
-			String(row.lastError),
-			/^"payroll\.xlsx" could not be read: .*, so this message was not sent\. Remove "payroll\.xlsx", attach it again, and send\.$/,
+		assert.equal(
+			row.lastError,
+			'"payroll.xlsx" could not be read, so this message was not sent. Remove it, attach it again, and send.',
 		);
 	});
 
@@ -477,7 +477,7 @@ describe("handleSendMessage", () => {
 		assert.deepEqual(w.requests, [], "send must not be attempted");
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.blocked);
-		assert.match(String(row.lastError), /SMTP not configured/);
+		assert.match(String(row.lastError), /has no mail server to send with/);
 		assert.deepEqual(w.queue.sent, [], "must not enqueue APPEND_SENT_MESSAGE");
 	});
 
@@ -492,6 +492,10 @@ describe("handleSendMessage", () => {
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
 		assert.equal(row.lastSmtpCode, 554);
+		assert.equal(
+			row.lastError,
+			"The mail server refused this message: 554 5.7.1 Rejected",
+		);
 		assert.deepEqual(w.queue.sent, []);
 		const address = await w.repos.address.getAddress("cfg-1", bob);
 		assert.equal(address.outboundCount ?? 0, 0);
@@ -534,7 +538,7 @@ describe("handleSendMessage", () => {
 
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.unfiled);
-		assert.match(String(row.lastError), /could not be queued/);
+		assert.match(String(row.lastError), /^This message was sent, but /);
 	});
 
 	it("drops the event when the account is deleted (tombstone fence)", async () => {
@@ -718,7 +722,10 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal(mailsTaken(w), 0);
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
-		assert.match(String(row.lastError), /ECONNREFUSED/);
+		assert.equal(
+			row.lastError,
+			"Remit couldn't connect to the mail server. Send this message again later.",
+		);
 	});
 
 	it("keeps its job when it loses the row to a delivery that is sending", async () => {
@@ -1474,7 +1481,10 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		);
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
-		assert.match(String(row.lastError), /authentication failed/);
+		assert.equal(
+			row.lastError,
+			"The mail server refused the sign-in. Check the password of this account in Settings, then send this message again. The server said: 535 5.7.8 Bad credentials",
+		);
 		assert.deepEqual(w.failures, ["auth"]);
 	});
 
@@ -1489,7 +1499,10 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
-		assert.match(String(row.lastError), /ECONNREFUSED/);
+		assert.equal(
+			row.lastError,
+			"Remit couldn't connect to the mail server. Send this message again later.",
+		);
 		assert.deepEqual(w.failures, ["network"]);
 	});
 

@@ -6,6 +6,9 @@ import {
 } from "@remit/secrets-service";
 import type { SmtpServerConfig } from "@remit/smtp-service";
 
+const NO_MAIL_SERVER =
+	"This account has no mail server to send with. Add one in Settings, then send this message again.";
+
 export interface SmtpConfigMissing {
 	ok: false;
 	reason: string;
@@ -59,7 +62,7 @@ export const resolveSmtpConfig = async (
 	credentials?: SmtpCredentials,
 ): Promise<ResolvedSmtpConfig> => {
 	if (!account.smtpEnabled || !account.smtpHost) {
-		return { ok: false, reason: "SMTP not configured for this account" };
+		return { ok: false, reason: NO_MAIL_SERVER };
 	}
 
 	const smtpHost = account.smtpHost;
