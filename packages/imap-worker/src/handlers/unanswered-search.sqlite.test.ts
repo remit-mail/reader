@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, describe, it, type TestContext } from "node:test";
-import type { MailboxItem } from "@remit/data-ports";
+import type { MailboxItem, MessageItem } from "@remit/data-ports";
 import { abandonedMutationOf } from "@remit/data-ports/message-settlement";
 import {
 	MailboxSpecialUse,
@@ -93,8 +93,11 @@ const arrange = async () => {
 	/** Runs these jobs and all that they send, and says how many were a search. */
 	const finish = async (jobs = sent(), ctx = w.ctx()): Promise<number> => {
 		let searches = 0;
+		let ran = 0;
 		for (let next = jobs; next.length > 0; next = sent()) {
 			for (const job of next) {
+				ran += 1;
+				assert.ok(ran < 100, "the jobs keep sending each other");
 				if (job.type === "PLACEMENT_MOVE_PUSH") searches += 1;
 				for (const attempt of ATTEMPTS) {
 					const isDone = await run(job, ctx, attempt).then(
@@ -355,6 +358,44 @@ describe("labelled mails with copies that were deleted together", () => {
 			}
 		});
 	}
+});
+
+describe("a labelled mail whose copy is on its way out", () => {
+	it("is left without an answer, and doesn't have its folder searched again and again for the others", async () => {
+		const a = await arrange();
+		const { w, folders, finish, sent } = a;
+		const mails = [
+			await labelled(w, folders.Projects),
+			await labelled(w, folders.Projects),
+		];
+		const copies: string[] = [];
+		for (const message of mails) {
+			copies.push(await copyInArchive(a, message, "same"));
+		}
+		sent();
+		for (const { messageId } of mails) {
+			const { Projects, Trash } = folders;
+			await askFor("move to Trash", w, messageId, Projects, Trash);
+		}
+		w.imap.empty("Projects");
+		for (const job of sent()) await run(job, w.ctx(), 1);
+		await finish(undefined, away(w));
+		const mark = (status: MessageItem["status"]) =>
+			w.client.message.transitionPlacement(copies[0], {}, { status });
+
+		await mark(MessageStatus.deleting);
+		await w.sync(folders.Projects.mailboxId);
+		assert.equal(await finish(), 1);
+		await assertShown(w, mails[0], "move to Trash", MessageSyncStatus.failed);
+
+		await mark(MessageStatus.active);
+		await w.sync(folders.Projects.mailboxId);
+		await finish();
+		for (const [at, { messageId }] of mails.entries()) {
+			assert.equal(await w.row(messageId), undefined);
+			assert.equal(await labels(w, copies[at]), 1);
+		}
+	});
 });
 
 describe("a mail that Trash no longer has when Empty Trash is pressed", () => {

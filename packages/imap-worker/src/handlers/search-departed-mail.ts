@@ -232,10 +232,6 @@ const search = async (
 	);
 	const among = soughtBefore && new Set(soughtBefore);
 	const rows = new Map<string, RowPlacement>();
-	const keep = (row: RowPlacement) =>
-		messageService.transitionPlacement(row.messageId, asRead(row), {
-			syncStatus: MessageSyncStatus.abandoned,
-		});
 	const addDeparted = async (some: readonly RowPlacement[]) => {
 		const departed = await askSource((connection) =>
 			departedOf(connection, some),
@@ -269,6 +265,10 @@ const search = async (
 	if (rows.size === 0) return true;
 
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0, handedOver: 0 };
+	const keep = (row: RowPlacement) =>
+		messageService.transitionPlacement(row.messageId, asRead(row), {
+			syncStatus: MessageSyncStatus.abandoned,
+		});
 	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
 	const isAsked = (row: RowPlacement) =>
 		isOwn(row) ||

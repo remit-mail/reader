@@ -253,11 +253,11 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   status: MessageStatus = MessageStatus.active;
 
-  @doc("Sync status for move/delete operations, read as a pair with `status` (imap-mutations R3). The `synced` column default only applies to a row written without the field: the repository always supplies one, and an ordinary inbound sync writes `pending`, which nothing later promotes. So `pending` here does not mean an outstanding move or delete — `status` names that, `failed` marks an attempt about to be redelivered, and `abandoned` marks a mutation that gave up.")
+  @doc("Sync status for move/delete operations, read as a pair with `status` (imap-mutations R3). The `synced` column default only applies to a row written without the field: the repository always supplies one, and an ordinary inbound sync writes `pending`, which nothing later promotes. So `pending` here does not mean an outstanding move or delete — `status` names that. `failed` marks an attempt about to be redelivered, or on an `active` row a mutation that gave up while no search has an answer yet, and `abandoned` marks one that gave up with an answer.")
   @visibility(Lifecycle.Read)
   syncStatus: MessageSyncStatus = MessageSyncStatus.synced;
 
-  @doc("Which mutation gave up on this message. A give-up only while `syncStatus` is `abandoned`. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. On an `active` and `synced` row `delete` marks a mail that a cut-off erase may have taken. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that writes `abandoned`, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
+  @doc("Which mutation gave up on this message. A give-up only on an `active` row whose `syncStatus` is `abandoned` or `failed`. On a `deleting` row `delete` marks a permanent delete of its own and `none` marks Empty Trash. On an `active` and `synced` row `delete` marks a mail that a cut-off erase may have taken. It is `none` everywhere else, so the absent state is a named value rather than a missing attribute. Written by the same transition that gives the row back, because a hand-back sets `status` back to `active` and that is the field which named the mutation.")
   @visibility(Lifecycle.Read)
   abandonedMutation: MessageMutation = MessageMutation.none;
 
