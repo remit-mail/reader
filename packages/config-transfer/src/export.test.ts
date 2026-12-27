@@ -7,7 +7,6 @@ import {
 	composeFolderRoleAppointmentLabelName,
 	composeFolderRoleAppointmentName,
 } from "@remit/data-ports/folder-role";
-import { AccountAuthType } from "@remit/domain-enums";
 import { ConfigExportRefusedError, readConfigForExport } from "./export.js";
 import {
 	ACCOUNT_CONFIG_ID,
@@ -48,7 +47,8 @@ const oauthAccount = (): AccountItem =>
 		accountId: OAUTH_ACCOUNT_ID,
 		email: "work@example.com",
 		username: "work@example.com",
-		authType: "oauthMicrosoft",
+		authType: "oauth",
+		provider: "microsoft",
 		imapHost: "outlook.office365.com",
 		smtpEnabled: false,
 		smtpHost: "",
@@ -259,7 +259,8 @@ test("a stored credential never survives the read", async () => {
 			accountId: OAUTH_ACCOUNT_ID,
 			email: "work@example.com",
 			username: "work@example.com",
-			authType: "oauthMicrosoft",
+			authType: "oauth",
+			provider: "microsoft",
 			oauthRefreshTokenHash: "enc:v1:not-a-real-token",
 			oauthTokenUpdatedAt: 1750000000,
 		}),
@@ -574,20 +575,6 @@ test("a flag the format cannot carry is refused by address and by flag", async (
 		);
 		return true;
 	});
-});
-
-test("a Microsoft account exports the same from both forms of its row", async () => {
-	const fixture = fullFixture();
-	const before = await exportFixture(fixture);
-	fixture.accounts = fixture.accounts.map((account) =>
-		account.authType === AccountAuthType.OauthMicrosoft
-			? { ...account, authType: AccountAuthType.Oauth, provider: "microsoft" }
-			: account,
-	);
-
-	const { accounts } = await exportFixture(fixture);
-
-	assert.deepEqual(accounts, before.accounts);
 });
 
 test("an account the format refuses is named by its address", async () => {

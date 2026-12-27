@@ -43,6 +43,7 @@ import {
 import {
 	type FolderRole,
 	foldersSpamCheckKeepsOutOf,
+	type ProviderList,
 } from "@remit/mail-oauth-service";
 import {
 	isStorageNotFoundError,
@@ -384,6 +385,7 @@ interface BatchLookups {
 	ownAddresses: () => Promise<string[]>;
 	/** Of the connection that fetched the mail: the mail's own provider. */
 	imapHost: string;
+	providers: ProviderList;
 	spamCheckKeepsOutOf: () => Promise<readonly FolderRole[]>;
 	spamSettings: () => Promise<SpamSettingsItem>;
 }
@@ -1035,6 +1037,7 @@ export class BodySyncService {
 			accountConfigId,
 			parsed,
 			bodyOrigin,
+			lookups.providers,
 		);
 
 		const senderPlacement = once(() =>
@@ -1825,6 +1828,7 @@ export class BodySyncService {
 		rulesAreRetried: boolean,
 	): BatchLookups {
 		const { filterPipeline, classifierConfig } = this;
+		const providers = once(() => this.spamConfig.providers());
 		const filterService =
 			this.filterConfig?.filterService ?? this.calendarConfig?.filterService;
 		const activeFilters = once(async () =>
@@ -1864,9 +1868,9 @@ export class BodySyncService {
 				).map((account) => account.email),
 			),
 			imapHost,
-			spamCheckKeepsOutOf: once(() =>
-				foldersSpamCheckKeepsOutOf(this.spamConfig.providers, imapHost),
-			),
+			providers,
+			spamCheckKeepsOutOf: () =>
+				foldersSpamCheckKeepsOutOf(providers, imapHost),
 			spamSettings: once(() =>
 				readResolvedSpamSettings(this.spamConfig, accountConfigId),
 			),

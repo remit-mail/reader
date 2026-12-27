@@ -10,7 +10,6 @@ import {
 } from "@remit/backend/client";
 import { createRemitClient } from "@remit/backend/create-remit-client";
 import { handlers } from "@remit/backend/handlers";
-import { providersFromEnv } from "@remit/backend/providers-from-env";
 import { buildSharedDeps } from "@remit/backend/shared-deps";
 import type {
 	AccountItem,
@@ -42,6 +41,7 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import type { Logger } from "@remit/logger";
 import type { ProviderList } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	eml,
 	FakeImapServer,
@@ -106,6 +106,8 @@ export const unnamedMail = (body = "the one"): Buffer =>
 	);
 
 export interface FolderOptions {
+	/** The special use that the server says it has. */
+	flag?: MailboxSpecialUseValue;
 	specialUse?: MailboxSpecialUseValue;
 	uidValidity?: number;
 	cursorState?: MailboxItem["cursorState"];
@@ -127,7 +129,7 @@ export interface SeededMessage {
  * delivered to the server, then synced.
  */
 export const openStore = async (
-	providers: ProviderList = providersFromEnv({}),
+	providers: ProviderList = async () => [{ provider: madeUpProvider() }],
 ): Promise<{
 	client: RemitClient;
 	world: (
@@ -264,7 +266,10 @@ const createWorld = async (
 		options: FolderOptions = {},
 	): Promise<MailboxItem> => {
 		const uidValidity = options.uidValidity ?? 1;
-		imap.addFolder(path, { uidValidity });
+		imap.addFolder(path, {
+			uidValidity,
+			attributes: options.flag && [`\\${options.flag}`],
+		});
 		const created = await client.mailbox.create({
 			accountId: account.accountId,
 			namespacePrefix: "",
@@ -282,6 +287,7 @@ const createWorld = async (
 			lastMessageSyncAt: 0,
 			statusRefused: false,
 			syncStatus: "synced",
+			specialUse: options.flag && [options.flag],
 		});
 		if (created.outcome !== "Created") {
 			throw new Error(`${path} could not be created: ${created.outcome}`);

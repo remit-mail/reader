@@ -10,7 +10,6 @@ import type {
 import { AccountDetailOperations, AccountOperations } from "./account.js";
 import {
 	AccountSignInOperations,
-	MicrosoftOAuthOperations,
 	OAuthOperations,
 	oauthCallback,
 } from "./account-oauth.js";
@@ -78,7 +77,6 @@ export const handlers = {
 	...ConnectedAppOperations,
 	...AccountOperations,
 	...AccountDetailOperations,
-	...MicrosoftOAuthOperations,
 	...OAuthOperations,
 	...AccountSignInOperations,
 	...MailboxOperations,
@@ -125,7 +123,6 @@ export const handlers = {
 >;
 
 export const publicHandlers = {
-	MicrosoftOAuthOperations_microsoftOAuthCallback: oauthCallback,
 	OAuthOperations_oauthCallback: oauthCallback,
 	CalendarNotificationOperations_receiveCalendarNotification:
 		receiveCalendarNotification,

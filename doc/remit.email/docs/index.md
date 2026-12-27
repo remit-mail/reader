@@ -7,7 +7,7 @@ description: Mail on your own hardware, as a client over the mailbox you already
 
 An email client you run yourself. It connects to the IMAP/SMTP mailbox you already have, keeps a local copy of your mail, and serves a fast web app to read, search and send from. IMAP stays the source of truth. Reader is a client over your mailbox; your mail keeps living where it lives today. You migrate nothing, and turning Reader off costs you nothing.
 
-The software that reads your mail stays on your hardware too. Classification and search are computed on the box that runs Reader. Message content goes to your mail server over IMAP and SMTP, and nowhere else.
+The software that reads your mail stays on your hardware too. Classification and search are computed on the box that runs Reader, and message content goes to your mail server over IMAP and SMTP. It goes to another service only when somebody sets one up, and [Security](security/) says which ones there are.
 
 ## What you get
 
@@ -35,7 +35,6 @@ A 2 vCPU / 4 GB box is enough. [Install](getting-started/install/) walks through
 - [The command line](getting-started/command-line/): read, write and tidy your mail in a terminal.
 - [Architecture](architecture/overview/): how the pieces fit, and the rules that keep IMAP the source of truth.
 - [Operations](operations/deployment/): running it, backing it up, updating it.
-- [Security](security/): the model as it stands, and what is still planned.
-- [Roadmap](roadmap/): where this is going.
+- [Security](security/): what is protected, and what leaves the box.
 
 Reader is MIT licensed, and the open core of a larger system. The repository holds everything needed to run it on a single machine.

@@ -1,47 +1,27 @@
 import { AccountService } from "@remit/domain-enums";
-import {
-	type AccountServiceName,
-	orderServices,
-} from "@remit/mail-oauth-service";
+import type { AccountServiceName } from "@remit/mail-oauth-service";
 
-const GRAPH_RESOURCE = "https://graph.microsoft.com/";
-
-const SESSION_SCOPES = ["offline_access", "openid", "email"];
-
-const IDENTITY_SCOPES = new Set([...SESSION_SCOPES, "profile"]);
-
-export const MICROSOFT_SERVICE_SCOPES: Readonly<
-	Record<AccountServiceName, readonly string[]>
-> = {
-	[AccountService.Mail]: [
-		"https://outlook.office.com/IMAP.AccessAsUser.All",
-		"https://outlook.office.com/SMTP.Send",
-	],
-	[AccountService.Calendar]: [`${GRAPH_RESOURCE}Calendars.Read`],
-};
-
-export const microsoftScopes = (
-	services: readonly AccountServiceName[],
-): string[] => [
-	...orderServices(services).flatMap(
-		(service) => MICROSOFT_SERVICE_SCOPES[service],
-	),
-	...SESSION_SCOPES,
+const MAIL_SCOPES = [
+	"https://outlook.office.com/IMAP.AccessAsUser.All",
+	"https://outlook.office.com/SMTP.Send",
 ];
 
-export const normalizeMicrosoftScopes = (scope: string | undefined): string[] =>
-	(scope ?? "")
-		.split(" ")
-		.filter((name) => name.length > 0 && !IDENTITY_SCOPES.has(name))
-		.map((name) => (name.includes("://") ? name : `${GRAPH_RESOURCE}${name}`));
+export const MICROSOFT_SCOPES = [
+	...MAIL_SCOPES,
+	"offline_access",
+	"openid",
+	"email",
+].join(" ");
+
+/** Without the ones that only say who signed in, which are no address. */
+export const givenScopes = (scope = ""): string[] =>
+	scope.split(" ").filter((name) => name.includes("://"));
 
 export const microsoftServicesGranted = (
 	grantedScopes: readonly string[],
 ): AccountServiceName[] => {
-	const granted = new Set(grantedScopes.map((scope) => scope.toLowerCase()));
-	return Object.values(AccountService).filter((service) =>
-		MICROSOFT_SERVICE_SCOPES[service].every((scope) =>
-			granted.has(scope.toLowerCase()),
-		),
-	);
+	const granted = grantedScopes.map((scope) => scope.toLowerCase());
+	return MAIL_SCOPES.every((scope) => granted.includes(scope.toLowerCase()))
+		? [AccountService.Mail]
+		: [];
 };

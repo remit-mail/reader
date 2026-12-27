@@ -15,17 +15,24 @@ import { connectAccount, toAccountSignIn } from "@remit/backend/sign-in";
 import type { AccountItem, CalendarCollectionItem } from "@remit/data-ports";
 import { AccountService, AccountSignInState } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import {
+	type ProcessContext,
+	processEvent,
+	type WorkerEvent,
+} from "@remit/imap-worker/process";
+import {
+	mail,
+	openStore,
+	type World,
+} from "@remit/imap-worker/test-helpers/test-world";
 import { noopLogger } from "@remit/logger";
 import {
 	type AccountServiceName,
+	connectProvider,
 	createAccessTokenService,
 	type ListedProvider,
 } from "@remit/mail-oauth-service";
-import { googleProvider } from "@remit/provider-google";
-import type { ProcessContext } from "../context.js";
-import type { WorkerEvent } from "../events.js";
-import { processEvent } from "../processor.js";
-import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import { googlePlugin } from "./provider.js";
 
 const PERSON = "ada@example.com";
 const GUEST = "guest@example.org";
@@ -55,21 +62,22 @@ beforeEach(async () => {
 	google = await startFakeGoogle();
 	await google.addAccount({ email: PERSON });
 	const { imap, smtp } = await google.mailServers();
-	listed = googleProvider({
-		client: {
+	listed = connectProvider(
+		googlePlugin,
+		{
 			clientId: google.client.id,
 			clientSecret: google.client.secret,
 			redirectUri: "https://remit.example/callback",
 			services: [AccountService.Mail, AccountService.Calendar],
 		},
-		overrides: {
+		{
 			authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 			tokenEndpoint: `${google.origin}/token`,
 			calendarApi: `${google.origin}/calendar/v3`,
 			imapServer: imap,
 			smtpServer: smtp,
 		},
-	});
+	);
 	const { signIn } = listed.provider;
 	const { refresh } = signIn;
 	beforeRefresh = nothing;

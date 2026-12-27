@@ -1324,7 +1324,7 @@ namespace RemitApi {
   }
 
   // ============================================
-  // Microsoft OAuth Operations
+  // Sign-in with a provider
   // ============================================
 
   model SignInStartAgainPage {
@@ -1332,61 +1332,6 @@ namespace RemitApi {
     @header contentType: "text/html; charset=utf-8";
     @body page: string;
   }
-
-  model MicrosoftOAuthStartRequest {
-    @doc("Optional email hint for the Microsoft login page")
-    email?: string;
-
-    @doc("Services to request consent for. The authorization URL asks for the scopes these map to. Defaults to `#[Mail]`; refused when empty. Adding a service to a connected account is this same request carrying the full set the account should sync.")
-    @minItems(1)
-    services?: AccountService[];
-  }
-
-  model MicrosoftOAuthStartResponse {
-    @doc("The Microsoft authorization URL to redirect the user to")
-    authorizationUrl: string;
-  }
-
-  @route("/accounts/oauth/microsoft")
-  namespace MicrosoftOAuthOperations {
-    @doc("Start Microsoft OAuth2 authorization flow. Its answer sets a cookie that the callback needs, so the app and the API have to be on one address.")
-    @extension("x-remit-scope", "account")
-    @notTool("Signing in at Microsoft proves who you are, so it stays on the screen.")
-    @post
-    @route("/start")
-    op microsoftOAuthStart(@body input: MicrosoftOAuthStartRequest):
-      | MicrosoftOAuthStartResponse
-      | ValidationError
-      | UnauthorizedError;
-
-    @doc("Microsoft OAuth2 callback endpoint — receives the authorization code from Microsoft and exchanges it for tokens. This endpoint is intentionally unauthenticated: the browser is redirected here by Microsoft after the user grants consent, before any Cognito session is available. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
-    @extension("x-remit-scope", "account")
-    // A provider adds query parameters of its own, such as `iss`.
-    @extension("x-remit-other-query", true)
-    @notTool("Microsoft sends the browser here after signing in. Nobody calls it.")
-    @useAuth(NoAuth)
-    @get
-    @route("/callback")
-    op microsoftOAuthCallback(
-      @query(#{ explode: true })
-      code?: string,
-
-      @query(#{ explode: true })
-      state?: string,
-
-      @query(#{ explode: true })
-      error?: string,
-    ):
-      | {
-          @statusCode statusCode: 302;
-          @header Location: string;
-        }
-      | SignInStartAgainPage;
-  }
-
-  // ============================================
-  // Sign-in with any provider (issue #1817)
-  // ============================================
 
   model OAuthStartRequest {
     @doc("Address to fill in on the provider's page.")
@@ -1418,10 +1363,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
-    // packages/apisix/src/route-table.ts leaves out. The exact callback path of
-    // a provider goes into that list together with its handler.
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again. Answers 404 for a provider this instance doesn't have.")
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.
     @extension("x-remit-other-query", true)
@@ -1445,7 +1387,8 @@ namespace RemitApi {
           @statusCode statusCode: 302;
           @header Location: string;
         }
-      | SignInStartAgainPage;
+      | SignInStartAgainPage
+      | NotFoundError;
   }
 
   @route("/accounts/{accountId}/sign-in")

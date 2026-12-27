@@ -13,9 +13,6 @@ export type RouteCondition = readonly [string, string, string];
 // a literal here, unlike in the router, so `<token>Xics` is not public either.
 const CALENDAR_FEED_URI_PATTERN = "^/feeds/calendar/[A-Za-z0-9_-]{43}\\.ics$";
 
-const GOOGLE_CALLBACK_URI_PATTERN = "^/accounts/oauth/google/callback$";
-const GOOGLE_REPORTS_URI_PATTERN = "^/calendar-notifications/google$";
-
 /**
  * The paths the edge lets through unauthenticated.
  *
@@ -23,11 +20,10 @@ const GOOGLE_REPORTS_URI_PATTERN = "^/calendar-notifications/google$";
  * with no Authorization header and nothing to mint one from; gating it 401s the
  * OAuth flow before the proxy hop. The handler checks the HMAC-signed `state`
  * parameter and the cookie of the browser that started the sign-in, not a token.
- * The spec has one path for every provider but Microsoft, so a condition lets
- * through only the exact path of a provider that is listed here.
  *
- * Google calls the path for its reports of changed calendars without a login too.
- * The handler starts nothing without the text that remit signed.
+ * A provider calls the path for its reports of changed calendars without a login
+ * too. The handler starts nothing without the text that remit signed. Both
+ * handlers answer 404 for a provider that the server doesn't list.
  *
  * A calendar feed is the same shape of problem: Apple Calendar, Google Calendar
  * and Thunderbird poll a URL and send no credential, so the token in the path is
@@ -42,17 +38,8 @@ export const PUBLIC_ROUTES: readonly {
 	path: string;
 	vars?: readonly RouteCondition[];
 }[] = [
-	{ method: "GET", path: "/accounts/oauth/microsoft/callback" },
-	{
-		method: "GET",
-		path: "/accounts/oauth/{provider}/callback",
-		vars: [["uri", "~~", GOOGLE_CALLBACK_URI_PATTERN]],
-	},
-	{
-		method: "POST",
-		path: "/calendar-notifications/{provider}",
-		vars: [["uri", "~~", GOOGLE_REPORTS_URI_PATTERN]],
-	},
+	{ method: "GET", path: "/accounts/oauth/{provider}/callback" },
+	{ method: "POST", path: "/calendar-notifications/{provider}" },
 	{
 		method: "GET",
 		path: "/feeds/calendar/{feedToken}.ics",

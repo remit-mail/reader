@@ -244,32 +244,6 @@ describe("TLS_MODE=tunnel", { skip: !COMPOSE_OK }, () => {
 	});
 });
 
-describe("the OAuth callback the browser returns to", {
-	skip: !COMPOSE_OK,
-}, () => {
-	it("is the public origin's, in every service that holds app configuration", () => {
-		const config = resolved(EXISTING_ENV);
-		for (const service of ["backend", "imap-worker", "smtp-worker"]) {
-			assert.equal(
-				config.services[service].environment.MSOAUTH_REDIRECT_URI,
-				"https://mail.example.test/api/accounts/oauth/microsoft/callback",
-				`${service} must derive the callback from PUBLIC_ORIGIN`,
-			);
-		}
-	});
-
-	it("follows PUBLIC_ORIGIN, so moving a deployment is one .env edit", () => {
-		assert.equal(
-			resolved([
-				"REMIT_TAG=v1.0.0",
-				"PUBLIC_ORIGIN=https://beta.example.org",
-				"REMIT_DEPLOY_DIR=/opt/reader",
-			]).services.backend.environment.MSOAUTH_REDIRECT_URI,
-			"https://beta.example.org/api/accounts/oauth/microsoft/callback",
-		);
-	});
-});
-
 // The same Caddy the deployment runs, adapting the committed site file: a
 // directive that does not exist, or an option renamed in a later Caddy, fails
 // here rather than at an operator's first request.

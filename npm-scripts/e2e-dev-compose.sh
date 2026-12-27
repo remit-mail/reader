@@ -125,14 +125,13 @@ e2e_dev_install_env() {
 		printf 'CONTENT_DELIVERY_DOMAIN=%s\n' "$origin"
 		printf 'BETTER_AUTH_JWKS_URL=http://127.0.0.1:%s/api/auth/jwks\n' "$SERVER_PORT"
 		printf 'VITE_PROXY_BACKEND_PORT=%s\n' "$SERVER_PORT"
-		printf 'MSOAUTH_REDIRECT_URI=%s/api/accounts/oauth/microsoft/callback\n' "$origin"
-		printf 'MSOAUTH_TOKEN_ENDPOINT=http://127.0.0.1:%s/token\n' "$E2E_MSOAUTH_TOKEN_PORT"
 
-		# Google calls only an https address when a calendar changed, and this stack
-		# has none. The stand-in sends the calls for this one to the app instead
-		# (packages/e2e/src/google.ts).
-		printf 'GOOGLE_STAND_IN_ORIGIN=http://127.0.0.1:%s\n' "$E2E_GOOGLE_PORT"
-		printf 'GOOGLE_OAUTH_REDIRECT_URI=https://remit.test/api/accounts/oauth/google/callback\n'
+		# In quotes, because the shell reads this file as well.
+		printf "MSOAUTH_OVERRIDES='{\"tokenEndpoint\":\"http://127.0.0.1:%s/token\"}'\n" \
+			"$E2E_MSOAUTH_TOKEN_PORT"
+		local google="http://127.0.0.1:$E2E_GOOGLE_PORT"
+		printf "GOOGLE_OAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/o/oauth2/v2/auth\",\"tokenEndpoint\":\"%s/token\",\"calendarApi\":\"%s/calendar/v3\"}'\n" \
+			"$google" "$google" "$google"
 
 		# The connector's own origin, as on the image lane: another port than the app.
 		printf 'MCP_PORT=%s\n' "$E2E_MCP_PORT"

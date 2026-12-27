@@ -12,7 +12,7 @@ import { baseUrl, googleOrigin } from "./env.js";
 
 export const google = connectFakeGoogle(googleOrigin ?? "");
 
-/** What `GOOGLE_OAUTH_REDIRECT_URI` puts in front of the app's own paths. */
+/** The address that the worker asks Google to call (`npm-scripts/e2e-dev-up.sh`). */
 const PUBLIC_ORIGIN = "https://remit.test";
 
 /** Somebody new at Google, whose changes the stand-in reports to the app. */

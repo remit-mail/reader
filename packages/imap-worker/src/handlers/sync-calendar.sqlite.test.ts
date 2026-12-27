@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import {
 	after,
 	before,
@@ -10,9 +7,6 @@ import {
 	it,
 	type TestContext,
 } from "node:test";
-import { setTimeout } from "node:timers/promises";
-import { publicHandlers } from "@remit/backend/handlers";
-import { type ApiConfig, serveApi } from "@remit/backend/serve";
 import { prepareCalendarObject } from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
@@ -28,14 +22,12 @@ import {
 	CalendarChangeKind,
 	CalendarChangeState,
 } from "@remit/domain-enums";
-import { startFakeGoogle } from "@remit/fake-google";
 import {
 	type ListedProvider,
 	RefreshTokenError,
 	type RemoteCalendar,
 } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { googleProvider } from "@remit/provider-google";
 import type { ProcessContext } from "../context.js";
 import type { WorkerEvent } from "../events.js";
 import { processEvent } from "../processor.js";
@@ -1061,166 +1053,4 @@ describe("the reports of changes at a provider", () => {
 		await assert.rejects(w.client.account.updateAsRead(before, {}));
 		assert.equal((await row()).watchedUntil, month);
 	});
-
-	it("start one read for each change at the stand-in for Google", async (t) => {
-		const google = await startFakeGoogle();
-		t.after(() => google.close());
-		const email = "ada@example.com";
-		const own = { account: email };
-		await google.addAccount({ email, timeZone: "Europe/Amsterdam" });
-		const accessToken = await google.accessToken(email);
-		const listed = googleProvider({
-			client: {
-				...clientAt(""),
-				redirectUri: "https://remit.example/api/accounts/oauth/google/callback",
-			},
-			overrides: { calendarApi: `${google.origin}/calendar/v3` },
-		});
-		const getAccessToken = async () => ({
-			accessToken,
-			expiresAt: 0,
-			grantedScopes: [],
-		});
-		const ctx = contextFor({ oauth: { getAccessToken } }, listed);
-		await w.client.account.update(w.account.accountId, { provider: "google" });
-		calendar = await connect({ remoteCalendarId: email });
-
-		const providers = async () => [listed];
-		const { handleFetch } = serveApi({ handlers: {}, publicHandlers });
-		const server = createServer(async (request, response) => {
-			const { status } = await handleFetch(
-				new Request(
-					`https://remit.example${request.url?.replace(/^\/api/, "")}`,
-					{
-						method: request.method,
-						headers: request.headers as Record<string, string>,
-					},
-				),
-				{
-					config: { providers, corsAllowedOrigins: [] } as unknown as ApiConfig,
-					client: async () => ({ ...w.client, providers }),
-					identity: async () => ({ kind: "anonymous" }),
-					operator: async () => false,
-					peopleDirectory: async () => null,
-					connectedApps: async () => null,
-				},
-				"report",
-			);
-			response.writeHead(status).end();
-		});
-		server.listen(0, "127.0.0.1");
-		await once(server, "listening");
-		t.after(() => server.close());
-		const { port } = server.address() as AddressInfo;
-		await google.routeReports(
-			"https://remit.example",
-			`http://127.0.0.1:${port}`,
-		);
-		/** What came of each report, once all have their answer. */
-		const reported = async () => {
-			for (;;) {
-				const reports = await google.reports();
-				if (reports.every(({ outcome }) => outcome !== "Sending")) {
-					return reports.map(({ state, outcome }) => [state, outcome]);
-				}
-				await setTimeout(5);
-			}
-		};
-		const add = (summary: string) =>
-			google.addEvent(own, {
-				summary,
-				start: { dateTime: DAY_1 },
-				end: { dateTime: DAY_2 },
-			});
-		const runQueued = async (count: number) => {
-			const jobs = queuedOf("SYNC_CALENDAR").splice(0);
-			assert.equal(jobs.length, count);
-			w.queue.sent.length = 0;
-			for (const { body } of jobs) {
-				await run(body as unknown as SyncCalendarEvent, ctx);
-			}
-		};
-
-		// Of two jobs at once, the slower one fails and runs again.
-		const both = await Promise.allSettled([run(job(), ctx), run(job(), ctx)]);
-		assert.ok(both.some(({ status }) => status === "fulfilled"));
-		assert.deepEqual(await reported(), [["sync", 204]]);
-		await runQueued(0);
-
-		await add("Heard");
-		assert.deepEqual((await reported()).slice(1), [["exists", 204]]);
-		await runQueued(1);
-		assert.deepEqual(await summaries(), ["Heard"]);
-
-		await google.loseNextReport();
-		await add("Lost");
-		await reported();
-		await runQueued(0);
-		await add("Next");
-		await reported();
-		await runQueued(1);
-		assert.deepEqual(await summaries(), ["Heard", "Lost", "Next"]);
-
-		await w.client.calendarCollection.update(
-			calendar.accountConfigId,
-			calendar.calendarId,
-			{ subscriptionEnabled: false },
-		);
-		await add("Off");
-		assert.deepEqual((await reported()).at(-1), ["exists", 204]);
-		await runQueued(0);
-
-		const writes = (await google.requests()).filter(
-			({ method }) => method !== "GET",
-		);
-		assert.ok(writes.every(({ path }) => path.endsWith("/events/watch")));
-	});
-});
-
-it("brings Google's calendar in from its stand-in, and writes nothing there", async (t) => {
-	const google = await startFakeGoogle();
-	t.after(() => google.close());
-	const account = "ada@example.com";
-	await google.addAccount({ email: account, timeZone: "Europe/Amsterdam" });
-	const own = { account };
-	const { id } = await google.addEvent(own, {
-		summary: "Standup",
-		start: { dateTime: "2026-09-01T09:00:00Z", timeZone: "Europe/Amsterdam" },
-		end: { dateTime: "2026-09-01T09:15:00Z", timeZone: "Europe/Amsterdam" },
-		recurrence: ["RRULE:FREQ=DAILY;COUNT=3"],
-	});
-	const accessToken = await google.accessToken(account);
-	const ctx = contextFor(
-		{
-			oauth: {
-				getAccessToken: async () => ({
-					accessToken,
-					expiresAt: 0,
-					grantedScopes: [],
-				}),
-			},
-		},
-		googleProvider({
-			overrides: { calendarApi: `${google.origin}/calendar/v3` },
-		}),
-	);
-	await w.client.account.update(w.account.accountId, { provider: "google" });
-
-	await run(job({}), ctx);
-	const [connected] = await calendars();
-	assert.ok(connected);
-	calendar = connected;
-	await run(job(), ctx);
-	await google.deleteEvent(own, `${id}_20260902T090000Z`);
-	await run(job(), ctx);
-	await google.changeEvent(own, id, { summary: "Daily standup" });
-	await run(job(), ctx);
-
-	assert.deepEqual(await shown(), [
-		"2026-09-01T09:00 Daily standup",
-		"2026-09-03T09:00 Daily standup",
-	]);
-	assert.equal((await storedAs(id)).resourceName, id);
-	const requests = await google.requests();
-	assert.ok(requests.every(({ method }) => method === "GET"));
 });

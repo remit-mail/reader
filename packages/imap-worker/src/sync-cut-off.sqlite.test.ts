@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { MailboxSpecialUse } from "@remit/domain-enums";
 import { syncMessages } from "./handlers/sync-messages.js";
 import {
 	capturingLogger,
@@ -145,7 +146,9 @@ const rounds: Record<string, (w: World) => Promise<string>> = {
 	},
 	"a mail that was archived and has no row": async (w) => {
 		const inbox = await w.folder("INBOX");
-		const all = await w.folder("[Gmail]/All Mail");
+		const all = await w.folder("[Gmail]/All Mail", {
+			flag: MailboxSpecialUse.All,
+		});
 		const { messageId, uid } = await w.message(inbox, {
 			messageIdHeader: "<a@example.com>",
 		});

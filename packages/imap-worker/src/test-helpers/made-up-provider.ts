@@ -175,6 +175,7 @@ export class MadeUpProvider {
 			provider: {
 				key: PROVIDER,
 				name: "Example",
+				look: { logo: "<svg/>", description: "Example mail.", pages: [] },
 				outsideClassificationNeedsConsent: false,
 				signIn: unusedPort("signIn"),
 				calendar,

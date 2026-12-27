@@ -27,16 +27,21 @@ export interface ListedProvider {
 	client?: SignInClient;
 }
 
-/**
- * What a person can sign in for here. Nothing without a client, and no mail at a
- * provider without mail servers.
- */
+/** Whether the package of a provider can do this. */
+export const hasService = (
+	provider: AccountProvider,
+	service: AccountServiceName,
+): boolean =>
+	(service === AccountService.Mail ? provider.mail : provider.calendar) !==
+	undefined;
+
+/** What a person can sign in for here. Nothing without a client. */
 export const offeredServices = ({
 	provider,
 	client,
 }: ListedProvider): AccountServiceName[] =>
-	orderServices(client?.services ?? []).filter(
-		(service) => service !== AccountService.Mail || provider.mail,
+	orderServices(client?.services ?? []).filter((service) =>
+		hasService(provider, service),
 	);
 
 /** For a call to the provider that can't do without the client. */
@@ -51,9 +56,8 @@ export const requireClient = (
 };
 
 /**
- * Every provider a host knows. The host fills it in one file, and the core asks
- * nothing else about a provider. Reading it may wait, because a host can keep
- * the client in a database.
+ * Every provider a host knows, and the core asks nothing else about a provider.
+ * Reading it may wait, because a host can keep the client in a store of secrets.
  */
 export type ProviderList = () => Promise<readonly ListedProvider[]>;
 
@@ -75,10 +79,17 @@ export const isMailServerOf = (
 ): boolean =>
 	mailServer?.imapHosts.includes(imapHost.trim().toLowerCase()) ?? false;
 
+/** What the provider of this IMAP server says about it, when one is listed. */
+export const mailServerAt = async (
+	providers: ProviderList,
+	imapHost: string,
+): Promise<AccountProvider["mailServer"]> =>
+	(await providers()).find(({ provider }) => isMailServerOf(provider, imapHost))
+		?.provider.mailServer;
+
 /** Where the spam check may not put mail of an account on this IMAP server. */
 export const foldersSpamCheckKeepsOutOf = async (
 	providers: ProviderList,
 	imapHost: string,
 ): Promise<readonly FolderRole[]> =>
-	(await providers()).find(({ provider }) => isMailServerOf(provider, imapHost))
-		?.provider.mailServer?.spamCheckKeepsOutOf ?? [];
+	(await mailServerAt(providers, imapHost))?.spamCheckKeepsOutOf ?? [];

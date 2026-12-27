@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { providerByKey } from "@remit/mail-oauth-service";
 import { configFromEnv } from "./from-env.js";
 
 const ORIGIN = "https://mail.example.com";
@@ -30,47 +29,6 @@ describe("configFromEnv", () => {
 			() => configFromEnv({ PUBLIC_ORIGIN: ORIGIN }),
 			/CONTENT_DELIVERY_DOMAIN is not set/,
 		);
-	});
-
-	it("refuses to start Microsoft OAuth credentials without a redirect URI", () => {
-		assert.throws(
-			() =>
-				configFromEnv({
-					...GATEWAY,
-					MSOAUTH_CLIENT_ID: "client-id",
-					MSOAUTH_CLIENT_SECRET: "client-secret",
-				}),
-			/MSOAUTH_REDIRECT_URI is not set.*PUBLIC_ORIGIN/s,
-		);
-	});
-
-	it("lists Microsoft without a client when no credentials are configured", async () => {
-		const { client } = await providerByKey(
-			configFromEnv({ ...GATEWAY, MSOAUTH_REDIRECT_URI: `${ORIGIN}/cb` })
-				.providers,
-			"microsoft",
-		);
-
-		assert.equal(client, undefined);
-	});
-
-	it("lists Microsoft with the operator's client", async () => {
-		const { client } = await providerByKey(
-			configFromEnv({
-				...GATEWAY,
-				MSOAUTH_CLIENT_ID: "client-id",
-				MSOAUTH_CLIENT_SECRET: "client-secret",
-				MSOAUTH_REDIRECT_URI: `${ORIGIN}/cb`,
-			}).providers,
-			"microsoft",
-		);
-
-		assert.deepEqual(client, {
-			clientId: "client-id",
-			clientSecret: "client-secret",
-			redirectUri: `${ORIGIN}/cb`,
-			services: ["Mail", "Calendar"],
-		});
 	});
 
 	it("reads a self-host deployment's keys into their modes", () => {

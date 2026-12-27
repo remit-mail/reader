@@ -7,6 +7,12 @@ import type {
 	ConfigDescriptionResponse,
 	OAuthStartRequest,
 } from "@remit/api-openapi-types";
+import { telemetryHandler } from "@remit/backend/api-fixture";
+import { createCalendarSqliteClient } from "@remit/backend/calendar-sqlite-fixture";
+import { _resetForTest, type RemitClient } from "@remit/backend/client";
+import { signState } from "@remit/backend/oauth-state";
+import { cookieOfStart } from "@remit/backend/sign-in-cookie-fixture";
+import { testApiConfig } from "@remit/backend/test-config";
 import type { AccountItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
@@ -27,15 +33,10 @@ import {
 	type SignInAnswer,
 	startFakeGoogle,
 } from "@remit/fake-google";
-import { googleProvider } from "@remit/provider-google";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import { connectProvider } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
-import { telemetryHandler } from "../api-fixture.js";
-import { testApiConfig } from "../config/test-config.js";
-import { signState } from "../oauth-state.js";
-import { _resetForTest, type RemitClient } from "../service/data-client.js";
-import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
-import { cookieOfStart } from "./sign-in-cookie-fixture.js";
+import { googlePlugin } from "./provider.js";
 
 const WEB_ORIGIN = "https://mail.example.com";
 const CALLBACK = "/accounts/oauth/google/callback";
@@ -190,21 +191,22 @@ before(async () => {
 	google = await startFakeGoogle();
 	gmail = await google.mailServers();
 	const providers = [
-		googleProvider({
-			client: {
+		connectProvider(
+			googlePlugin,
+			{
 				clientId: google.client.id,
 				clientSecret: google.client.secret,
 				redirectUri: `${WEB_ORIGIN}/api${CALLBACK}`,
 				services: [Mail, Calendar],
 			},
-			overrides: {
+			{
 				authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 				tokenEndpoint: `${google.origin}/token`,
 				imapServer: gmail.imap,
 				smtpServer: gmail.smtp,
 			},
-		}),
-		microsoftProvider({}),
+		),
+		{ provider: madeUpProvider() },
 	];
 	({ client, cleanup } = await createCalendarSqliteClient(
 		async () => providers,
@@ -244,11 +246,12 @@ after(async () => {
 
 describe("the providers in the config", () => {
 	it("are those with a client, with what they can bring", async () => {
-		const { signInProviders } = await config();
+		const [google, ...others] = (await config()).signInProviders;
 
-		assert.deepEqual(signInProviders, [
-			{ key: "google", name: "Google", services: [Mail, Calendar] },
-		]);
+		assert.deepEqual(others, []);
+		assert.equal(google.key, "google");
+		assert.deepEqual(google.services, [Mail, Calendar]);
+		assert.ok(google.imapHosts.includes("imap.googlemail.com"));
 	});
 });
 
@@ -832,7 +835,8 @@ describe("starting from an account", () => {
 				...body,
 			});
 		await client.account.update(accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
 		});
 
 		const elsewhere = await start({ accountId });

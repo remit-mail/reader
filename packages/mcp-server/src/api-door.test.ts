@@ -82,7 +82,7 @@ describe("the permissions of the token door", () => {
 			"ConnectedAppOperations_disconnectApp",
 			"ConnectedAppOperations_listConnectedApps",
 			"MeOperations_deleteMe",
-			"MicrosoftOAuthOperations_microsoftOAuthStart",
+			"OAuthOperations_oauthStart",
 			"PeopleOperations_createPasswordReset",
 			"PeopleOperations_createStepUp",
 		])

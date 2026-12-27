@@ -15,6 +15,7 @@ export interface AccountProvider {
 	key: string;
 	/** Shown to people, for example `Google`. */
 	name: string;
+	look: ProviderLook;
 	outsideClassificationNeedsConsent: boolean;
 	signIn: {
 		authorizationUrl(request: SignInRequest): string;
@@ -40,6 +41,11 @@ export interface AccountProvider {
 	mailServer?: {
 		/** Every name its IMAP server goes by. */
 		imapHosts: string[];
+		/**
+		 * Names whose Authentication-Results count. Empty when the server doesn't
+		 * remove a forged one.
+		 */
+		trustedAuthservIds: string[];
 		/**
 		 * Folders the provider empties by itself, where the spam check may not put
 		 * mail. It leaves the mail where it is.
@@ -98,6 +104,18 @@ export interface AccountProvider {
 		 */
 		readNotification(headers: Headers): string | null;
 	};
+}
+
+/** How a person sees the provider before they sign in. */
+export interface ProviderLook {
+	/** An SVG, which the app shows as an image. */
+	logo: string;
+	/** What it brings, for example `Gmail and Google Calendar.` */
+	description: string;
+	/** What a person meets at the provider, in order. */
+	pages: string[];
+	/** Where a person takes remit off the provider's list. */
+	connectedAppsUrl?: string;
 }
 
 export interface WatchRequest {

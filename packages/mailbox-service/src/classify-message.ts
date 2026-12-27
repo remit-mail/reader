@@ -4,6 +4,7 @@ import type {
 	ThreadMessageItem,
 	UpdateMessageInput,
 } from "@remit/data-ports";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import type { ParsedMail } from "mailparser";
 import { findSender } from "./find-sender.js";
 import {
@@ -63,11 +64,14 @@ export const classifyParsedMessage = async (
 	accountConfigId: string,
 	parsed: ParsedMail,
 	bodyOrigin: MessageBodyOrigin | undefined,
+	providers: ProviderList,
 ): Promise<ParsedMessageClassification> => {
 	const headerCategory = classifyByHeaders(parsed);
 	const authentication = extractAuthResult(
 		parsed,
-		bodyOrigin === undefined ? [] : trustedAuthservIds(bodyOrigin.imapHost),
+		bodyOrigin === undefined
+			? []
+			: await trustedAuthservIds(providers, bodyOrigin.imapHost),
 	);
 	const providerSpam = extractProviderSpam(parsed);
 	const hasListUnsubscribe = extractHasListUnsubscribe(parsed);

@@ -1,7 +1,8 @@
 import { CanonicalMailboxRole } from "@remit/domain-enums";
 import {
+	type AccountProvider,
 	type IssuedToken,
-	type ListedProvider,
+	type ProviderPlugin,
 	parseJwtClaims,
 	RefreshTokenError,
 	requestToken,
@@ -11,6 +12,7 @@ import {
 	type SignInGrant,
 } from "@remit/mail-oauth-service";
 import { googleCaller } from "./call.js";
+import { GOOGLE_LOOK } from "./look.js";
 import { sameGoogleMailbox } from "./mailbox.js";
 import { googleCalendarReader } from "./read.js";
 import { givenScopes, googleScopes, googleServicesGranted } from "./scopes.js";
@@ -45,10 +47,17 @@ export interface GoogleOverrides {
 	smtpServer?: ServerAddress;
 }
 
-export interface GoogleOptions {
-	client?: SignInClient;
-	overrides?: GoogleOverrides;
-}
+const CLIENT_ID = /^[0-9a-z-]+\.apps\.googleusercontent\.com$/;
+
+/** Never says the value: it can be the secret, pasted in the wrong field. */
+const checkClient = ({ clientId, clientSecret }: SignInClient): void => {
+	if (!CLIENT_ID.test(clientId)) {
+		throw new Error("The id is not a Google client ID");
+	}
+	if (CLIENT_ID.test(clientSecret)) {
+		throw new Error("The secret is a Google client ID");
+	}
+};
 
 /**
  * Who signed in. The ID token comes straight from Google, so its signature
@@ -71,11 +80,11 @@ const personOf = ({
 	};
 };
 
-/** Google for a host's provider list. */
-export const googleProvider = ({
-	client,
-	overrides = {},
-}: GoogleOptions): ListedProvider => {
+const connect = (
+	client: SignInClient | undefined,
+	overrides: GoogleOverrides = {},
+): AccountProvider => {
+	if (client) checkClient(client);
 	const issueToken = (grant: Record<string, string>): Promise<IssuedToken> => {
 		const { clientId, clientSecret } = requireClient(client);
 		return requestToken(
@@ -90,78 +99,84 @@ export const googleProvider = ({
 	const imap = overrides.imapServer ?? IMAP_SERVER;
 
 	return {
-		client,
-		provider: {
-			key: "google",
-			name: "Google",
-			outsideClassificationNeedsConsent: true,
-			signIn: {
-				authorizationUrl: ({ state, services, email }) => {
-					const { clientId, redirectUri } = requireClient(client);
-					const url = new URL(
-						overrides.authorizationEndpoint ?? AUTHORIZATION_ENDPOINT,
-					);
-					url.search = new URLSearchParams({
-						client_id: clientId,
-						response_type: "code",
-						scope: googleScopes(services).join(" "),
-						redirect_uri: redirectUri,
-						state,
-						// Without both, a second sign-in brings no refresh token.
-						access_type: "offline",
-						prompt: "consent",
-						...(email && { login_hint: email }),
-					}).toString();
-					return url.href;
-				},
-				// One token covers every service, so what was asked for doesn't matter
-				// here or in a refresh. The scopes say what the person gave.
-				redeem: async (code) => {
-					const issued = await issueToken({
-						grant_type: "authorization_code",
-						code,
-						redirect_uri: requireClient(client).redirectUri,
-					});
-					return {
-						...personOf(issued),
-						refreshToken: issued.refreshToken,
-						grantedScopes: givenScopes(issued.scope),
-					};
-				},
-				servicesGranted: googleServicesGranted,
-				refresh: async (refreshToken) => {
-					const {
-						scope,
-						idToken: _idToken,
-						...token
-					} = await issueToken({
-						grant_type: "refresh_token",
-						refresh_token: refreshToken,
-					});
-					return { ...token, grantedScopes: givenScopes(scope) };
-				},
-				sameMailbox: sameGoogleMailbox,
+		key: "google",
+		name: "Google",
+		look: GOOGLE_LOOK,
+		outsideClassificationNeedsConsent: true,
+		signIn: {
+			authorizationUrl: ({ state, services, email }) => {
+				const { clientId, redirectUri } = requireClient(client);
+				const url = new URL(
+					overrides.authorizationEndpoint ?? AUTHORIZATION_ENDPOINT,
+				);
+				url.search = new URLSearchParams({
+					client_id: clientId,
+					response_type: "code",
+					scope: googleScopes(services).join(" "),
+					redirect_uri: redirectUri,
+					state,
+					// Without both, a second sign-in brings no refresh token.
+					access_type: "offline",
+					prompt: "consent",
+					...(email && { login_hint: email }),
+				}).toString();
+				return url.href;
 			},
-			calendar: {
-				listCalendars: reader.listCalendars,
-				readChanges: reader.readChanges,
-				...googleCalendarWriter(reader, callCalendar),
-				...googleCalendarReports(callCalendar),
+			// One token covers every service, so what was asked for doesn't matter
+			// here or in a refresh. The scopes say what the person gave.
+			redeem: async (code) => {
+				const issued = await issueToken({
+					grant_type: "authorization_code",
+					code,
+					redirect_uri: requireClient(client).redirectUri,
+				});
+				return {
+					...personOf(issued),
+					refreshToken: issued.refreshToken,
+					grantedScopes: givenScopes(issued.scope),
+				};
 			},
-			mailServer: {
-				imapHosts: [imap.host, "imap.googlemail.com"],
-				// After 30 days: https://support.google.com/mail/answer/7015314
-				spamCheckKeepsOutOf: [
-					CanonicalMailboxRole.Junk,
-					CanonicalMailboxRole.Trash,
-				],
+			servicesGranted: googleServicesGranted,
+			refresh: async (refreshToken) => {
+				const {
+					scope,
+					idToken: _idToken,
+					...token
+				} = await issueToken({
+					grant_type: "refresh_token",
+					refresh_token: refreshToken,
+				});
+				return { ...token, grantedScopes: givenScopes(scope) };
 			},
-			mail: {
-				imap,
-				smtp: overrides.smtpServer ?? SMTP_SERVER,
-				// https://support.google.com/mail/answer/78892
-				savesSentCopy: true,
-			},
+			sameMailbox: sameGoogleMailbox,
+		},
+		calendar: {
+			listCalendars: reader.listCalendars,
+			readChanges: reader.readChanges,
+			...googleCalendarWriter(reader, callCalendar),
+			...googleCalendarReports(callCalendar),
+		},
+		mailServer: {
+			imapHosts: [imap.host, "imap.googlemail.com"],
+			trustedAuthservIds: ["mx.google.com"],
+			// After 30 days: https://support.google.com/mail/answer/7015314
+			spamCheckKeepsOutOf: [
+				CanonicalMailboxRole.Junk,
+				CanonicalMailboxRole.Trash,
+			],
+		},
+		mail: {
+			imap,
+			smtp: overrides.smtpServer ?? SMTP_SERVER,
+			// https://support.google.com/mail/answer/78892
+			savesSentCopy: true,
 		},
 	};
+};
+
+/** Google for the list of a host. */
+export const googlePlugin: ProviderPlugin = {
+	key: "google",
+	settings: "GOOGLE_OAUTH",
+	connect,
 };

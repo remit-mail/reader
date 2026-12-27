@@ -1,6 +1,6 @@
 ---
 title: Security
-description: What protects your mail today, what leaves the box, and what is still planned.
+description: What protects your mail, and what leaves the box.
 ---
 
 # Security
@@ -21,7 +21,15 @@ Two secrets carry the deployment. `BETTER_AUTH_SECRET` signs the identity JWTs. 
 
 ## What leaves the box
 
-Message content moves between your box and your mail server, over IMAP and SMTP. The box computes classification and search itself, so no third party reads your mail. Beyond your mail server, the stack calls out for container images, for the update manifest, and to whatever alert webhook you configure. Under `--tls-mode tunnel`, traffic to your browser passes Cloudflare's edge; every other TLS mode keeps that path direct.
+Message content moves between your box and your mail server, over IMAP and SMTP. The box computes classification and search itself, unless you or somebody on your server sets up one of these:
+
+- **A classification service** gets the sender, receiver, subject, date and list headers of a mail, the outcome of the sender checks, and the first 1,500 words. You set one for the whole server in `.env`, or a person sets one in their settings. Mail that comes in through a Google sign-in goes there only after its person said yes to that service.
+- **An rspamd server** in `SPAM_PIPELINE` gets the full mail of every account, and nobody is asked. Use only one that you run yourself.
+- **An app that a person connects** through the [MCP connector](../operations/mcp/) reads what that person allows.
+
+With a [Google sign-in](../operations/google-sign-in/), the events of the connected calendars move between your box and Google. They never go to a classification service.
+
+Beyond that, the stack calls out for container images, for the update manifest, to domain registries for the age of a sender's domain, and to whatever alert webhook you configure. Under `--tls-mode tunnel`, traffic to your browser passes Cloudflare's edge; every other TLS mode keeps that path direct.
 
 The logs hold the same line: a message body, a subject or a sender never gets a log field of its own. A sender can still surface inside an error message or a stack trace on a failure line.
 
@@ -29,9 +37,9 @@ The logs hold the same line: a message body, a subject or a sender never gets a 
 
 An update installs only with consent: a click in the app or a command at a shell. The manifest is the only discovery channel. The updater refuses a version at or below the running one, and refuses a manifest naming images outside its own registry. A failed update rolls itself back. Details in [updating in depth](../operations/updating/).
 
-## Planned
+## Data at rest
 
-Per-user data encryption is on the [roadmap](../roadmap/): today your key encrypts the credentials at rest, the box itself protects the stored mail, and the direction is per-user keys over that mail as well. Until then, disk encryption on the host is the honest answer for data at rest.
+Your key encrypts the stored mailbox credentials. It does not encrypt the stored mail: the box itself protects that. To encrypt the mail at rest, use disk encryption on the host.
 
 ## Reporting
 

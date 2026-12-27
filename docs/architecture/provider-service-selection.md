@@ -1,18 +1,18 @@
 # Which services an account syncs
 
-An Outlook or Gmail account syncs mail only, calendar only, or both.
+An account syncs mail only, calendar only, or both, as far as its provider brings them.
 
 ## D1 - an account carries a set of the services it syncs
 
 `Account` carries `syncedServices: AccountService[]`, defaulting to `#[AccountService.Mail]`.
 
-Two booleans spread the "one service or more" rule across two fields, so no single write validates on its own, and storage can hold the empty choice that D6 refuses. A third service then costs a third field and a third clause at every call site, where a set costs one enum member. `POST /accounts/oauth/microsoft/start` maps the set straight onto a scope list.
+Two booleans spread the "one service or more" rule across two fields, so no single write validates on its own, and storage can hold the empty choice that D6 refuses. A third service then costs a third field and a third clause at every call site, where a set costs one enum member. `POST /accounts/oauth/{provider}/start` maps the set straight onto a scope list.
 
 `isActive` is one flag for the whole account, so it cannot carry "mail off, calendar on".
 
 ## D2 - the set holds `Mail` and `Calendar`, and a password account holds `Mail`
 
-Microsoft and Google both separate mail from calendar at the scope level, so an operator can grant one without the other. A `Password` account holds `#[Mail]`, and the account endpoints refuse any other value for it.
+Google separates mail from calendar at the scope level, so a person can grant one without the other. A `Password` account holds `#[Mail]`, and the account endpoints refuse any other value for it.
 
 ## D5 - the mail surfaces read only mail-syncing accounts
 
@@ -24,7 +24,7 @@ The mail sync worker skips an account without `Mail`, and the send path refuses 
 
 `POST /accounts`, `PATCH /accounts/{accountId}` and the OAuth start endpoint answer 400 on an empty `syncedServices`. No stored row ever holds it, so no worker handles it.
 
-`PATCH` also answers 400 when the new set names a service the account's OAuth grant never covered, and the error names `POST /accounts/oauth/microsoft/start` as the route. Adding a service is a consent round trip: the scopes come from the authorization request, so a PATCH alone cannot grant them, and it leaves a row claiming a service the token cannot reach.
+`PATCH` also answers 400 when the new set names a service the account's OAuth grant never covered, and the error names `POST /accounts/oauth/{provider}/start` as the route. Adding a service is a consent round trip: the scopes come from the authorization request, so a PATCH alone cannot grant them, and it leaves a row claiming a service the token cannot reach.
 
 `isActive: false` does not mean "syncs nothing", and it does not mark a removed account. `PATCH /accounts/{accountId}` sets the flag, and an imported account starts with `false`. The account stays in the lists, and no worker acts on the flag.
 
