@@ -7,6 +7,7 @@ import type {
 } from "@remit/data-ports";
 import {
 	accept,
+	type FolderDeleteRequest,
 	folderInAccount,
 	invalid,
 	type MailboxQueueService,
@@ -34,11 +35,7 @@ export interface FolderRef {
 	mailboxId: string;
 }
 
-export interface FolderDelete extends FolderRef {
-	requireEmpty: boolean;
-	moveMailTo: string | null;
-	confirmedCount?: number;
-}
+export type FolderDelete = FolderRef & FolderDeleteRequest;
 
 /**
  * The refusals that retrying the same delete cannot lift (D4, D13), cheapest
@@ -96,10 +93,10 @@ export const deleteFolder = async (
 ): Promise<Refusable<MailboxItem>> => {
 	const deletable = await deletableFolder(deps, accountConfigId, target);
 	if (!deletable.ok) return deletable;
-	await deps.mailboxQueue.deleteMailbox(target.mailboxId, target.accountId, {
-		requireEmpty: target.requireEmpty,
-		moveMailTo: target.moveMailTo,
-		confirmedCount: target.confirmedCount,
-	});
+	await deps.mailboxQueue.deleteMailbox(
+		target.mailboxId,
+		target.accountId,
+		target,
+	);
 	return deletable;
 };

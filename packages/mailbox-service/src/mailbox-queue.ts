@@ -7,7 +7,7 @@ import type {
 	MailboxItem,
 	QueueProducer,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
+import { ConflictError, NotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	INTENT_RECORDABLE_FROM,
@@ -41,6 +41,16 @@ export interface MailboxRenameEvent {
 	newPath: string;
 }
 
+/** What goes with a folder. With neither of the first two, only an empty folder goes. */
+export interface FolderDeleteRequest {
+	/** Erase the mail in it for good. */
+	permanent?: boolean;
+	/** Move the mail in it here. */
+	moveMailTo?: string | null;
+	/** The number of mails that the person saw in the question. */
+	confirmation?: number;
+}
+
 /**
  * MAILBOX_DELETE event structure (matches remit-imap-worker/events.ts)
  */
@@ -57,16 +67,16 @@ export interface MailboxDeleteEvent {
 	 * path, because a sync that started before the intent still writes it.
 	 */
 	uidValidity: number;
-	/** Refuse the delete while the mail server still holds mail in the folder. */
-	requireEmpty: boolean;
-	/** Move everything the server holds in the folder here before the delete. */
-	moveMailTo: string | null;
 	/**
-	 * How many messages the person agreed to erase with the folder. It takes the
-	 * place of `requireEmpty`, which is set next to it so that a worker that does
-	 * not know this field yet keeps the mail.
+	 * The highest UID that Remit had read in the folder, from the same read as
+	 * `uidValidity`. All mail up to it is the mail the person agreed to (D13).
+	 * Absent when they agreed to none.
 	 */
-	confirmedCount?: number;
+	lastUid?: number;
+	/** Move that mail here instead of erasing it. */
+	moveMailTo: string | null;
+	/** Read only by a worker that does not know `lastUid` yet, which then keeps the mail. */
+	requireEmpty: true;
 }
 
 export type MailboxManagementEvent =
@@ -345,23 +355,23 @@ export class MailboxQueueService {
 	 *
 	 * @param mailboxId - The mailbox to delete
 	 * @param accountId - The account ID for the IMAP sync event
+	 * @param request - What goes with the folder
 	 */
 	deleteMailbox = async (
 		mailboxId: string,
 		accountId: string,
-		{
-			requireEmpty,
-			moveMailTo,
-			confirmedCount,
-		}: Pick<
-			MailboxDeleteEvent,
-			"requireEmpty" | "moveMailTo" | "confirmedCount"
-		> = {
-			requireEmpty: false,
-			moveMailTo: null,
-		},
+		{ permanent = false, moveMailTo = null, confirmation }: FolderDeleteRequest,
 	): Promise<void> => {
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
+		const { messageCount, highWaterMarkUid, uidValidity } = mailbox;
+		if (confirmation !== undefined && messageCount > confirmation) {
+			throw new ConflictError(
+				`"${mailbox.fullPath}" holds ${messageCount} ${messageCount === 1 ? "message" : "messages"} by now, and not the ${confirmation} that were confirmed. Nothing was deleted. Ask again with the new number.`,
+			);
+		}
+		// Mail that is counted in a folder nobody has read yet has no UID here.
+		const isRead = highWaterMarkUid > 0 || messageCount === 0;
+		const takesMail = permanent || moveMailTo !== null;
 
 		// The event names the folder from this one write, because a rename can
 		// settle between the read above and here.
@@ -400,10 +410,10 @@ export class MailboxQueueService {
 			accountId,
 			mailboxId,
 			path: recorded.fullPath,
-			uidValidity: recorded.uidValidity,
-			requireEmpty: requireEmpty || confirmedCount !== undefined,
+			uidValidity,
+			lastUid: takesMail && isRead ? highWaterMarkUid : undefined,
 			moveMailTo,
-			confirmedCount,
+			requireEmpty: true,
 		});
 	};
 

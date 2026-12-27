@@ -239,6 +239,7 @@ export {
 export {
 	type CreateMailboxQueueInput,
 	type EnqueueMailboxManagement,
+	type FolderDeleteRequest,
 	fifoMailboxManagement,
 	type MailboxManagementEvent,
 	type MailboxQueueConfig,

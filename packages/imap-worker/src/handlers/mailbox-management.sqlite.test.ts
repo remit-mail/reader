@@ -9,6 +9,8 @@ import {
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import {
+	ExpungeRefusedError,
+	type FolderDeleteRequest,
 	MoveBrokenOffError,
 	PlacementMoveService,
 } from "@remit/mailbox-service";
@@ -290,6 +292,7 @@ describe("a folder change that does not succeed at once", () => {
 				await w.client.mailboxQueue.deleteMailbox(
 					mailboxId,
 					w.account.accountId,
+					{ permanent: true },
 				);
 				return { mailboxId, event: lastEvent(w, "MAILBOX_DELETE") };
 			},
@@ -462,7 +465,7 @@ describe("a folder change that does not succeed at once", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
-			{ requireEmpty: true, moveMailTo: "Archive" },
+			{ moveMailTo: "Archive" },
 		);
 		const event = lastEvent(w, "MAILBOX_DELETE");
 		w.imap.failNext.MOVE = new Error("Connection reset");
@@ -486,7 +489,7 @@ describe("a folder change that does not succeed at once", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
-			{ requireEmpty: true, moveMailTo: "Archive" },
+			{ moveMailTo: "Archive" },
 		);
 		const event = lastEvent(w, "MAILBOX_DELETE");
 		w.imap.failNext.MOVE = new MoveBrokenOffError("Old", "Archive");
@@ -506,6 +509,7 @@ describe("a folder change that does not succeed at once", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
+			{ permanent: true },
 		);
 		const event = lastEvent(w, "MAILBOX_DELETE");
 		w.imap.refusesStatus.add("Old");
@@ -656,6 +660,7 @@ describe("deleting a folder", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
+			{ permanent: true },
 		);
 		return { w, old, message, event: lastEvent(w, "MAILBOX_DELETE") };
 	};
@@ -680,9 +685,9 @@ describe("deleting a folder", () => {
 		assert.equal(await w.row(message.messageId), undefined);
 	});
 
-	it("marks the folder failed, keeps its mail and acks a refused delete", async () => {
+	it("marks the folder failed, keeps its mail and acks a refused erase", async () => {
 		const { w, old, message, event } = await arrange();
-		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
+		w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Old");
 
 		await run(w, event);
 
@@ -701,7 +706,7 @@ describe("deleting a folder", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
-			{ requireEmpty: true, moveMailTo: null },
+			{},
 		);
 
 		await run(w, lastEvent(w, "MAILBOX_DELETE"));
@@ -716,39 +721,214 @@ describe("deleting a folder", () => {
 		assert.ok(w.imap.hasFolder("Old"));
 	});
 
-	for (const { confirmedCount, isDeleted } of [
-		{ confirmedCount: 0, isDeleted: false },
-		{ confirmedCount: 1, isDeleted: false },
-		{ confirmedCount: 2, isDeleted: true },
-		{ confirmedCount: 3, isDeleted: false },
-	]) {
-		it(`${isDeleted ? "erases" : "keeps"} a folder with 2 messages on the server when ${confirmedCount} were confirmed`, async () => {
+	describe("that gets new mail", () => {
+		const arrive = async () => {
 			const w = await store.world();
+			await w.folder("Archive");
+			const inbox = await w.folder("INBOX");
 			const old = await w.folder("Old");
-			const listed = await w.message(old);
-			// Remit never loaded this one, so only the server can count it.
-			w.imap.deliver("Old", Buffer.from("Subject: not loaded\r\n\r\n"));
-			await w.client.mailboxQueue.deleteMailbox(
-				old.mailboxId,
-				w.account.accountId,
-				{ requireEmpty: false, moveMailTo: null, confirmedCount },
-			);
-			const event = lastEvent(w, "MAILBOX_DELETE") as MailboxDeleteEvent;
-			assert.equal(event.requireEmpty, true, "an older worker keeps the mail");
+			const read = await w.message(old);
+			const { accountConfigId, accountId } = w.account;
+			const late = "<late@example.com>";
+			const deliverLate = () => {
+				w.imap.deliver("Old", mail(late));
+			};
+			const press = (options: FolderDeleteRequest) =>
+				w.client.mailboxQueue.deleteMailbox(old.mailboxId, accountId, options);
+			const runDelete = (delivery = 1) =>
+				run(w, lastEvent(w, "MAILBOX_DELETE"), delivery);
+			const held = (path: string) =>
+				w.imap.messages(path).map(({ messageIdHeader }) => messageIdHeader);
+			const moveIn = async () => {
+				const moved = await w.message(inbox);
+				await w.client.messageMove.moveMessage(
+					accountConfigId,
+					moved.messageId,
+					old.mailboxId,
+					accountId,
+					inbox.mailboxId,
+				);
+				await processEvent(
+					w.queued().at(-1) as never,
+					w.ctx(),
+					1,
+					async () => 3,
+				);
+				return moved;
+			};
+			const assertFailed = async (reason: RegExp) => {
+				const row = await mailbox(w, old.mailboxId);
+				assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+				assert.match(row?.syncFailureReason ?? "", reason);
+				assert.deepEqual(w.imap.commands("DELETE"), []);
+			};
+			return {
+				w,
+				old,
+				read,
+				late,
+				deliverLate,
+				press,
+				runDelete,
+				held,
+				moveIn,
+				assertFailed,
+			};
+		};
 
-			await run(w, event);
+		for (const { options, command, archived } of [
+			{ options: { permanent: true }, command: "EXPUNGE Old 1:1", archived: 0 },
+			{
+				options: { moveMailTo: "Archive" },
+				command: "MOVE Old 1:1 Archive",
+				archived: 1,
+			},
+		]) {
+			for (const moment of ["SELECT Old", command, "CLOSE Old"]) {
+				it(`stays with only that mail, on ${JSON.stringify(options)} and mail just before ${moment}`, async () => {
+					const { w, old, read, late, deliverLate, press, runDelete, held } =
+						await arrive();
+					await press(options);
+					w.imap.justBefore.set(moment, deliverLate);
 
-			assert.equal(w.imap.hasFolder("Old"), !isDeleted);
-			assert.equal(Boolean(await w.row(listed.messageId)), !isDeleted);
-			const kept = await mailbox(w, old.mailboxId);
-			assert.match(
-				kept?.syncFailureReason ?? "gone",
-				isDeleted
-					? /^gone$/
-					: new RegExp(`holds 2 messages .* not the ${confirmedCount} that`),
-			);
+					await runDelete();
+
+					assert.deepEqual(held("Old"), [late]);
+					assert.equal(held("Archive").length, archived);
+					assert.deepEqual(w.imap.commands("DELETE"), []);
+					const row = await mailbox(w, old.mailboxId);
+					assert.equal(row?.syncStatus, MailboxSyncStatus.synced);
+					assert.equal(await w.row(read.messageId), undefined);
+
+					await w.sync(old.mailboxId);
+					const listed = await w.client.message.listAllByMailbox(old.mailboxId);
+					assert.deepEqual(
+						listed.map(({ uid }) => uid),
+						w.imap.uids("Old"),
+					);
+				});
+			}
+		}
+
+		it("stays when it was empty before", async () => {
+			const { w, old, read, late, deliverLate, press, runDelete, held } =
+				await arrive();
+			w.imap.expunge("Old", read.uid);
+			await w.sync(old.mailboxId);
+			await press({ permanent: true });
+			deliverLate();
+
+			await runDelete();
+
+			assert.deepEqual(held("Old"), [late]);
+			const row = await mailbox(w, old.mailboxId);
+			assert.equal(row?.syncStatus, MailboxSyncStatus.synced);
 		});
-	}
+
+		it("goes with the mail that Remit moved in since it last read the folder", async () => {
+			const { w, press, runDelete, moveIn, held } = await arrive();
+			await moveIn();
+			assert.equal(held("Old").length, 2);
+			await press({ permanent: true });
+
+			await runDelete();
+
+			assert.equal(w.imap.hasFolder("Old"), false);
+		});
+
+		it("stays with mail whose row was written after the delete", async (t) => {
+			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			const { w, press, runDelete, moveIn, held } = await arrive();
+			const { messageId, messageIdHeader } = await moveIn();
+			await press({ permanent: true });
+			t.mock.timers.tick(1000);
+			await w.client.message.update(messageId, { category: "newsletter" });
+
+			await runDelete();
+
+			assert.deepEqual(held("Old"), [messageIdHeader]);
+		});
+
+		it("stays as failed when nobody has read it yet", async () => {
+			const { w, old, press, runDelete, held, assertFailed } = await arrive();
+			await w.client.mailbox.update(w.account.accountId, old.mailboxId, {
+				highWaterMarkUid: 0,
+			});
+			await press({ permanent: true });
+
+			await runDelete();
+
+			await assertFailed(/still holds 1 message/);
+			assert.equal(held("Old").length, 1);
+		});
+
+		it("keeps all mail when its delete was queued by an earlier version", async () => {
+			const { w, press, held, assertFailed } = await arrive();
+			await press({ permanent: true });
+			const { lastUid: _, ...earlier } = lastEvent(
+				w,
+				"MAILBOX_DELETE",
+			) as MailboxDeleteEvent;
+
+			await run(w, earlier);
+
+			await assertFailed(/still holds 1 message/);
+			assert.equal(held("Old").length, 1);
+		});
+
+		it("keeps all mail when the server lists less than it says it holds", async () => {
+			const { w, press, held, assertFailed } = await arrive();
+			await press({ permanent: true });
+			const connection = w.imap.connection();
+			connection.search = async () => [];
+			const { disconnect } = w.scope();
+
+			await processMailboxManagement(
+				lastEvent(w, "MAILBOX_DELETE"),
+				w.ctx({
+					pool: w.connectVia(() => ({
+						getConnection: async () => connection,
+						disconnect,
+					})),
+				}),
+				1,
+				async () => 3,
+			);
+
+			await assertFailed(/did not list all mail/);
+			assert.equal(held("Old").length, 1);
+		});
+
+		it("keeps all mail when the server can only erase it together with mail that arrived later", async () => {
+			const { w, press, runDelete, held, assertFailed } = await arrive();
+			await press({ permanent: true });
+			w.imap.uidplus = false;
+			w.imap.deliver("Old", mail("<late@example.com>"), {
+				flags: ["\\Deleted"],
+			});
+
+			await runDelete();
+
+			await assertFailed(/Other mail is marked as deleted/);
+			assert.equal(held("Old").length, 2);
+		});
+
+		it("leaves a folder alone that takes the path just before it is opened", async () => {
+			const { w, old, late, deliverLate, press, runDelete, held } =
+				await arrive();
+			await press({ permanent: true });
+			w.imap.justBefore.set("SELECT Old", () => {
+				w.imap.removeFolder("Old");
+				w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+				deliverLate();
+			});
+
+			await runDelete();
+
+			assert.deepEqual(held("Old"), [late]);
+			assert.equal(await mailbox(w, old.mailboxId), undefined);
+		});
+	});
 
 	describe("beside mail that is still on its way", () => {
 		const folders = async () => {
@@ -853,12 +1033,7 @@ describe("deleting a folder", () => {
 						accountId,
 					),
 			};
-			const pressDelete = (
-				options: Pick<
-					MailboxDeleteEvent,
-					"requireEmpty" | "moveMailTo" | "confirmedCount"
-				>,
-			) =>
+			const pressDelete = (options: FolderDeleteRequest) =>
 				w.client.mailboxQueue.deleteMailbox(old.mailboxId, accountId, options);
 			const holding = ({ messageIdHeader }: { messageIdHeader: string }) =>
 				w.imap
@@ -877,7 +1052,7 @@ describe("deleting a folder", () => {
 			};
 		};
 
-		const erases = { requireEmpty: false, moveMailTo: null };
+		const erases = { permanent: true };
 		for (const { waiting, mail, options, endsIn } of [
 			{
 				waiting: "a move out",
@@ -888,13 +1063,7 @@ describe("deleting a folder", () => {
 			{
 				waiting: "a move out",
 				mail: "inOld",
-				options: { ...erases, confirmedCount: 1 },
-				endsIn: ["Kept"],
-			},
-			{
-				waiting: "a move out",
-				mail: "inOld",
-				options: { requireEmpty: true, moveMailTo: "Other" },
+				options: { moveMailTo: "Other" },
 				endsIn: ["Kept"],
 			},
 			{
@@ -1214,11 +1383,10 @@ describe("deleting a folder", () => {
 		it("counts a mail that arrives while the delete looks for mail on its way", async (t) => {
 			const { w, old, inOld, inInbox, press, pressDelete, holding } =
 				await folders();
-			// A folder that holds mail is counted twice, and that hides the order.
 			w.imap.expunge("Old", inOld.uid);
 			await press["a move in"]();
 			const move = w.queued().at(-1);
-			await pressDelete({ ...erases, confirmedCount: 0 });
+			await pressDelete({});
 			const { message } = w.client;
 			const look = message.hasPlacementOnTheWay.bind(message);
 			t.mock.method(
@@ -1234,7 +1402,7 @@ describe("deleting a folder", () => {
 
 			assert.match(
 				(await mailbox(w, old.mailboxId))?.syncFailureReason ?? "",
-				/holds 1 message .* not the 0 that/,
+				/still holds 1 message/,
 			);
 			assert.deepEqual(holding(inInbox), ["Old"]);
 		});
@@ -1319,7 +1487,7 @@ describe("deleting a folder", () => {
 			await w.client.mailboxQueue.deleteMailbox(
 				folder.mailboxId,
 				w.account.accountId,
-				{ requireEmpty: true, moveMailTo: null },
+				{},
 			);
 			inject(w);
 
@@ -1332,13 +1500,14 @@ describe("deleting a folder", () => {
 		});
 	}
 
-	it('keeps a folder named "Not Found" and its mail when the server refuses the DELETE without a code', async () => {
+	it('keeps a folder named "Not Found" when the server refuses the DELETE without a code', async () => {
 		const w = await store.world();
 		const folder = await w.folder("Not Found");
-		const message = await w.message(folder);
+		await w.message(folder);
 		await w.client.mailboxQueue.deleteMailbox(
 			folder.mailboxId,
 			w.account.accountId,
+			{ permanent: true },
 		);
 		w.imap.failNext.DELETE = Object.assign(new Error("Command failed"), {
 			responseText: "Cannot delete Not Found",
@@ -1348,11 +1517,10 @@ describe("deleting a folder", () => {
 
 		const kept = await mailbox(w, folder.mailboxId);
 		assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
-		assert.ok(await w.row(message.messageId));
 	});
 
 	it("takes an explicit refusal over a listing that hides the folder", async () => {
-		const { w, old, message, event } = await arrange();
+		const { w, old, event } = await arrange();
 		w.imap.hiddenFromList.add("Old");
 		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
 
@@ -1360,7 +1528,6 @@ describe("deleting a folder", () => {
 
 		const kept = await mailbox(w, old.mailboxId);
 		assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
-		assert.ok(await w.row(message.messageId));
 	});
 
 	for (const moveMailTo of [null, "Archive"]) {
@@ -1371,7 +1538,7 @@ describe("deleting a folder", () => {
 			await w.client.mailboxQueue.deleteMailbox(
 				old.mailboxId,
 				w.account.accountId,
-				{ requireEmpty: true, moveMailTo },
+				{ moveMailTo },
 			);
 			w.imap.removeFolder("Old");
 
@@ -1389,7 +1556,7 @@ describe("deleting a folder", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
-			{ requireEmpty: true, moveMailTo: null },
+			{},
 		);
 		w.imap.removeFolder("Old");
 		w.imap.addFolder("Old", { attributes: ["\\Noselect"] });
@@ -1448,12 +1615,12 @@ describe("deleting a folder", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
-			{ requireEmpty: true, moveMailTo: "Trash" },
+			{ moveMailTo: "Trash" },
 		);
 		const connection = w.imap.connection();
-		const { moveAllMessages } = connection;
-		connection.moveAllMessages = async (destination) => {
-			const moved = await moveAllMessages(destination);
+		const { moveOut } = connection;
+		connection.moveOut = async (uids, destination) => {
+			const moved = await moveOut(uids, destination);
 			w.imap.removeFolder("Old");
 			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
 			return moved;
@@ -1480,16 +1647,14 @@ describe("deleting a folder", () => {
 	const redeliveries = [
 		{
 			request: "a delete that may take mail",
-			requireEmpty: false,
-			moveMailTo: null,
+			options: { permanent: true },
 		},
 		{
 			request: "a delete that moves the mail first",
-			requireEmpty: true,
-			moveMailTo: "Trash",
+			options: { moveMailTo: "Trash" },
 		},
 	];
-	for (const { request, requireEmpty, moveMailTo } of redeliveries) {
+	for (const { request, options } of redeliveries) {
 		it(`finishes ${request} on redelivery and leaves a folder recreated at its path alone`, async () => {
 			const w = await store.world();
 			await w.folder("Trash");
@@ -1498,7 +1663,7 @@ describe("deleting a folder", () => {
 			await w.client.mailboxQueue.deleteMailbox(
 				old.mailboxId,
 				w.account.accountId,
-				{ requireEmpty, moveMailTo },
+				options,
 			);
 			const event = lastEvent(w, "MAILBOX_DELETE");
 			// The mailbox row is the last thing the local removal deletes, so its
@@ -1527,12 +1692,8 @@ describe("deleting a folder", () => {
 		});
 	}
 
-	const onlyIfEmpty = { requireEmpty: true, moveMailTo: null };
-	const earlierDeletes = [
-		{ requireEmpty: false, moveMailTo: null },
-		{ requireEmpty: true, moveMailTo: null, confirmedCount: 1 },
-		{ requireEmpty: true, moveMailTo: "Archive" },
-	];
+	const onlyIfEmpty = {};
+	const earlierDeletes = [{ permanent: true }, { moveMailTo: "Archive" }];
 	for (const earlier of earlierDeletes) {
 		const request = JSON.stringify(earlier);
 
@@ -1544,7 +1705,7 @@ describe("deleting a folder", () => {
 			await w.message(
 				await w.client.mailbox.get(w.account.accountId, mailboxId),
 			);
-			const press = async (options: typeof earlier) => {
+			const press = async (options: FolderDeleteRequest) => {
 				t.mock.timers.tick(1);
 				await w.client.mailboxQueue.deleteMailbox(
 					mailboxId,
@@ -1612,9 +1773,11 @@ describe("deleting a folder", () => {
 		const message = await w.message(old);
 		const { accountId } = w.account;
 		const { mailboxQueue } = w.client;
-		await mailboxQueue.deleteMailbox(old.mailboxId, accountId);
+		await mailboxQueue.deleteMailbox(old.mailboxId, accountId, {
+			permanent: true,
+		});
 		const first = lastEvent(w, "MAILBOX_DELETE");
-		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
+		w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Old");
 		await run(w, first, 1);
 		await mailboxQueue.renameMailbox(old.mailboxId, "New", accountId);
 		await run(w, lastEvent(w, "MAILBOX_RENAME"));

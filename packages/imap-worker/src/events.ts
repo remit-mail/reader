@@ -111,12 +111,10 @@ export interface MailboxDeleteEvent extends BaseEvent {
 	path: string;
 	/** UIDVALIDITY of the folder the person asked to delete. */
 	uidValidity: number;
-	/** Refuse the delete while the mail server still holds mail in the folder. */
-	requireEmpty: boolean;
-	/** Move everything the server holds in the folder here before the delete. */
+	/** All mail up to this UID is the mail the person agreed to. Absent when they agreed to none. */
+	lastUid?: number;
+	/** Move that mail here instead of erasing it. */
 	moveMailTo: string | null;
-	/** How many messages the person agreed to erase with the folder. */
-	confirmedCount?: number;
 }
 
 export type MailboxManagementEvent =

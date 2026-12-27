@@ -41,6 +41,22 @@ test.describe("Deleting a folder", () => {
 		api = new ApiClient(run);
 	});
 
+	/** Reads the folder until the app has its first `count` mails. A delete takes only those. */
+	const readMail = async (
+		{ mailboxId, fullPath }: Mailbox,
+		count: number,
+	): Promise<void> => {
+		await api.triggerSync(run.accountId);
+		await waitFor(
+			() => api.listMailboxes(run.accountId),
+			(list) =>
+				list.some(
+					(box) => box.mailboxId === mailboxId && box.highWaterMarkUid >= count,
+				),
+			{ timeoutMs: 120_000, what: `the app to read "${fullPath}"` },
+		);
+	};
+
 	/** The folder's row once its delete has ended, or nothing when it is gone. */
 	const settledDelete = async ({
 		mailboxId,
@@ -65,16 +81,7 @@ test.describe("Deleting a folder", () => {
 
 		const folder = await api.createSettledMailbox(run.accountId, path);
 		await appendMessages(run.imapUser, [{ subject }], path);
-		await api.triggerSync(run.accountId);
-
-		await waitFor(
-			() => api.listMailboxes(run.accountId),
-			(list) =>
-				list.some(
-					(box) => box.mailboxId === folder.mailboxId && box.messageCount === 1,
-				),
-			{ timeoutMs: 120_000, what: `"${path}" to hold its message` },
-		);
+		await readMail(folder, 1);
 		expect((await api.listThreads(folder.mailboxId)).length).toBeGreaterThan(0);
 		await waitFor(
 			() => api.listAllThreads({ query: subject, accountId: run.accountId }),
@@ -111,6 +118,42 @@ test.describe("Deleting a folder", () => {
 		expect(
 			await api.listAllThreads({ query: subject, accountId: run.accountId }),
 		).toHaveLength(0);
+	});
+
+	// The mail that a person deletes is the mail the app had read by then. Only the
+	// mail server knows of the later one, because no sync is asked for after it.
+	test("keeps a folder with only the mail that came later, as an ordinary folder", async () => {
+		test.setTimeout(240_000);
+
+		const path = `Newer ${STAMP}`;
+		const agreed = [`Read one ${STAMP}`, `Read two ${STAMP}`];
+		const late = `Came later ${STAMP}`;
+
+		const folder = await api.createSettledMailbox(run.accountId, path);
+		await appendMessages(
+			run.imapUser,
+			agreed.map((subject) => ({ subject })),
+			path,
+		);
+		await readMail(folder, agreed.length);
+		await appendMessages(run.imapUser, [{ subject: late }], path);
+
+		const response = await api.deleteMailbox(run.accountId, folder.mailboxId, {
+			permanent: true,
+		});
+		expect(response.status).toBe(204);
+		const row = await settledDelete(folder);
+
+		expect(await listServerSubjects(run.imapUser, path)).toEqual([late]);
+		expect(row?.syncStatus).toBe("synced");
+
+		await api.triggerSync(run.accountId);
+		const threads = await waitFor(
+			() => api.listThreads(folder.mailboxId),
+			(list) => list.some(({ subject }) => subject === late),
+			{ timeoutMs: 120_000, what: `the app to show "${late}"` },
+		);
+		expect(threads.map(({ subject }) => subject)).toEqual([late]);
 	});
 
 	test("keeps a folder that got mail the app has not seen", async () => {
@@ -191,7 +234,7 @@ test.describe("Deleting a folder", () => {
 		);
 	});
 
-	test("keeps a folder the server refused to delete, with its mail, until a retry", async () => {
+	test("keeps a folder whose mail the server refused to erase, until a retry", async () => {
 		test.setTimeout(240_000);
 
 		const path = `Locked ${STAMP}`;
@@ -199,14 +242,9 @@ test.describe("Deleting a folder", () => {
 
 		const folder = await api.createSettledMailbox(run.accountId, path);
 		await appendMessages(run.imapUser, [{ subject }], path);
-		await api.triggerSync(run.accountId);
-		await waitFor(
-			() => api.listThreads(folder.mailboxId),
-			(threads) => threads.length > 0,
-			{ timeoutMs: 120_000, what: `"${path}" to hold its message locally` },
-		);
+		await readMail(folder, 1);
 
-		await setServerMailboxOwnerRights(run.imapUser, path, "lrwstipeka");
+		await setServerMailboxOwnerRights(run.imapUser, path, "lrwstipkxa");
 
 		const refused = await api.deleteMailbox(run.accountId, folder.mailboxId, {
 			permanent: true,
@@ -225,7 +263,7 @@ test.describe("Deleting a folder", () => {
 		const row = failed.find((box) => box.mailboxId === folder.mailboxId);
 		expect(row?.fullPath).toBe(path);
 		expect(row?.pendingPath).toBeUndefined();
-		expect(row?.syncFailureReason).toContain("Permission denied");
+		expect(row?.syncFailureReason).toContain("would not erase the mail");
 
 		expect(await listServerMailboxes(run.imapUser)).toContain(path);
 		expect(await listServerSubjects(run.imapUser, path)).toContain(subject);

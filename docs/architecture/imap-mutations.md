@@ -2,6 +2,16 @@
 
 An IMAP mutation is any operation that changes state on the remote mail server: folder create, rename, delete; message move, copy, delete, flag; append. The remote server is the source of truth; the local database is a projection of it. A mutation is therefore not done when the local row is written — it is done when the server has confirmed it.
 
+## R0. The mail server wins
+
+Whatever the mail server does wins, and that includes what other mail programs do there: they don't know what Remit is doing.
+
+- **Arriving mail wins over whatever Remit is doing to a folder.** It can come by delivery, by a rule or from another program, and it can make the folder again.
+- **A queued delete is for the mail that the person deleted.** All of these deletes run, and none of them covers mail that arrived later.
+- **When mail arrives in a folder that Remit deletes or has deleted, the folder and that mail are simply there, and Remit shows them.** That is no failed delete.
+- **One check comes right before the DELETE of a folder.** DELETE takes a folder with the mail in it (RFC 9051, 6.3.5). So Remit first asks the server whether the folder holds mail, and when it does, Remit doesn't send the DELETE. The moment between that answer and the DELETE is left as it is, by decision.
+- **When commands cross, the outcome is what the server does with them.** Remit follows it, and adds no other check, lock, rename or repair path for that.
+
 ## R1. Every IMAP mutation uses the mutator pattern
 
 A mutation is a record-pending state change, settled by confirmation:
@@ -181,7 +191,7 @@ The hourly repair also sends a move again whose source folder is gone, and its j
 
 **Whoever removes a row says whether the mail is gone or may return.** A mail can come back under the same id, and it then needs what the server doesn't have: its labels and the answers to its invitations. So every removal asks for a `RemovedMail`.
 
-- **`Gone`:** the invitations and the labels go in the same commit as the row. A round says it of a mail that left its folder. An erase says it only when the server showed before the erase that the only row at that UID describes this very mail (`recognisedUids`; a permanent delete has its own proof, `isStoredMailAt`). An erase in one folder isn't enough in an account that files by label: outside Trash and Junk, another label or All Mail can still have the mail (`isGoneOnceErasedFrom`). A mail that was marked `\Deleted` before the erase isn't gone either: a client that moves by COPY plus `\Deleted` leaves a marked original behind, so `deleteMessages` says which mails were `unmarked`. It asks after a `NOOP`, because until then a session answers with what the folder held when it was opened. A deleted folder is `Gone` only for the unmarked UIDs it held right before the DELETE. Mail that was moved out first comes back in its new folder.
+- **`Gone`:** the invitations and the labels go in the same commit as the row. A round says it of a mail that left its folder. An erase says it only when the server showed before the erase that the only row at that UID describes this very mail (`recognisedUids`; a permanent delete has its own proof, `isStoredMailAt`). An erase in one folder isn't enough in an account that files by label: outside Trash and Junk, another label or All Mail can still have the mail (`isGoneOnceErasedFrom`). A mail that was marked `\Deleted` before the erase isn't gone either: a client that moves by COPY plus `\Deleted` leaves a marked original behind, so `deleteMessages` says which mails were `unmarked`. It asks after a `NOOP`, because until then a session answers with what the folder held when it was opened. A folder delete erases the mail first, so the same holds for that mail. Mail that it moves out comes back in its new folder.
 - **`MayReturn`:** everything else, such as a row that was given back: the change of ours may have arrived, and its folder then lists the mail again. The labels stay, also those from a filter, and so do the invitations that a person answered or that a newer one replaced. Only an unanswered invitation goes, because reading the mail again offers it again. When the mail never comes back, what was kept stays behind. That is the smaller harm: nobody can give a lost label or answer back.
 
 The operation reconciles: nothing waits for the mail, and the sync that lists it again finds its labels and answers under its id.
