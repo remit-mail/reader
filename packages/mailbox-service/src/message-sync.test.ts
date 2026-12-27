@@ -1306,7 +1306,7 @@ describe("a FETCH that leaves a UID unaccounted for", () => {
 				uidValidity: 7,
 				attempts: 3,
 			},
-			first,
+			{ messageId: "set-aside", uid: first },
 			{ stage: "BodyParse", code: "UnreadableBody", message: "no" },
 		);
 		const asked: number[][] = [];

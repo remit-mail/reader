@@ -183,6 +183,8 @@ export interface RemitClientCore {
 
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 	providers: ProviderList;
+	/** How much text of one mail this host takes. */
+	maxMailTextBytes: number;
 	classificationDefault: ClassificationDefaultStore;
 
 	// RFC 041: the spam service body sync asks, and the evidence it gathers
@@ -284,6 +286,11 @@ export interface RemitClientSharedDeps {
 	spamPipeline: SpamPipeline;
 	/** Every provider this host knows. The gate for outside services and the spam check read it here. */
 	providers: ProviderList;
+	/**
+	 * How much text of one mail this host takes, with the pictures that are written
+	 * into it. A mail with more text is listed, but its content is not shown.
+	 */
+	maxMailTextBytes: number;
 }
 
 export interface RemitClientDeps extends RemitClientSharedDeps {
@@ -376,6 +383,7 @@ export const createRemitCore = (
 		classificationDefault,
 		spamPipeline,
 		providers,
+		maxMailTextBytes,
 	} = deps;
 	return {
 		accountConfig: repositories.accountConfig,
@@ -424,6 +432,7 @@ export const createRemitCore = (
 		getClassificationDefault: async () =>
 			(await classificationDefault.get()).value,
 		providers,
+		maxMailTextBytes,
 		spam: {
 			spamPipeline,
 			providers,
@@ -534,6 +543,7 @@ export const composeReadPathServices = (
 			core.envelope,
 			new SyncWarningService(core.syncWarning),
 			core.spam,
+			core.maxMailTextBytes,
 			logger,
 			undefined,
 			buildReadPathFilterConfig(core, queues),
@@ -560,6 +570,7 @@ export const composeReadPathServices = (
 			threadMessage: core.threadMessage,
 			storage: core.storage,
 			spam: core.spam,
+			maxMailTextBytes: core.maxMailTextBytes,
 			classifier: classifierConfig,
 			placement: {
 				mailboxSpecialUseService: core.mailboxSpecialUse,

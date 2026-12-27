@@ -231,6 +231,8 @@ on the `message_storage` named volume and are not part of the nightly snapshot
 
 Every Node service runs under a 512 MB V8 heap ceiling, moved with
 `REMIT_NODE_HEAP_MB` in `.env`. It bounds JavaScript objects and nothing else.
+The longest text of a mail that the app can show follows it: a mail with a longer
+text stays in its folder, and opening it says that it is too large.
 The containers carry no hard memory limit: one would turn a slow job into an OOM
 kill.
 

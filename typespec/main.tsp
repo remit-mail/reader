@@ -2170,6 +2170,7 @@ namespace RemitApi {
       | RawMessageResponse
       | MessageNotFoundError
       | MessagePlacementConflict
+      | UnprocessableEntityError
       | UnauthorizedError;
 
     @doc("Get the whole text of a message, for reading it outside a browser. A message with only HTML answers with the text made from it. Marks nothing as read. 422 when the text can never be read.")

@@ -9,7 +9,9 @@ import {
 import {
 	type DescribedPart,
 	renderablePart,
+	textParts,
 } from "@remit/data-ports/message-parts";
+import { QuarantineFailureCode, TransferEncoding } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
 	BodyParseError,
@@ -32,9 +34,18 @@ const unreadableBody = () =>
 		"This message's content could not be retrieved. Please report this issue.",
 	);
 
+/** 422 for a mail that this server cannot read. Any other error stays as it is. */
+const refuseUnreadable = (error: unknown): never => {
+	if (!(error instanceof BodyParseError)) throw error;
+	throw error.failureCode === QuarantineFailureCode.TooLarge
+		? tooLargeForHost()
+		: unreadableBody();
+};
+
 /**
  * Fetch the body of a message that has none stored and store it. False when the
- * mailbox cursor is paused, which a later request may find settled.
+ * mailbox cursor is paused, which a later request may find settled. 422 when its
+ * mail cannot be parsed or has too much text for this server.
  */
 export const backfillMessageBody = async (
 	client: RemitClient<"sync" | "messageManagement">,
@@ -84,7 +95,7 @@ export const backfillMessageBody = async (
 				if (error instanceof MailboxCursorPausedError) {
 					return skipped(error.state);
 				}
-				throw error;
+				return refuseUnreadable(error);
 			},
 		)
 		.finally(() => scope.disconnect());
@@ -101,11 +112,25 @@ export const tooLargeForHost = () =>
 type BodyClient = RemitClient<"sync" | "messageManagement" | "body">;
 type Description = Awaited<ReturnType<BodyClient["message"]["describe"]>>;
 
+/** The least that is left of a text once its transfer encoding is taken off. */
+const LEAST_DECODED: Partial<Record<string, number>> = {
+	[TransferEncoding.Base64]: 0.7,
+	[TransferEncoding.QuotedPrintable]: 1 / 3,
+};
+
+const leastTextBytes = (parts: Description["bodyPart"]): number =>
+	textParts(parts).reduce(
+		(bytes, { sizeOctets, transferEncoding }) =>
+			bytes + sizeOctets * (LEAST_DECODED[transferEncoding] ?? 1),
+		0,
+	);
+
 /**
  * The same description, or a new one when the body was never stored and has been
  * fetched now. It still has no `bodyStorageKey` when the mailbox cursor is
- * paused. 422 for a body that cannot be had: its mail cannot be parsed, or the
- * worker gave up on it and this try failed too.
+ * paused. 422 for a body that cannot be had: its mail cannot be parsed, it has too
+ * much text for this server, or the worker gave up on it and this try failed too. A
+ * mail whose parts say that its text is too large is not fetched for it.
  */
 export const withFetchedBody = async (
 	client: RemitClient<"sync" | "messageManagement">,
@@ -115,6 +140,9 @@ export const withFetchedBody = async (
 ): Promise<Description> => {
 	const [message] = description.message;
 	if (message.bodyStorageKey) return description;
+	if (leastTextBytes(description.bodyPart) > client.maxMailTextBytes) {
+		throw tooLargeForHost();
+	}
 	const { messageId } = message;
 	const mailbox = await client.mailbox.get(accountId, message.mailboxId);
 	const fetched = await backfillMessageBody(
@@ -123,7 +151,6 @@ export const withFetchedBody = async (
 		mailbox,
 		messageId,
 	).catch(async (error: unknown) => {
-		if (error instanceof BodyParseError) throw unreadableBody();
 		if (error instanceof HTTPError || error instanceof MailConnectionError) {
 			throw error;
 		}
@@ -153,7 +180,7 @@ const readParts = async (
 		client,
 		{ accountConfigId, accountId, message, logger, maxBytes, filter },
 		partPaths,
-	);
+	).catch(refuseUnreadable);
 	if (stored.state === "Broken") throw unreadableBody();
 	return stored;
 };
@@ -277,7 +304,7 @@ export const openMessageText = async (
 				client,
 				{ accountConfigId, accountId, message, logger },
 				partPath,
-			);
+			).catch(refuseUnreadable);
 			if (file.state === "Broken") throw unreadableBody();
 			if (file.state === "Pending")
 				throw new MessageTextPendingError(messageId);
