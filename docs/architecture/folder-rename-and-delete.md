@@ -52,9 +52,9 @@ The settle is a different atomicity requirement; see D15.
 
 ### D7. A folder change reads as failed only when nothing will try it again
 
-This holds for a create, a rename and a delete. The row stays `pending` or `deleting` for as long as the queue will redeliver the event, so a dropped connection never looks like a refusal and every dependent goes on waiting. It moves to `failed`, with the reason, in three cases: the change is refused for good, by the server with a code that is final or by a check of the worker (D13), the last attempt failed, or the account has to sign in again.
+This holds for a create, a rename and a delete. The row stays `pending` or `deleting` for as long as the queue will redeliver the event, so a dropped connection never looks like a refusal and every dependent goes on waiting. It moves to `failed`, with the reason, in four cases: the change is refused for good, by the server with a code that is final or by a check of the worker (D13), the folder of a rename is gone (D10), the last attempt failed, or the account has to sign in again.
 
-Each of the three acks the event, so a dead-letter queue holds the events of folders that still wait, and sending one again finishes its change. The row and the queue are two stores: an event can come again after its row has moved on. D10 says what it may still do then.
+Each of the four acks the event, so a dead-letter queue holds the events of folders that still wait, and sending one again finishes its change. The row and the queue are two stores: an event can come again after its row has moved on. D10 says what it may still do then.
 
 The worker never records a change as `failed` when it landed on the server and lost only its local write. The row keeps waiting, also after the last delivery, and the next delivery, a redrive or the next folder sync finishes the write.
 
@@ -95,7 +95,9 @@ A job only acts for its own change. A rename runs, settles and fails only on row
 
 Only the delete the folder waits for decides about the mail. The worker reads the row directly before it moves mail out and directly before a DELETE that takes mail along, and compares the two times. When they differ, the mail stays. A folder that is empty or gone needs no such proof.
 
-`NONEXISTENT` on a RENAME has three readings, and only one of them may destroy anything. Either another client deleted the folder; or this rename already landed and only its settle was lost, so a redelivery re-issues RENAME from a path that no longer exists; or the server is saying something this code cannot classify. The server's own listing, read through the account's namespace prefix, separates the first two. A source still listed means the rename was refused, whatever the target shows, because another folder can hold that name. Only once the source is gone does a present target mean this rename landed, and the settle runs against it. Everything the listing cannot answer is a failed attempt (D7): a failed rename costs a retry, while an unclear answer read as a delete costs the user their mail. The removal path is reached only by a distinct error raised where the listing held neither path.
+`NONEXISTENT` on a RENAME has three readings. Either another client deleted or renamed the folder; or this rename already landed and only its settle was lost, so a redelivery re-issues RENAME from a path that no longer exists; or the server is saying something this code cannot classify. The server's own listing, read through the account's namespace prefix, tells them apart. A source still listed means the rename was refused, whatever the target shows, because another folder can hold that name. Only once the source is gone does a present target mean this rename landed, and the settle runs against it. When the listing holds neither path, another client took the folder: the rename turns `failed` at once, for the folder and its subfolders, and the person reads that the server no longer has it. Everything the listing cannot answer is a failed attempt (D7).
+
+**A rename never removes a folder or its mail.** It cannot know where the mail is now. This **reconciles**: the rows stay as they are, and the next folder sync treats the folder as any other that another client deleted or renamed. A rename that is asked again before that sync ends the same way, unless it asks for the name that the folder has on the server by then: that one settles as a rename that landed.
 
 `ALREADYEXISTS` on a RENAME is read against the same listing. The target can be a folder of another client, or this rename landed before and lost its answer. A source still listed means the name is taken, and that refusal is final. Because the answer says the target is there, it never confirms that the folder is gone.
 
@@ -114,7 +116,7 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | Dependent | Choice | Why |
 | --- | --- | --- |
 | A filter, move or role appointment binding to a folder | **Wait** — the API refuses a target that is not `synced` (422) | A dangling reference is permanent; blocking costs seconds. |
-| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending`, which includes a create between two attempts, or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. |
+| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending`, which includes a create between two attempts, or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. The import binds right after the sweep, which has taken away a folder that is gone (D10). A filter that is bound to a folder that is gone later is switched off. |
 | `MESSAGE_MOVE`, `MESSAGE_COPY`, `MESSAGE_DELETE`, `EMPTY_TRASH` | **Reconcile** — resolve the path from the row at execution time instead of the event payload | A rename settling between enqueue and execution would leave a payload path that has moved. Under D2 the row's path is always server-valid. |
 | A folder delete, while a move or copy into or out of that folder still has to run | **Wait** — the worker keeps the folder, and the delete settles as `failed` with the reason | See D13. |
 | A move or copy into or out of a folder whose delete is recorded | **Wait** — refused before anything is sent. The user can move the mail once the delete has failed | See D13. |
@@ -147,7 +149,7 @@ A copy row can stay behind when the same copy is asked twice at the same moment 
 
 When another program has already deleted the folder on the server and no mail is on its way, there is nothing left to keep, and the delete settles as before.
 
-**With mail on its way, a folder that is gone was taken by another program,** because a delete of ours leaves such a folder alone. So neither a delete nor a rename takes its mail along then: the change ends as `failed`, by its own job or by the folder sync, and the folder sync treats the folder as any other that is gone. It first gives back the mail that was on its way out. A mail on its way in is left to its own move, which finds no folder and gives it back.
+**With mail on its way, a folder that is gone was taken by another program,** because a delete of ours leaves such a folder alone. So a delete doesn't take its mail along then: it ends as `failed`, by its own job or by the folder sync, and the folder sync treats the folder as any other that is gone. It first gives back the mail that was on its way out. A mail on its way in is left to its own move, which finds no folder and gives it back.
 
 ### D14. The sweep does not insert a row for a path a recorded rename already claims
 
@@ -185,7 +187,7 @@ So the delete is refused with **400**, and the error names what is bound and lin
 `pending-create` — `pending` with no `pendingPath`. The server has not confirmed the folder yet and an attempt is running or still to come; `fullPath` is the requested path.
 `pending-rename` — `pending` with `pendingPath`. The server holds `fullPath`; the target is `pendingPath`.
 `deleting` — a delete is in flight; the server still holds `fullPath`.
-`failed-rename` — `failed` with `pendingPath`. The server holds `fullPath`; the rename did not land.
+`failed-rename` — `failed` with `pendingPath`. The rename did not land. The server holds `fullPath`, unless another client took the folder; the next sweep finds that out (D10).
 `failed-delete` — `failed` with no `pendingPath`. The server holds `fullPath`; the delete did not land.
 `failed-create` — `failed` with no `pendingPath` and no `uidValidity`. Nothing shows that the server holds `fullPath`; the next sweep decides (D7).
 
