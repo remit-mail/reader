@@ -797,7 +797,7 @@ namespace RemitApi {
     @get
     op listCalendars(): CalendarListResponse | UnauthorizedError;
 
-    @doc("Create a calendar, or subscribe to one with `subscriptionUrl`. Refused (400) when `urlSegment` is empty or another of your calendars has it. A calendar to subscribe to is read first. It is refused when that fails (400 `subscription_unreachable`, with the reason and without the address), and when it is larger than this server takes (400 `subscription_too_large`, with the most it takes in `details.maxMegabytes`).")
+    @doc("Create a calendar, or subscribe to one with `subscriptionUrl`. Refused (400) when `urlSegment` is empty or another of your calendars has it. A calendar to subscribe to is read first. It is refused when that fails (400 `subscription_unreachable`, with the reason in `details.reason` and without the address), and when it is larger than this server takes (400 `subscription_too_large`, with the most it takes in `details.maxMegabytes`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create a calendar. Refused when another of your calendars has the same urlSegment, or when nothing can be read at subscriptionUrl.")
@@ -1932,6 +1932,10 @@ namespace RemitApi {
       @query(#{ explode: true })
       @continuationToken
       continuationToken?: string,
+
+      @doc("Only mail with this status. Give it once for each status, and give the same ones for every page. A mail whose status changes while you read can be missing from a list of one status, so ask for both the old and the new one in one list when it may not be missed.")
+      @query(#{ explode: true })
+      status?: OutboxMessageStatus[],
     ): OutboxMessageListResponse | ValidationError | UnauthorizedError;
   }
 

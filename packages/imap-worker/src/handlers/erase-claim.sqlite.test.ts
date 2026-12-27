@@ -17,7 +17,10 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { ExpungeRefusedError } from "@remit/mailbox-service";
+import {
+	ExpungeRefusedError,
+	PlacementMoveService,
+} from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { ProcessContext } from "../context.js";
@@ -189,7 +192,10 @@ const assertNothingLost = async (
 	a: Arranged,
 	move: MessageMoveEvent | undefined,
 ): Promise<void> => {
-	if (!move) return;
+	if (!move) {
+		assert.equal(inTrash(a), false, "a mail that couldn't be moved is erased");
+		return;
+	}
 	await handleMessageMove(move, a.w.ctx(), 1);
 	assert.equal(arrivals(a), 1, "a mail that could be moved out arrives");
 };
@@ -362,19 +368,20 @@ describe("a mark given back while another job erases", () => {
 	});
 });
 
-describe("a permanent delete of a mail with a second row", () => {
-	const addTwin = async (a: Arranged): Promise<SeededMessage> => {
-		const { messageIdHeader } = a.message;
-		const twin = await a.w.message(a.inbox, { messageIdHeader });
-		a.w.imap.expunge("INBOX", twin.uid);
-		await a.w.client.message.updateUid(
-			twin.messageId,
-			a.message.uid,
-			a.trash.mailboxId,
-		);
-		return twin;
-	};
+/** A second row for the mail, as an older version could leave one. */
+const addTwin = async (
+	{ w, inbox, trash, message }: Arranged,
+	{ uid, messageIdHeader } = message,
+	folder = trash,
+): Promise<SeededMessage> => {
+	const elsewhere = folder === trash ? inbox : trash;
+	const twin = await w.message(elsewhere, { messageIdHeader });
+	w.imap.expunge(elsewhere.fullPath, twin.uid);
+	await w.client.message.updateUid(twin.messageId, uid, folder.mailboxId);
+	return twin;
+};
 
+describe("a permanent delete of a mail with a second row", () => {
 	it("lets the mail arrive in the folder the other row is on its way to", async () => {
 		const a = await arrange();
 		const twin = await addTwin(a);
@@ -803,5 +810,312 @@ describe("an erase that was cut off", () => {
 
 		await handleMessageMove(await moveOut(a), a.w.ctx(), 1);
 		assert.equal(arrivals(a), 1);
+	});
+});
+
+describe("a mail whose second row has another number", () => {
+	const numbers: Record<string, (a: Arranged) => number> = {
+		"no number": () => 0,
+		"a number that Trash never gave out": () => 99,
+		"the number of another mail": (a) => a.other.uid,
+	};
+	const erases: Record<
+		string,
+		{
+			request: (a: Arranged) => Promise<unknown>;
+			run: (event: unknown, ctx: ProcessContext) => Promise<void>;
+		}
+	> = {
+		"Empty Trash": {
+			request: press,
+			run: (event, ctx) => handleEmptyTrash(event as EmptyTrashEvent, ctx),
+		},
+		"a permanent delete": {
+			request: (a) => eraseOne(a),
+			run: (event, ctx) =>
+				handleMessageDelete(event as MessageDeleteEvent, ctx, 1),
+		},
+	};
+
+	const addStray = async (
+		a: Arranged,
+		number: (a: Arranged) => number,
+	): Promise<SeededMessage> => {
+		const twin = await addTwin(a);
+		const { messageId } = twin;
+		await a.w.client.message.renumberUids(a.trash.mailboxId, [
+			{ messageId, uid: a.message.uid, newUid: number(a) },
+		]);
+		return twin;
+	};
+
+	for (const [numbered, number] of Object.entries(numbers)) {
+		for (const [name, { request, run }] of Object.entries(erases)) {
+			it(`arrives where that row is moved to, before or after ${name} (${numbered})`, async () => {
+				for (const isMoveFirst of [true, false]) {
+					const a = await arrange();
+					const move = await moveOut(a, await addStray(a, number));
+					const event = await request(a);
+
+					if (isMoveFirst) await handleMessageMove(move, a.w.ctx(), 1);
+					await run(event, a.w.ctx());
+					if (!isMoveFirst) await handleMessageMove(move, a.w.ctx(), 1);
+
+					assert.equal(arrivals(a), 1);
+					assert.equal(arrivals(a, a.other), 0);
+				}
+			});
+
+			it(`arrives where that row is copied to, before or after ${name} (${numbered})`, async () => {
+				for (const isCopyFirst of [true, false]) {
+					const a = await arrange();
+					const copy = await copyOut(a, await addStray(a, number));
+					const event = await request(a);
+
+					if (isCopyFirst) await handleMessageCopy(copy, a.w.ctx(), 1);
+					await run(event, a.w.ctx());
+					if (!isCopyFirst) await handleMessageCopy(copy, a.w.ctx(), 1);
+
+					assert.equal(arrivals(a), 1);
+					assert.equal(arrivals(a, a.other), 0);
+				}
+			});
+
+			it(`is erased by ${name} when nothing needs it (${numbered})`, async () => {
+				const a = await arrange();
+				const twin = await addStray(a, number);
+				let move: MessageMoveEvent | undefined;
+
+				await run(
+					await request(a),
+					await interrupted(a, async () => {
+						move = await moveOut(a, twin).catch((error: unknown) => {
+							if (error instanceof MessagePlacementUnsettledError) {
+								return undefined;
+							}
+							throw error;
+						});
+					}),
+				);
+
+				assert.equal(move, undefined);
+				assert.equal(inTrash(a), false);
+			});
+		}
+	}
+
+	const takers: Record<
+		string,
+		(a: Arranged, row: SeededMessage) => Promise<void>
+	> = {
+		"is deleted": async (a, { messageId }) => {
+			const { accountConfigId, accountId } = a.w.account;
+			await a.w.client.messageMove.deleteMessage(
+				accountConfigId,
+				messageId,
+				accountId,
+			);
+			await handleMessageDelete(lastQueued(a), a.w.ctx(), 1);
+		},
+		"is filed there": async (a, { messageId }) => {
+			const { accountConfigId, accountId } = a.w.account;
+			await new PlacementMoveService({
+				messageService: a.w.client.message,
+				markerService: a.w.client.placementMove,
+				addressService: a.w.client.address,
+				mailboxSpecialUseService: a.w.client.mailboxSpecialUse,
+				mailboxService: a.w.client.mailbox,
+				queue: a.w.client.queues.messageManagement,
+			}).moveMessage(
+				accountConfigId,
+				messageId,
+				a.trash.mailboxId,
+				accountId,
+				a.inbox.mailboxId,
+			);
+			await handlePlacementMovePush(lastQueued(a), a.w.ctx(), 1);
+		},
+	};
+	for (const [name, take] of Object.entries(takers)) {
+		for (const [numbered, number] of Object.entries(numbers)) {
+			it(`arrives in Trash when that row ${name} (${numbered})`, async () => {
+				const a = await arrange();
+				const message = await a.w.message(a.inbox);
+				const other = await a.w.message(a.inbox);
+				const twin = await addTwin(a, message, a.inbox);
+				await a.w.client.message.renumberUids(a.inbox.mailboxId, [
+					{
+						messageId: twin.messageId,
+						uid: message.uid,
+						newUid: number({ ...a, other }),
+					},
+				]);
+
+				await take(a, twin);
+
+				assert.equal(inTrash(a, message), true);
+				assert.equal(arrivals(a, message), 0);
+				assert.equal(arrivals(a, other), 1);
+			});
+		}
+	}
+
+	it("is copied once when the first try loses its connection", async () => {
+		for (const isLanded of [true, false]) {
+			const a = await arrange();
+			const copy = await copyOut(
+				a,
+				await addStray(a, (arranged) => arranged.other.uid),
+			);
+			const connection = a.w.imap.connection();
+			const { copyMessages } = connection;
+			connection.copyMessages = async (...asked) => {
+				if (isLanded) await copyMessages(...asked);
+				throw new Error("connection lost");
+			};
+			const pool = a.w.connectVia(() => ({
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			}));
+
+			await assert.rejects(handleMessageCopy(copy, a.w.ctx({ pool }), 1));
+			await handleMessageCopy(copy, a.w.ctx(), 2);
+
+			assert.equal(arrivals(a), 1);
+			assert.equal(arrivals(a, a.other), 0);
+		}
+	});
+
+	it("lists the other mail again", async () => {
+		const a = await arrange();
+		const { messageId } = a.other;
+		const twin = await addStray(a, (arranged) => arranged.other.uid);
+		await a.w.client.message.delete(messageId, "MayReturn");
+
+		await handleMessageMove(await moveOut(a, twin), a.w.ctx(), 1);
+		await a.w.sync(a.trash.mailboxId);
+		await a.w.sync(a.trash.mailboxId);
+
+		const [listed] = await a.w.client.message.listByUids(a.trash.mailboxId, [
+			a.other.uid,
+		]);
+		assert.ok(listed);
+	});
+
+	it("leaves the other of two equal mails alone when another program took this one", async () => {
+		const a = await arrange();
+		const { messageIdHeader } = a.message;
+		const equal = await a.w.message(a.trash, { messageIdHeader });
+		a.w.imap.expunge("Trash", a.message.uid);
+
+		await handleMessageMove(await moveOut(a), a.w.ctx(), 1);
+
+		assert.deepEqual(a.w.imap.uids("Trash", messageIdHeader), [equal.uid]);
+		assert.equal(arrivals(a), 0);
+	});
+
+	for (const [name, { request, run }] of Object.entries(erases)) {
+		it(`keeps the row of an equal mail that another program took, through ${name}`, async () => {
+			const a = await arrange();
+			const { messageIdHeader } = a.message;
+			const equal = await a.w.message(a.trash, { messageIdHeader });
+			const event = await request(a);
+			a.w.imap.expunge("Trash", equal.uid);
+
+			await run(event, a.w.ctx());
+
+			assert.equal(inTrash(a), false);
+			const row = await a.w.row(equal.messageId);
+			assert.equal(row?.status, MessageStatus.active);
+			assert.equal(row?.uid, equal.uid);
+		});
+	}
+
+	it("erases one of two equal mails, and keeps the one that is moved", async () => {
+		const a = await arrange();
+		const { messageIdHeader } = a.message;
+		const equal = await a.w.message(a.trash, { messageIdHeader });
+		const move = await moveOut(a, equal);
+
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+
+		assert.deepEqual(a.w.imap.uids("Trash", messageIdHeader), [equal.uid]);
+		await handleMessageMove(move, a.w.ctx(), 1);
+		assert.equal(arrivals(a), 1);
+	});
+});
+
+describe("the claim of a mail", () => {
+	/** In a later millisecond than the last write, or the claim can't see it. */
+	const categorize = async (a: Arranged, { messageId }: SeededMessage) => {
+		const written = (await a.w.row(messageId))?.updatedAt ?? 0;
+		while (Date.now() <= written);
+		await a.w.client.message.update(messageId, {
+			category: MessageCategory.newsletter,
+		});
+	};
+
+	it("leaves out a mail on its way into the folder that has the same number elsewhere", async () => {
+		const a = await arrange();
+		const coming = await a.w.message(a.inbox);
+		assert.equal(coming.uid, a.message.uid);
+		const { accountConfigId, accountId } = a.w.account;
+		await a.w.client.messageMove.moveMessage(
+			accountConfigId,
+			coming.messageId,
+			a.trash.mailboxId,
+			accountId,
+			a.inbox.mailboxId,
+		);
+
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+
+		assert.equal(inTrash(a), false);
+		assert.equal(
+			(await a.w.row(coming.messageId))?.status,
+			MessageStatus.moving,
+		);
+	});
+
+	it("is tried again when a permanent delete was overtaken by a category", async () => {
+		const a = await arrange();
+		const event = await eraseOne(a);
+		beforeNext(a.w.client.message, "claimForErase", () =>
+			categorize(a, a.message),
+		);
+
+		await handleMessageDelete(event, a.w.ctx(), 1);
+
+		assert.equal(inTrash(a), false);
+	});
+
+	it("is tried again with both rows of a mail", async () => {
+		const a = await arrange();
+		const twin = await addTwin(a);
+		const event = await press(a);
+		beforeNext(a.w.client.message, "claimForErase", () => categorize(a, twin));
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.equal(inTrash(a), false);
+	});
+
+	it("stops after ten tries, and erases only what it claimed", async () => {
+		const a = await arrange();
+		const event = await press(a);
+		const { message } = a.w.client;
+		let tries = 0;
+		const claim = message.claimForErase.bind(message);
+		message.claimForErase = async (mailboxId, rows) => {
+			tries += 1;
+			await categorize(a, a.message);
+			return claim(mailboxId, rows);
+		};
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.equal(tries, 10);
+		assert.equal(inTrash(a), true);
+		assert.equal(inTrash(a, a.other), false);
 	});
 });

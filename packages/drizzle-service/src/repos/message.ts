@@ -8,7 +8,6 @@ import {
 	type PlacementPredicate,
 	type RemovedMail,
 	type RowPlacement,
-	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
 	readSpamScoreBands,
@@ -415,6 +414,7 @@ const toMailFacts = (
 });
 
 const RENUMBER_BATCH_SIZE = 500;
+const REBUILD_PAGE_SIZE = 1000;
 const MAIL_ERASE_BATCH_SIZE = 500;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
@@ -1469,8 +1469,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		mailboxId: string,
 		uids: readonly number[],
 		which: WhichPlacements,
+		page?: Parameters<IMessageRepository["listActivePlacements"]>[3],
 	): Promise<RowPlacement[]> {
-		return this.db
+		const row = sql`${messageTable}.rowid`;
+		const placements = this.db
 			.select({
 				messageId: messageTable.messageId,
 				mailboxId: messageTable.mailboxId,
@@ -1485,17 +1487,24 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(messageTable.mailboxId, mailboxId),
 					inList(messageTable.uid, uids),
 					eq(messageTable.status, "active"),
-					which === "All"
-						? undefined
-						: or(
-								ne(messageTable.syncStatus, "abandoned"),
-								which === "Asked"
-									? ne(messageTable.abandonedMutation, "none")
-									: undefined,
-							),
+					or(
+						ne(messageTable.syncStatus, "abandoned"),
+						which === "Asked"
+							? ne(messageTable.abandonedMutation, "none")
+							: undefined,
+					),
 					ownsItsUid,
+					page?.after
+						? gt(
+								row,
+								sql`(SELECT rowid FROM ${messageTable} WHERE message_id = ${page.after})`,
+							)
+						: undefined,
 				),
 			);
+		return page
+			? placements.orderBy(messageTable.uid, row).limit(page.limit)
+			: placements;
 	}
 
 	async listIdentityCandidates(
@@ -1580,20 +1589,59 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return [...byId.values()];
 	}
 
-	async listRowsToRebuild(mailboxId: string): Promise<RowToRebuild[]> {
-		// One OR over both halves reads every message; each half has an index.
-		const numberedHere = unionAll(
+	async listRowsToRebuild(
+		mailboxId: string,
+		options?: Parameters<IMessageRepository["listRowsToRebuild"]>[1],
+	): ReturnType<IMessageRepository["listRowsToRebuild"]> {
+		const limit = options?.limit ?? REBUILD_PAGE_SIZE;
+		const after = (
+			options?.continuationToken
+				? decodeToken(options.continuationToken)
+				: { uid: -1, row: 0 }
+		) as { uid: number; row: number };
+		const row = sql<number>`${messageTable}.rowid`;
+		// One OR over these reads every message, and a row value over the UID and the
+		// rowid reads all rows without a UID again for each page. Each of the three has
+		// an index with its rows in this order.
+		const sameUid = and(eq(messageTable.uid, after.uid), gt(row, after.row));
+		const pageOf = (half: SQL | undefined, name: string) =>
 			this.db
-				.select({ messageId: messageTable.messageId })
+				.select({ uid: messageTable.uid, row: row.as("row") })
 				.from(messageTable)
-				.where(standsIn(mailboxId)),
+				.where(and(half, ne(messageTable.status, "deleted")))
+				.orderBy(asc(messageTable.uid), sql`${row}`)
+				.limit(limit)
+				.as(name);
+		const page = unionAll(
 			this.db
-				.select({ messageId: messageTable.messageId })
-				.from(messageTable)
-				.where(isLeaving(mailboxId)),
-		).as("numbered_here");
+				.select()
+				.from(pageOf(and(standsIn(mailboxId), sameUid), "same_uid")),
+			this.db
+				.select()
+				.from(
+					pageOf(
+						and(standsIn(mailboxId), gt(messageTable.uid, after.uid)),
+						"standing",
+					),
+				),
+			this.db
+				.select()
+				.from(
+					pageOf(
+						and(
+							isLeaving(mailboxId),
+							or(sameUid, gt(messageTable.uid, after.uid)),
+						),
+						"leaving",
+					),
+				),
+		)
+			.orderBy(sql`1`, sql`2`)
+			.limit(limit)
+			.as("page");
 		const rows = await this.db
 			.select({
+				row: page.row,
 				messageId: messageTable.messageId,
 				uid: messageTable.uid,
 				internalDate: messageTable.internalDate,
@@ -1601,7 +1649,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				listing: threadMessageTable.threadMessageId,
 				facts: mailFacts,
 			})
-			.from(numberedHere)
+			.from(page)
 			.crossJoin(messageTable)
 			.leftJoin(
 				threadMessageTable,
@@ -1611,20 +1659,22 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				envelopeTable,
 				eq(envelopeTable.messageId, messageTable.messageId),
 			)
-			.where(
-				and(
-					eq(messageTable.messageId, numberedHere.messageId),
-					gt(messageTable.uid, 0),
-					ne(messageTable.status, "deleted"),
-				),
-			);
+			.where(sql`${row} = ${page.row}`)
+			.orderBy(asc(page.uid), asc(page.row));
 		const byId = new Map(
-			rows.map(({ facts, listing, ...row }) => [
-				row.messageId,
-				{ ...row, ...toMailFacts(facts), isListed: listing !== null },
+			rows.map(({ facts, listing, row: _, ...stored }) => [
+				stored.messageId,
+				{ ...stored, ...toMailFacts(facts), isListed: listing !== null },
 			]),
 		);
-		return [...byId.values()];
+		const last = rows.at(-1);
+		return {
+			items: [...byId.values()],
+			continuationToken:
+				last && byId.size === limit
+					? encodeToken({ uid: last.uid, row: last.row })
+					: undefined,
+		};
 	}
 
 	async renumberUids(

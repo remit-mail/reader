@@ -38,8 +38,17 @@ export type CalendarFeedFetcher = (
 export interface CalendarFeedFailure {
 	ok: false;
 	reason: string;
-	/** The host's limit, when the feed is larger than that. */
-	maxMegabytes?: string;
+	/** The same for a client that has its own words for it, as the API gives it. */
+	details:
+		| { maxMegabytes: string }
+		| { reason: "http_status"; httpStatus: string }
+		| {
+				reason:
+					| "unreachable"
+					| "timeout"
+					| "not_a_calendar"
+					| "several_calendars";
+		  };
 }
 
 export type CalendarFeedFetch =
@@ -126,9 +135,13 @@ const truncate = (reason: string): string =>
 		? reason
 		: `${reason.slice(0, SUBSCRIPTION_ERROR_MAX_LENGTH - 1)}…`;
 
-const unreachableReason = (error: unknown): string => {
+const feedUnreachable = (error: unknown): CalendarFeedFailure => {
 	if (error instanceof Error && error.name === "TimeoutError") {
-		return `the feed did not answer within ${CALENDAR_SUBSCRIPTION_TIMEOUT_MS / 1000} seconds`;
+		return {
+			ok: false,
+			reason: `the feed did not answer within ${CALENDAR_SUBSCRIPTION_TIMEOUT_MS / 1000} seconds`,
+			details: { reason: "timeout" },
+		};
 	}
 	const cause =
 		error instanceof Error && error.cause instanceof Error
@@ -138,9 +151,13 @@ const unreachableReason = (error: unknown): string => {
 		cause && "code" in cause && typeof cause.code === "string"
 			? cause.code
 			: undefined;
-	return code
-		? `the feed could not be reached (${code})`
-		: "the feed could not be reached";
+	return {
+		ok: false,
+		reason: code
+			? `the feed could not be reached (${code})`
+			: "the feed could not be reached",
+		details: { reason: "unreachable" },
+	};
 };
 
 type CalendarFeedAnswer = { ok: true; value: Response } | CalendarFeedFailure;
@@ -160,17 +177,17 @@ export const askCalendarFeed = async (
 		headers: { accept: "text/calendar, */*;q=0.5" },
 		redirect: "follow",
 		signal: AbortSignal.timeout(CALENDAR_SUBSCRIPTION_TIMEOUT_MS),
-	}).then(
-		(value) => ({ ok: true, value }) as const,
-		(error: unknown) =>
-			({ ok: false, reason: unreachableReason(error) }) as const,
-	);
+	}).then((value) => ({ ok: true, value }) as const, feedUnreachable);
 	if (!response.ok) return response;
 
 	const { status } = response.value;
 	if (status < 200 || status > 299) {
 		await response.value.body?.cancel();
-		return { ok: false, reason: `the feed answered HTTP ${status}` };
+		return {
+			ok: false,
+			reason: `the feed answered HTTP ${status}`,
+			details: { reason: "http_status", httpStatus: String(status) },
+		};
 	}
 	return response;
 };
@@ -188,10 +205,7 @@ export const downloadCalendarFeed = async (
 	}
 
 	if (!body) return { ok: true, value: "" };
-	return readCapped(body, maxBytes).then(
-		(read) => read,
-		(error: unknown) => ({ ok: false, reason: unreachableReason(error) }),
-	);
+	return readCapped(body, maxBytes).catch(feedUnreachable);
 };
 
 export const fetchCalendarFeed = async (
@@ -206,7 +220,7 @@ const feedTooLarge = (maxBytes: number): CalendarFeedFailure => {
 	return {
 		ok: false,
 		reason: `the feed is larger than ${maxMegabytes} MB`,
-		maxMegabytes,
+		details: { maxMegabytes },
 	};
 };
 const TOO_MUCH_WORK = "the events in the feed take too long to work out";
@@ -771,13 +785,17 @@ const cutCalendarFeed = async (
 	if (split.ok) return split;
 	// The parser's message quotes what the feed answered, and a page can name its
 	// own address, so none of it goes into the reason.
-	return {
-		ok: false,
-		reason:
-			split.error.code === "SeveralCalendars"
-				? "the feed holds more than one calendar"
-				: "the feed is not a calendar",
-	};
+	return split.error.code === "SeveralCalendars"
+		? {
+				ok: false,
+				reason: "the feed holds more than one calendar",
+				details: { reason: "several_calendars" },
+			}
+		: {
+				ok: false,
+				reason: "the feed is not a calendar",
+				details: { reason: "not_a_calendar" },
+			};
 };
 
 /** One refresh of one subscription: its download, and then `storeCalendarFeed`. */

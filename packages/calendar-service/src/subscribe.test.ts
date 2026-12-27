@@ -148,6 +148,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed answered HTTP 404",
+			details: { reason: "http_status", httpStatus: "404" },
 		});
 	});
 
@@ -162,6 +163,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed could not be reached (ECONNREFUSED)",
+			details: { reason: "unreachable" },
 		});
 	});
 
@@ -172,6 +174,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed did not answer within 30 seconds",
+			details: { reason: "timeout" },
 		});
 	});
 
@@ -198,7 +201,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed is larger than 10 MB",
-			maxMegabytes: "10",
+			details: { maxMegabytes: "10" },
 		});
 		assert.equal(cancelled, true);
 		assert.ok(pulled <= 12, `read ${pulled} MB of a feed capped at 10`);
@@ -208,7 +211,7 @@ describe("fetchCalendarFeed", () => {
 		const refused = {
 			ok: false,
 			reason: "the feed is larger than 0.5 MB",
-			maxMegabytes: "0.5",
+			details: { maxMegabytes: "0.5" },
 		};
 		const read = (length: number, headers?: HeadersInit) =>
 			fetchCalendarFeed(
@@ -233,7 +236,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed is larger than 10 MB",
-			maxMegabytes: "10",
+			details: { maxMegabytes: "10" },
 		});
 	});
 });
@@ -744,6 +747,7 @@ describe("refreshCalendarSubscription", () => {
 		assert.deepEqual(refreshed, {
 			ok: false,
 			reason: "the feed answered HTTP 503",
+			details: { reason: "http_status", httpStatus: "503" },
 		});
 		const stored = await store.repos.calendarCollection.get(
 			ACCOUNT_CONFIG_ID,
@@ -772,6 +776,7 @@ describe("refreshCalendarSubscription", () => {
 			assert.deepEqual(refreshed, {
 				ok: false,
 				reason: "the feed is not a calendar",
+				details: { reason: "not_a_calendar" },
 			});
 		}
 		assert.equal((await drawn(store, collection)).length, 7);
@@ -783,13 +788,18 @@ describe("refreshCalendarSubscription", () => {
 		const { store, collection } = await subscribed();
 		await writeFeed(store, collection, GOOGLE_FEED, 5_000);
 
-		await refreshCalendarSubscription(
+		const refreshed = await refreshCalendarSubscription(
 			store,
 			await asStored(store, collection),
 			9_000,
 			answering(GOOGLE_FEED + GOOGLE_FEED),
 		);
 
+		assert.deepEqual(refreshed, {
+			ok: false,
+			reason: "the feed holds more than one calendar",
+			details: { reason: "several_calendars" },
+		});
 		const stored = await asStored(store, collection);
 		assert.equal(
 			stored.subscriptionError,
@@ -811,6 +821,7 @@ describe("refreshCalendarSubscription", () => {
 		assert.deepEqual(refreshed, {
 			ok: false,
 			reason: "the feed is not a calendar",
+			details: { reason: "not_a_calendar" },
 		});
 	});
 
@@ -968,7 +979,7 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 		assert.deepEqual(refused, {
 			ok: false,
 			reason: "the feed is larger than 0.1 MB",
-			maxMegabytes: "0.1",
+			details: { maxMegabytes: "0.1" },
 		});
 		const after = await stored();
 		assert.equal(after.subscriptionError, "the feed is larger than 0.1 MB");

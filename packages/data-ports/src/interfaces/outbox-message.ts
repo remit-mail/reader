@@ -225,10 +225,16 @@ export interface IOutboxMessageRepository {
 	 * outboxMessageId. The continuation token names a position in that single
 	 * ordering rather than one position per account, so a second page stays
 	 * coherent however the accounts' rows interleave.
+	 *
+	 * With `status` only the mail that has one of those when its page is read.
 	 */
 	listByAccounts(
 		accountIds: string[],
-		options?: { limit?: number; continuationToken?: string },
+		options?: {
+			limit?: number;
+			continuationToken?: string;
+			status?: OutboxMessageItem["status"][];
+		},
 	): Promise<ResultList<OutboxMessageItem>>;
 	listByStatus(
 		accountId: string,

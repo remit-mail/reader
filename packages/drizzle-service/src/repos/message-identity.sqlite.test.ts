@@ -123,7 +123,7 @@ describe("finding the row of a sighted mail", () => {
 			);
 		await giveUp("searched", "none");
 		await giveUp("asked", "move");
-		const placed = async (which: "All" | "Settled" | "Asked") =>
+		const placed = async (which: "Settled" | "Asked") =>
 			(
 				await repos.message.listActivePlacements(
 					folders.inbox,
@@ -134,7 +134,6 @@ describe("finding the row of a sighted mail", () => {
 				.map(({ messageId }) => messageId)
 				.sort();
 
-		assert.deepEqual(await placed("All"), ["asked", "searched", "untouched"]);
 		assert.deepEqual(await placed("Settled"), ["untouched"]);
 		assert.deepEqual(await placed("Asked"), ["asked", "untouched"]);
 	});

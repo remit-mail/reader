@@ -14,6 +14,7 @@ import { ForbiddenError, NotFoundError } from "../error.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { queryPlan, selectsIssuedDuring } from "../test-query-plan.js";
 import { savedAccount } from "../test-sqlite.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { OutboxSchedulingPartRepo } from "./outbox-scheduling-part.js";
@@ -31,12 +32,13 @@ function makeOutboxInput(accountId: string, accountConfigId: string) {
 
 describe("OutboxMessageRepo", () => {
 	let db: Db;
+	let sqlite: SqliteHandle["sqlite"];
 	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
 	let repo: OutboxMessageRepo;
 
 	before(async () => {
-		({ db, immediate, close } = await createTestDb());
+		({ db, sqlite, immediate, close } = await createTestDb());
 		repo = new OutboxMessageRepo(
 			db as never,
 			syncBatch(immediate),
@@ -450,6 +452,59 @@ describe("OutboxMessageRepo", () => {
 		const list = await repo.listByAccounts([]);
 		assert.deepEqual(list.items, []);
 		assert.equal(list.continuationToken, undefined);
+	});
+
+	describe("the list of some statuses", () => {
+		const accountConfigId = randomId();
+		const accountIds: string[] = [];
+
+		before(async () => {
+			accountIds.push(await savedAccount(db), await savedAccount(db));
+		});
+
+		test("pages through exactly its own mail", async () => {
+			const make = async (status: "draft" | "failed" | "sent", place: number) =>
+				(
+					await repo.create({
+						...makeOutboxInput(accountIds[place % 2], accountConfigId),
+						status,
+					})
+				).outboxMessageId;
+			const own: string[] = [];
+			for (let place = 0; place < 5; place++) {
+				own.push(await make(place % 2 ? "failed" : "draft", place));
+				await make("sent", place);
+			}
+
+			const seen: string[] = [];
+			let continuationToken: string | undefined;
+			do {
+				const page = await repo.listByAccounts(accountIds, {
+					limit: 2,
+					status: ["draft", "failed"],
+					continuationToken,
+				});
+				seen.push(...page.items.map((item) => item.outboxMessageId));
+				continuationToken = page.continuationToken;
+				assert.ok(seen.length <= own.length, "paging ends");
+			} while (continuationToken);
+			assert.deepEqual(seen.sort(), own.sort());
+		});
+
+		test("reads no mail of another status", async () => {
+			const plan = queryPlan(
+				sqlite,
+				await selectsIssuedDuring(() =>
+					repo.listByAccounts(accountIds, { status: ["draft", "failed"] }),
+				),
+			);
+			assert.deepEqual(
+				plan.filter((detail) => /outbox_message/.test(detail)),
+				[
+					"SEARCH outbox_message USING INDEX outbox_message_by_account_status (account_id=? AND status=?)",
+				],
+			);
+		});
 	});
 
 	test("listByStatus returns only the messages at that status", async () => {

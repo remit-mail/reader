@@ -27,6 +27,14 @@ namespace RemitImap;
     sk: [OutboxMessage.createdAt],
   }
 )
+@index(
+  "byAccountStatus",
+  {
+    index: "gsi1",
+    pk: [OutboxMessage.accountId, OutboxMessage.status],
+    sk: [OutboxMessage.createdAt, OutboxMessage.outboxMessageId],
+  }
+)
 model OutboxMessage {
   @doc("Primary identifier")
   @visibility(Lifecycle.Read)
