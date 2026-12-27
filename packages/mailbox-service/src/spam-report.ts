@@ -122,20 +122,6 @@ export class SpamReportService {
 	};
 
 	/**
-	 * The list form answers `[]` for a row that is not there, where the single
-	 * form throws — absence is a case the caller handles, not a fault.
-	 */
-	private senderIsKnown = async (
-		accountConfigId: string,
-		addressId: string,
-	): Promise<boolean> => {
-		const [known] = await this.addressService.getAddress(accountConfigId, [
-			addressId,
-		]);
-		return known !== undefined;
-	};
-
-	/**
 	 * Blocking a sender owns the row it writes to. Harvesting is what ordinarily
 	 * creates it, but a message whose harvest never landed — or whose row was
 	 * taken by a cascade — still has a sender the user is entitled to block, and
@@ -162,7 +148,10 @@ export class SpamReportService {
 				`Sender address ${from.normalizedEmail} is not a usable email address`,
 			);
 		}
-		if (await this.senderIsKnown(accountConfigId, from.addressId)) return;
+		const [known] = await this.addressService.getAddress(accountConfigId, [
+			from.addressId,
+		]);
+		if (known) return;
 		await this.addressService.upsertAddress({
 			addressId: from.addressId,
 			accountConfigId,
