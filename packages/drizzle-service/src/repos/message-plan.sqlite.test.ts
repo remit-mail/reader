@@ -133,22 +133,6 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("listWaitingCopies reads only the rows without a UID", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.message.listWaitingCopies("account"),
-			),
-		);
-
-		assert.deepEqual(
-			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
-			[
-				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
-			],
-		);
-	});
-
 	for (const [name, read] of [
 		["listByUids", () => repos.message.listByUids("folder", [1, 2, 3])],
 		["listUids", () => repos.message.listUids("folder", 0, 10)],

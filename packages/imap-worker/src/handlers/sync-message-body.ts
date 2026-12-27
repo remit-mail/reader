@@ -129,7 +129,7 @@ export const syncMessageBody = async (
 	const storage = storageUntilRemoved(files, accountService, stop);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
-	// the general MessageMoveService move/delete/copy machinery uses, not a
+	// the general MessageMoveService move/delete machinery uses, not a
 	// dedicated one.
 	const placementMoveService = new PlacementMoveService({
 		messageService,

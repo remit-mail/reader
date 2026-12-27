@@ -500,25 +500,4 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			},
 		);
 	});
-
-	test("copyMessage gives a copy the source's search text", async () => {
-		const source = "00000000-0000-0000-4444-000000000001";
-		const copy = "00000000-0000-0000-4444-000000000002";
-		await repo.create({ ...BASE_INPUT, messageId: source, uid: 201 });
-		await repo.update(source, { bodyStorageKey: "file:///bodies/shared" });
-		await repo.setSearchText(source, "the shared body");
-
-		await repo.copyMessage(source, {
-			...BASE_INPUT,
-			messageId: copy,
-			uid: 202,
-			bodyStorageKey: "file:///bodies/shared",
-		});
-
-		const missing = await repo.listMissingSearchText("", 100);
-		assert.equal(
-			missing.some((row) => row.messageId === copy),
-			false,
-		);
-	});
 });

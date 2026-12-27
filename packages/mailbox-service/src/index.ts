@@ -395,11 +395,9 @@ export {
 	isGivenBack,
 	isPlacementUnsettled,
 	isRefused,
-	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
 	REFUSED_SYNC_STATUS,
-	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "./placement-settled.js";
 export {

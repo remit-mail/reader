@@ -454,29 +454,6 @@ describe("a message the database already holds, sighted in another folder", () =
 		);
 	});
 
-	it("declines a sighting of a copy the user put in that folder", async () => {
-		const { message } = await arrive(inbox);
-		await userMoves().copyMessage(
-			account.accountConfigId,
-			message.messageId,
-			junk.mailboxId,
-			account.accountId,
-		);
-		const copied = imap.deliver("INBOX/Rubbish", SPAMMER);
-		await store.message.updateUid(
-			deriveCopyMessageId(message.messageId, junk.mailboxId),
-			copied,
-			junk.mailboxId,
-		);
-
-		await sync(junk);
-
-		assert.equal(
-			(await store.message.get(message.messageId)).mailboxId,
-			inbox.mailboxId,
-		);
-	});
-
 	it("follows another client's move into a folder already on CHANGEDSINCE", async () => {
 		const { uid, message } = await arrive(inbox);
 		await settle(junk);

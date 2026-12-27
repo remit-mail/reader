@@ -27,7 +27,6 @@ import {
 	isMailboxPresentUpstream,
 	mayBeAbsentUpstream,
 } from "./mailbox-upstream.js";
-import { hasMailOnTheWay } from "./placement-settled.js";
 import { recognisedUids } from "./recognised-mail.js";
 import type { IImapConnection, UidSet } from "./types.js";
 
@@ -159,7 +158,6 @@ export class MailboxManagementService {
 		private messageService: Pick<
 			IMessageRepository,
 			| "hasPlacementOnTheWay"
-			| "listWaitingCopies"
 			| "listAllByMailbox"
 			| "listIdentityCandidates"
 			| "deleteErased"
@@ -679,9 +677,7 @@ export class MailboxManagementService {
 		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
 		// could repair it. It also holds for a folder that is already gone: the next
 		// folder sync takes that one as any other that another program removed.
-		const isWaiting = await hasMailOnTheWay(
-			this.messageService,
-			standing.accountId,
+		const isWaiting = await this.messageService.hasPlacementOnTheWay(
 			standing.mailboxId,
 		);
 		if (isWaiting) {

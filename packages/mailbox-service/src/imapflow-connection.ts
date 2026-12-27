@@ -1362,55 +1362,6 @@ export class ImapFlowConnection {
 	};
 
 	/**
-	 * Copy messages to another mailbox.
-	 * Uses ImapFlow's messageCopy which wraps UID COPY command.
-	 * Returns mapping of source UIDs to destination UIDs from COPYUID response.
-	 *
-	 * @param uids - Array of message UIDs to copy
-	 * @param destination - Destination mailbox path
-	 * @returns Object with destination path, uidValidity, and uidMap
-	 */
-	copyMessages = async (
-		uids: number[],
-		destination: string,
-	): Promise<{
-		destination: string;
-		uidValidity: number;
-		uidMap: Map<number, number>;
-	}> => {
-		this.ensureConnected();
-		const { client } = this;
-
-		if (!client) {
-			throw new Error("Not connected to IMAP server");
-		}
-
-		if (!this.currentMailbox) {
-			throw new Error("No mailbox selected");
-		}
-
-		if (uids.length === 0) {
-			return { destination, uidValidity: 0, uidMap: new Map() };
-		}
-
-		const uidRange = uids.join(",");
-		const result = await client.messageCopy(uidRange, destination, {
-			uid: true,
-		});
-
-		// messageCopy returns false if no messages were copied
-		if (result === false) {
-			return { destination, uidValidity: 0, uidMap: new Map() };
-		}
-
-		return {
-			destination: result.destination,
-			uidValidity: Number(result.uidValidity ?? 0),
-			uidMap: result.uidMap ?? new Map(),
-		};
-	};
-
-	/**
 	 * Permanently delete messages (mark \Deleted + expunge).
 	 * Uses ImapFlow's messageDelete which wraps STORE +FLAGS.SILENT \Deleted
 	 * followed by UID EXPUNGE, or by EXPUNGE without UIDPLUS.

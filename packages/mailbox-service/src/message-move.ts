@@ -28,11 +28,9 @@ import {
 	trashMailboxAt,
 	UNCONFIRMED_TRASH_FOLDER_REASON,
 } from "@remit/data-ports/folder-role";
-import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
 	type EmptyTrashEvent,
-	type MessageCopyEventV3 as MessageCopyEvent,
 	type MessageDeleteEventV3 as MessageDeleteEvent,
 	type MessageMoveEventV3 as MessageMoveEvent,
 	PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
@@ -47,9 +45,7 @@ import {
 import { settledFolder } from "./ownership.js";
 import {
 	awaitsOwnErase,
-	lacksSource,
 	placementBindingOf,
-	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
@@ -151,8 +147,7 @@ const handBackThenThrow = async (
 export type MessageMoveQueueEvent =
 	| MessageDeleteEvent
 	| MessageMoveEvent
-	| EmptyTrashEvent
-	| MessageCopyEvent;
+	| EmptyTrashEvent;
 
 const queueMessage = (
 	event: MessageMoveQueueEvent,
@@ -1080,301 +1075,6 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Copy a message to another mailbox.
-	 * Creates a new message record locally and enqueues IMAP COPY.
-	 *
-	 * @param messageId - Message to copy
-	 * @param destinationMailboxId - Destination mailbox ID
-	 * @param accountId - Account ID
-	 * @returns The new message ID for the copy
-	 */
-	copyMessage = async (
-		accountConfigId: string,
-		messageId: string,
-		destinationMailboxId: string,
-		accountId: string,
-	): Promise<string> => {
-		return this.copySettledMessage(
-			accountConfigId,
-			await this.settledPlacement(
-				await this.messageService.get(messageId),
-				accountId,
-			),
-			destinationMailboxId,
-			accountId,
-		);
-	};
-
-	/**
-	 * The copy that is in the folder, or on its way there, so asking twice makes one.
-	 * A copy that moved on to another folder keeps its row, and the new one gets the
-	 * next id. So does one whose permanent delete waits. Reconciles: when that move or
-	 * delete goes back, both are in the folder.
-	 */
-	private copyIdFor = async (
-		messageId: string,
-		destinationMailboxId: string,
-	): Promise<string> => {
-		const copyIds = deriveCopyMessageIds(messageId, destinationMailboxId);
-		const copies = (await this.messageService.get(copyIds)).filter(
-			({ status }) => status !== MessageStatus.deleted,
-		);
-		const inFolder = copies.find(
-			(copy) =>
-				copy.mailboxId === destinationMailboxId && !awaitsOwnErase(copy),
-		);
-		if (inFolder) return inFolder.messageId;
-
-		const taken = new Set(copies.map((copy) => copy.messageId));
-		const free = copyIds.find((id) => !taken.has(id));
-		if (free === undefined) {
-			throw new ConflictError(
-				`Message ${messageId} was not copied: ${copyIds.length} earlier copies made in this folder are now in other folders`,
-			);
-		}
-		return free;
-	};
-
-	private copySettledMessage = async (
-		accountConfigId: string,
-		sourceMessage: MessageItem,
-		destinationMailboxId: string,
-		accountId: string,
-	): Promise<string> => {
-		const messageId = sourceMessage.messageId;
-		const sourceMailbox = await this.mailboxService.get(
-			accountId,
-			sourceMessage.mailboxId,
-		);
-		const destinationMailbox = await this.mailboxService.get(
-			accountId,
-			destinationMailboxId,
-		);
-		refuseDeleting([sourceMailbox, destinationMailbox]);
-
-		// Deterministic identity for the copy: derived from the source message and
-		// the destination mailbox, so a replayed COPY event or a repeated copy
-		// resolves to the same row instead of a fresh unreachable duplicate. A
-		// random id (the prior behaviour) left rows no sync or delete could reach
-		// (issue #75).
-		const newMessageId = await this.copyIdFor(messageId, destinationMailboxId);
-
-		// Upsert, not create: the id is deterministic, so a repeated copy or a
-		// retry after a partial failure (row written, event never delivered)
-		// re-derives the same id. create throws on the existing row and strands
-		// the copy at uid=0 with an undelivered event; upsert no-ops on the row
-		// and lets the event be re-enqueued below, keeping the operation
-		// idempotent and the copy re-drivable (issue #75).
-		const copy = {
-			messageId: newMessageId,
-			mailboxId: destinationMailboxId,
-			uid: 0, // Will be updated by worker after IMAP COPY
-			sequenceNumber: 0, // Will be updated by worker
-			rfc822Size: sourceMessage.rfc822Size,
-			internalDate: sourceMessage.internalDate,
-			status: MessageStatus.moving,
-			syncStatus: MessageSyncStatus.pending,
-			bodyStorageKey: sourceMessage.bodyStorageKey,
-			contentHash: sourceMessage.contentHash,
-			// The copy inherits the source's stored body, so body-sync's skip guard
-			// will never re-derive these. Carry them across or the copy is
-			// permanently `uncategorized` while its body says it is fully synced
-			// (issue #45).
-			category: sourceMessage.category,
-			// The record of whether that category was the classifier's answer travels
-			// with it (issue #331). Defaulting the copy to `NotExamined` would put a
-			// row no classifier will ever reach — its body is already stored — into
-			// the cohort a backfill selects as never examined.
-			classificationState: sourceMessage.classificationState,
-			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
-		};
-		let copyRow = await this.messageService.copyMessage(messageId, copy);
-		// The row of a copy that was given up. The worker makes no copy for it, so the
-		// new request gets a row of its own.
-		if (copyRow.item.status === MessageStatus.deleted) {
-			await this.messageService.deleteIfPlacement(
-				newMessageId,
-				{ status: MessageStatus.deleted },
-				"MayReturn",
-			);
-			copyRow = await this.messageService.copyMessage(messageId, copy);
-		}
-
-		const waiting = {
-			status: MessageStatus.moving,
-			mailboxId: destinationMailboxId,
-			uid: 0,
-		};
-		// Another request stored this copy, and takes it back when it is refused
-		// below, but only while it is `pending`. `synced` claims the copy from it. Not
-		// `failed`: that says a COPY may have been sent, and the worker then gives up
-		// on a mail that it can't recognise at the destination.
-		const isKept =
-			copyRow.created ||
-			copyRow.item.status !== MessageStatus.moving ||
-			(lacksSource(copyRow.item) &&
-				copyRow.item.syncStatus === MessageSyncStatus.failed) ||
-			(await this.messageService.transitionPlacement(
-				newMessageId,
-				{
-					...waiting,
-					syncStatus: [MessageSyncStatus.pending, MessageSyncStatus.synced],
-				},
-				{ syncStatus: MessageSyncStatus.synced },
-			)) !== undefined;
-		// With its row in the list, and only while no other request claimed it.
-		const takeBack = () =>
-			this.messageService.deleteIfPlacement(
-				newMessageId,
-				{ ...waiting, syncStatus: MessageSyncStatus.pending },
-				"MayReturn",
-			);
-
-		// An erase of the source, or a delete of either folder, that was marked by
-		// now may not have seen this copy (`sourcesOfWaitingCopies`,
-		// `hasMailOnTheWay`), so the copy goes and the caller hears it.
-		const [source] = await this.messageService.get([messageId]);
-		const folderIds = [sourceMailbox.mailboxId, destinationMailboxId];
-		const folders = await this.mailboxService.get(accountId, folderIds);
-		const areStaying = folderIds.every((id) =>
-			folders.some(
-				({ mailboxId, syncStatus }) =>
-					mailboxId === id && syncStatus !== MailboxSyncStatus.deleting,
-			),
-		);
-		if (!isKept || source?.status !== MessageStatus.active || !areStaying) {
-			if (copyRow.created) await takeBack();
-			refuseDeleting(folders);
-			this.refusePlacement(sourceMessage, accountId);
-		}
-
-		// Copy ThreadMessage entry
-		const sourceThreadMessage = await this.threadMessageService.getByMessageId(
-			accountConfigId,
-			messageId,
-		);
-
-		await this.threadMessageService.create({
-			accountConfigId: sourceThreadMessage.accountConfigId,
-			threadId: sourceThreadMessage.threadId,
-			messageId: newMessageId,
-			mailboxId: destinationMailboxId,
-			uid: 0, // Will be updated by worker
-			messageIdHeader: sourceThreadMessage.messageIdHeader,
-			inReplyTo: sourceThreadMessage.inReplyTo,
-			referenceOrder: sourceThreadMessage.referenceOrder,
-			fromEmail: sourceThreadMessage.fromEmail,
-			fromName: sourceThreadMessage.fromName,
-			subject: sourceThreadMessage.subject,
-			internalDate: sourceThreadMessage.internalDate,
-			sentDate: sourceThreadMessage.sentDate,
-			isRead: sourceThreadMessage.isRead,
-			hasAttachment: sourceThreadMessage.hasAttachment,
-			star: sourceThreadMessage.star,
-			hasStars: sourceThreadMessage.hasStars,
-			isDeleted: false,
-			snippet: sourceThreadMessage.snippet,
-			category: sourceThreadMessage.category,
-			// Same reason as `category` above, and the same source row: the copy
-			// inherits a stored body, so no classifying pass ever runs over it to
-			// derive a `listId` of its own (issue #331).
-			listId: sourceThreadMessage.listId,
-		});
-
-		this.log.info(
-			{
-				sourceMessageId: messageId,
-				newMessageId,
-				from: sourceMailbox.fullPath,
-				to: destinationMailbox.fullPath,
-			},
-			"Created message copy (local)",
-		);
-
-		// Before the job is sent, because the job can say it again.
-		if (sourceMessage.abandonedMutation === MessageMutation.copy) {
-			await this.messageService.transitionPlacement(
-				messageId,
-				{
-					status: MessageStatus.active,
-					abandonedMutation: MessageMutation.copy,
-				},
-				{ abandonedMutation: MessageMutation.none },
-			);
-		}
-
-		// Enqueue IMAP sync
-		const event: MessageCopyEvent = {
-			type: "MESSAGE_COPY",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-			eventId: randomUUID(),
-			timestamp: Date.now(),
-			accountId,
-			sourceMessageId: messageId,
-			newMessageId,
-			sourceMailboxId: sourceMailbox.mailboxId,
-			destinationMailboxId,
-			uid: sourceMessage.uid,
-		};
-
-		await this.enqueueEvent(event).catch((fault: unknown) =>
-			handBackThenThrow(fault, async () => {
-				if (copyRow.created) await takeBack();
-			}),
-		);
-
-		return newMessageId;
-	};
-
-	/**
-	 * Copy multiple messages to another mailbox.
-	 *
-	 * @param messageIds - Messages to copy
-	 * @param destinationMailboxId - Destination mailbox ID
-	 * @param accountId - Account ID
-	 * @returns Array of new message IDs for the copies
-	 */
-	copyMessages = async (
-		accountConfigId: string,
-		messageIds: string[],
-		destinationMailboxId: string,
-		accountId: string,
-	): Promise<string[]> => {
-		// Every row is settled before the first copy is written, so the batch's
-		// wait is one row's ceiling rather than the sum across it, and a refusal
-		// lands before any part of the batch has committed.
-		const sources = await Promise.all(
-			(await this.messageService.get(messageIds)).map((message) =>
-				this.settledPlacement(message, accountId),
-			),
-		);
-		const erased = sources.find(
-			({ status }) => status !== MessageStatus.active,
-		);
-		if (erased) this.refusePlacement(erased, accountId);
-		// Only for its refusal. The copy itself asks again, because another request can
-		// move an earlier copy on while this batch runs.
-		await Promise.all(
-			sources.map(({ messageId }) =>
-				this.copyIdFor(messageId, destinationMailboxId),
-			),
-		);
-
-		const newMessageIds: string[] = [];
-		for (const source of sources) {
-			newMessageIds.push(
-				await this.copySettledMessage(
-					accountConfigId,
-					source,
-					destinationMailboxId,
-					accountId,
-				),
-			);
-		}
-		return newMessageIds;
-	};
-
-	/**
 	 * Restore a message from Trash to its original mailbox.
 	 *
 	 * @param messageId - Message to restore
@@ -1401,21 +1101,13 @@ export class MessageMoveService {
 	};
 
 	private readTrash = async (
-		accountId: string,
 		mailboxId: string,
 	): Promise<{ rows: MessageItem[]; erasable: MessageItem[] }> => {
 		const rows = await this.messageService.listAllByMailbox(mailboxId);
-		const awaited = await sourcesOfWaitingCopies(
-			this.messageService,
-			accountId,
-			rows.map(({ messageId }) => messageId),
-		);
 		return {
 			rows,
-			erasable: rows.filter(
-				(message) =>
-					isErasedByEmptyTrash(message, mailboxId) &&
-					!awaited.has(message.messageId),
+			erasable: rows.filter((message) =>
+				isErasedByEmptyTrash(message, mailboxId),
 			),
 		};
 	};
@@ -1431,7 +1123,7 @@ export class MessageMoveService {
 			"confirmed",
 			accountId,
 		);
-		const { rows, erasable } = await this.readTrash(accountId, mailboxId);
+		const { rows, erasable } = await this.readTrash(mailboxId);
 		const messageIds = erasable
 			.filter((message) => !isMarked(message))
 			.map(({ messageId }) => messageId);
@@ -1502,12 +1194,8 @@ export class MessageMoveService {
 		// mark is about to overwrite, so the two halves of one gate would have
 		// disagreed the moment the mark landed.
 		//
-		// A message with a permanent delete of its own keeps that delete's mark, and
-		// one that a copy still has to be made from stays in Trash.
-		const { rows, erasable } = await this.readTrash(
-			accountId,
-			trashMailbox.mailboxId,
-		);
+		// A message with a permanent delete of its own keeps that delete's mark.
+		const { rows, erasable } = await this.readTrash(trashMailbox.mailboxId);
 
 		// Compared with the read the marks below are taken from, so no message
 		// can slip in between.

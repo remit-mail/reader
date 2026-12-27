@@ -163,7 +163,7 @@ export interface SightingFolder {
  * - `Moved`: the row's old folder let go of the mail, or is gone, and this is it.
  * - `InDoubt`: the old folder let go of these rows, and only a comparison of
  *   the content says whether one of them is this mail.
- * - `NotYet`: one of the rows has a move, copy or delete of our own in flight, or
+ * - `NotYet`: one of the rows has a move or delete of our own in flight, or
  *   stands in a folder that could not be asked. Until that settles nobody knows
  *   whether this is that mail or another client's copy of it, so the UID waits
  *   for the next round.

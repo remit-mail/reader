@@ -2275,20 +2275,6 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Copy messages to a destination mailbox.")
-    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
-    @extension("x-remit-scope", "mail:rules")
-    @notTool("No screen offers copying mail.")
-    @post
-    @route("/copy")
-    op copyMessages(@body input: CopyMessagesInput):
-      | MessageBulkOperationResult
-      | MessagePlacementConflict
-      | MailboxNotSettled
-      | NotFoundError
-      | ForbiddenError
-      | UnauthorizedError;
-
     @doc("Put a label on messages, or take it off. A label that a filter put on has that filter in `appliedByFilterId`, and one that you put on here has not.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")

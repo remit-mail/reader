@@ -30,7 +30,6 @@ import {
 	settleRename,
 } from "./mailbox-rename-settle.js";
 import { CUT_OFF, isFolderUnlistedUpstream } from "./mailbox-upstream.js";
-import { hasMailOnTheWay } from "./placement-settled.js";
 import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
@@ -121,10 +120,7 @@ export interface MailboxSyncLogger {
 	error(obj: Record<string, unknown>, msg: string): void;
 }
 
-type MailOnTheWay = Pick<
-	IMessageRepository,
-	"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
->;
+type MailOnTheWay = Pick<IMessageRepository, "hasPlacementOnTheWay">;
 
 /**
  * Service for synchronizing mailbox metadata between IMAP and the data backend.
@@ -517,7 +513,7 @@ export class MailboxSyncService {
 				!folders.has(fullPath) &&
 				(listed.has(fullPath) ||
 					!(await this.isOnServer(connection, fullPath))) &&
-				!(await hasMailOnTheWay(this.messageService, accountId, mailboxId));
+				!(await this.messageService.hasPlacementOnTheWay(mailboxId));
 			if (isDeleted) {
 				await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
 			} else {
