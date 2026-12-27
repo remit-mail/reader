@@ -340,7 +340,7 @@ model CreateCalendarEventInput {
   @doc("Whether the event makes you busy: `Opaque` does, and `Transparent` doesn't")
   transparency?: CalendarTransparency;
 
-  @doc("How the event repeats, as an iCalendar rule (RRULE) such as `FREQ=WEEKLY;BYDAY=MO` for every Monday. Empty or left out, the event doesn't repeat. Refused (400) when this server can't read the rule.")
+  @doc("How the event repeats, as an iCalendar rule (RRULE) such as `FREQ=WEEKLY;BYDAY=MO` for every Monday. Empty or left out, the event doesn't repeat. When you save again with the same `eventId` after a change with the `scope` `Following`, the event ends before the later dates, which stay as they are. Refused (400) when this server can't read the rule, or when the event would then start on or after those later dates.")
   recurrenceRule?: String512;
 
   @doc("The guests. Each gets an invitation from the organizer's account, queued in the same write. Absent or empty creates an event nobody is invited to.")
