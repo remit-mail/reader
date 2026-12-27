@@ -35,6 +35,7 @@ const saveHere =
 				identity: async () => person,
 				operator: async () => false,
 				peopleDirectory: async () => null,
+				connectedApps: async () => null,
 			},
 			correlationId,
 		);

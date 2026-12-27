@@ -1540,7 +1540,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(messageTable.status, "active"),
 				),
 			)
-			.orderBy(messageTable.uid, sql`${messageTable}.rowid`)
+			.orderBy(desc(messageTable.uid), desc(sql`${messageTable}.rowid`))
 			.limit(limit);
 	}
 

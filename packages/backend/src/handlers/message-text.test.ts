@@ -120,6 +120,7 @@ const mailIn = async (
 				}),
 				operator: async () => false,
 				peopleDirectory: async () => null,
+				connectedApps: async () => null,
 			},
 			"text-test",
 		);

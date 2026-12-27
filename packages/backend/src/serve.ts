@@ -1,3 +1,4 @@
+import type { ConnectedApps } from "@remit/auth-service/connected-apps";
 import type { PeopleDirectory } from "@remit/auth-service/people";
 import { redactCalendarFeedPath } from "@remit/calendar-service";
 import { logger, withLogContext } from "@remit/logger";
@@ -49,6 +50,8 @@ export interface RequestHost<K extends QueueName> {
 	identity: () => Promise<HandlerIdentity>;
 	operator: () => Promise<boolean>;
 	peopleDirectory: () => Promise<PeopleDirectory | null>;
+	/** `null` on a host without the MCP connector. */
+	connectedApps: () => Promise<ConnectedApps | null>;
 }
 
 /**
@@ -107,6 +110,7 @@ export const serveApi = <K extends QueueName>(
 						identity,
 						operator: await host.operator(),
 						peopleDirectory: await host.peopleDirectory(),
+						connectedApps: await host.connectedApps(),
 						config: host.config,
 					});
 				},

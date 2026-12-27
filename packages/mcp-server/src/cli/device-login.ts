@@ -1,6 +1,6 @@
 import { DEVICE_CODE_GRANT_TYPE } from "@better-auth/oauth-provider";
+import { MCP_SCOPES } from "@remit/auth-service/scopes";
 import { z } from "zod";
-import { MCP_SCOPES } from "../auth/scopes.js";
 
 export interface DeviceLoginIo {
 	fetch: typeof fetch;

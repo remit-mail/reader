@@ -1,5 +1,17 @@
 export { CLIENT_IP_HEADER } from "@remit/auth-service/constants";
 export {
+	describeScopes,
+	MCP_ACCOUNT_SCOPE,
+	MCP_ACTIONS_SCOPE,
+	MCP_CALENDAR_SCOPE,
+	MCP_OPERATOR_SCOPE,
+	MCP_READ_SCOPE,
+	MCP_RULES_SCOPE,
+	MCP_SCOPES,
+	MCP_SEND_SCOPE,
+	OFFLINE_ACCESS_SCOPE,
+} from "@remit/auth-service/scopes";
+export {
 	type ApiDoorConfig,
 	createApiDoor,
 	isApiDoorPath,
@@ -53,18 +65,6 @@ export {
 	type McpUserTables,
 	mcpDatabase,
 } from "./auth/mcp-database.js";
-export {
-	describeScopes,
-	MCP_ACCOUNT_SCOPE,
-	MCP_ACTIONS_SCOPE,
-	MCP_CALENDAR_SCOPE,
-	MCP_OPERATOR_SCOPE,
-	MCP_READ_SCOPE,
-	MCP_RULES_SCOPE,
-	MCP_SCOPES,
-	MCP_SEND_SCOPE,
-	OFFLINE_ACCESS_SCOPE,
-} from "./auth/scopes.js";
 export type {
 	TokenVerification,
 	TokenVerifier,
@@ -88,7 +88,6 @@ export {
 export { STYLESHEET_PATH } from "./pages/assets.js";
 export { errorPage, pageError, renderPage } from "./pages/render.js";
 export {
-	type ConnectedAppGrant,
 	connectedAppsView,
 	consentView,
 	deviceView,

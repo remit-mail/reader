@@ -3,9 +3,9 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { createAdaptorServer } from "@hono/node-server";
+import { MCP_SCOPES } from "@remit/auth-service/scopes";
 import { OpenAPISpec } from "@remit/backend/api";
 import { createApiDoor } from "./api-door.js";
-import { MCP_SCOPES } from "./auth/scopes.js";
 
 const ORIGIN = "https://door.remit.test";
 
@@ -79,6 +79,8 @@ describe("the permissions of the token door", () => {
 				.sort(),
 		);
 		for (const id of [
+			"ConnectedAppOperations_disconnectApp",
+			"ConnectedAppOperations_listConnectedApps",
 			"MeOperations_deleteMe",
 			"MicrosoftOAuthOperations_microsoftOAuthStart",
 			"PeopleOperations_createPasswordReset",

@@ -1,4 +1,4 @@
-import type { McpPermission } from "@remit/ui/mcp-pages";
+import type { ConnectedAppPermission } from "@remit/api-openapi-types";
 
 export const MCP_READ_SCOPE = "mail:read";
 export const MCP_RULES_SCOPE = "mail:rules";
@@ -31,7 +31,9 @@ const SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	[OFFLINE_ACCESS_SCOPE]: "Stay connected until you disconnect it",
 };
 
-export const describeScopes = (scopes: readonly string[]): McpPermission[] =>
+export const describeScopes = (
+	scopes: readonly string[],
+): ConnectedAppPermission[] =>
 	scopes.map((scope) => ({
 		scope,
 		description: SCOPE_DESCRIPTIONS[scope] ?? `Use the "${scope}" permission`,
