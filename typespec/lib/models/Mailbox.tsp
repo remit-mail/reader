@@ -131,7 +131,7 @@ model Mailbox {
   @visibility(Lifecycle.Read)
   parentMailboxId: string = "None";
 
-  @doc("Which folder mutation is outstanding, read as a pair with `pendingPath`. Total: a row written without one is `synced`, because a folder the server just told us about is confirmed. Five values carry seven states — `pending` covers a create and a rename in flight, `failed` covers a failed rename and a failed delete — so every guard and every transition predicate names the pair, never this field alone.")
+  @doc("Which folder mutation is outstanding, read as a pair with `pendingPath`. Total: a row written without one is `synced`, because a folder the server just told us about is confirmed. Five values carry seven states — `pending` covers a create and a rename in flight, `failed` covers a failed rename and a failed delete.")
   @visibility(Lifecycle.Read)
   syncStatus: MailboxSyncStatus = MailboxSyncStatus.synced;
 

@@ -27,7 +27,6 @@ export interface RenamedFolder {
 	delimiter: string;
 }
 
-/** The folder as it stood when the change was asked for, and what to change it with. */
 export interface FolderChangeDeps {
 	connection: IImapConnection;
 	mailboxes: IMailboxRepository;
