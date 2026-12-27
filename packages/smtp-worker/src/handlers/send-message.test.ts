@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { inspect } from "node:util";
-import { providerPlugins } from "@remit/backend/provider-plugins";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -29,11 +28,9 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import { type MailFailureKind, noopLogger } from "@remit/logger";
-import {
-	providersFromSettings,
-	RefreshTokenError,
-} from "@remit/mail-oauth-service";
+import type { MailFailureKind } from "@remit/logger";
+import { RefreshTokenError } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	contentHashOf,
 	SENT_COPY_HEADERS,
@@ -83,6 +80,13 @@ interface World {
 	close: () => void;
 }
 
+const submission = {
+	host: "smtp.example.test",
+	port: 465,
+	tls: true,
+	startTls: false,
+};
+
 const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 	const store = createShippedSqliteDb();
 	const repos = createSqliteRepositories(
@@ -115,7 +119,15 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 				return { accessToken: "access-token", expiresAt: 0, grantedScopes: [] };
 			},
 		},
-		providers: providersFromSettings(providerPlugins, {}, noopLogger),
+		providers: async () => [
+			{ provider: madeUpProvider() },
+			{
+				provider: madeUpProvider({
+					key: "files-a-copy",
+					mail: { imap: submission, smtp: submission, savesSentCopy: true },
+				}),
+			},
+		],
 		getSocket: (request, callback) => {
 			requests.push({ host: request.host, port: request.port });
 			const connection = net.connect(smtp.port, "127.0.0.1", () =>
@@ -915,14 +927,13 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	const oauthAccount = {
 		authType: AccountAuthType.Oauth,
-		provider: "microsoft",
+		provider: "example",
 		passwordHash: undefined,
 		oauthRefreshTokenHash: storedSecret("refresh-token"),
 	};
-	const anyProviderAccount = {
+	const accountWhoseServerFilesACopy = {
 		...oauthAccount,
-		authType: AccountAuthType.Oauth,
-		provider: "google",
+		provider: "files-a-copy",
 	};
 
 	it("sends once on a later delivery when a login breaks off, and leaves the account signed in", async (t) => {
@@ -960,7 +971,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 
 	it("keeps that an earlier send may have arrived, however the next one ends", async (t) => {
 		for (const authResponse of ["454 4.7.0 Later\r\n", "535 5.7.8 No\r\n"]) {
-			const a = await arrange(w, { account: anyProviderAccount });
+			const a = await arrange(w, { account: accountWhoseServerFilesACopy });
 			const sendOn = async (options: FakeSmtpOptions) => {
 				const server = await startFakeSmtp(options);
 				t.after(server.close);
@@ -987,7 +998,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 
 	it("says what went out only when the server files a copy by itself", async () => {
 		for (const [account, filesCopy] of [
-			[anyProviderAccount, true],
+			[accountWhoseServerFilesACopy, true],
 			[oauthAccount, false],
 		] as const) {
 			w.smtp.received.length = 0;
@@ -1013,7 +1024,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	});
 
 	it("is sent, also when the search for the server's own copy can't be queued", async () => {
-		const a = await arrange(w, { account: anyProviderAccount });
+		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
 		w.queue.answer(async () => {
 			throw new Error("the queue is down");
 		});
@@ -1077,7 +1088,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	});
 
 	it("sends with the app password of an account whose calendar sign-in ended", async () => {
-		const a = await arrange(w, { account: { provider: "google" } });
+		const a = await arrange(w, { account: { provider: "example" } });
 
 		await handleSendMessage(a.event, w.ctx, 1);
 
@@ -1226,7 +1237,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 
 	for (const [what, saved] of [
 		["password was saved", { passwordHash: storedSecret("smtp-password") }],
-		["account got a sign-in", anyProviderAccount],
+		["account got a sign-in", accountWhoseServerFilesACopy],
 	] as const) {
 		it(`sends a message whose ${what} while it was being set aside`, async () => {
 			const a = await arrange(w, { account: { passwordHash: undefined } });
@@ -1282,7 +1293,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	});
 
 	it("flips an OAuth account to reauth_required on an SMTP auth refusal while resolving", async () => {
-		const a = await arrange(w, { account: anyProviderAccount });
+		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
 
 		await handleSendMessage(
 			a.event,
@@ -1307,7 +1318,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			authResponse: "454 4.7.0 Temporary authentication failure\r\n",
 		});
 		t.after(busy.close);
-		const a = await arrange(w, { account: anyProviderAccount });
+		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
 
 		await assert.rejects(
 			() =>
@@ -1365,7 +1376,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	it("flips an OAuth account to reauth_required when the server refuses its token, settling the row from `sending`", async () => {
 		w.close();
 		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
-		const a = await arrange(w, { account: anyProviderAccount });
+		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
 
 		await handleSendMessage(a.event, w.ctx, 1);
 

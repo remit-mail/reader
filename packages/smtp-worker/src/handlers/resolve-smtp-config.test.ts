@@ -160,7 +160,7 @@ describe("resolveSmtpConfig", () => {
 		it("builds OAUTH2 SmtpConfig from pre-resolved accessToken credential", async () => {
 			const account = buildAccount({
 				authType: "oauth",
-				provider: "microsoft",
+				provider: "example",
 				smtpHost: "smtp.office365.com",
 				smtpPort: 587,
 			});

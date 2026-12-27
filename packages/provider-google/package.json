@@ -38,14 +38,11 @@
 	},
 	"devDependencies": {
 		"@remit/api-openapi-types": "*",
-		"@remit/backend": "*",
 		"@remit/data-ports": "*",
 		"@remit/fake-google": "*",
-		"@remit/imap-worker": "*",
 		"@remit/logger": "*",
 		"@remit/mailbox-service": "*",
-		"@remit/smtp-service": "*",
-		"@remit/smtp-worker": "*"
+		"@remit/smtp-service": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {

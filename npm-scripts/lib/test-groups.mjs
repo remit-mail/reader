@@ -1,8 +1,9 @@
 // How CI splits the workspace suites across runners. Each solo suite takes about
 // five minutes and gets a runner to itself, the packages of the providers share
-// the `providers` group, and every other suite is in the `shared` group. Read by the runner (npm-scripts/test-parallel.mjs), which
-// runs one group, and the guard (npm-scripts/check-ci-coverage.mjs), which reads
-// the groups the workflow names and proves each suite runs exactly once.
+// the `providers` group, and every other suite is in the `shared` group. Read by
+// the runner (npm-scripts/test-parallel.mjs), which runs one group, and the guard
+// (npm-scripts/check-ci-coverage.mjs), which reads the groups the workflow names
+// and proves each suite runs exactly once.
 export const SOLO_SUITES = [
 	"mailbox-service",
 	"imap-worker",

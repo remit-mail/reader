@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { providerPlugins } from "@remit/backend/provider-plugins";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -21,11 +20,8 @@ import {
 	savedAccount,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import { noopLogger } from "@remit/logger";
-import {
-	providersFromSettings,
-	RefreshTokenError,
-} from "@remit/mail-oauth-service";
+import { RefreshTokenError } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -730,7 +726,7 @@ describe("a person who signs in again in the middle of a send", () => {
 	const signIn = (refreshToken: string) =>
 		w.repos.account.update(w.account.accountId, {
 			authType: AccountAuthType.Oauth,
-			provider: "microsoft",
+			provider: "example",
 			connectionState: ConnectionState.NotAuthenticated,
 			oauthRefreshTokenHash: JSON.stringify(
 				serializeEncryptedPayload(sealed(refreshToken)),
@@ -779,7 +775,7 @@ describe("a person who signs in again in the middle of a send", () => {
 				outboxMessage: stepping(w.repos.outboxMessage),
 			},
 			messageManagement: stepping(w.ctx.messageManagement),
-			providers: providersFromSettings(providerPlugins, {}, noopLogger),
+			providers: async () => [{ provider: madeUpProvider() }],
 			tokenService: {
 				getAccessToken: counted(async ({ refreshToken }) => {
 					token = refreshToken;
