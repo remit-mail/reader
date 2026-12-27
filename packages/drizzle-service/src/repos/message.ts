@@ -1154,6 +1154,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				.select({ threadMessageId: threadMessageTable.threadMessageId })
 				.from(threadMessageTable)
 				.where(inList(threadMessageTable.messageId, batch));
+			await this.messageObjects.reclaimUnnamed(
+				batch,
+				guard?.(messageTable.messageId),
+			);
 			const subtree = deleteMessageSubtree(this.db, batch, guard);
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
