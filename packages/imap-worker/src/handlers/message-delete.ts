@@ -301,6 +301,13 @@ export const handleMessageDelete = async (
 		handBackDelete(MessageSyncStatus.abandoned, { alert }, reason);
 
 	/**
+	 * Trash is gone, and an earlier attempt can have moved the mail before that. So
+	 * the search says whether the mail left, and the row waits for its answer.
+	 */
+	const giveUpWithoutTrash = (reason: string, alert: string): Promise<void> =>
+		handBackDelete(MessageSyncStatus.failed, { alert }, reason, "Search");
+
+	/**
 	 * Give up a delete without touching the mail: it goes back to its folder and
 	 * shows there as not deleted. Where it is by now is for sync to say, or for the
 	 * search when it left its folder (R2, reconcile).
@@ -310,7 +317,12 @@ export const handleMessageDelete = async (
 		reason: string,
 		next?: "Search",
 	): Promise<void> => {
-		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason, next);
+		await handBackDelete(
+			next ? MessageSyncStatus.failed : MessageSyncStatus.abandoned,
+			{ metric },
+			reason,
+			next,
+		);
 		await emitSettleResync();
 	};
 
@@ -525,7 +537,7 @@ export const handleMessageDelete = async (
 			return;
 		}
 		await handBackDelete(
-			MessageSyncStatus.abandoned,
+			MessageSyncStatus.failed,
 			search.kind === "Absent"
 				? { metric: "message_delete_departed" }
 				: { alert: "message_delete_unproven" },
@@ -587,7 +599,7 @@ export const handleMessageDelete = async (
 						)
 					: undefined;
 			if (destination?.kind === "gone") {
-				await abandonDelete(
+				await giveUpWithoutTrash(
 					"Refused to delete: the destination mailbox no longer exists (deleted)",
 					"message_delete_destination_gone",
 				);
@@ -863,7 +875,7 @@ export const handleMessageDelete = async (
 					// real one and hand the name-hint rule two folders to choose
 					// between; the folder picker offers the ones that exist instead.
 					if (errorMessage.includes("TRYCREATE") && destinationMailboxPath) {
-						await abandonDelete(
+						await giveUpWithoutTrash(
 							"Refused to delete: the destination mailbox does not exist on the server",
 							"message_delete_destination_missing",
 						);
@@ -881,12 +893,16 @@ export const handleMessageDelete = async (
 					}
 
 					// Budget exhausted. A permanent delete that failed says nothing about
-					// where the mail is, so the row stays and shows as not deleted.
+					// where the mail is, so the row stays and shows as not deleted. A sync
+					// asks for the mail when the folder misses it. A refusal is an answer.
 					if (operation === "permanent_delete" || !destination) {
 						metrics.imapFailure("MESSAGE_DELETE_EXHAUSTED", "other", 1);
-						await abandonDelete(
+						await handBackDelete(
+							error instanceof ExpungeRefusedError
+								? MessageSyncStatus.abandoned
+								: MessageSyncStatus.failed,
+							{ alert: "message_delete_failed" },
 							`Delete retry exhausted: ${errorMessage}`,
-							"message_delete_failed",
 						);
 						await emitSettleResync();
 						return;

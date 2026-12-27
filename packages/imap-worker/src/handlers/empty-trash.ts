@@ -48,6 +48,12 @@ const NOT_DELETED: HandedBackAs = {
 	abandonedMutation: MessageMutation.delete,
 };
 
+/** Shown as not deleted, until the search of a sync round has its answer. */
+const NO_ANSWER_YET: HandedBackAs = {
+	syncStatus: MessageSyncStatus.failed,
+	abandonedMutation: MessageMutation.delete,
+};
+
 /** Listed as an ordinary mail, so that the sync rounds look for it as well. */
 const MAYBE_ERASED: HandedBackAs = {
 	syncStatus: MessageSyncStatus.synced,
@@ -306,6 +312,10 @@ export const handleEmptyTrash = async (
 					const held: MessageItem[] = [];
 					const notOnServer: MessageItem[] = [];
 					const erasedBefore: MessageItem[] = [];
+					const leftBefore: MessageItem[] = [];
+					// No erase of Remit's took these, so a copy of one may get its labels.
+					const isMarkedHere = (row: MessageItem): boolean =>
+						row.status === MessageStatus.deleting && !awaitsOwnErase(row);
 					for (const message of rows) {
 						// A row whose move INTO Trash has not settled carries a uid of the
 						// folder it left, and here that number names another mail.
@@ -315,8 +325,12 @@ export const handleEmptyTrash = async (
 						) {
 							if (message.mailboxId === trashMailboxId) {
 								// A row without a UID is for the rebuild that took it.
-								const isErasedBefore = message.uid > 0 && mayBeErased(message);
-								(isErasedBefore ? erasedBefore : notOnServer).push(message);
+								const hasLeft =
+									message.uid > 0 && uidMailboxIdOf(message) === trashMailboxId;
+								if (hasLeft && mayBeErased(message)) erasedBefore.push(message);
+								else if (hasLeft && isMarkedHere(message))
+									leftBefore.push(message);
+								else notOnServer.push(message);
 							}
 							continue;
 						}
@@ -379,7 +393,8 @@ export const handleEmptyTrash = async (
 					// have taken the mail. So the search of every folder decides (R3). It is
 					// the search of a sync round, so a later round finishes what it leaves.
 					await handBackMarkedRows(erasedBefore, MAYBE_ERASED);
-					const [first] = erasedBefore;
+					await handBackMarkedRows(leftBefore, NO_ANSWER_YET);
+					const [first] = [...erasedBefore, ...leftBefore];
 					if (first) {
 						await requestSearch(emitFrom(ctx), account, first.messageId, {
 							departedFrom: trashMailboxId,

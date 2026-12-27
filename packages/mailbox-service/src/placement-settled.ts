@@ -33,11 +33,23 @@ export const isPlacementUnsettled = (
 	message.status === MessageStatus.deleting;
 
 /**
- * Whether a move or delete was given up on this row. Its UID may have left the
- * folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
+ * Whether a move, a delete or a search was given up on this row, with an answer
+ * (`isGivenUp`) or while the search has none yet (`failed`). Its UID may have left
+ * the folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
  * may say that the mail is gone.
  */
 export const isGivenBack = (
+	message: Pick<MessageItem, "status" | "syncStatus">,
+): boolean =>
+	isGivenUp(message) ||
+	(message.status === MessageStatus.active &&
+		message.syncStatus === MessageSyncStatus.failed);
+
+/**
+ * Whether a row that was given back has its answer: the server refused, the mail is
+ * still in its folder, or a search ended in doubt. No sync asks for it again.
+ */
+export const isGivenUp = (
 	message: Pick<MessageItem, "status" | "syncStatus">,
 ): boolean =>
 	message.status === MessageStatus.active &&

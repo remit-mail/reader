@@ -9,6 +9,7 @@ import {
 import type { Logger } from "@remit/logger";
 import { restoreSourcePlacement, uidMailboxIdOf } from "@remit/mailbox-service";
 import { tellChangeUndone } from "../change-undone.js";
+import { waitingChangeOf } from "../waiting-change.js";
 
 /**
  * Gives back the mail that a move, a delete or a filing was still to take out of a
@@ -39,15 +40,11 @@ export const giveBackMailWaitingIn = async (
 		await client.mailboxSpecialUse.resolveTrashRole(accountId),
 		"resolved",
 	);
-	const moveInto = (destinationMailboxId: string) =>
-		trash.allowed && trash.mailbox.mailboxId === destinationMailboxId
-			? MessageMutation.delete
-			: MessageMutation.move;
+	const trashMailboxId = trash.allowed ? trash.mailbox.mailboxId : undefined;
 
 	for (const row of waiting) {
 		const { messageId, uid, status } = row;
-		const marker = await client.placementMove.find(messageId);
-		const isFiling = marker?.destinationMailboxId === row.mailboxId;
+		const change = await waitingChangeOf(client, row, trashMailboxId);
 		const outcome = await restoreSourcePlacement(
 			{ messageService: client.message },
 			{
@@ -56,15 +53,11 @@ export const giveBackMailWaitingIn = async (
 				uid,
 				syncStatus: MessageSyncStatus.abandoned,
 				abandonedMutation:
-					status === MessageStatus.deleting
-						? row.abandonedMutation
-						: isFiling
-							? MessageMutation.none
-							: moveInto(row.mailboxId),
+					status === MessageStatus.deleting ? row.abandonedMutation : change,
 				expected: { status, mailboxId: row.mailboxId, uid },
 			},
 		);
-		if (isFiling && outcome === "restored")
+		if (change === MessageMutation.none && outcome === "restored")
 			await client.placementMove.delete(messageId);
 		log.warn(
 			{

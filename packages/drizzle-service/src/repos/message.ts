@@ -1557,12 +1557,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(messageTable.status, "active"),
 					which === "All"
 						? undefined
-						: or(
-								ne(messageTable.syncStatus, "abandoned"),
-								which === "Asked"
-									? ne(messageTable.abandonedMutation, "none")
-									: undefined,
-							),
+						: ne(messageTable.syncStatus, "abandoned"),
 					ownsItsUid,
 				),
 			);
