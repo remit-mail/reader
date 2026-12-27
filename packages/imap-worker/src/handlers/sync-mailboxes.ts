@@ -60,8 +60,11 @@ import { emitMailboxResync } from "./message-move.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
 
-/** A line of read and star changes this long doesn't happen, so the job is lost. */
-const FLAG_CHANGE_LOST_MS = 24 * 60 * 60 * 1000;
+/**
+ * A read or star change never waits this long, not even for a mail server that refuses
+ * for now, so its job is lost.
+ */
+const FLAG_CHANGE_LOST_MS = 3 * 24 * 60 * 60 * 1000;
 
 type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 

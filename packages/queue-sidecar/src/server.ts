@@ -96,6 +96,7 @@ interface ParsedBatchEntry {
 	body: string;
 	groupId?: string;
 	deduplicationId?: string;
+	delaySeconds: number;
 }
 
 const parseBatchEntries = (
@@ -123,6 +124,9 @@ const parseBatchEntries = (
 				groupId: params.get(`${prefix}.${index}.MessageGroupId`) ?? undefined,
 				deduplicationId:
 					params.get(`${prefix}.${index}.MessageDeduplicationId`) ?? undefined,
+				delaySeconds: Number(
+					params.get(`${prefix}.${index}.DelaySeconds`) ?? 0,
+				),
 			};
 		});
 };
@@ -247,6 +251,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 				body,
 				groupId: params.get("MessageGroupId") ?? undefined,
 				deduplicationId: params.get("MessageDeduplicationId") ?? undefined,
+				delaySeconds: Number(params.get("DelaySeconds") ?? 0),
 			});
 			return {
 				status: 200,
@@ -280,6 +285,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 					body: entry.body,
 					groupId: entry.groupId,
 					deduplicationId: entry.deduplicationId,
+					delaySeconds: entry.delaySeconds,
 				});
 				successful.push({
 					id: entry.id,

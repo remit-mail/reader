@@ -17,6 +17,7 @@ import {
 	type MailFinder,
 	mailFinderFor,
 	REFUSED_SYNC_STATUS,
+	RefusedForNowError,
 	restoreSourcePlacement,
 	type SearchedFolder,
 } from "@remit/mailbox-service";
@@ -679,7 +680,10 @@ export const handleMessageMove = async (
 						throw error;
 					}
 
-					if (receiveCount < config.attempts.messageMove) {
+					if (
+						error instanceof RefusedForNowError ||
+						receiveCount < config.attempts.messageMove
+					) {
 						// Transient move failure — expected (connections drop). No
 						// alarm; queue redelivery retries, and `failed` marks the row
 						// as unsettled meanwhile. It is not a terminal signal: only the

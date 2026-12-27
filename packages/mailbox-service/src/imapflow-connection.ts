@@ -37,6 +37,7 @@ import {
 	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
+	RefusedForNowError,
 } from "./types.js";
 
 /**
@@ -192,6 +193,7 @@ interface ImapExec {
 	exec(
 		command: string,
 		attributes: [],
+		...options: unknown[]
 	): Promise<{ response: { command: string }; next: () => void }>;
 }
 
@@ -229,6 +231,8 @@ export class ImapFlowConnection {
 	private currentMailbox: string | null = null;
 	private currentMailboxReadOnly = true;
 	private addressListBound = new AddressListBound();
+	/** Set once the server refuses this session for now. No command follows. */
+	private refusal: RefusedForNowError | null = null;
 
 	constructor(config: ImapConnectionConfig) {
 		this.config = config;
@@ -249,7 +253,7 @@ export class ImapFlowConnection {
 	 * Whether the connection is established and authenticated
 	 */
 	get isConnected(): boolean {
-		return this._state === "authenticated";
+		return this._state === "authenticated" && !this.refusal;
 	}
 
 	/**
@@ -273,6 +277,7 @@ export class ImapFlowConnection {
 			}
 			if (
 				failure instanceof LoginUnavailableError ||
+				failure instanceof RefusedForNowError ||
 				failure instanceof StartTlsMissingError ||
 				(failure instanceof MailConnectionError && failure.kind === "auth")
 			) {
@@ -308,6 +313,7 @@ export class ImapFlowConnection {
 	 */
 	private attemptConnect = async (): Promise<void> => {
 		this._state = "connecting";
+		this.refusal = null;
 
 		// Determine TLS options
 		// When secure is false, STARTTLS may still be used, so we need to handle self-signed certs
@@ -325,7 +331,7 @@ export class ImapFlowConnection {
 		const auth = buildImapAuth(this.config.user, this.config.credentials);
 
 		const { ImapFlow } = await import("imapflow");
-		this.client = new ImapFlow({
+		const client = new ImapFlow({
 			host: this.config.host,
 			port: this.config.port,
 			secure: this.config.tls,
@@ -342,21 +348,57 @@ export class ImapFlowConnection {
 			disableAutoIdle: true,
 			logger: false, // Disable verbose logging
 		});
+		this.client = client;
 		this.addressListBound = new AddressListBound();
-		boundAddressLists(this.client, this.addressListBound);
+		boundAddressLists(client, this.addressListBound);
 
-		this.client.on("close", () => {
+		client.on("close", () => {
+			this.keepRefusal(byeOf(client));
 			this._state = "disconnected";
 			this.client = null;
 			this.currentMailbox = null;
 		});
 
-		this.client.on("error", () => {
+		client.on("error", () => {
 			this._state = "error";
 		});
 
-		await this.client.connect();
+		await client.connect();
 		this._state = "authenticated";
+		this.watchRefusals(client);
+	};
+
+	/**
+	 * Every command goes through imapflow's `exec`. Many of its commands answer a
+	 * refusal with `false`, and then nobody can tell what the server said.
+	 */
+	private watchRefusals = (client: ImapFlow): void => {
+		const commands = client as ImapFlow & ImapExec;
+		const exec = commands.exec.bind(client);
+		commands.exec = (command, ...rest) => {
+			const answer = exec(command, ...rest).catch((error: unknown) => {
+				// imapflow waits and sends a throttled FETCH again by itself.
+				const isSentAgain =
+					command.endsWith("FETCH") &&
+					(error as { code?: string }).code === "ETHROTTLE";
+				if (!isSentAgain) this.keepRefusal(error);
+				this.checkRefusal();
+				throw error;
+			});
+			// As in imapflow: it can fail before its command waits for it.
+			answer.catch(() => {});
+			return answer;
+		};
+	};
+
+	private keepRefusal = (answer: unknown): void => {
+		this.refusal ??= refusalForNow(answer);
+	};
+
+	/** Throws when the server refused this session for now. */
+	private checkRefusal = (): void => {
+		if (this.client) this.keepRefusal(byeOf(this.client));
+		if (this.refusal) throw this.refusal;
 	};
 
 	/**
@@ -596,6 +638,7 @@ export class ImapFlowConnection {
 		const searchQuery = convertSearchCriteria(criteria);
 
 		const result = await this.client?.search(searchQuery, { uid: true });
+		this.checkRefusal();
 		if (!Array.isArray(result)) {
 			throw new Error(`IMAP SEARCH failed in mailbox ${this.currentMailbox}`);
 		}
@@ -851,6 +894,7 @@ export class ImapFlowConnection {
 		if (message && message.source) return message.source;
 
 		if (!client.usable || !client.mailbox) {
+			this.checkRefusal();
 			throw new MailConnectionError(
 				"network",
 				`IMAP connection lost while downloading message UID ${uid}`,
@@ -874,12 +918,13 @@ export class ImapFlowConnection {
 
 		const { mailbox } = client;
 		const failureOf = (error: unknown): unknown =>
-			(error as { code?: string }).code === "DownloadIncomplete"
+			this.refusal ??
+			((error as { code?: string }).code === "DownloadIncomplete"
 				? new MailCutOffError(uid)
 				: (classifyImapError(
 						error,
 						`${this.config.host}:${this.config.port}`,
-					) ?? error);
+					) ?? error));
 		const { content, meta } = await client
 			.download(String(uid), undefined, {
 				uid: true,
@@ -890,6 +935,7 @@ export class ImapFlowConnection {
 			});
 		const checkConnection = (): void => {
 			if (client.usable && client.mailbox) return;
+			this.checkRefusal();
 			throw new MailConnectionError(
 				"network",
 				`IMAP connection lost while downloading message UID ${uid}`,
@@ -952,6 +998,7 @@ export class ImapFlowConnection {
 		);
 
 		if (!fetchIterator) {
+			this.checkRefusal();
 			throw new MailConnectionError(
 				"network",
 				`IMAP connection lost while fetching message bodies: ${uidRange}`,
@@ -1088,6 +1135,7 @@ export class ImapFlowConnection {
 		const store =
 			operation === "add" ? client.messageFlagsAdd : client.messageFlagsRemove;
 		await store.call(client, String(uid), [flagName], { uid: true });
+		this.checkRefusal();
 
 		// The search throws when the connection is lost, which a STORE doesn't. A
 		// keyword is not checked further, because many servers keep none.
@@ -1303,6 +1351,7 @@ export class ImapFlowConnection {
 
 		// messageMove returns false if no messages were moved
 		if (result === false) {
+			this.checkRefusal();
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
 
@@ -1331,6 +1380,7 @@ export class ImapFlowConnection {
 				uid: true,
 			});
 			// As in `queryStatus`: a refusal and a lost socket give the same answer.
+			if (!moved) this.checkRefusal();
 			if (!moved && !client.usable) {
 				throw new MailConnectionError(
 					"network",
@@ -1348,7 +1398,10 @@ export class ImapFlowConnection {
 			throw new OtherMailMarkedError(currentMailbox);
 		}
 		const copied = await client.messageCopy(uidSet, destination, { uid: true });
-		if (!copied && client.usable) return false;
+		if (!copied && client.usable) {
+			this.checkRefusal();
+			return false;
+		}
 		const brokenOff = (cause?: unknown) =>
 			new MoveBrokenOffError(currentMailbox, destination, cause);
 		if (!copied) throw brokenOff();
@@ -1454,6 +1507,7 @@ export class ImapFlowConnection {
 		const status = await client.status(mailboxPath, query);
 		// imapflow answers a server NO and a lost socket alike. Only a
 		// connection still usable afterwards heard a refusal.
+		if (status === false) this.checkRefusal();
 		if (status === false && !client.usable) {
 			throw new MailConnectionError(
 				"network",
@@ -1562,6 +1616,7 @@ export class ImapFlowConnection {
 	 * Ensure the connection is established
 	 */
 	private ensureConnected = (): void => {
+		this.checkRefusal();
 		if (!this.client || this._state !== "authenticated") {
 			throw new Error("Not connected to IMAP server");
 		}
@@ -1627,12 +1682,35 @@ const STARTTLS_MISSING_MESSAGES = new Set([
 ]);
 
 /** The codes of RFC 5530 for a no that is about the server, not the credentials. */
-const LOGIN_UNAVAILABLE_CODES = new Set([
-	"UNAVAILABLE",
-	"LIMIT",
-	"INUSE",
-	"SERVERBUG",
-]);
+const LOGIN_UNAVAILABLE_CODES = new Set(["UNAVAILABLE", "INUSE", "SERVERBUG"]);
+
+/**
+ * The codes of RFC 5530 for a limit, when they answer a login. Later in a session they
+ * are about one command: OVERQUOTA to an APPEND says that the mailbox is full.
+ */
+const LOGIN_LIMIT_CODES = new Set(["LIMIT", "OVERQUOTA"]);
+
+/** How a server says it without a code, or with one that means something else. */
+const LIMIT_WORDS =
+	/exceeded (command or )?bandwidth limits|too many simultaneous connections/i;
+
+/** What the server said in the BYE that ends the session, in the shape of an error. */
+const byeOf = (client: ImapFlow): { reason: unknown } => ({
+	reason: Reflect.get(client, "byeReason"),
+});
+
+/**
+ * A refusal for now in the NO or BAD to a command, or in a BYE. ETHROTTLE is how
+ * imapflow marks one that comes with a time to wait.
+ */
+const refusalForNow = (answer: unknown): RefusedForNowError | null => {
+	if (!(answer instanceof Object)) return null;
+	const { code, responseText, reason } = answer as Record<string, unknown>;
+	const said = [responseText, reason].filter(Boolean).join(" ");
+	return code === "ETHROTTLE" || LIMIT_WORDS.test(said)
+		? new RefusedForNowError(said)
+		: null;
+};
 
 /**
  * Classify a raw IMAP error into a MailConnectionError, or return null if
@@ -1652,6 +1730,8 @@ const classifyImapError = (
 	const code = (error as NodeJS.ErrnoException).code ?? "";
 
 	if (STARTTLS_MISSING_MESSAGES.has(msg)) return new StartTlsMissingError();
+	const refusal = refusalForNow(error);
+	if (refusal) return refusal;
 
 	// Authentication failures
 	if (
@@ -1665,6 +1745,9 @@ const classifyImapError = (
 		const { serverResponseCode = "" } = error as {
 			serverResponseCode?: string;
 		};
+		if (LOGIN_LIMIT_CODES.has(serverResponseCode)) {
+			return new RefusedForNowError(serverText);
+		}
 		if (LOGIN_UNAVAILABLE_CODES.has(serverResponseCode)) {
 			return new LoginUnavailableError(
 				`The IMAP server takes no login right now: [${serverResponseCode}] ${serverText}`.trim(),

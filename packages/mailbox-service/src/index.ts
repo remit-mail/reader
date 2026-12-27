@@ -471,4 +471,5 @@ export {
 	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
+	RefusedForNowError,
 } from "./types.js";

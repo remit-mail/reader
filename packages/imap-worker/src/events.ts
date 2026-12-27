@@ -137,6 +137,11 @@ export interface DeleteAccountObjectsEvent {
 	continuationToken?: string;
 }
 
+/** On a job that was put back in the queue by `runLater`. */
+export interface TriedBefore {
+	triedBefore?: true;
+}
+
 /** Union of all event types the worker can process (including non-IMAP ones). */
 export type WorkerEvent =
 	| ImapEvent

@@ -1,6 +1,7 @@
 import { AccountRemovedError } from "@remit/data-ports/errors";
+import { RefusedForNowError } from "@remit/mailbox-service";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
-import type { WorkerEvent } from "./events.js";
+import type { TriedBefore, WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
 import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js";
 import { handleEmptyTrash } from "./handlers/empty-trash.js";
@@ -14,11 +15,12 @@ import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
+import { runLater } from "./run-later.js";
 
 type AccountEvent = Exclude<WorkerEvent, { type: "DELETE_ACCOUNT_OBJECTS" }>;
 
 export const processEvent = async (
-	event: WorkerEvent,
+	event: WorkerEvent & TriedBefore,
 	ctx: ProcessContext,
 	receiveCount: number,
 	deliveryLimit: DeliveryLimit,
@@ -36,8 +38,12 @@ export const processEvent = async (
 		);
 		return;
 	}
-	await handleEvent(event, ctx, receiveCount, deliveryLimit).catch(
+	const tries = event.triedBefore ? Math.max(receiveCount, 2) : receiveCount;
+	await handleEvent(event, ctx, tries, deliveryLimit).catch(
 		(error: unknown) => {
+			if (error instanceof RefusedForNowError) {
+				return runLater(event, ctx, error);
+			}
 			if (!(error instanceof AccountRemovedError)) throw error;
 			ctx.log.warn(
 				{ accountId: event.accountId, eventType: event.type },

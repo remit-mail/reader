@@ -24,6 +24,7 @@ export {
 export type {
 	AppendSentMessageEvent,
 	ImapEvent,
+	TriedBefore,
 	WorkerEvent,
 } from "./events.js";
 export { readSentMessage } from "./handlers/append-sent-message.js";
@@ -34,3 +35,4 @@ export {
 } from "./lifecycle-connection-scope.js";
 export { processEvent } from "./processor.js";
 export type { WorkerQueues } from "./queues.js";
+export { RUN_LATER_AFTER_SECONDS } from "./run-later.js";

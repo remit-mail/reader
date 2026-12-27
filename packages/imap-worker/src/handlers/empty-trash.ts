@@ -19,6 +19,7 @@ import {
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
 	REFUSED_SYNC_STATUS,
+	RefusedForNowError,
 	recognisedUids,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
@@ -159,6 +160,23 @@ export const handleEmptyTrash = async (
 			return undefined;
 		}
 		return holdAgainstMoves(messageService, message, trashMailboxId);
+	};
+
+	/**
+	 * The scheduler gives back marked rows that nothing wrote to for long, because
+	 * their job is lost. This one runs again later.
+	 */
+	const keepMarks = async (): Promise<void> => {
+		for (const row of await messageService.listAllByMailbox(trashMailboxId)) {
+			if (row.status !== MessageStatus.deleting || awaitsOwnErase(row))
+				continue;
+			const { status, syncStatus, mailboxId, uid } = row;
+			await messageService.transitionPlacement(
+				row.messageId,
+				{ status, syncStatus, mailboxId, uid },
+				{ syncStatus },
+			);
+		}
 	};
 
 	const abandonEmptyTrash = async (
@@ -414,6 +432,7 @@ export const handleEmptyTrash = async (
 						);
 						return;
 					}
+					if (error instanceof RefusedForNowError) await keepMarks();
 					throw error;
 				})
 				.finally(() => scope.release());

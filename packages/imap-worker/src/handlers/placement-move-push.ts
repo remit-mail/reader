@@ -9,6 +9,7 @@ import {
 	MailboxCursorPausedError,
 	type MailFinder,
 	mailFinderFor,
+	RefusedForNowError,
 	resolveExhaustedPlacementMoveFailure,
 	restoreSourcePlacement,
 } from "@remit/mailbox-service";
@@ -458,6 +459,14 @@ export const handlePlacementMovePush = async (
 							"UIDVALIDITY changed; mailbox cursor tripped, pausing outbound placement-move push",
 						);
 						return;
+					}
+
+					// The row is written, so the scheduler doesn't take it for one without a job.
+					if (error instanceof RefusedForNowError) {
+						await messageService.transitionPlacement(messageId, placementRead, {
+							syncStatus: message.syncStatus,
+						});
+						throw error;
 					}
 
 					if (receiveCount < config.attempts.placementMove) {

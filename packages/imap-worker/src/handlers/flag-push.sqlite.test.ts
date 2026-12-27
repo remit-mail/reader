@@ -213,7 +213,10 @@ describe("a read or star change", () => {
 	it("goes back by a sync round when its job got lost", async (t) => {
 		await arrange();
 		await read();
-		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 86_400_001 });
+		t.mock.timers.enable({
+			apis: ["Date"],
+			now: Date.now() + 3 * 86_400_000 + 1,
+		});
 
 		await syncMailboxes(
 			{

@@ -87,7 +87,7 @@ export const createSqsClient = (options: CreateSqsClientOptions): SQSClient => {
 
 type MessageAttributes = Pick<
 	SendMessageRequest,
-	"MessageGroupId" | "MessageDeduplicationId"
+	"MessageGroupId" | "MessageDeduplicationId" | "DelaySeconds"
 >;
 
 const createProducer = <K extends QueueKind, M extends QueueMessage<unknown>>(
@@ -129,9 +129,16 @@ const createProducer = <K extends QueueKind, M extends QueueMessage<unknown>>(
 };
 
 export const createStandardQueueProducer = <T>(
-	options: CreateSqsClientOptions,
+	options: CreateSqsClientOptions & {
+		/** How long the queue holds back each message. A FIFO queue can't. */
+		readonly delaySeconds?: number;
+	},
 ): QueueProducer<T> =>
-	createProducer<"Standard", QueueMessage<T>>("Standard", options, () => ({}));
+	createProducer<"Standard", QueueMessage<T>>("Standard", options, () =>
+		options.delaySeconds === undefined
+			? {}
+			: { DelaySeconds: options.delaySeconds },
+	);
 
 export const createFifoQueueProducer = <T>(
 	options: CreateSqsClientOptions,
