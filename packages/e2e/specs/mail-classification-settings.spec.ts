@@ -7,7 +7,7 @@ import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 
 const DESKTOP = { width: 1512, height: 864 };
 
-const NOT_CONFIGURED_NOTE = "Save a provider below first";
+const NOT_CONFIGURED_NOTE = "Set up a provider below first";
 const SAVED_OFF_NOTE = "Provider saved. Built-in rules label your mail";
 const ON_NOTE = "New mail goes to the model";
 
@@ -150,7 +150,7 @@ test.describe("Mail classification settings (#1532)", () => {
 
 		await expect(
 			page.getByText(
-				"Clear the provider settings? Clearing the provider returns every field to the deployment default.",
+				"Clear the provider settings? Your provider and its key are deleted, and new mail gets the built-in rules.",
 			),
 		).toBeVisible();
 		await clear.click();
