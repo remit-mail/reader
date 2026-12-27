@@ -1,4 +1,4 @@
-import { openD1TestStores } from "../test-d1.js";
+import { openD1TestStores } from "@remit/drizzle-service/test-d1";
 import { calendarPutSuite } from "./calendar-put.suite.js";
 
 calendarPutSuite(openD1TestStores);

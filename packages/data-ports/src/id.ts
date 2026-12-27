@@ -219,9 +219,8 @@ export const deriveSightedMessageId = (
 	);
 
 /**
- * Identity of a message that was copied into another folder. Derived from the
- * source message and the destination mailbox, so one mail has one such id per
- * folder. It is apart from the ids that sync gives a new row.
+ * The next id for a new row when another row already has the id it would get.
+ * Derived from that id and the folder.
  */
 export const deriveCopyMessageId = (
 	sourceMessageId: string,

@@ -1,11 +1,5 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import {
-	prepareCalendarObject,
-	provisionDefaultCalendar,
-	refreshCalendarSubscription,
-} from "@remit/calendar-service";
-import { storeEvent } from "@remit/calendar-service/store-event";
 import type {
 	CalendarCollectionItem,
 	CalendarCommitReport,
@@ -14,17 +8,15 @@ import type {
 	ICalendarStore,
 } from "@remit/data-ports";
 import { CalendarOvertakenError } from "@remit/data-ports/errors";
-import type { RepositoryDb } from "../db.js";
 import {
-	calendarEventIndexTable,
-	calendarObjectTable,
-	calendarTable,
-} from "../schema.js";
-import { composeSqliteRepositories } from "../sqlite-repositories.js";
-import { failedWith } from "../test-error.js";
-import { savedAccountConfig } from "../test-sqlite.js";
-import type { OpenTestStores } from "../test-stores.js";
-import { messageObjectsInMemory } from "./message-objects.js";
+	composeSqliteRepositories,
+	messageObjectsInMemory,
+} from "@remit/drizzle-service";
+import { savedAccountConfig } from "@remit/drizzle-service/test-sqlite";
+import { prepareCalendarObject, provisionDefaultCalendar } from "./put.js";
+import { storeEvent } from "./store-event.js";
+import { refreshCalendarSubscription } from "./subscribe.js";
+import type { OpenTestStores } from "./test-store.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
 
@@ -89,18 +81,21 @@ class FailingLastWriteStore implements ICalendarStore {
 	}
 }
 
+/** Drizzle carries the error of the driver on `cause`. */
+const refusedByDatabase = (error: unknown): boolean =>
+	error instanceof Error &&
+	/NOT NULL constraint failed/.test(String(error.cause));
+
 export const calendarPutSuite = (open: OpenTestStores): void => {
 	describe("the calendar write path against sqlite", () => {
-		let db: RepositoryDb;
 		let close: () => Promise<void>;
 		let store: ICalendarStore;
 		let calendarId: string;
 
 		before(async () => {
 			const opened = await open();
-			db = opened.stores.app.db;
 			close = opened.close;
-			await savedAccountConfig(db, ACCOUNT_CONFIG_ID);
+			await savedAccountConfig(opened.stores.app.db, ACCOUNT_CONFIG_ID);
 			store = composeSqliteRepositories(
 				opened.stores,
 				messageObjectsInMemory(),
@@ -114,8 +109,15 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 
 		after(() => close());
 
-		const objects = () => db.select().from(calendarObjectTable);
-		const occurrences = () => db.select().from(calendarEventIndexTable);
+		const objects = () => store.repos.calendarObject.listByCalendar(calendarId);
+		const occurrencesOf = (calendarObjectId: string) =>
+			store.repos.calendarEventIndex.listForObject(
+				calendarId,
+				calendarObjectId,
+			);
+		const sequence = async () =>
+			(await store.repos.calendarCollection.get(ACCOUNT_CONFIG_ID, calendarId))
+				.syncSequence;
 
 		test("writes the object, its occurrences and the sequence bump together", async () => {
 			const result = await storeEvent(store, {
@@ -133,12 +135,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 			);
 			assert.equal(result.syncSequence, 1);
 			assert.equal((await objects()).length, 1);
-			assert.equal(
-				(await occurrences()).filter(
-					(row) => row.calendarObjectId === result.calendarObjectId,
-				).length,
-				3,
-			);
+			assert.equal((await occurrencesOf(result.calendarObjectId)).length, 3);
 		});
 
 		test("a failing write in the batch leaves no object behind", async () => {
@@ -151,7 +148,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 					resourceName: "doomed.ics",
 					icalData: RESOURCE,
 				}),
-				failedWith(/NOT NULL constraint failed/),
+				refusedByDatabase,
 			);
 
 			const after = await objects();
@@ -163,7 +160,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 		});
 
 		test("a failing write in the batch leaves the collection's sequence where it was", async () => {
-			const [before] = await db.select().from(calendarTable);
+			const before = await sequence();
 
 			await assert.rejects(
 				storeEvent(new FailingLastWriteStore(store), {
@@ -172,11 +169,10 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 					resourceName: "doomed-again.ics",
 					icalData: RESOURCE,
 				}),
-				failedWith(/NOT NULL constraint failed/),
+				refusedByDatabase,
 			);
 
-			const [after] = await db.select().from(calendarTable);
-			assert.equal(after?.syncSequence, before?.syncSequence);
+			assert.equal(await sequence(), before);
 		});
 
 		test("rewriting a resource replaces its occurrences rather than adding to them", async () => {
@@ -195,12 +191,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 			});
 
 			assert.equal(second.calendarObjectId, first.calendarObjectId);
-			assert.equal(
-				(await occurrences()).filter(
-					(row) => row.calendarObjectId === second.calendarObjectId,
-				).length,
-				1,
-			);
+			assert.equal((await occurrencesOf(second.calendarObjectId)).length, 1);
 		});
 
 		test("commits a feed only for the subscription that was read", async () => {
