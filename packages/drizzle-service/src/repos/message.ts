@@ -181,8 +181,15 @@ export function deleteMessageSubtree(
 		.select({
 			messageId: messageTable.messageId,
 			bodyStorageKey: messageTable.bodyStorageKey,
+			accountConfigId: threadMessageTable.accountConfigId,
+			accountId: mailboxTable.accountId,
 		})
 		.from(messageTable)
+		.leftJoin(
+			threadMessageTable,
+			eq(threadMessageTable.messageId, messageTable.messageId),
+		)
+		.leftJoin(mailboxTable, eq(mailboxTable.mailboxId, messageTable.mailboxId))
 		.where(
 			and(
 				inList(messageTable.messageId, messageIds),
@@ -1155,10 +1162,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				.select({ threadMessageId: threadMessageTable.threadMessageId })
 				.from(threadMessageTable)
 				.where(inList(threadMessageTable.messageId, batch));
-			await this.messageObjects.reclaimUnnamed(
-				batch,
-				guard?.(messageTable.messageId),
-			);
 			const subtree = deleteMessageSubtree(this.db, batch, guard);
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,

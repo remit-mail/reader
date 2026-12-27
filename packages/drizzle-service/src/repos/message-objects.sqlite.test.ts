@@ -54,19 +54,19 @@ describe("message objects follow the last row that references them", () => {
 	let failDeletesAfter = Number.POSITIVE_INFINITY;
 	let repos: SqliteRepositories;
 	let deleteCalls: number[] = [];
+	let onDelete = async () => {};
 
 	before(async () => {
 		({ db, immediate, close } = await createTestDb());
 		directory = mkdtempSync(join(tmpdir(), "message-objects-"));
 		storage = createFilesystemStorageService(directory);
 		const counted: Pick<StorageService, "deleteKeys"> = {
-			deleteKeys: (keys) => {
+			deleteKeys: async (keys) => {
 				deleteCalls.push(keys.length);
-				if (failDeletesAfter <= 0) {
-					return Promise.reject(new Error("storage went away"));
-				}
+				if (failDeletesAfter <= 0) throw new Error("storage went away");
 				failDeletesAfter -= 1;
-				return storage.deleteKeys(keys);
+				await onDelete();
+				await storage.deleteKeys(keys);
 			},
 		};
 		repos = createSqliteRepositories(
@@ -403,32 +403,53 @@ describe("message objects follow the last row that references them", () => {
 		assert.equal(await storage.exists(source.bodyStorageKey), false);
 	});
 
-	test("a folder delete that stops at the files finishes when it runs again", async () => {
+	test("the file of a mail in a hidden folder goes with the mail", async () => {
 		const accountId = randomId();
-		const doomed = await folder(accountId, "Doomed too");
+		const old = await folder(accountId, "Old");
+		const { messageId, uri } = await quarantined(accountId, old.mailboxId, 1);
+		await repos.mailbox.deleteOnceEmpty(old);
+		assert.deepEqual(await repos.mailbox.listAllByAccount(accountId), []);
+		assert.ok(await storage.exists(uri));
+
+		await repos.message.delete(messageId, "MayReturn");
+		assert.equal(await storage.exists(uri), false);
+	});
+
+	test("a file goes only once its row is gone", async () => {
+		const accountId = randomId();
 		const inbox = await folder(accountId, "INBOX");
-		const kept = await quarantined(accountId, inbox.mailboxId, 1);
-		const mails: { messageId: string; uri: string }[] = [];
-		for (let uid = 1; uid <= 101; uid += 1) {
-			mails.push(await quarantined(accountId, doomed.mailboxId, uid));
-		}
-		const left = async () => {
-			const exist = await Promise.all(
-				mails.map(({ uri }) => storage.exists(uri)),
-			);
-			return exist.filter(Boolean).length;
+		const { messageId, uri } = await quarantined(accountId, inbox.mailboxId, 1);
+		const rowsAtDelete: number[] = [];
+		onDelete = async () => {
+			rowsAtDelete.push((await repos.message.get([messageId])).length);
 		};
 
-		failDeletesAfter = 1;
-		await assert.rejects(
-			repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId, []),
-			/storage went away/,
-		);
-		failDeletesAfter = Number.POSITIVE_INFINITY;
-		assert.equal(await left(), 1);
+		await repos.message.deleteIfPlacement(messageId, { uid: 1 }, "MayReturn");
+		onDelete = async () => {};
+		assert.deepEqual(rowsAtDelete, [0]);
+		assert.equal(await storage.exists(uri), false);
+	});
 
-		await repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId, []);
-		assert.equal(await left(), 0);
-		assert.ok(await storage.exists(kept.uri));
+	test("a copy keeps the file of its source when one storage is inside another", async () => {
+		const accountId = randomId();
+		const inbox = await folder(accountId, "INBOX");
+		await message(accountId, inbox.mailboxId, 1);
+		const source = await message(accountId, inbox.mailboxId, 2);
+		const copy = await message(accountId, inbox.mailboxId, 3, {
+			from: source.messageId,
+		});
+		const inner = source.bodyStorageKey.replace(
+			directory,
+			join(directory, "accounts", "zz"),
+		);
+		for (const { messageId } of [source, copy]) {
+			await repos.message.update(messageId, { bodyStorageKey: inner });
+		}
+
+		await repos.message.delete(source.messageId, "MayReturn");
+		assert.ok(await storage.exists(source.bodyStorageKey));
+
+		await repos.message.delete(copy.messageId, "MayReturn");
+		assert.equal(await storage.exists(source.bodyStorageKey), false);
 	});
 });

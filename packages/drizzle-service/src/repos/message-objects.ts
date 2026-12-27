@@ -4,11 +4,9 @@ import {
 	messageObjectKeysOf,
 	type StorageService,
 } from "@remit/storage-service";
-import { and, asc, eq, gt, type SQL, sql } from "drizzle-orm";
+import { asc, gt } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
-import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageTable } from "../schema/message-data.js";
-import { threadMessageTable } from "../schema/thread-message.js";
 import { inList } from "./in-list.js";
 
 const MESSAGE_KEY = /accounts\/[^/]+\/(?:[^/]+\/)?messages\/.*$/;
@@ -24,6 +22,8 @@ export const messageObjectsInMemory = (): MessageObjectStore => ({
 export interface RemovedMessageRow {
 	messageId: string;
 	bodyStorageKey: string | null;
+	accountConfigId: string | null;
+	accountId: string | null;
 }
 
 export interface RemovedBodyPartRow {
@@ -37,6 +37,12 @@ export class MessageObjects {
 		private readonly store: MessageObjectStore,
 	) {}
 
+	/**
+	 * Deletes the files of the rows that just went, and of no other. The raw file is
+	 * stored before the mail is read, so mail that can't be read, as in the
+	 * quarantine, has one that its row doesn't name. Without a listing or a folder
+	 * nothing says whose it is, and it stays.
+	 */
 	async reclaim(
 		removed: readonly RemovedMessageRow[],
 		removedParts: readonly RemovedBodyPartRow[],
@@ -49,87 +55,58 @@ export class MessageObjects {
 			]);
 		}
 		const own: string[] = [];
-		const shared = new Set<string>();
-		for (const { messageId, bodyStorageKey } of removed) {
-			if (bodyStorageKey === null) continue;
-			const keys = messageObjectKeysOf(
-				bodyStorageKey,
-				messageId,
-				partPathsOf.get(messageId) ?? [],
-			);
-			own.push(...keys.own);
-			for (const key of keys.shared) shared.add(key);
+		const shared = new Map<string, string[]>();
+		for (const row of removed) {
+			const { messageId, bodyStorageKey, accountConfigId, accountId } = row;
+			if (bodyStorageKey !== null) {
+				const keys = messageObjectKeysOf(
+					bodyStorageKey,
+					messageId,
+					partPathsOf.get(messageId) ?? [],
+				);
+				own.push(...keys.own);
+				for (const key of keys.shared) {
+					shared.set(key, [...(shared.get(key) ?? []), bodyStorageKey]);
+				}
+			} else if (accountConfigId !== null && accountId !== null) {
+				const key = buildMessageBodyKey(accountConfigId, accountId, messageId);
+				shared.set(key, shared.get(key) ?? []);
+			}
 		}
 		if (shared.size === 0) return;
 		await this.store.storage.deleteKeys([
 			...own,
-			...(await this.unusedOf([...shared])),
+			...(await this.unusedOf(shared)),
 		]);
 	}
 
 	/**
-	 * Deletes the raw file of mail whose row names none. The file is stored before
-	 * the mail is read, so mail that can't be read, as in the quarantine, has one.
-	 * Runs before the rows go: only they lead to the file, so a job that stopped
-	 * finds them again. Mail without a listing or a folder doesn't say whose it is,
-	 * and its file stays.
-	 */
-	async reclaimUnnamed(
-		messageIds: readonly string[],
-		guard?: SQL,
-	): Promise<void> {
-		const unnamed = await this.db
-			.select({
-				messageId: messageTable.messageId,
-				accountId: mailboxTable.accountId,
-				accountConfigId: threadMessageTable.accountConfigId,
-			})
-			.from(messageTable)
-			.innerJoin(
-				mailboxTable,
-				eq(mailboxTable.mailboxId, messageTable.mailboxId),
-			)
-			.innerJoin(
-				threadMessageTable,
-				eq(threadMessageTable.messageId, messageTable.messageId),
-			)
-			.where(
-				and(
-					inList(messageTable.messageId, messageIds),
-					// The `+` keeps SQLite on these mails: by the key, it would read all
-					// mail that has none.
-					sql`+${messageTable.bodyStorageKey} is null`,
-					guard,
-				),
-			);
-		if (unnamed.length === 0) return;
-		const keys = unnamed.map(({ accountConfigId, accountId, messageId }) =>
-			buildMessageBodyKey(accountConfigId, accountId, messageId),
-		);
-		const unused = await this.unusedOf(keys);
-		if (unused.length > 0) await this.store.storage.deleteKeys(unused);
-	}
-
-	/**
-	 * The keys that no row names. A copy names the file of its source, also when
-	 * the source left and came back under its own id. The storage reads by the key
+	 * The keys that no row leads to: not by a URI that a removed row had, and not by
+	 * the key under any root. A copy names the file of its source, also when the
+	 * source left and came back under its own id. The storage reads by the key
 	 * alone, so a row from before the storage moved counts too.
 	 */
-	private async unusedOf(keys: readonly string[]): Promise<string[]> {
+	private async unusedOf(
+		shared: ReadonlyMap<string, readonly string[]>,
+	): Promise<string[]> {
 		const roots = await this.storageRoots();
+		const files = [...shared].map(([key, uris]) => ({
+			key,
+			uris: [...uris, ...roots.map((root) => `${root}${key}`)],
+		}));
 		const referenced = await this.db
 			.select({ bodyStorageKey: messageTable.bodyStorageKey })
 			.from(messageTable)
 			.where(
 				inList(
 					messageTable.bodyStorageKey,
-					roots.flatMap((root) => keys.map((key) => `${root}${key}`)),
+					files.flatMap(({ uris }) => uris),
 				),
 			);
 		const inUse = new Set(referenced.map((row) => row.bodyStorageKey));
-		return keys.filter(
-			(key) => !roots.some((root) => inUse.has(`${root}${key}`)),
-		);
+		return files
+			.filter(({ uris }) => !uris.some((uri) => inUse.has(uri)))
+			.map(({ key }) => key);
 	}
 
 	/**

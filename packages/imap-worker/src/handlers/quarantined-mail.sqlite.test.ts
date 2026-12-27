@@ -4,7 +4,6 @@ import type { MailboxItem } from "@remit/data-ports";
 import type {
 	MailboxManagementEvent,
 	MessageDeleteEvent,
-	PlacementMovePushEvent,
 	SyncMessageBodyEvent,
 } from "../events.js";
 import {
@@ -14,7 +13,6 @@ import {
 } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { handleMessageDelete } from "./message-delete.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -90,7 +88,7 @@ describe("the raw file of a quarantined mail", () => {
 		assert.ok(await rawFile(w, kept));
 	});
 
-	it("goes when a delete that stopped at the file runs again", async (t) => {
+	it("a storage that fails doesn't bring an erased mail back", async (t) => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const erased = await quarantined(w, inbox);
@@ -109,18 +107,10 @@ describe("the raw file of a quarantined mail", () => {
 			/storage is away/,
 		);
 		away.mock.restore();
-		assert.ok(await w.row(erased.messageId));
 
-		// The server erased the mail, so the search settles the row.
 		await handleMessageDelete(event, w.ctx(), 2);
-		await handlePlacementMovePush(
-			lastEvent<PlacementMovePushEvent>(w, "PLACEMENT_MOVE_PUSH"),
-			w.ctx(),
-			1,
-		);
-
 		assert.equal(await w.row(erased.messageId), undefined);
-		assert.equal(await rawFile(w, erased), null);
+		assert.deepEqual(await w.threadRows(erased.messageId), []);
 	});
 
 	it("goes with its folder, and no mail of another folder's does", async () => {
