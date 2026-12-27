@@ -1579,6 +1579,10 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.equal(
+			row.lastError,
+			"The mail server can't take this message right now. Send it again later. The server said: 451 4.3.0 Try later",
+		);
 		assert.equal(row.lastSmtpCode, 451);
 		assert.deepEqual(w.failures, ["other"]);
 	});

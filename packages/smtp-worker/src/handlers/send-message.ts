@@ -186,10 +186,12 @@ const connectionFailureReason = (error: SmtpConnectionError): string => {
 	return `${kind === "auth" ? SIGN_IN_REFUSED : UNAVAILABLE} The server said: ${response}`;
 };
 
-const refusalReason = ({ response }: SendResult): string =>
-	response
-		? `The mail server refused this message: ${response}`
-		: FAILED_BEFORE_SENDING;
+const refusalReason = ({ response, isTransient }: SendResult): string => {
+	if (!response) return FAILED_BEFORE_SENDING;
+	return isTransient
+		? `${UNAVAILABLE} The server said: ${response}`
+		: `The mail server refused this message: ${response}`;
+};
 
 /**
  * Write how a message stands, and throw when its row changed since it was read.
