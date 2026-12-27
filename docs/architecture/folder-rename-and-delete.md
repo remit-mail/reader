@@ -6,7 +6,7 @@ Applies the IMAP mutation rules (`imap-mutations.md`) to folder create, rename a
 
 ### D1. The mailbox row is the durable record, and its state field is total
 
-`syncStatus` is required with a default of `synced`, over `synced`, `pending`, `deleting` and `failed`. A row the sweep inserted from a server LIST is confirmed, so it is `synced`. The transitions in D3 are SQL predicates, so a row with no `syncStatus` could never start a mutation.
+`syncStatus` is required with a default of `synced`, over `synced`, `pending`, `deleting`, `failed` and `gone`. The first four are states of a folder that people see, and `gone` hides one (D17). A row the sweep inserted from a server LIST is confirmed, so it is `synced`. The transitions in D3 are SQL predicates, so a row with no `syncStatus` could never start a mutation.
 
 ### D2. `fullPath` is always a path the server holds; the rename target lives in `pendingPath`
 
@@ -20,7 +20,7 @@ The confirmed path is the one ImapFlow resolved, not one the server echoed. IMAP
 
 `MailboxRepo` sets state only when the row is in an accepted from-state, as one `UPDATE … WHERE … syncStatus IN (…) RETURNING`. No `mailbox_lock` row participates: a second mechanism that can disagree with `syncStatus` is worse than one that is enforced. An unrelated metadata write — the sweep persisting fresh counters — cannot make a transition lose: it leaves `syncStatus` alone, and it leaves `updatedAt` alone while a change is recorded (D10).
 
-The predicate is over the states in the state machine below, not over the four enum values: `pending` covers both a create and a rename in flight, and `failed` covers a failed create, a failed rename and a failed delete. The transition therefore also takes a `pendingPath` predicate — a value to match, or explicitly absent — and every caller that means one of those states supplies it. A caller that ends one certain change also gives the time that change was recorded (D10).
+The predicate is over the states in the state machine below, not over the enum values: `pending` covers both a create and a rename in flight, and `failed` covers a failed create, a failed rename and a failed delete. The transition therefore also takes a `pendingPath` predicate — a value to match, or explicitly absent — and every caller that means one of those states supplies it. A caller that ends one certain change also gives the time that change was recorded (D10).
 
 Without it a redelivered create can settle a row a rename has claimed. A create settles; its acknowledgement is lost; the user renames the folder; the create is redelivered, CREATE collides and ImapFlow reports `{created: false}`, which is treated as success; the create settle writes `synced` while `pendingPath` is still set. The rename settle's guard then no longer matches, and the RENAME never runs.
 
@@ -79,7 +79,7 @@ The removal is ordered, batched and resumable rather than one transaction: on SQ
 
 A delete can be cut off after the folder went from the server, with some of its mail already removed here. The next folder sync finishes it while the row says `deleting` and no mail is on its way (D13): the server has no selectable folder at the path, so the rest of the mail and the row go the same ordered way. When the folder is still on the server, the delete turns `failed` and the person can ask again (D7).
 
-A delete that is `failed` is over, and says nothing about a folder that is gone later. So the sweep treats it as any other folder that is gone: only the folder's row goes, and the sync of the folder that has the mail now takes over the rows of that mail.
+A delete that is `failed` is over, and says nothing about a folder that is gone later. So the sweep treats it as any other folder that is gone (D17).
 
 ### D9. A surviving folder name is a successful delete
 
@@ -179,6 +179,16 @@ The alternatives both rewrite user configuration. `filter` has no enabled flag, 
 
 So the delete is refused with **400**, and the error names what is bound and links to it. Role appointments are `account_setting` rows whose value is a mailboxId string, so a `mailbox_id` column scan does not find them; the check reads the per-account appointment map and the account config's filters.
 
+### D17. A folder that another program deleted is hidden until its mail is settled
+
+The sweep finds that the server no longer has a folder, and no change of ours is on it. Mail of that folder may be somewhere else now, and its row has the category, the labels and the answers that the server doesn't know. Only the row of the folder leads to that mail. So the sweep removes the row when no mail stands in it, and otherwise sets it to `gone` (`deleteOnceEmpty`). [imap-mutations.md](imap-mutations.md) says how that mail is searched for, and when the row goes.
+
+- **To everything else the folder is not there.** Every read of folders leaves a `gone` row out, so it is in no answer, no role and no sync round. Only `findBySyncStatus` gives it, for the search and for the removal of a mailbox.
+- **Its path is free.** Another program can make a new folder with the same name, and `(accountId, fullPath)` is unique. So `fullPath` becomes the id of the row. This is the one state in which `fullPath` is no path (D2).
+- **It never comes back.** A folder that shows up at that path is a new folder with a row of its own, and its sync takes along the rows of the mail it holds.
+
+It is a state and not a column or table of its own, because `syncStatus` already says whether a folder can be used, and one store has to answer that.
+
 ## The state machine
 
 `synced` — `fullPath` is the path the server holds; nothing in flight.
@@ -188,6 +198,7 @@ So the delete is refused with **400**, and the error names what is bound and lin
 `failed-rename` — `failed` with `pendingPath`. The server holds `fullPath`; the rename did not land.
 `failed-delete` — `failed` with no `pendingPath`. The server holds `fullPath`; the delete did not land.
 `failed-create` — `failed` with no `pendingPath` and no `uidValidity`. Nothing shows that the server holds `fullPath`; the next sweep decides (D7).
+`gone` — the server no longer holds the folder, and rows of its mail still stand in it. Hidden; `fullPath` is the id of the row (D17).
 
 | # | From | To | Trigger |
 | --- | --- | --- | --- |
@@ -203,6 +214,8 @@ So the delete is refused with **400**, and the error names what is bound and lin
 | T10 | `failed-rename` | `synced` | User dismisses; `pendingPath` cleared. |
 | T11 | `failed-delete` | `synced` | User dismisses. |
 | T12 | `failed-create` | (no row) | The next sweep does not find the folder on the server (D7). |
+| T13 | `synced` \| `failed-*` | `gone` | The sweep does not find the folder on the server, and rows of its mail still stand in it (D17). |
+| T14 | `gone` | (no row) | A later folder sync finds that no mail stands in it or is on its way out of it (D17). |
 
 Every other transition is refused. `pending → deleting` and `deleting → pending` in particular: one intent at a time.
 
