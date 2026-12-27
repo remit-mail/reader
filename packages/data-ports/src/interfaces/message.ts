@@ -91,10 +91,12 @@ export interface IMessageRepository {
 	 * Leaves out mail that is quarantined, and mail with a failed round whose Body
 	 * warning is newer than `lateAfterMs`, or began when the mail was that late
 	 * already: asking for a late text starts its warning over, so that one was asked for.
+	 * Mail that the server got within `lateAfterMs` has a job of its own, so it is left
+	 * out until its row is older than `ownJobLostAfterMs`.
 	 */
 	listWithoutText(
 		account: { accountConfigId: string; accountId: string },
-		options: { lateAfterMs: number; limit: number },
+		options: { lateAfterMs: number; ownJobLostAfterMs: number; limit: number },
 	): Promise<MailWithoutText[]>;
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is

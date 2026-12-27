@@ -200,8 +200,9 @@ const fetchTexts = async (
 				return;
 			}
 
-			// A job of an earlier version, or of a copy of all mail, can hold old mail.
-			// It would keep the new mail of every account waiting.
+			// A job can hold old mail, and fetching it here would keep the new mail of
+			// every account waiting. A first read that is under way during an update has
+			// queued such jobs, and a copy of all mail queues them too.
 			const old = new Set(
 				event.isOldMail || force
 					? []

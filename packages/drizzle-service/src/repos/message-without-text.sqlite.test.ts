@@ -95,6 +95,7 @@ test("listWithoutText gives the mail of the account that can be asked for now", 
 		to: "deleting",
 	});
 	const wanted = await mail(inbox, 1);
+	await mail(inbox, 5, { internalDate: Date.now() });
 	await mail(inbox, 2, { bodyStorageKey: "file:///stored" });
 	await mail(inbox, 3, { status: "moving" });
 	await mail(inbox, 0);
@@ -118,7 +119,11 @@ test("listWithoutText gives the mail of the account that can be asked for now", 
 		structure: [],
 	});
 	const listed = () =>
-		repos.message.listWithoutText(ACCOUNT, { lateAfterMs: DAY_MS, limit: 10 });
+		repos.message.listWithoutText(ACCOUNT, {
+			lateAfterMs: DAY_MS,
+			ownJobLostAfterMs: DAY_MS,
+			limit: 10,
+		});
 
 	assert.deepEqual(
 		(await listed()).map(({ createdAt, ...mail }) => mail),

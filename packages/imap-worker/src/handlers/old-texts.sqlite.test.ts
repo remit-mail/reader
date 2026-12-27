@@ -56,11 +56,11 @@ const takeTextJob = (w: World): SyncMessageBodyEvent | undefined => {
 	return body as unknown as SyncMessageBodyEvent;
 };
 
-const runTextJobs = async (w: World, ctx = smallBatches(w)) => {
+const runTextJobs = async (w: World) => {
 	const ran: SyncMessageBodyEvent[] = [];
 	for (let job = takeTextJob(w); job; job = takeTextJob(w)) {
 		assert.ok(ran.length < 100, "the jobs keep asking for each other");
-		await syncMessageBody(job, ctx, 1);
+		await syncMessageBody(job, smallBatches(w), 1);
 		ran.push(job);
 	}
 	return ran;
@@ -81,7 +81,7 @@ const listAll = async (w: World, mailboxId: string) => {
 	for (let round = 0; round < 6; round++) await listOnce(w, mailboxId);
 };
 
-const accountSync = (w: World, client = w.client) => {
+const accountSync = (w: World) => {
 	const event: SyncMailboxesEvent = {
 		type: "SYNC_MAILBOXES",
 		eventId: "account-sync",
@@ -89,7 +89,7 @@ const accountSync = (w: World, client = w.client) => {
 		accountId: w.account.accountId,
 		explicitRequest: true,
 	};
-	return syncMailboxes(event, smallBatches(w, client));
+	return syncMailboxes(event, smallBatches(w));
 };
 
 let sent = 0;
@@ -260,6 +260,38 @@ describe("which mail of a folder that was read before is new", () => {
 	});
 });
 
+describe("new mail whose own job", () => {
+	const arrival = async (t: TestContext) => {
+		const tick = clock(t);
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const receipts = await w.folder("Receipts");
+		await fileInto(w, "Invoice", receipts);
+		tick(1000);
+		const uid = deliver(w, "INBOX", 0, "Invoice");
+		await listAll(w, inbox.mailboxId);
+		const [row] = await w.client.message.listByUids(inbox.mailboxId, [uid]);
+		assert.ok(row);
+		return { w, tick, receipts, messageId: row.messageId };
+	};
+
+	it("still waits is not asked for a second time", async (t) => {
+		const { w } = await arrival(t);
+		await accountSync(w);
+		assert.equal(textJobs(w).length, 1);
+	});
+
+	it("got lost is asked for within the day, and is still filtered", async (t) => {
+		const { w, tick, receipts, messageId } = await arrival(t);
+		assert.ok(takeTextJob(w));
+		tick(2 * HOUR_MS);
+		await accountSync(w);
+		await runTextJobs(w);
+
+		assert.equal((await w.row(messageId))?.mailboxId, receipts.mailboxId);
+	});
+});
+
 describe("text jobs of an earlier version that still wait", () => {
 	it("get the new mail they hold, and leave their old mail to one job", async () => {
 		const w = await store.world();
@@ -318,36 +350,17 @@ describe("the job for old mail", () => {
 		assert.deepEqual(await withoutText(w, inbox), []);
 	});
 
-	it("is asked for again when the queue lost it, also where a lock has no end", async (t) => {
+	it("is asked for again when the queue lost it", async (t) => {
 		const tick = clock(t);
 		const { w, inbox } = await firstRead();
-		const { mailboxLock } = w.client;
-		const tryAcquireLock: typeof mailboxLock.tryAcquireLock = async (
-			mailboxId,
-			eventName,
-			accountId,
-			...rest
-		) =>
-			(await mailboxLock.get(accountId, mailboxId, eventName)) === null &&
-			mailboxLock.tryAcquireLock(mailboxId, eventName, accountId, ...rest);
-		const client = {
-			...w.client,
-			mailboxLock: new Proxy(mailboxLock, {
-				get: (target, key) => {
-					if (key === "tryAcquireLock") return tryAcquireLock;
-					const member = Reflect.get(target, key);
-					return typeof member === "function" ? member.bind(target) : member;
-				},
-			}),
-		};
 		assert.ok(takeTextJob(w));
 
-		await accountSync(w, client);
+		await accountSync(w);
 		assert.deepEqual(textJobs(w), []);
-		tick(DAY_MS);
-		await accountSync(w, client);
+		tick(2 * HOUR_MS);
+		await accountSync(w);
 		assert.equal(textJobs(w).length, 1);
-		await runTextJobs(w, smallBatches(w, client));
+		await runTextJobs(w);
 		assert.deepEqual(await withoutText(w, inbox), []);
 	});
 

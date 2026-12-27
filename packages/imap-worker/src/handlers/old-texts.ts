@@ -13,29 +13,18 @@ import type { SyncMessageBodyEvent } from "../events.js";
 
 const OLD_TEXTS_PENDING = "OLD_TEXTS_PENDING";
 
-/** A job that is not done after this is lost, and the next account sync asks again. */
-const OLD_TEXTS_LOST_SECONDS = 60 * 60;
+/** A text job that is not done after this is lost, and the next account sync asks again. */
+const TEXT_JOB_LOST_SECONDS = 60 * 60;
 
 /** Whether a job for old mail of this account waits or runs. */
 const isAskedFor = async (
 	{ client: { mailboxLock } }: ProcessContext,
 	accountId: string,
 ): Promise<boolean> => {
-	const pending = (await mailboxLock.listByAccount(accountId)).filter(
-		({ eventName }) => eventName === OLD_TEXTS_PENDING,
-	);
 	const now = Math.floor(Date.now() / 1000);
-	if (pending.some(({ ttl }) => ttl >= now)) return true;
-	// Not every host lets go of a lock when its time is over.
-	for (const { mailboxId, lockId } of pending) {
-		await mailboxLock.releaseLock(
-			accountId,
-			mailboxId,
-			OLD_TEXTS_PENDING,
-			lockId,
-		);
-	}
-	return false;
+	return (await mailboxLock.listByAccount(accountId)).some(
+		({ eventName, ttl }) => eventName === OLD_TEXTS_PENDING && ttl >= now,
+	);
 };
 
 /**
@@ -67,7 +56,11 @@ export const askForOldTexts = async (
 	const { accountConfigId } = account;
 	const missing = await client.message.listWithoutText(
 		{ accountConfigId, accountId },
-		{ lateAfterMs: TEXT_IS_LATE_AFTER_MS, limit: config.bodyBatchSize },
+		{
+			lateAfterMs: TEXT_IS_LATE_AFTER_MS,
+			ownJobLostAfterMs: TEXT_JOB_LOST_SECONDS * 1000,
+			limit: config.bodyBatchSize,
+		},
 	);
 	const [first] = missing;
 	if (!first || missing.some(({ messageId }) => done.includes(messageId))) {
@@ -82,7 +75,7 @@ export const askForOldTexts = async (
 		OLD_TEXTS_PENDING,
 		accountId,
 		first.messageId,
-		OLD_TEXTS_LOST_SECONDS,
+		TEXT_JOB_LOST_SECONDS,
 	);
 	if (!isFirst) return;
 
