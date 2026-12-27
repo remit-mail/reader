@@ -50,6 +50,7 @@ import {
 } from "@remit/domain-enums";
 import {
 	bringsNoMail,
+	hasService,
 	type ListedProvider,
 	offeredServices,
 	orderServices,
@@ -225,6 +226,28 @@ const withFreeAccountIds = (
 			: accountId;
 	return rebindAccountIds(document, freeId);
 };
+
+/**
+ * The file without the calendar of an account whose provider has none for
+ * remit. An older file can have it next to the mail, and nobody can sign in for
+ * a service that isn't there.
+ */
+const withoutMissingCalendars = (
+	document: ReaderConfigDocument,
+	listed: readonly ListedProvider[],
+): ReaderConfigDocument => ({
+	...document,
+	accounts: document.accounts.map((account) => {
+		const entry = listed.find(
+			({ provider }) => provider.key === account.credentials.provider,
+		);
+		return entry &&
+			!hasService(entry.provider, AccountService.Calendar) &&
+			account.syncedServices.includes(AccountService.Mail)
+			? { ...account, syncedServices: [AccountService.Mail] }
+			: account;
+	}),
+});
 
 const firstDuplicate = (keys: readonly string[]): string | undefined => {
 	const seen = new Set<string>();
@@ -1504,8 +1527,11 @@ export const importConfig = async (
 		};
 	}
 
-	const document = withFreeAccountIds(file, existing);
 	const listed = await deps.providers();
+	const document = withoutMissingCalendars(
+		withFreeAccountIds(file, existing),
+		listed,
+	);
 	const errors = validateDocument(document, existing, listed);
 	if (errors.length > 0) return rejected(document.schemaVersion, errors);
 

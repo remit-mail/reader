@@ -2097,3 +2097,21 @@ test("a merge that stops part-way leaves the filters it did not reach waiting fo
 	);
 	assert.deepEqual(awaited, [[], ["INBOX.Two"]]);
 });
+
+test("an account from a file keeps no calendar that its provider doesn't have", async () => {
+	const store = emptyStore();
+	const file = await exportSource();
+
+	await apply(store, {
+		...file,
+		accounts: file.accounts.map((account) => ({
+			...account,
+			syncedServices: ["Mail", "Calendar"],
+		})),
+	});
+
+	const imported = (await accountsOf(store)).find(
+		({ provider }) => provider === "microsoft",
+	);
+	assert.deepEqual(imported?.syncedServices, ["Mail"]);
+});
