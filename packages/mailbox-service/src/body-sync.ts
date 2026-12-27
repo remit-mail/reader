@@ -92,6 +92,7 @@ import {
 } from "./folder-placement.js";
 import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
+import { listedFolderOf } from "./listed-folder.js";
 import { type OpenMail, openBuffer } from "./mail-source.js";
 import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
@@ -1095,6 +1096,7 @@ export class BodySyncService {
 		}
 
 		const decidedRow = await this.messageService.get(messageId);
+		const decidedIn = await listedFolderOf(this.messageService, messageId);
 
 		// Before anything moves the mail: a job asks for a mail in the folder it was
 		// listed in, so one that failed after its move would never be tried again.
@@ -1124,7 +1126,7 @@ export class BodySyncService {
 				messageId,
 				destinationMailboxId,
 				accountId,
-				decidedRow.mailboxId,
+				decidedIn,
 			);
 			// A filter matches by content, not location: a message delivered
 			// straight into the destination (a server-side rule) or already filed
@@ -1177,6 +1179,7 @@ export class BodySyncService {
 					? {
 							deps: { ...this.placementConfig, log: this.log },
 							row: decidedRow,
+							listedIn: decidedIn,
 							parsed,
 							contentHash,
 							roles: await lookups.roleMailboxes(),
@@ -1243,7 +1246,7 @@ export class BodySyncService {
 			...(filterMoved ? { movedByRemit: true } : {}),
 			...(filterMove ? { filterMove } : {}),
 		};
-		const storedMessage = await this.messageService.update(messageId, update);
+		await this.messageService.update(messageId, update);
 		this.log.info(
 			{
 				messageId,
@@ -1256,17 +1259,14 @@ export class BodySyncService {
 
 		// The mail is stored, so the next try skips it and can't count either.
 		if (!keptFromJunk) {
-			await this.countSender(
-				lookups,
-				storedMessage,
-				accountConfigId,
-				parsed,
-			).catch((error: unknown) => {
-				this.log.error?.(
-					{ messageId, accountId, error: inspect(error) },
-					"Sender of a stored mail not counted",
-				);
-			});
+			await this.countSender(lookups, messageId, accountConfigId, parsed).catch(
+				(error: unknown) => {
+					this.log.error?.(
+						{ messageId, accountId, error: inspect(error) },
+						"Sender of a stored mail not counted",
+					);
+				},
+			);
 		}
 
 		return parsed;
@@ -1582,11 +1582,12 @@ export class BodySyncService {
 	 */
 	private async countSender(
 		lookups: BatchLookups,
-		{ messageId, mailboxId }: MessageItem,
+		messageId: string,
 		accountConfigId: string,
 		parsed: ParsedMail,
 	): Promise<void> {
 		const { junkMailbox } = await lookups.roleMailboxes();
+		const mailboxId = await listedFolderOf(this.messageService, messageId);
 		if (mailboxId === junkMailbox?.mailboxId) return;
 
 		const fromEmail = extractPrimaryFromEmail(parsed);

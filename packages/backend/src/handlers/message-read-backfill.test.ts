@@ -53,6 +53,9 @@ const clientWithFailingFolderLookup = (opened: string[]): RemitClient =>
 		message: {
 			get: async (id: string | string[]) =>
 				Array.isArray(id) ? [unstoredMessage] : unstoredMessage,
+			placesOf: async () => [
+				{ ...unstoredMessage, listedIn: unstoredMessage.mailboxId },
+			],
 			describe: async () => ({
 				message: [unstoredMessage],
 				envelope: [],

@@ -112,7 +112,6 @@ const userMoves = () =>
 const flagQueue = () =>
 	new FlagQueueService({
 		messageFlagService: store.messageFlag,
-		messageService: store.message,
 		threadMessageService: store.threadMessage,
 		flagPushService: flagPushService(),
 	});
@@ -880,7 +879,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		} = await seeded();
 		const flags = new FlagQueueService({
 			messageFlagService: store.messageFlag,
-			messageService: store.message,
 			threadMessageService: store.threadMessage,
 			flagPushService: flagPushService(),
 		});
@@ -908,7 +906,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 
 		await new FlagQueueService({
 			messageFlagService: store.messageFlag,
-			messageService: store.message,
 			threadMessageService: store.threadMessage,
 			flagPushService: flagPushService(),
 		}).markAsUnread(

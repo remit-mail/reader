@@ -42,7 +42,6 @@ afterEach(async () => {
 const flags = () =>
 	new FlagQueueService({
 		messageFlagService: store.messageFlag,
-		messageService: store.message,
 		threadMessageService: store.threadMessage,
 		flagPushService: new FlagPushService({
 			markerService: store.flagPush,

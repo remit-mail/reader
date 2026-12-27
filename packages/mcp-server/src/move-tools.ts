@@ -570,10 +570,10 @@ export const registerMoveTools = (
 			for (const [accountId, accountIds] of owned.value) {
 				const trash = await trashFolderOf(deps, accountId);
 				if (!trash.ok) return refused(trash.refusal);
-				const rows = await deps.client.message.get(accountIds);
-				const toMove = rows.flatMap((row) => {
-					if (row.mailboxId !== trash.value) return [row.messageId];
-					alreadyInTrash.push(row.messageId);
+				const places = await deps.client.message.placesOf(accountIds);
+				const toMove = places.flatMap(({ messageId, listedIn }) => {
+					if (listedIn !== trash.value) return [messageId];
+					alreadyInTrash.push(messageId);
 					return [];
 				});
 				if (toMove.length === 0) continue;

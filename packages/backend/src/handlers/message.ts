@@ -207,7 +207,7 @@ export const MessageOperations = {
 		// `@remit/*` packages off the registry, not the local `build/` output.
 		const messageSummary = {
 			messageId: message.messageId,
-			mailboxId: message.mailboxId,
+			mailboxId: threadMessage?.mailboxId ?? message.mailboxId,
 			uid: message.uid,
 			rfc822Size: message.rfc822Size,
 			internalDate: message.internalDate,

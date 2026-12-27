@@ -17,6 +17,7 @@ import {
 } from "@remit/domain-enums";
 import { findSender, isSameAddress, mergeSenderFlags } from "./find-sender.js";
 import type { FlagPushService } from "./flag-push.js";
+import { listedFolderOf } from "./listed-folder.js";
 import type { MessageMoveService } from "./message-move.js";
 import { removeSpamLabels } from "./spam/spam-labels.js";
 
@@ -201,6 +202,7 @@ export class SpamReportService {
 		// Junk for some unrelated reason (a provider filter, a manual move),
 		// making any `originalMailboxId` on the row stale.
 		const before = await this.messageService.get(messageId);
+		const listedIn = await listedFolderOf(this.messageService, messageId);
 		const hadSpamReportAlready = Boolean(before.spamReport);
 
 		await this.messageService.update(messageId, {
@@ -208,14 +210,14 @@ export class SpamReportService {
 			spamCleared: false,
 		});
 
-		const alreadyInJunk = before.mailboxId === junkMailbox.mailboxId;
+		const alreadyInJunk = listedIn === junkMailbox.mailboxId;
 
 		await this.messageMoveService.moveMessage(
 			accountConfigId,
 			messageId,
 			junkMailbox.mailboxId,
 			accountId,
-			before.mailboxId,
+			listedIn,
 		);
 
 		if (alreadyInJunk && before.originalMailboxId && !hadSpamReportAlready) {
@@ -284,10 +286,11 @@ export class SpamReportService {
 		}
 
 		const message = await this.messageService.get(messageId);
+		const listedIn = await listedFolderOf(this.messageService, messageId);
 		const junkMailbox =
 			await this.mailboxSpecialUseService.findJunkMailbox(accountId);
 		const overrulesJunkVerdict =
-			!message.spamReport && message.mailboxId === junkMailbox?.mailboxId;
+			!message.spamReport && listedIn === junkMailbox?.mailboxId;
 		const destinationMailboxId = await this.notSpamDestination(
 			message,
 			junkMailbox?.mailboxId,
@@ -301,7 +304,7 @@ export class SpamReportService {
 				messageId,
 				destinationMailboxId,
 				accountId,
-				message.mailboxId,
+				listedIn,
 			);
 		}
 
@@ -309,13 +312,13 @@ export class SpamReportService {
 			? await this.grantNeverSpam(accountConfigId, accountId, from, setBy)
 			: undefined;
 
-		const current = await this.messageService.get(messageId);
+		const mailboxId = await listedFolderOf(this.messageService, messageId);
 
 		await this.pushKeyword({
 			accountId,
 			accountConfigId,
 			messageId,
-			mailboxId: current.mailboxId,
+			mailboxId,
 			flagName: MessageKeywordFlag.Junk,
 			operation: "remove",
 		});
@@ -323,7 +326,7 @@ export class SpamReportService {
 			accountId,
 			accountConfigId,
 			messageId,
-			mailboxId: current.mailboxId,
+			mailboxId,
 			flagName: MessageKeywordFlag.NotJunk,
 			operation: "add",
 		});

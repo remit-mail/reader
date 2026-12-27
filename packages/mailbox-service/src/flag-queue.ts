@@ -1,9 +1,7 @@
 import type {
 	IMessageFlagRepository,
-	IMessageRepository,
 	IThreadMessageRepository,
 	MessageFlagPushItem,
-	MessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag, StarColor } from "@remit/domain-enums";
@@ -54,7 +52,6 @@ export interface UpdateFlagsResult {
  */
 export interface FlagQueueConfig {
 	messageFlagService: IMessageFlagRepository;
-	messageService: IMessageRepository;
 	threadMessageService: IThreadMessageRepository;
 	flagPushService: FlagPushService;
 	logger?: FlagQueueLogger;
@@ -86,20 +83,14 @@ export interface FlagQueueConfig {
  */
 export class FlagQueueService {
 	private messageFlagService: IMessageFlagRepository;
-	private messageService: IMessageRepository;
 	private threadMessageService: IThreadMessageRepository;
 	private flagPushService: FlagPushService;
 	private log: FlagQueueLogger;
 
 	constructor(config: FlagQueueConfig) {
-		const {
-			messageFlagService,
-			messageService,
-			threadMessageService,
-			flagPushService,
-		} = config;
+		const { messageFlagService, threadMessageService, flagPushService } =
+			config;
 		this.messageFlagService = messageFlagService;
-		this.messageService = messageService;
 		this.threadMessageService = threadMessageService;
 		this.flagPushService = flagPushService;
 		this.log = config.logger ?? noopLogger;
@@ -251,7 +242,6 @@ export class FlagQueueService {
 		accountId: string,
 		accountConfigId: string,
 		messageId: string,
-		mailboxId: string,
 		flagName: FlippedFlag,
 		operation: FlagPushOperationValue,
 	): Promise<MessageFlagPushItem | undefined> => {
@@ -259,16 +249,17 @@ export class FlagQueueService {
 			accountConfigId,
 			messageId,
 		);
+		if (!listing) throw new NotFoundError(`Message not found: ${messageId}`);
 		const present =
-			flagName === MessageSystemFlag.Seen ? listing?.isRead : listing?.hasStars;
-		const changes = (operation === "add") !== (present ?? false);
+			flagName === MessageSystemFlag.Seen ? listing.isRead : listing.hasStars;
+		const changes = (operation === "add") !== present;
 
 		const marker = changes
 			? await this.flagPushService.flip({
 					accountId,
 					accountConfigId,
 					messageId,
-					mailboxId,
+					mailboxId: listing.mailboxId,
 					flagName,
 					operation,
 				})
@@ -287,14 +278,13 @@ export class FlagQueueService {
 	private setRead = async (
 		accountId: string,
 		accountConfigId: string,
-		{ messageId, mailboxId }: MessageItem,
+		messageId: string,
 		isRead: boolean,
 	): Promise<boolean> => {
 		const marker = await this.flipFlag(
 			accountId,
 			accountConfigId,
 			messageId,
-			mailboxId,
 			MessageSystemFlag.Seen,
 			isRead ? "add" : "remove",
 		);
@@ -318,12 +308,10 @@ export class FlagQueueService {
 		messageId: string,
 		accountId: string,
 	): Promise<void> => {
-		const message = await this.messageService.get(messageId);
-
 		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			message,
+			messageId,
 			true,
 		);
 
@@ -347,12 +335,10 @@ export class FlagQueueService {
 		messageId: string,
 		accountId: string,
 	): Promise<void> => {
-		const message = await this.messageService.get(messageId);
-
 		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			message,
+			messageId,
 			false,
 		);
 
@@ -378,11 +364,9 @@ export class FlagQueueService {
 		accountId: string,
 		input: UpdateFlagsInput,
 	): Promise<UpdateFlagsResult> => {
-		const message = await this.messageService.get(messageId);
-
 		// Handle isRead -> \Seen flag
 		if (input.isRead !== undefined) {
-			await this.setRead(accountId, accountConfigId, message, input.isRead);
+			await this.setRead(accountId, accountConfigId, messageId, input.isRead);
 		}
 
 		// `hasStars` is the boolean of record (the byStarred index sort key) and
@@ -410,7 +394,6 @@ export class FlagQueueService {
 				accountId,
 				accountConfigId,
 				messageId,
-				message.mailboxId,
 				MessageSystemFlag.Flagged,
 				starred ? "add" : "remove",
 			);

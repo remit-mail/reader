@@ -61,7 +61,7 @@ type FailureCode = (typeof RescanFailureCode)[keyof typeof RescanFailureCode];
 export const RESCAN_LIMIT = 10;
 
 export interface RescanDeps {
-	message: Pick<IMessageRepository, "get" | "update">;
+	message: Pick<IMessageRepository, "get" | "placesOf" | "update">;
 	messageFlag: Pick<IMessageFlagRepository, "hasFlag">;
 	messageLabel: Pick<
 		IMessageLabelRepository,
@@ -211,10 +211,12 @@ export class RescanService {
 				if (isNotFoundError(error)) return undefined;
 				throw error;
 			});
-		if (!message) return failed(messageId, RescanFailureCode.NotFound);
-		const [mailbox] = await deps.mailbox.get(account.accountId, [
-			message.mailboxId,
-		]);
+		const [place] = await deps.message.placesOf([messageId]);
+		if (!message || !place) {
+			return failed(messageId, RescanFailureCode.NotFound);
+		}
+		const { listedIn } = place;
+		const [mailbox] = await deps.mailbox.get(account.accountId, [listedIn]);
 		if (mailbox?.accountId !== account.accountId) {
 			return failed(messageId, RescanFailureCode.NotPermitted);
 		}
@@ -314,6 +316,7 @@ export class RescanService {
 					? {
 							deps: deps.placement,
 							row: message,
+							listedIn,
 							parsed,
 							contentHash: contentHashOf(raw),
 							roles: await resolveFolderRoleMailboxes(

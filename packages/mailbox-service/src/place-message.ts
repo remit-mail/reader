@@ -32,6 +32,8 @@ export interface PlaceMessageDeps {
 export interface PlaceMessageInput {
 	account: { accountId: string; accountConfigId: string };
 	message: MessageItem;
+	/** The folder that lists it. */
+	listedIn: string;
 	parsed: ParsedMail;
 	contentHash: string;
 	placement: FolderPlacement;
@@ -100,7 +102,8 @@ export const placeMessage = async (
 	deps: PlaceMessageDeps,
 	input: PlaceMessageInput,
 ): Promise<PlaceMessageResult> => {
-	const { account, message, placement, roles, sender, junk, now } = input;
+	const { account, message, listedIn, placement, roles, sender, junk, now } =
+		input;
 	const archiveMailbox = sender.autoArchive
 		? await deps.mailboxSpecialUseService.findArchiveMailbox(account.accountId)
 		: null;
@@ -128,7 +131,7 @@ export const placeMessage = async (
 					junk: roles.junkMailbox,
 					archive: archiveMailbox,
 				}[destination];
-	if (!input.move || !target || target.mailboxId === message.mailboxId) {
+	if (!input.move || !target || target.mailboxId === listedIn) {
 		return { state: "Decided", update: decided };
 	}
 
@@ -184,7 +187,7 @@ export const placeMessage = async (
 		message.messageId,
 		target.mailboxId,
 		account.accountId,
-		message.mailboxId,
+		listedIn,
 	);
 	if (outcome !== "filed") return { state: "Skipped" };
 	if (isRescue) {

@@ -95,9 +95,9 @@ export const settledFolder = <
 
 export interface MessageOwnershipClient {
 	message: {
-		get(
+		placesOf(
 			messageIds: string[],
-		): Promise<{ messageId: string; mailboxId: string }[]>;
+		): Promise<{ messageId: string; listedIn: string }[]>;
 	};
 	mailbox: {
 		get(
@@ -122,8 +122,8 @@ export const ownedMessagesByAccount = async (
 	callerAccountConfigId: string,
 	mode: AccessMode,
 ): Promise<Refusable<Map<string, string[]>>> => {
-	const messages = await client.message.get(messageIds);
-	const mailboxIds = [...new Set(messages.map((m) => m.mailboxId))];
+	const messages = await client.message.placesOf(messageIds);
+	const mailboxIds = [...new Set(messages.map((m) => m.listedIn))];
 
 	const ownedAccounts = await client.account.listAllByAccountConfig(
 		callerAccountConfigId,
@@ -138,8 +138,8 @@ export const ownedMessagesByAccount = async (
 	}
 
 	const byAccount = new Map<string, string[]>();
-	for (const { messageId, mailboxId } of messages) {
-		const accountId = accountByMailbox.get(mailboxId);
+	for (const { messageId, listedIn } of messages) {
+		const accountId = accountByMailbox.get(listedIn);
 		if (accountId === undefined) {
 			if (mode === "read") {
 				return refuse({ kind: "NotFound", message: "Message not found" });

@@ -32,7 +32,7 @@ export interface DestinationDeps {
 }
 
 export interface MoveMessagesDeps extends DestinationDeps {
-	message: Pick<IMessageRepository, "get">;
+	message: Pick<IMessageRepository, "placesOf">;
 	account: Pick<IAccountRepository, "listAllByAccountConfig">;
 	messageMove: Pick<MessageMoveService, "moveMessages">;
 	messageLabel: Pick<IMessageLabelRepository, "apply" | "listByMessageIds">;
