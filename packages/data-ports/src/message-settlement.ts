@@ -38,7 +38,7 @@ export type MessageSettlementFields = Pick<
  *
  * A copy needs no such gate. It stands on the original, which never left its folder,
  * so `syncStatus` there says nothing about the copy. On an `active` row `copy` always
- * means that the last copy the person asked for was not made.
+ * means that a copy the person asked for was not made.
  *
  * Two give-ups this deliberately does not name. `flag-push` never writes a
  * placement at all — its give-up lives on its own marker row and in an
