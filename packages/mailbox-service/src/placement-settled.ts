@@ -33,9 +33,9 @@ export const isPlacementUnsettled = (
 	message.status === MessageStatus.deleting;
 
 /**
- * Whether a move, a delete or a search was given up on this row, with an answer
- * (`isGivenUp`) or while the search has none yet (`failed`). Its UID may have left
- * the folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
+ * Whether a move, a delete or a search was given up on this row while nobody knows
+ * where the mail is: the search ended in doubt (`isGivenUp`) or has no answer yet
+ * (`failed`). Its UID may have left the folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
  * may say that the mail is gone.
  */
 export const isGivenBack = (
@@ -231,7 +231,7 @@ export const bindsForeignUid = (
  * succeed and the settle ceiling is exactly what it is for (imap-mutations R3).
  * It also includes a row that has no uid in any folder, such as a fresh copy.
  *
- * There is no give-up member, because a give-up cannot reach here: `abandoned`
+ * There is no give-up member, because a give-up cannot reach here: it
  * is written only alongside `status: active` (a hand-back) or `deleted` (a copy
  * that never existed), and the row it leaves names a placement the server
  * confirmed — so it binds `consistent` and no dependent mutation is refused on
