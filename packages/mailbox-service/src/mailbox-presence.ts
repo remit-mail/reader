@@ -8,11 +8,9 @@ export const isNotFoundError = (error: unknown): boolean =>
  * Whether a folder mutation is in flight, so nothing else may touch the folder
  * over IMAP.
  *
- * It used to be spelled as a presence test — is the folder off the server —
- * and that is no longer what it asks. Under D2 `fullPath` is always a path the
- * server holds, rename target and all, so a rename-pending folder *is* on the
- * server; what the two states share is that a worker owns the folder until its
- * mutation settles. `pending` and `deleting` are written by the request itself,
+ * `fullPath` is always a path the server holds, so a rename-pending folder *is*
+ * on the server; what the two states share is that a worker owns the folder until
+ * its mutation settles. `pending` and `deleting` are written by the request itself,
  * before the event that resolves it is enqueued, so neither can be observed
  * unless a create or rename has yet to land or a delete has been asked for.
  *
@@ -25,12 +23,12 @@ export const isNotFoundError = (error: unknown): boolean =>
  * `failed` is deliberately not one of them. After a rename or a delete that did
  * not land the folder still exists at `fullPath`, so it holds the user's mail
  * and syncing it is right. After a failed create there may be no folder, and
- * then the sweep has to be free to remove the row (D7). Reading
+ * then the sweep has to be free to remove the row. Reading
  * `failed` as off-server would stop syncing a live folder permanently and
  * silently, which is worse than the bounded stall it would remove.
  *
  * A rename-pending folder is skipped even though its `fullPath` is live. That
- * is conservative rather than necessary (D12): it keeps this a single
+ * is conservative rather than necessary: it keeps this a single
  * expression and costs a few seconds of sync for one folder.
  *
  * Mailbox management is judged differently — it is what establishes and removes

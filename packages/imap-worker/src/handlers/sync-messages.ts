@@ -99,7 +99,7 @@ export const syncMessages = async (
 	// (issue #287, #339). A folder with a create, rename or delete outstanding
 	// is an expected terminal outcome, not an infra failure: ack the event with
 	// a WARN. The rename case is conservative rather than necessary — syncing it
-	// would be safe — and keeps the guard a single expression (D12).
+	// would be safe — and keeps the guard a single expression.
 	//
 	// A folder that the server no longer has only gives up its rows.
 	const goneFolder = (

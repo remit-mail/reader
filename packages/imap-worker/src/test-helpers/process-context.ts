@@ -43,7 +43,6 @@ export const processContext = (
 		bodyBatchSize: 200,
 		bodyProcessConcurrency: 8,
 		bodyProcessBytesInFlight: 256 * 1024 * 1024,
-		folderChangeOutlivesMs: 0,
 		workerVersion: "test",
 	},
 	log: noopLogger,

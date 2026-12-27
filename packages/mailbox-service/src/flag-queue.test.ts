@@ -3,13 +3,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import { FlagPushService } from "./flag-push.js";
-import { resolveExhaustedFlagPushFailure } from "./flag-push-terminal.js";
 import { FlagQueueService, type UpdateFlagsInput } from "./flag-queue.js";
-import {
-	eml,
-	type FakeImapConnection,
-	FakeImapServer,
-} from "./test-helpers/fake-imap.js";
 import {
 	openStore,
 	type RecordingQueue,
@@ -18,7 +12,6 @@ import {
 	seedAccount,
 	seedMailbox,
 	seedMessage,
-	silentLog,
 } from "./test-helpers/test-store.js";
 
 let store: Store;
@@ -43,6 +36,7 @@ const flags = () =>
 	new FlagQueueService({
 		messageFlagService: store.messageFlag,
 		threadMessageService: store.threadMessage,
+		markerService: store.flagPush,
 		flagPushService: new FlagPushService({
 			markerService: store.flagPush,
 			queue: capture.fifo,
@@ -154,57 +148,5 @@ describe("a mail listed as read and starred without its flags", () => {
 			"remove",
 		);
 		assert.equal(await owedFlagged(), "remove");
-	});
-
-	it("gets its flag back and owes the server nothing when it is marked read", async () => {
-		const result = await update({ isRead: true });
-
-		assert.deepEqual(result, { messageId, isRead: true, isStarred: true });
-		assert.ok(
-			await store.messageFlag.hasFlag(messageId, MessageSystemFlag.Seen),
-		);
-		assert.equal(
-			await store.flagPush.find(messageId, MessageSystemFlag.Seen),
-			null,
-		);
-	});
-});
-
-describe("a flag push that exhausted its retries", () => {
-	const resolve = async (connect: () => FakeImapConnection) => {
-		await update({ isRead: true });
-		return resolveExhaustedFlagPushFailure(
-			{ log: silentLog },
-			{
-				accountId: account.accountId,
-				accountConfigId: account.accountConfigId,
-				messageId,
-				flagName: MessageSystemFlag.Seen,
-				uid: 1,
-				mailboxPath: "INBOX",
-				getConnection: async () => connect(),
-			},
-		);
-	};
-
-	it("reports a message that left the folder as departed", async () => {
-		const imap = new FakeImapServer();
-		imap.addFolder("INBOX");
-
-		const { outcome } = await resolve(() => imap.connection());
-
-		assert.equal(outcome, "departed");
-	});
-
-	it("reports a message still there as broken, dropped FETCH row or not", async () => {
-		const imap = new FakeImapServer();
-		imap.addFolder("INBOX");
-		imap.deliver("INBOX", eml({}));
-		const connection = imap.connection();
-		connection.fetchMessages = async () => [];
-
-		const { outcome } = await resolve(() => connection);
-
-		assert.equal(outcome, "broken");
 	});
 });

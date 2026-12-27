@@ -330,16 +330,16 @@ retry budget; whatever fails again lands back on it. It redrives five:
 | `remit-mailboxes-dlq.fifo` | The same, and only the folder changes move: a create, rename or delete. |
 
 The other jobs on `remit-mailboxes-dlq.fifo` stay there. Remit starts folder
-syncs, flag pushes and the jobs for single mails anew on its own. An Empty Trash
-it doesn't: the mail shows in Trash again, and the person asks for it again. So
-purge what is left with `PurgeQueue`, after the redrive.
+syncs and the jobs for single mails anew on its own. A read or star change goes
+back to what the mail server has after a day. After an Empty Trash the mail shows
+in Trash again, and the person asks for it again. So purge what is left with
+`PurgeQueue`, after the redrive.
 
-A new folder that stays on `pending` has its create on one of the last two. A
-rename or delete ends by itself: the next folder sync finishes it when it did
-happen on the mail server, and otherwise the folder shows that it failed and the
-person can ask again. Its message can still be on one of the two, and sending it
-again then does nothing. A folder change that failed for good is on neither: the
-folder shows the reason.
+A create, rename or delete whose message is on one of the last two also ends by
+itself. A folder sync finishes a create or rename that did happen on the mail
+server. After an hour the folder shows that its change failed, and the person can
+ask again. Sending the message again then does nothing. A folder change that
+failed for good is on neither: the folder shows the reason.
 
 `remit-smtp-dlq` empties itself: the smtp-worker reads it and settles each
 message in the Outbox, as not sent or as possibly delivered, and sends nothing.

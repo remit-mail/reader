@@ -375,7 +375,7 @@ namespace RemitApi {
     @doc("""
       Rename a folder, or clear a rename or delete of it that failed. `fullPath` is the new path of the folder, and the folders inside it move along. The folder keeps its old path until the mail server confirms the new one. With the path it already has nothing is renamed, and a rename or delete that failed is cleared. Without `fullPath` you can mute the folder or change the name that remit shows for it, and the mail server is left alone.
 
-      Refused (400) to and from INBOX, for a name that is kept for a system folder, and for a name that another folder already has. Refused (409) while the folder or one inside it is still being changed.
+      Refused (400) to and from INBOX, for a name that is kept for a system folder, and for a name that another folder already has. Refused (409) while the folder is still being changed.
       """)
     @extension("x-remit-scope", "mail:rules")
     @toolName("rename_folder")
@@ -397,7 +397,7 @@ namespace RemitApi {
     @doc("""
       Delete a folder, and with `permanent` erase the mail in it for good. The folder stays in the list, marked as being deleted, until the mail server confirms it. Only mail that remit had read by then goes. When the folder holds newer mail, it stays with only that mail, as an ordinary folder. Without `permanent` the folder is deleted only while the mail server holds no mail in it. Otherwise it stays, marked as failed, and says how much mail it holds.
 
-      Refused (400) for INBOX, for a folder with folders inside it, and for a folder that a filter uses or that has a role, such as Sent or Trash. The message says which. Refused (409) while the folder is still being changed, and with `permanent` when it holds more messages than `confirmation` says.
+      Refused (400) for INBOX, for a folder with folders inside it, and for a folder that a filter uses or that has a role, such as Sent or Trash. The message says which. Refused (409) while the folder is still being changed, and with `permanent` when it holds more messages than `confirmation` says, or while mail is still on its way into or out of it.
       """)
     @extension("x-remit-scope", "mail:actions")
     @toolName("delete_folder")
@@ -1314,7 +1314,7 @@ namespace RemitApi {
 
     @doc("Show how far fetching the mail of an account is, with the progress of each folder, and when a read or star change, a move or a delete was last undone. The number of messages fetched so far is an estimate. Changes nothing.")
     @extension("x-remit-scope", "account")
-    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change, a move or a delete was last undone, because the mail server refused it, it came too late, or another program had taken the message; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone or the message is in another folder.")
+    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change, a move or a delete was last undone, because the mail server refused it or did not answer, or another program had taken the message; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone or the message is in another folder.")
     @commandName("sync status")
     @get
     @route("/status")

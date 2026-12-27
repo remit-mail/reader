@@ -41,7 +41,6 @@ const staleInboxRow = async (t: TestContext) => {
 				sync: queue.fifo,
 				accountFanout: queue,
 				smtp: queue,
-				messageManagement: queue,
 				body: queue,
 				calendar: queue,
 			},

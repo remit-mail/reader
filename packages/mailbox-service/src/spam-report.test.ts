@@ -1,20 +1,15 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
-import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { deriveAddressId } from "@remit/data-ports/id";
-import {
-	AddressRole,
-	MessageKeywordFlag,
-	MessageStatus,
-} from "@remit/domain-enums";
+import { AddressRole, MessageKeywordFlag } from "@remit/domain-enums";
 import { FlagPushService } from "./flag-push.js";
-import { MessageMoveService } from "./message-move.js";
-import { uidMailboxIdOf } from "./placement-settled.js";
 import { NoJunkMailboxError, SpamReportService } from "./spam-report.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
+	listedMail,
+	moverFor,
 	openStore,
 	type RecordedMessage,
 	type RecordingQueue,
@@ -23,6 +18,7 @@ import {
 	seedAccount,
 	seedMailbox,
 	seedMessage,
+	settleMove,
 } from "./test-helpers/test-store.js";
 
 const SENDER = "sender@example.com";
@@ -56,15 +52,8 @@ afterEach(async () => {
 	await store.close();
 });
 
-const userMoves = () =>
-	new MessageMoveService({
-		messageService: store.message,
-		mailboxService: store.mailbox,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		threadMessageService: store.threadMessage,
-		addressService: store.address,
-		queue: capture.fifo,
-	});
+const userMoves = (messageId: string, to: MailboxItem) =>
+	moverFor(store)(account.accountId, [messageId], { to: to.mailboxId });
 
 const spam = () =>
 	new SpamReportService({
@@ -74,16 +63,7 @@ const spam = () =>
 		mailboxSpecialUseService: store.mailboxSpecialUse,
 		labelService: store.label,
 		messageLabelService: store.messageLabel,
-		messageMoveService: new MessageMoveService({
-			messageService: store.message,
-			mailboxService: store.mailbox,
-			mailboxSpecialUseService: store.mailboxSpecialUse,
-			threadMessageService: store.threadMessage,
-			addressService: store.address,
-			queue: capture.fifo,
-			moveSettleTimeoutMs: 30,
-			moveSettlePollMs: 5,
-		}),
+		moveMails: moverFor(store, capture),
 		flagPushService: new FlagPushService({
 			markerService: store.flagPush,
 			queue: capture.fifo,
@@ -110,14 +90,11 @@ const sender = (email = SENDER) =>
 		deriveAddressId(account.accountConfigId, email),
 	);
 
-const settle = async (messageId: string) => {
-	const row = await store.message.get(messageId);
-	await store.message.updateUid(messageId, row.uid + 100, row.mailboxId);
-};
+const settle = (messageId: string) => settleMove(store, messageId);
 
-const moves = () => queue.filter((event) => event.body.type === "MESSAGE_MOVE");
+const moves = () => queue.filter((event) => event.body.type === "MOVE_MAIL");
 
-const row = (messageId: string) => store.message.get(messageId);
+const row = (messageId: string) => listedMail(store, messageId);
 
 describe("SpamReportService.reportSpam", () => {
 	it("blocks the sender, moves the message to Junk and owes the server $Junk", async () => {
@@ -150,16 +127,10 @@ describe("SpamReportService.reportSpam", () => {
 		assert.equal((await sender()).flags.blocked?.value, true);
 	});
 
-	it("moves once under a double press, and refuses a press inside the first move's flight", async () => {
+	it("moves once under a double press", async () => {
 		const messageId = await arrive();
-		await report(messageId);
 
-		await assert.rejects(
-			report(messageId),
-			(error: unknown) =>
-				error instanceof MessagePlacementUnsettledError &&
-				error.publicApiError?.details?.reason === "in_flight",
-		);
+		await report(messageId);
 		await settle(messageId);
 		await report(messageId);
 
@@ -281,13 +252,7 @@ describe("SpamReportService.notSpam", () => {
 
 	it("leaves mail an earlier, unrelated move filed in Junk where it is", async () => {
 		const messageId = await arrive(other);
-		await userMoves().moveMessage(
-			account.accountConfigId,
-			messageId,
-			junk?.mailboxId as string,
-			account.accountId,
-			other.mailboxId,
-		);
+		await userMoves(messageId, junk as MailboxItem);
 		await settle(messageId);
 		queue.length = 0;
 
@@ -305,9 +270,6 @@ describe("SpamReportService.notSpam", () => {
 		await report(messageId);
 
 		await undo(messageId);
-		const moving = await row(messageId);
-		assert.equal(moving.status, MessageStatus.moving);
-		assert.equal(uidMailboxIdOf(moving), junk?.mailboxId);
 		await undo(messageId);
 
 		const restored = await row(messageId);
@@ -315,16 +277,16 @@ describe("SpamReportService.notSpam", () => {
 		assert.equal(moves().length, 2);
 	});
 
-	it("refuses to restore before the move settled, but still lifts the block", async () => {
+	it("restores a mail that is still on its way to Junk", async () => {
 		const messageId = await arrive();
 		await report(messageId);
 
-		await assert.rejects(undo(messageId), MessagePlacementUnsettledError);
+		await undo(messageId);
 
+		const restored = await row(messageId);
+		assert.equal(restored.mailboxId, inbox.mailboxId);
+		assert.equal(restored.spamReport, undefined);
 		assert.equal((await sender()).flags.blocked, undefined);
-		const unmoved = await row(messageId);
-		assert.equal(unmoved.mailboxId, junk?.mailboxId);
-		assert.ok((unmoved.spamReport?.reportedAt ?? 0) > 0);
 	});
 
 	it("moves an unreported Junk arrival to the Inbox and grants the sender neverSpam", async () => {
@@ -377,13 +339,7 @@ describe("SpamReportService.notSpam", () => {
 
 	it("restores an unreported Junk message to the folder it was moved from and grants neverSpam", async () => {
 		const messageId = await arrive();
-		await userMoves().moveMessage(
-			account.accountConfigId,
-			messageId,
-			junk?.mailboxId as string,
-			account.accountId,
-			inbox.mailboxId,
-		);
+		await userMoves(messageId, junk as MailboxItem);
 		await settle(messageId);
 		queue.length = 0;
 
@@ -393,26 +349,6 @@ describe("SpamReportService.notSpam", () => {
 		assert.equal(restored.mailboxId, inbox.mailboxId);
 		assert.equal(moves().length, 1);
 		assert.equal((await sender()).flags.neverSpam?.value, true);
-	});
-
-	it("waits on an in-flight mutation of an unreported Junk arrival, then refuses", async () => {
-		const messageId = await arrive(junk);
-		const before = await row(messageId);
-		await store.message.transitionPlacement(
-			messageId,
-			{
-				status: before.status,
-				mailboxId: before.mailboxId,
-				uid: before.uid,
-			},
-			{ status: MessageStatus.moving },
-		);
-
-		await assert.rejects(undo(messageId), MessagePlacementUnsettledError);
-
-		assert.equal((await row(messageId)).mailboxId, junk?.mailboxId);
-		assert.equal(moves().length, 0);
-		assert.equal((await sender()).flags.neverSpam, undefined);
 	});
 
 	it("neither moves nor grants neverSpam for an unreported message outside Junk", async () => {

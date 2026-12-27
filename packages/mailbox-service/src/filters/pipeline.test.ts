@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	type AccountItem,
-	type CreateFilterInput,
 	FILTER_NO_ACTION,
 	type FilterItem,
 	filterRuleFromClauses,
 } from "@remit/data-ports";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
 	ConnectionState,
@@ -18,8 +16,8 @@ import {
 	FilterState,
 } from "@remit/domain-enums";
 import { getDomain } from "tldts";
-import { PlacementMoveService } from "../placement-move.js";
 import {
+	moverFor,
 	openStore,
 	type Store,
 	seedAccount,
@@ -56,15 +54,6 @@ const fromGithub: FilterMessage = {
 	classifierScores: [],
 };
 
-const receipt: FilterMessage = {
-	from: "billing@stripe.com",
-	fromName: "Stripe",
-	subject: "Your receipt",
-	text: "Thanks for your payment",
-	listId: "",
-	classifierScores: [],
-};
-
 const senders = (actionMailboxId: string) =>
 	store.filter.create({
 		accountConfigId: ACCOUNT,
@@ -87,14 +76,7 @@ const pipeline = () =>
 			messageLabelService: store.messageLabel,
 			mailboxService: store.mailbox,
 			labelMailboxService: store.labelMailbox,
-			placementMoveService: new PlacementMoveService({
-				messageService: store.message,
-				markerService: store.placementMove,
-				addressService: store.address,
-				mailboxSpecialUseService: store.mailboxSpecialUse,
-				mailboxService: store.mailbox,
-				queue: recordingQueue(),
-			}),
+			moveMails: moverFor(store),
 		},
 		{ info: () => {}, error: () => {} },
 	);

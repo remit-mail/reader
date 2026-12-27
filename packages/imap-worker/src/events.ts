@@ -8,6 +8,7 @@ import type {
 	EraseMailEvent,
 	MoveMailEvent,
 } from "@remit/data-ports/mutation-events";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
 
 export type {
 	EraseMailEvent,
@@ -83,37 +84,6 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	force?: boolean;
 }
 
-export interface MailboxCreateEvent extends BaseEvent {
-	type: "MAILBOX_CREATE";
-	mailboxId: string;
-	path: string;
-	subscribe?: boolean;
-}
-
-export interface MailboxRenameEvent extends BaseEvent {
-	type: "MAILBOX_RENAME";
-	mailboxId: string;
-	oldPath: string;
-	newPath: string;
-}
-
-export interface MailboxDeleteEvent extends BaseEvent {
-	type: "MAILBOX_DELETE";
-	mailboxId: string;
-	path: string;
-	/** UIDVALIDITY of the folder the person asked to delete. */
-	uidValidity: number;
-	/** All mail up to this UID is the mail the person agreed to. Absent when they agreed to none. */
-	lastUid?: number;
-	/** Move that mail here instead of erasing it. */
-	moveMailTo: string | null;
-}
-
-export type MailboxManagementEvent =
-	| MailboxCreateEvent
-	| MailboxRenameEvent
-	| MailboxDeleteEvent;
-
 /**
  * Event for appending a sent message to the Sent mailbox via IMAP APPEND, or for
  * finding the copy that the server filed there itself.
@@ -134,22 +104,14 @@ export interface AppendSentMessageEvent extends BaseEvent {
 }
 
 /**
- * Wake-up hint for one pending flag-push marker (issue #1273, epic #1281).
- * Carries only our message id + the flag field — never a UID and never the
- * desired add/remove transition (both live on the `MessageFlagPush` marker,
- * resolved fresh at push time, epic invariant 1). Produced two ways: by
- * `FlagPushService` (remit-mailbox-service) right after a user's flag flip
- * commits locally, and by each sync round (`sync-mailboxes.ts`) for every
- * marker the server doesn't have yet. If the marker is gone by the time this is
- * processed, the handler is a no-op.
+ * One read, star or spam mark to send to the mail server. The change itself is on
+ * its `MessageFlagPush` row.
  */
 export interface FlagPushEvent extends BaseEvent {
 	type: "FLAG_PUSH";
 	accountConfigId: string;
 	messageId: string;
 	flagName: string;
-	/** Sync has followed all that was on the server before this time. Only a sync round knows it. */
-	followedUntil?: number;
 }
 
 export interface DeleteAccountObjectsEvent {

@@ -21,18 +21,12 @@ import {
 	MailConnectionError,
 } from "@remit/mailbox-service";
 import { defaultImapWorkerConfig } from "../context.js";
-import type {
-	MessageMoveEvent,
-	PlacementMovePushEvent,
-	SyncMessageBodyEvent,
-} from "../events.js";
+import type { SyncMessageBodyEvent } from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
-import { handleMessageMove } from "./message-move.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -238,10 +232,6 @@ describe("a body batch whose filter files mail while the queue is refusing", () 
 
 		for (const message of [first, second]) {
 			assert.equal((await w.row(message.messageId))?.bodyStorageKey, undefined);
-			assert.equal(
-				(await w.client.placementMove.find(message.messageId))?.state,
-				"pending",
-			);
 		}
 	});
 
@@ -255,14 +245,11 @@ describe("a body batch whose filter files mail while the queue is refusing", () 
 
 		for (const message of [first, second]) {
 			const row = await w.row(message.messageId);
-			assert.equal(row?.mailboxId, travel.mailboxId);
+			const [listing] = await w.threadRows(message.messageId);
+			assert.equal(listing?.mailboxId, travel.mailboxId);
 			assert.ok(row?.bodyStorageKey, `${message.messageId} body stored`);
 			assert.equal(row?.movedByRemit, true);
 			assert.equal(row?.filterMove?.sourceMailboxId, event.mailboxId);
-			assert.equal(
-				(await w.client.placementMove.find(message.messageId))?.state,
-				"queued",
-			);
 		}
 	});
 });
@@ -286,10 +273,11 @@ describe("a body batch whose filter rules cannot be read", () => {
 			);
 		const stateOf = async ({ messageId }: SeededMessage) => {
 			const row = await w.row(messageId);
+			const [listing] = await w.threadRows(messageId);
 			const labels = await w.client.messageLabel.listByMessageId(messageId);
 			return {
 				hasBody: row?.bodyStorageKey !== undefined,
-				isFiled: row?.mailboxId === travel.mailboxId,
+				isFiled: listing?.mailboxId === travel.mailboxId,
 				isLabelled: labels.some(({ labelId }) => labelId === label.labelId),
 			};
 		};
@@ -701,8 +689,8 @@ describe("the next mail of a sender the person reported", () => {
 		return {
 			inbox: inbox.mailboxId,
 			junk: junk.mailboxId,
-			reported: (await w.row(reported.messageId))?.mailboxId,
-			next: (await w.row(next.messageId))?.mailboxId,
+			reported: (await w.threadRows(reported.messageId))[0]?.mailboxId,
+			next: (await w.threadRows(next.messageId))[0]?.mailboxId,
 			labels: await Promise.all(
 				labels.map(
 					async ({ labelId }) =>
@@ -770,27 +758,10 @@ const runLastAttempt = (
 	);
 };
 
-const queuedOf = <T>(w: World, type: string): T => {
-	const event = w.queued().find((body) => body.type === type);
-	assert.ok(event, `a ${type} was enqueued`);
-	return event as T;
-};
-
-const personMoves = async (
-	w: World,
-	message: SeededMessage,
-	from: MailboxItem,
-	to: MailboxItem,
-): Promise<MessageMoveEvent> => {
-	await w.client.messageMove.moveMessage(
-		w.account.accountConfigId,
-		message.messageId,
-		to.mailboxId,
-		w.account.accountId,
-		from.mailboxId,
-	);
-	return queuedOf<MessageMoveEvent>(w, "MESSAGE_MOVE");
-};
+const personMoves = (w: World, message: SeededMessage, to: MailboxItem) =>
+	w.client.moveMails(w.account.accountId, [message.messageId], {
+		to: to.mailboxId,
+	});
 
 const listedIn = async (w: World, folder: MailboxItem) =>
 	(await w.client.message.listAllByMailbox(folder.mailboxId)).map(
@@ -815,11 +786,11 @@ describe("a body batch on its last attempt while something else changes the mail
 	};
 
 	it("keeps a mail that the person moved, in a folder whose sync has passed it", async () => {
-		const { w, inbox, travel, message, event } = await arrangeMove();
+		const { w, travel, message, event } = await arrangeMove();
 
 		await runLastAttempt(w, event, async () => {
-			const move = await personMoves(w, message, inbox, travel);
-			await handleMessageMove(move, w.ctx(), 1);
+			await personMoves(w, message, travel);
+			await w.runChanges();
 			await w.sync(travel.mailboxId);
 		});
 
@@ -835,16 +806,7 @@ describe("a body batch on its last attempt while something else changes the mail
 
 		await runLastAttempt(w, event, async () => {
 			await runBatch(w, event);
-			const push = w
-				.queued()
-				.filter((body) => body.type === "PLACEMENT_MOVE_PUSH");
-			for (const body of push) {
-				await handlePlacementMovePush(
-					body as unknown as PlacementMovePushEvent,
-					w.ctx(),
-					1,
-				);
-			}
+			await w.runChanges();
 			await w.sync(travel.mailboxId);
 		});
 
@@ -858,19 +820,16 @@ describe("a body batch on its last attempt while something else changes the mail
 	});
 
 	it("leaves a mail that has moved on the server to the move that still waits", async () => {
-		const { w, inbox, travel, message, event } = await arrangeMove();
+		const { w, travel, message, event } = await arrangeMove();
 
 		await runLastAttempt(w, event, async () => {
-			await personMoves(w, message, inbox, travel);
+			await personMoves(w, message, travel);
 			const connection = w.imap.connection();
 			await connection.openBox("INBOX", false);
 			await connection.moveMessages([message.uid], "Travel");
 		});
-		await handleMessageMove(
-			queuedOf<MessageMoveEvent>(w, "MESSAGE_MOVE"),
-			w.ctx(),
-			2,
-		);
+		await w.runChanges();
+		await w.syncQueued();
 
 		const [uid] = w.imap.uids("Travel", message.messageIdHeader);
 		assert.deepEqual(await listedIn(w, travel), [

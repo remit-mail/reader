@@ -18,11 +18,12 @@ import {
 import type { ProviderList } from "@remit/mail-oauth-service";
 import { googleProvider } from "@remit/provider-google";
 import { BodySyncService, TEXT_IS_LATE_AFTER_MS } from "./body-sync.js";
-import { PlacementMoveService } from "./placement-move.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
+	listedMail,
 	messageAtUid,
+	moverFor,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
@@ -91,14 +92,7 @@ const bodySync = (
 	providers: ProviderList,
 ): BodySyncService => {
 	const { store } = world;
-	const placementMoveService = new PlacementMoveService({
-		messageService: store.message,
-		markerService: store.placementMove,
-		addressService: store.address,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		mailboxService: store.mailbox,
-		queue: world.queue,
-	});
+	const moveMails = moverFor(store, world.queue);
 	return new BodySyncService(
 		store.message,
 		store.storage(),
@@ -122,7 +116,7 @@ const bodySync = (
 		silentLog,
 		{
 			mailboxSpecialUseService: store.mailboxSpecialUse,
-			placementMoveService,
+			moveMails,
 			junkRescueService: store.junkRescue,
 		},
 	);
@@ -197,7 +191,7 @@ describe("body sync with a spam service", () => {
 	it("records the verdict and neither moves nor labels while the thresholds are unset", async () => {
 		const messageId = await arriveAndSync(STRANGER, { state: "Unset" });
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(row.spamVerdict.state, "Checked");
 		assert.equal(
 			row.spamVerdict.state === "Checked" && row.spamVerdict.action,
@@ -234,7 +228,7 @@ describe("body sync with a spam service", () => {
 			JUNK_FROM_A_SCORE_OF_005,
 		);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(
 			row.spamVerdict.state === "Checked" && row.spamVerdict.kind,
 			SpamKind.Phishing,
@@ -253,7 +247,7 @@ describe("body sync with a spam service", () => {
 
 		const messageId = await arriveAndSync(STRANGER, JUNK_FROM_A_SCORE_OF_005);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.equal(
 			row.spamVerdict.state === "Checked" && row.spamVerdict.action,
 			SpamAction.Junk,
@@ -268,7 +262,7 @@ describe("body sync with a spam service", () => {
 
 		const messageId = await arriveAndSync(STRANGER, JUNK_FROM_A_SCORE_OF_005);
 
-		const row = await world.store.message.get(messageId);
+		const row = await listedMail(world.store, messageId);
 		assert.deepEqual(row.spamVerdict, {
 			state: "ScreenedOut",
 			screen: { rule: "ReportedSender" },
@@ -303,7 +297,7 @@ it("labels junk whose text comes long after it in place, and the sender earns no
 	);
 
 	const { store, account, inbox, queue } = world;
-	const row = await store.message.get(messageId);
+	const row = await listedMail(store, messageId);
 	assert.equal(row.mailboxId, inbox.mailboxId);
 	assert.equal(row.movedByRemit, false);
 	assert.deepEqual(queue.sent, []);
@@ -323,7 +317,7 @@ describe("body sync where the mail server empties Junk", () => {
 		);
 
 		const { store, account, inbox, queue } = world;
-		const row = await store.message.get(messageId);
+		const row = await listedMail(store, messageId);
 		assert.equal(row.mailboxId, inbox.mailboxId);
 		assert.equal(row.movedByRemit, false);
 		assert.equal(row.placementVerdict?.dryRun, true);
@@ -353,7 +347,7 @@ describe("body sync where the mail server empties Junk", () => {
 			gmail,
 		);
 
-		const row = await store.message.get(messageId);
+		const row = await listedMail(store, messageId);
 		assert.equal(row.mailboxId, own.mailboxId);
 		assert.deepEqual(await labelNames(messageId), ["Spam"]);
 	});

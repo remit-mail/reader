@@ -22,7 +22,7 @@
  * deletable once its own create has settled — one intent at a time, so a delete
  * asked for while the create is in flight is refused — and it is gone when the
  * worker has removed the row, not when Delete is pressed. A `deleting` row
- * is listed now (`folder-rename-and-delete.md` D11): hiding it made a delete
+ * is listed now: hiding it made a delete
  * that never settled look like a folder that silently vanished while the server
  * still held it, so the tree goes on showing the folder until the listing is
  * read again.

@@ -33,7 +33,6 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				sync: queue.fifo,
 				accountFanout: queue,
 				smtp: queue,
-				messageManagement: queue,
 				body: queue,
 				calendar: queue,
 			},
@@ -121,14 +120,12 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			new MailboxSyncService(
 				store.mailbox,
 				store.mailboxSpecialUse,
-				store.message,
 				silentLog,
 			).syncMailboxes(
 				{ accountId },
 				imap.connection(),
 				async () => {},
 				async () => {},
-				0,
 			);
 		const inboxUnseen = async () => {
 			const { mailboxes } = (await (await getStatus()).json()) as {

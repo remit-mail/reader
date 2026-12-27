@@ -33,7 +33,7 @@ import {
 	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
-import { deriveAddressId, deriveBodyPartId } from "@remit/data-ports/id";
+import { deriveBodyPartId } from "@remit/data-ports/id";
 import {
 	FilterState,
 	FromPlacement,

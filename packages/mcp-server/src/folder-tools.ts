@@ -189,24 +189,8 @@ const keptFolderReason = async (
 	return undefined;
 };
 
-// Moves out of the folder settle before it is deleted: the server must hold
-// that mail in Trash before DELETE removes the folder (imap-mutations R2: wait).
-const awaitMoves = async (
-	{ client, folders }: McpDeps,
-	mailboxId: string,
-): Promise<void> => {
-	const deadline = Date.now() + folders.settleTimeoutMs;
-	while (
-		(await client.message.hasPlacementOnTheWay(mailboxId)) &&
-		Date.now() < deadline
-	) {
-		await folders.sleep(folders.pollIntervalMs);
-	}
-};
-
 // Force never loses mail: the delete moves the mail that Remit has read in the
 // folder to Trash and deletes the folder only once the server reports it empty.
-// Moves already in flight settle first (imap-mutations R2: wait).
 const trashPathFor = async (
 	deps: McpDeps,
 	folder: MailboxItem,
@@ -217,7 +201,6 @@ const trashPathFor = async (
 		folder.accountId,
 		trash.value,
 	);
-	await awaitMoves(deps, folder.mailboxId);
 	return accept(fullPath);
 };
 

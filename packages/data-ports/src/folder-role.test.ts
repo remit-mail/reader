@@ -190,7 +190,7 @@ describe("resolveConfirmedMailboxForRole", () => {
 describe("resolveRoleForAccount", () => {
 	it("resolves an appointment naming a mailbox whose last sync failed", () => {
 		// `failed` means the folder exists at `fullPath` and the last rename or
-		// delete intent did not land (folder-rename-and-delete.md D7), so the row
+		// delete intent did not land, so the row
 		// names a path the server really holds.
 		const failed: RoleMailboxCandidate & { syncStatus: string } = {
 			...mailbox("mb-trash", "INBOX/Prullenbak"),

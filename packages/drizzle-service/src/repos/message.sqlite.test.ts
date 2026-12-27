@@ -16,7 +16,6 @@ import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { sharedDatabases } from "../test-sqlite.js";
 import type { MessageFlagPushRepo } from "./i4-message-flag-push.js";
-import type { MessagePlacementMoveRepo } from "./i4-message-placement-move.js";
 import type { DrizzleMessageRepository } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
@@ -37,7 +36,6 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
 	let repo: DrizzleMessageRepository;
-	let markers: MessagePlacementMoveRepo;
 	let flagPushes: MessageFlagPushRepo;
 
 	const MESSAGE_ID = "00000000-0000-0000-2222-000000000001";
@@ -62,11 +60,7 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 
 	before(async () => {
 		({ db, immediate, close } = await createSqliteTestDb(SCHEMA));
-		({
-			message: repo,
-			placementMove: markers,
-			flagPush: flagPushes,
-		} = createSqliteRepositories(
+		({ message: repo, flagPush: flagPushes } = createSqliteRepositories(
 			sharedDatabases({ db, immediate }),
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
@@ -369,47 +363,6 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 				assert.deepEqual(await claim(second), []);
 			});
 		}
-	});
-
-	describe("the marker of a move", () => {
-		const DESTINATION_ID = "00000000-0000-0000-2222-00000000000d";
-
-		const seedMarked = async (
-			messageId: string,
-			input: Partial<CreateMessageInput> = {},
-		) => {
-			await repo.create({ ...BASE_INPUT, messageId, ...input });
-			await markers.put({
-				messageId,
-				accountId: "00000000-0000-0000-2222-0000000000a1",
-				accountConfigId: "00000000-0000-0000-2222-0000000000a2",
-				sourceMailboxId: MAILBOX_ID,
-				destinationMailboxId: DESTINATION_ID,
-			});
-		};
-
-		test("goes with a mail that is deleted, and no other marker does", async () => {
-			const erased = "00000000-0000-0000-2222-000000000011";
-			const kept = "00000000-0000-0000-2222-000000000012";
-			await seedMarked(erased);
-			await seedMarked(kept);
-
-			await repo.deleteMany([erased], "MayReturn");
-
-			assert.equal(await markers.find(erased), null);
-			assert.ok(await markers.find(kept));
-		});
-
-		test("goes with the row only while the placement still matches", async () => {
-			const messageId = "00000000-0000-0000-2222-000000000013";
-			await seedMarked(messageId, { uid: 9 });
-
-			await repo.deleteIfPlacement(messageId, { uid: 8 }, "MayReturn");
-			assert.ok(await markers.find(messageId));
-
-			await repo.deleteIfPlacement(messageId, { uid: 9 }, "MayReturn");
-			assert.equal(await markers.find(messageId), null);
-		});
 	});
 
 	describe("the waiting flag changes of a mail", () => {

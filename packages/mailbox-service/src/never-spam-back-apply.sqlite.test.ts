@@ -6,16 +6,17 @@ import type {
 	SenderNeverSpamBackApplyEvent,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
-import { MessageStatus, PlacementAction } from "@remit/domain-enums";
+import { PlacementAction } from "@remit/domain-enums";
 import {
 	backApplyNeverSpam,
 	type NeverSpamBackApplyDeps,
 } from "./never-spam-back-apply.js";
-import { PlacementMoveService } from "./placement-move.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
-	beforeNext,
+	failingQueue,
+	listedMail,
+	moverFor,
 	openStore,
 	recordingQueue,
 	type Store,
@@ -71,34 +72,20 @@ const grantNeverSpam = () =>
 		neverSpam: { value: true, setAt: NOW - 1, setBy: "user-1" },
 	});
 
-const mover = (
-	queue: ConstructorParameters<
-		typeof PlacementMoveService
-	>[0]["queue"] = recordingQueue(),
-): PlacementMoveService =>
-	new PlacementMoveService({
-		messageService: store.message,
-		markerService: store.placementMove,
-		addressService: store.address,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		mailboxService: store.mailbox,
-		queue,
-	});
-
 const deps = (
-	placementMoveService: NeverSpamBackApplyDeps["placementMoveService"] = mover(),
+	moveMails: NeverSpamBackApplyDeps["moveMails"] = moverFor(store),
 	fanoutQueue: NeverSpamBackApplyDeps["fanoutQueue"] = recordingQueue(),
 ): NeverSpamBackApplyDeps => ({
 	accountService: store.account,
 	addressService: store.address,
 	mailboxSpecialUseService: store.mailboxSpecialUse,
 	messageService: store.message,
-	placementMoveService,
+	moveMails,
 	fanoutQueue,
 });
 
 const mailboxOf = async (messageId: string): Promise<string> =>
-	(await store.message.get(messageId)).mailboxId;
+	(await listedMail(store, messageId)).mailboxId;
 
 describe("the never-spam back-apply (#1553)", () => {
 	it("moves the sender's Junk mail to the Inbox with a never-spam verdict and leaves other senders", async () => {
@@ -114,7 +101,7 @@ describe("the never-spam back-apply (#1553)", () => {
 
 		assert.deepEqual(result, { outcome: "Done", moved: 3, skipped: 0 });
 		for (const messageId of friendMail) {
-			const row = await store.message.get(messageId);
+			const row = await listedMail(store, messageId);
 			assert.equal(row.mailboxId, inbox.mailboxId);
 			assert.equal(row.movedByRemit, true);
 			assert.equal(row.placementDecidedAt, NOW);
@@ -128,70 +115,43 @@ describe("the never-spam back-apply (#1553)", () => {
 	it("counts a message a user moved after the selection as skipped and leaves it", async () => {
 		const messageId = await inJunk(FRIEND);
 		await grantNeverSpam();
-		const placementMover = mover();
-		beforeNext(placementMover, "moveSideBySide", () =>
-			store.message.transitionPlacement(
-				messageId,
-				{ status: MessageStatus.active, mailboxId: junk.mailboxId },
-				{
-					mailboxId: receipts.mailboxId,
-					originalMailboxId: junk.mailboxId,
-				},
-			),
+		const byRemit = moverFor(store);
+
+		const result = await backApplyNeverSpam(
+			deps(async (...move) => {
+				await moverFor(store)(account.accountId, [messageId], {
+					to: receipts.mailboxId,
+				});
+				return byRemit(...move);
+			}),
+			event(),
+			NOW,
 		);
 
-		const result = await backApplyNeverSpam(deps(placementMover), event(), NOW);
-
 		assert.deepEqual(result, { outcome: "Done", moved: 0, skipped: 1 });
-		const row = await store.message.get(messageId);
+		const row = await listedMail(store, messageId);
 		assert.equal(row.mailboxId, receipts.mailboxId);
 		assert.equal(row.movedByRemit, false);
 		assert.equal(row.placementVerdict, undefined);
 	});
 
-	it("goes on past a message that fails, whose verdict is stored with its move, and fails the delivery", async () => {
-		const friendMail = [
-			await inJunk(FRIEND),
-			await inJunk(FRIEND),
-			await inJunk(FRIEND),
-		];
-		await grantNeverSpam();
-		beforeNext(store.address, "reconcileJunkOnlyForMessage", async () => {
-			throw new Error("broke after the move");
-		});
-
-		await assert.rejects(
-			backApplyNeverSpam(deps(), event(), NOW),
-			/broke after the move/,
-		);
-
-		for (const messageId of friendMail) {
-			const row = await store.message.get(messageId);
-			assert.equal(row.mailboxId, inbox.mailboxId);
-			assert.equal(row.movedByRemit, true);
-			assert.equal(row.placementDecidedAt, NOW);
-		}
-	});
-
-	it("finishes a move that had already started when it runs again", async () => {
+	it("sends the job again of a mail that is still in Junk on the server", async () => {
 		const messageId = await inJunk(FRIEND);
 		await grantNeverSpam();
-		await new Promise<void>((stopped) => {
-			const stopping = recordingQueue();
-			stopping.answer(() => {
-				stopped();
-				return new Promise(() => {});
-			});
-			void backApplyNeverSpam(deps(mover(stopping)), event(), NOW);
-		});
-		assert.equal(await mailboxOf(messageId), inbox.mailboxId);
+		const down = failingQueue(new Error("queue down"));
+		await assert.rejects(
+			backApplyNeverSpam(deps(moverFor(store, down)), event(), NOW),
+			/queue down/,
+		);
+		assert.equal(await mailboxOf(messageId), junk.mailboxId);
 
 		const queue = recordingQueue();
-		await backApplyNeverSpam(deps(mover(queue)), event(), NOW);
+		await backApplyNeverSpam(deps(moverFor(store, queue)), event(), NOW);
 
+		assert.equal(await mailboxOf(messageId), inbox.mailboxId);
 		assert.deepEqual(
 			queue.sent.map(({ body }) => [body.type, body.messageId]),
-			[["PLACEMENT_MOVE_PUSH", messageId]],
+			[["MOVE_MAIL", messageId]],
 		);
 	});
 
@@ -202,7 +162,11 @@ describe("the never-spam back-apply (#1553)", () => {
 		await grantNeverSpam();
 		const fanout = recordingQueue();
 
-		const first = await backApplyNeverSpam(deps(mover(), fanout), event(), NOW);
+		const first = await backApplyNeverSpam(
+			deps(moverFor(store), fanout),
+			event(),
+			NOW,
+		);
 
 		assert.deepEqual(first, { outcome: "Continued", moved: 500, skipped: 0 });
 		assert.deepEqual(
@@ -211,7 +175,7 @@ describe("the never-spam back-apply (#1553)", () => {
 		);
 
 		const second = await backApplyNeverSpam(
-			deps(mover(), fanout),
+			deps(moverFor(store), fanout),
 			event(),
 			NOW,
 		);
