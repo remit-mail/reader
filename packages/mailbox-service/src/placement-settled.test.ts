@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { MessageItem } from "@remit/data-ports";
+import { deriveCopyMessageIds } from "@remit/data-ports/id";
 import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
-import { carriesForeignUid, placementBindingOf } from "./placement-settled.js";
+import {
+	carriesForeignUid,
+	hasMailOnTheWay,
+	placementBindingOf,
+	sourcesOfWaitingCopies,
+} from "./placement-settled.js";
 
 /**
  * Pins `placementBindingOf` directly. It is the guard #1098/#1143 depend on and
@@ -143,5 +149,22 @@ describe("carriesForeignUid", () => {
 
 	test("is false once a restore points the row back at that folder", () => {
 		assert.equal(carriesForeignUid(row({ mailboxId: "mbx-src" })), false);
+	});
+});
+
+describe("a copy that still has to be made", () => {
+	test("keeps its original and that folder, whichever of the ten ids it has", async () => {
+		for (const messageId of deriveCopyMessageIds("m-1", "mbx-dest")) {
+			const messages = {
+				hasPlacementOnTheWay: async () => false,
+				listWaitingCopies: async () => [row({ messageId, uid: 0 })],
+				listAllByMailbox: async () => [row({ mailboxId: "mbx-src" })],
+			};
+			assert.deepEqual(
+				await sourcesOfWaitingCopies(messages, "acc", ["m-1", "m-2"]),
+				new Set(["m-1"]),
+			);
+			assert.equal(await hasMailOnTheWay(messages, "acc", "mbx-src"), true);
+		}
 	});
 });

@@ -249,19 +249,21 @@ const COPIES_PER_FOLDER = 10;
  * moves on to another folder, so the next one takes the first id that is free. The
  * list is fixed, so the id of a copy still says which mail it is made from, also
  * when the copies before it are gone.
+ *
+ * They differ only in their last digit, so one hash gives all of them: an erase asks
+ * for the ids of every mail it takes. The other 24 digits still tell two mails apart.
  */
 export const deriveCopyMessageIds = (
 	sourceMessageId: string,
 	destinationMailboxId: string,
 ): string[] => {
 	const first = deriveCopyMessageId(sourceMessageId, destinationMailboxId);
-	const later = Array.from({ length: COPIES_PER_FOLDER - 1 }, (_, at) =>
-		base36uuidv5(
-			`messagecopy:${sourceMessageId}:${destinationMailboxId}:${at + 2}`,
-			REMIT_NAMESPACE,
-		),
+	const shared = first.slice(0, -1);
+	const digit = Number.parseInt(first.slice(-1), 36);
+	return Array.from(
+		{ length: COPIES_PER_FOLDER },
+		(_, at) => shared + ((digit + at) % 36).toString(36),
 	);
-	return [first, ...later];
 };
 
 /**

@@ -1108,7 +1108,8 @@ export class MessageMoveService {
 	/**
 	 * The copy that is in the folder, or on its way there, so asking twice makes one.
 	 * A copy that moved on to another folder keeps its row, and the new one gets the
-	 * next id. Reconciles: when that move goes back, both are in the folder.
+	 * next id. So does one whose permanent delete waits. Reconciles: when that move or
+	 * delete goes back, both are in the folder.
 	 */
 	private copyIdFor = async (
 		messageId: string,
@@ -1119,7 +1120,8 @@ export class MessageMoveService {
 			({ status }) => status !== MessageStatus.deleted,
 		);
 		const inFolder = copies.find(
-			({ mailboxId }) => mailboxId === destinationMailboxId,
+			(copy) =>
+				copy.mailboxId === destinationMailboxId && !awaitsOwnErase(copy),
 		);
 		if (inFolder) return inFolder.messageId;
 
@@ -1350,6 +1352,13 @@ export class MessageMoveService {
 			({ status }) => status !== MessageStatus.active,
 		);
 		if (erased) this.refusePlacement(erased, accountId);
+		// Only for its refusal. The copy itself asks again, because another request can
+		// move an earlier copy on while this batch runs.
+		await Promise.all(
+			sources.map(({ messageId }) =>
+				this.copyIdFor(messageId, destinationMailboxId),
+			),
+		);
 
 		const newMessageIds: string[] = [];
 		for (const source of sources) {

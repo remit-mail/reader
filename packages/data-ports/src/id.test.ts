@@ -284,8 +284,15 @@ describe("derived ids are stored primary keys: a changed value orphans every row
 	it("deriveCopyMessageIds starts with that key and pins the next one", () => {
 		const ids = deriveCopyMessageIds(MESSAGE, MAILBOX);
 		assert.equal(ids[0], deriveCopyMessageId(MESSAGE, MAILBOX));
-		assert.equal(ids[1], "7blltgbws1n63k2bmg953o0s0");
-		assert.equal(new Set(ids).size, 10);
+		assert.equal(ids[1], "43cwqvpfh4o1fcbmaciabmqo4");
+	});
+
+	it("deriveCopyMessageIds gives ten ids of 25 digits, whatever the first ends in", () => {
+		const ids = Array.from({ length: 100 }, (_, at) =>
+			deriveCopyMessageIds(MESSAGE, `${MAILBOX}${at}`),
+		).flat();
+		assert.equal(new Set(ids).size, 1000);
+		assert.ok(ids.every((id) => /^[0-9a-z]{25}$/.test(id)));
 	});
 
 	it("deriveThreadId pins the thread primary key, keyed on the account config, lowercased root header included", () => {
