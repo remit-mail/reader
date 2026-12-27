@@ -181,6 +181,9 @@ describe("convertSearchCriteria — a criterion never silently widens to ALL (#9
 		assert.deepStrictEqual(convertSearchCriteria([["UID", "42"]]), {
 			uid: "42",
 		});
+		assert.deepStrictEqual(convertSearchCriteria([["SEQ", "1:50"]]), {
+			seq: "1:50",
+		});
 	});
 
 	it("throws on an unrecognised string criterion instead of compiling to {}", () => {
