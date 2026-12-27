@@ -21,12 +21,9 @@ export const askFor = async (
 ): Promise<void> => {
 	const { accountId, accountConfigId } = account;
 	if (kind === "move to Trash" || kind === "permanent delete") {
-		await client.messageMove.deleteMessage(
-			accountConfigId,
-			messageId,
-			accountId,
-			{ permanent: kind === "permanent delete" },
-		);
+		await client.trash.deleteMessage(accountConfigId, messageId, accountId, {
+			permanent: kind === "permanent delete",
+		});
 		return;
 	}
 	const mover =

@@ -941,7 +941,7 @@ describe("deleting a folder", () => {
 			const inOld = await w.message(old);
 			const inInbox = await w.message(inbox);
 			const { accountConfigId, accountId } = w.account;
-			const { messageMove } = w.client;
+			const { messageMove, trash } = w.client;
 			const filing = new PlacementMoveService({
 				messageService: w.client.message,
 				markerService: w.client.placementMove,
@@ -968,11 +968,7 @@ describe("deleting a folder", () => {
 						old.mailboxId,
 					),
 				"a move to Trash": () =>
-					messageMove.deleteMessage(
-						accountConfigId,
-						inOld.messageId,
-						accountId,
-					),
+					trash.deleteMessage(accountConfigId, inOld.messageId, accountId),
 				"a move in": () =>
 					messageMove.moveMessage(
 						accountConfigId,

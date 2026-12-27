@@ -888,7 +888,7 @@ describe("a body batch on its last attempt while something else changes the mail
 		const gone = await w.message(inbox);
 
 		await runLastAttempt(w, batchOf(w, inbox, [erased, gone]), async () => {
-			await w.client.messageMove.deleteMessage(
+			await w.client.trash.deleteMessage(
 				w.account.accountConfigId,
 				erased.messageId,
 				w.account.accountId,

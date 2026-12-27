@@ -84,7 +84,7 @@ const lastQueued = <T>(a: Arranged): T => a.w.queued().at(-1) as unknown as T;
 
 const press = async (a: Arranged): Promise<EmptyTrashEvent> => {
 	const { accountConfigId, accountId } = a.w.account;
-	await a.w.client.messageMove.emptyTrash(accountConfigId, accountId);
+	await a.w.client.trash.emptyTrash(accountConfigId, accountId);
 	return lastQueued(a);
 };
 
@@ -93,7 +93,7 @@ const eraseOne = async (
 	message = a.message,
 ): Promise<MessageDeleteEvent> => {
 	const { accountConfigId, accountId } = a.w.account;
-	await a.w.client.messageMove.deleteMessage(
+	await a.w.client.trash.deleteMessage(
 		accountConfigId,
 		message.messageId,
 		accountId,
@@ -757,7 +757,7 @@ describe("a mail whose second row has another number", () => {
 	> = {
 		"is deleted": async (a, { messageId }) => {
 			const { accountConfigId, accountId } = a.w.account;
-			await a.w.client.messageMove.deleteMessage(
+			await a.w.client.trash.deleteMessage(
 				accountConfigId,
 				messageId,
 				accountId,

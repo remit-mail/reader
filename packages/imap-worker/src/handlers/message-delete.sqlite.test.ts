@@ -62,7 +62,7 @@ const arrange = async (
 	if (options.olderCopyInTrash)
 		w.imap.deliver("Trash", mail(seeded.messageIdHeader));
 
-	await w.client.messageMove.deleteMessage(
+	await w.client.trash.deleteMessage(
 		w.account.accountConfigId,
 		seeded.messageId,
 		w.account.accountId,
@@ -454,7 +454,7 @@ describe("a permanent delete", () => {
 		assert.equal(row?.abandonedMutation, MessageMutation.delete);
 
 		await a.w.sync(a.inboxId);
-		await a.w.client.messageMove.deleteMessage(
+		await a.w.client.trash.deleteMessage(
 			a.w.account.accountConfigId,
 			a.messageId,
 			a.w.account.accountId,
@@ -536,7 +536,7 @@ describe("a permanent delete", () => {
 		const { messageId, uid, messageIdHeader } = await w.message(inbox);
 		const copy = await w.message(projects, { messageIdHeader });
 		assert.notEqual(copy.messageId, messageId);
-		await w.client.messageMove.deleteMessage(
+		await w.client.trash.deleteMessage(
 			w.account.accountConfigId,
 			messageId,
 			w.account.accountId,
@@ -629,7 +629,7 @@ describe("a permanent delete", () => {
 			stale,
 			{ composites: listing },
 		);
-		await a.w.client.messageMove.deleteMessage(
+		await a.w.client.trash.deleteMessage(
 			a.w.account.accountConfigId,
 			a.messageId,
 			a.w.account.accountId,

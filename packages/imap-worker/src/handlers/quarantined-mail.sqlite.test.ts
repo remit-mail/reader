@@ -70,7 +70,7 @@ describe("the raw file of a quarantined mail", () => {
 		const inbox = await w.folder("INBOX");
 		const erased = await quarantined(w, inbox);
 		const kept = await quarantined(w, inbox);
-		await w.client.messageMove.deleteMessage(
+		await w.client.trash.deleteMessage(
 			w.account.accountConfigId,
 			erased.messageId,
 			w.account.accountId,
@@ -92,7 +92,7 @@ describe("the raw file of a quarantined mail", () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const erased = await quarantined(w, inbox);
-		await w.client.messageMove.deleteMessage(
+		await w.client.trash.deleteMessage(
 			w.account.accountConfigId,
 			erased.messageId,
 			w.account.accountId,

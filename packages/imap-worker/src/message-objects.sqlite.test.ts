@@ -124,7 +124,7 @@ describe("removing a message's last row removes its stored objects", () => {
 		const kept = await w.message(inbox);
 		await storeBody(w, deleted);
 		await storeBody(w, kept);
-		await w.client.messageMove.deleteMessage(
+		await w.client.trash.deleteMessage(
 			w.account.accountConfigId,
 			deleted.messageId,
 			w.account.accountId,
@@ -148,7 +148,7 @@ describe("removing a message's last row removes its stored objects", () => {
 		const trashed = [await w.message(trash), await w.message(trash)];
 		const kept = await w.message(inbox);
 		for (const message of [...trashed, kept]) await storeBody(w, message);
-		await w.client.messageMove.emptyTrash(
+		await w.client.trash.emptyTrash(
 			w.account.accountConfigId,
 			w.account.accountId,
 		);
@@ -209,7 +209,7 @@ describe("removing a message's last row removes its stored objects", () => {
 		w.refuseSends(new Error("connect ECONNREFUSED 127.0.0.1:9324"));
 
 		await assert.rejects(
-			w.client.messageMove.deleteMessage(
+			w.client.trash.deleteMessage(
 				w.account.accountConfigId,
 				deleted.messageId,
 				w.account.accountId,

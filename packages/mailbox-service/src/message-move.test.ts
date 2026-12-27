@@ -15,12 +15,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import { decidePlacement } from "./heuristics/classifyPlacement.js";
-import {
-	MessageMoveService,
-	NoTrashMailboxError,
-	StaleTrashAppointmentError,
-	UnconfirmedTrashMailboxError,
-} from "./message-move.js";
+import { MessageMoveService } from "./message-move.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
@@ -35,6 +30,12 @@ import {
 	seedMailbox,
 	seedMessage,
 } from "./test-helpers/test-store.js";
+import {
+	NoTrashMailboxError,
+	StaleTrashAppointmentError,
+	TrashService,
+	UnconfirmedTrashMailboxError,
+} from "./trash.js";
 
 type TrashSetup = "flagged" | "proposed" | "none" | "appointed" | "stale";
 
@@ -99,17 +100,18 @@ const world = async (setup: TrashSetup = "flagged") => {
 	}
 };
 
-const service = () =>
-	new MessageMoveService({
-		messageService: store.message,
-		mailboxService: store.mailbox,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		threadMessageService: store.threadMessage,
-		addressService: store.address,
-		queue: capture.fifo,
-		moveSettleTimeoutMs: 200,
-		moveSettlePollMs: 10,
-	});
+const config = () => ({
+	messageService: store.message,
+	mailboxService: store.mailbox,
+	mailboxSpecialUseService: store.mailboxSpecialUse,
+	threadMessageService: store.threadMessage,
+	addressService: store.address,
+	queue: capture.fifo,
+	moveSettleTimeoutMs: 200,
+	moveSettlePollMs: 10,
+});
+const service = () => new MessageMoveService(config());
+const deletes = () => new TrashService(config());
 
 const rowIn = async (
 	mailbox: MailboxItem,
@@ -134,7 +136,7 @@ const midMove = async (uid = 42) => {
 
 const midDelete = async (uid = 42) => {
 	const messageId = await rowIn(inbox, uid);
-	await service().deleteMessages(
+	await deletes().deleteMessages(
 		account.accountConfigId,
 		[messageId],
 		account.accountId,
@@ -174,7 +176,7 @@ describe("a move or delete that fails halfway", () => {
 					archive.mailboxId,
 					account.accountId,
 				)
-			: service().deleteMessages(
+			: deletes().deleteMessages(
 					account.accountConfigId,
 					[messageId],
 					account.accountId,
@@ -303,7 +305,7 @@ describe("a move or delete that fails halfway", () => {
 			"Empty Trash marks the mail after the undo",
 			async () => {
 				capture.answer(async () => ({}));
-				await service().emptyTrash(account.accountConfigId, account.accountId);
+				await deletes().emptyTrash(account.accountConfigId, account.accountId);
 			},
 		],
 		[
@@ -333,7 +335,7 @@ describe("a move or delete that fails halfway", () => {
 		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
 		beforeNext(store.threadMessage, "update", fail);
 
-		const { refusedMessageIds, trashed } = await service().deleteMessages(
+		const { refusedMessageIds, trashed } = await deletes().deleteMessages(
 			account.accountConfigId,
 			messageIds,
 			account.accountId,
@@ -433,7 +435,7 @@ describe("moving a message", () => {
 		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
 		const [read] = await store.message.get(messageIds);
 		const other = messageIds.find((id) => id !== read.messageId) as string;
-		await service().deleteMessages(
+		await deletes().deleteMessages(
 			account.accountConfigId,
 			[read.messageId],
 			account.accountId,
@@ -474,7 +476,7 @@ describe("moving a message", () => {
 							archive.mailboxId,
 							account.accountId,
 						)
-					: await service().deleteMessages(
+					: await deletes().deleteMessages(
 							account.accountConfigId,
 							ids,
 							account.accountId,
@@ -671,7 +673,7 @@ describe("moving a message", () => {
 
 describe("deleting a message", () => {
 	const remove = (messageIds: string[], permanent = false) =>
-		service().deleteMessages(
+		deletes().deleteMessages(
 			account.accountConfigId,
 			messageIds,
 			account.accountId,
@@ -839,7 +841,7 @@ describe("deleting a message", () => {
 
 describe("emptying the Trash", () => {
 	const empty = () =>
-		service().emptyTrash(account.accountConfigId, account.accountId);
+		deletes().emptyTrash(account.accountConfigId, account.accountId);
 
 	it("empties the appointed Trash, never the folder called Deleted", async () => {
 		await world("appointed");

@@ -61,6 +61,7 @@ import {
 	SpamReportService,
 	SyncWarningService,
 	storageUntilRemoved,
+	TrashService,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import {
@@ -194,6 +195,7 @@ export interface SyncQueueServices {
 	flagPushQueue: FlagPushService;
 	mailboxQueue: MailboxQueueService;
 	messageMove: MessageMoveService;
+	trash: TrashService;
 	// Report-spam / not-spam (block-and-move, unified from the old separate
 	// Block + Mark spam actions). Composed over `messageMove` and the same
 	// `FlagPushService` instance `flagQueue` writes through.
@@ -436,7 +438,7 @@ export const composeSyncServices = (
 		queue: queues.sync,
 		logger,
 	});
-	const messageMove = new MessageMoveService({
+	const placement = {
 		messageService: core.message,
 		mailboxService: core.mailbox,
 		mailboxSpecialUseService: core.mailboxSpecialUse,
@@ -444,7 +446,8 @@ export const composeSyncServices = (
 		addressService: core.address,
 		queue: queues.sync,
 		logger,
-	});
+	};
+	const messageMove = new MessageMoveService(placement);
 	return {
 		flagQueue: new FlagQueueService({
 			messageFlagService: core.messageFlag,
@@ -460,6 +463,7 @@ export const composeSyncServices = (
 			logger,
 		}),
 		messageMove,
+		trash: new TrashService(placement),
 		spamReport: new SpamReportService({
 			messageService: core.message,
 			addressService: core.address,

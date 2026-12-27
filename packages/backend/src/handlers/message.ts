@@ -432,7 +432,7 @@ export const MessageBulkOperations = {
 
 		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
 		const { refusedMessageIds, trashed, delayedMessageIds } =
-			await client.messageMove.deleteMessages(
+			await client.trash.deleteMessages(
 				accountConfigId,
 				presentIds,
 				accountId,

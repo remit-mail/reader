@@ -24,7 +24,7 @@ import {
 	type SeededMessage,
 	type World,
 } from "@remit/imap-worker/test-helpers/test-world";
-import { MessageMoveService } from "@remit/mailbox-service";
+import { TrashService } from "@remit/mailbox-service";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
@@ -65,7 +65,7 @@ beforeEach(async () => {
 		apiClient: testApi(client),
 		client: {
 			...client,
-			messageMove: new MessageMoveService({
+			trash: new TrashService({
 				messageService: client.message,
 				mailboxService: client.mailbox,
 				mailboxSpecialUseService: client.mailboxSpecialUse,

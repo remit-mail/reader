@@ -28,6 +28,7 @@ const REQUIRED_KEYS: ReadonlyArray<keyof RemitClient> = [
 	"messageMove",
 	"outboxQueue",
 	"spamReport",
+	"trash",
 	"createConnectionScope",
 ] as const;
 

@@ -187,7 +187,7 @@ const emptyTrash = async (
 	beforeErase?: () => void,
 ): Promise<void> => {
 	const { accountConfigId, accountId } = w.account;
-	await w.client.messageMove.emptyTrash(accountConfigId, accountId);
+	await w.client.trash.emptyTrash(accountConfigId, accountId);
 	const connection: IImapConnection = w.imap.connection();
 	if (beforeErase) {
 		beforeNext(connection, "deleteMessages", async () => beforeErase());
@@ -200,7 +200,7 @@ const emptyTrash = async (
 
 const deletePermanently = async (a: Arranged): Promise<void> => {
 	const { accountConfigId, accountId } = a.w.account;
-	await a.w.client.messageMove.deleteMessage(
+	await a.w.client.trash.deleteMessage(
 		accountConfigId,
 		a.messageId,
 		accountId,
@@ -359,11 +359,7 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		moveElsewhere(a, "INBOX", "Archive");
 		const connection: IImapConnection = w.imap.connection();
 		connection.search = async () => [];
-		await w.client.messageMove.deleteMessage(
-			accountConfigId,
-			messageId,
-			accountId,
-		);
+		await w.client.trash.deleteMessage(accountConfigId, messageId, accountId);
 		const behind = contextOver(w, connection);
 		await handleMessageDelete(
 			last<MessageDeleteEvent>(w, "MESSAGE_DELETE"),

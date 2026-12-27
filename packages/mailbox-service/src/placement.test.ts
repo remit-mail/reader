@@ -25,6 +25,7 @@ import {
 	seedMessage,
 	silentLog,
 } from "./test-helpers/test-store.js";
+import { TrashService } from "./trash.js";
 
 let store: Store;
 let capture: RecordingQueue;
@@ -71,17 +72,18 @@ const filing = () =>
 		moveSettlePollMs: 10,
 	});
 
-const userMoves = () =>
-	new MessageMoveService({
-		messageService: store.message,
-		mailboxService: store.mailbox,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		threadMessageService: store.threadMessage,
-		addressService: store.address,
-		queue: capture.fifo,
-		moveSettleTimeoutMs: 200,
-		moveSettlePollMs: 10,
-	});
+const userConfig = () => ({
+	messageService: store.message,
+	mailboxService: store.mailbox,
+	mailboxSpecialUseService: store.mailboxSpecialUse,
+	threadMessageService: store.threadMessage,
+	addressService: store.address,
+	queue: capture.fifo,
+	moveSettleTimeoutMs: 200,
+	moveSettlePollMs: 10,
+});
+const userMoves = () => new MessageMoveService(userConfig());
+const userDeletes = () => new TrashService(userConfig());
 
 const rowIn = async (
 	mailbox: MailboxItem,
@@ -322,7 +324,7 @@ describe("a classification filing", () => {
 			throw new Error("broke after the marker");
 		});
 		await assert.rejects(file(messageId, archive), /broke after the marker/);
-		await userMoves().deleteMessages(
+		await userDeletes().deleteMessages(
 			account.accountConfigId,
 			[messageId],
 			account.accountId,
@@ -352,7 +354,7 @@ describe("a classification filing", () => {
 
 	it("skips a message a delete has claimed without waiting", async () => {
 		const messageId = await rowIn(inbox, 42);
-		await userMoves().deleteMessages(
+		await userDeletes().deleteMessages(
 			account.accountConfigId,
 			[messageId],
 			account.accountId,
@@ -411,7 +413,7 @@ describe("a user mutation writes only against the placement it read", () => {
 			const messageId = await rowIn(source === "Trash" ? trash : inbox, 42);
 			beforeNext(store.mailbox, "get", settleElsewhere(messageId));
 
-			const { refusedMessageIds } = await userMoves().deleteMessages(
+			const { refusedMessageIds } = await userDeletes().deleteMessages(
 				account.accountConfigId,
 				[messageId],
 				account.accountId,
@@ -429,7 +431,7 @@ describe("a user mutation writes only against the placement it read", () => {
 		const foreign = await seedMailbox(store, other, "INBOX");
 		const messageId = await rowIn(foreign, 42);
 
-		const { refusedMessageIds } = await userMoves().deleteMessages(
+		const { refusedMessageIds } = await userDeletes().deleteMessages(
 			account.accountConfigId,
 			[messageId],
 			account.accountId,

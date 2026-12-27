@@ -265,7 +265,7 @@ describe("a move whose event dies leaves no row moving", () => {
 		a.w.queue.refuse([0]);
 
 		await assert.rejects(
-			a.w.client.messageMove.deleteMessages(
+			a.w.client.trash.deleteMessages(
 				a.w.account.accountConfigId,
 				[a.message.messageId],
 				a.w.account.accountId,
@@ -281,7 +281,7 @@ describe("a move whose event dies leaves no row moving", () => {
 		queueRefuses(a.w);
 
 		await assert.rejects(
-			a.w.client.messageMove.deleteMessages(
+			a.w.client.trash.deleteMessages(
 				a.w.account.accountConfigId,
 				[a.message.messageId],
 				a.w.account.accountId,
@@ -299,7 +299,7 @@ describe("a move whose event dies leaves no row moving", () => {
 		queueRefuses(a.w);
 
 		await assert.rejects(
-			a.w.client.messageMove.emptyTrash(
+			a.w.client.trash.emptyTrash(
 				a.w.account.accountConfigId,
 				a.w.account.accountId,
 			),
@@ -338,7 +338,7 @@ describe("a move whose event dies leaves no row moving", () => {
 		queueRefuses(a.w);
 
 		await assert.rejects(
-			a.w.client.messageMove.emptyTrash(
+			a.w.client.trash.emptyTrash(
 				a.w.account.accountConfigId,
 				a.w.account.accountId,
 			),
@@ -520,7 +520,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 	it("re-sends the delete for a move to Trash whose event was lost", async () => {
 		const a = await arrange();
 		queueTakes(a.w);
-		await a.w.client.messageMove.deleteMessages(
+		await a.w.client.trash.deleteMessages(
 			a.w.account.accountConfigId,
 			[a.message.messageId],
 			a.w.account.accountId,
@@ -542,7 +542,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 
 	const permanentlyDeleted = (a: Arranged) => {
 		queueTakes(a.w);
-		return a.w.client.messageMove.deleteMessages(
+		return a.w.client.trash.deleteMessages(
 			a.w.account.accountConfigId,
 			[a.message.messageId],
 			a.w.account.accountId,
@@ -598,13 +598,13 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 				w.account.accountId,
 			),
 		"move to Trash": ({ w, message }: Arranged) =>
-			w.client.messageMove.deleteMessages(
+			w.client.trash.deleteMessages(
 				w.account.accountConfigId,
 				[message.messageId],
 				w.account.accountId,
 			),
 		erase: ({ w, message }: Arranged) =>
-			w.client.messageMove.deleteMessages(
+			w.client.trash.deleteMessages(
 				w.account.accountConfigId,
 				[message.messageId],
 				w.account.accountId,
@@ -688,7 +688,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 	it("gives back what a lost Empty Trash left marked, without erasing", async () => {
 		const a = await arrange("trash");
 		queueTakes(a.w);
-		await a.w.client.messageMove.emptyTrash(
+		await a.w.client.trash.emptyTrash(
 			a.w.account.accountConfigId,
 			a.w.account.accountId,
 		);

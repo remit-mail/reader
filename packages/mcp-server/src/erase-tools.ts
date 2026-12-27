@@ -137,13 +137,13 @@ export const registerEraseTools = (
 			const emptied =
 				confirmation === undefined
 					? undefined
-					: await client.messageMove
+					: await client.trash
 							.emptyTrash(accountConfigId, accountId, confirmation)
 							.catch((error: unknown) => {
 								if (error instanceof TrashChangedError) return undefined;
 								throw error;
 							});
-			const contents = await client.messageMove.trashContents(accountId);
+			const contents = await client.trash.trashContents(accountId);
 			const arriving =
 				contents.arrivingCount > 0
 					? { stillArriving: contents.arrivingCount }
@@ -255,7 +255,7 @@ export const registerEraseTools = (
 					...without(inTrash),
 				});
 			}
-			const outcome = await client.messageMove
+			const outcome = await client.trash
 				.deleteMessages(accountConfigId, inTrash, accountId, {
 					permanent: true,
 					expectedMailboxId: trashMailboxId,

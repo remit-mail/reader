@@ -34,7 +34,7 @@ export const getTrashFor = async (
 		ownedAccount(await client.account.get(accountId), accountConfigId, "read"),
 	);
 	const { messageCount, arrivingCount, confirmation } =
-		await client.messageMove.trashContents(accountId);
+		await client.trash.trashContents(accountId);
 	return { messageCount, arrivingCount, confirmation };
 };
 
@@ -47,11 +47,7 @@ export const emptyTrashFor = async (
 	unwrap(
 		ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
 	);
-	return client.messageMove.emptyTrash(
-		accountConfigId,
-		accountId,
-		confirmation,
-	);
+	return client.trash.emptyTrash(accountConfigId, accountId, confirmation);
 };
 
 export const getRawMessageFor = async (

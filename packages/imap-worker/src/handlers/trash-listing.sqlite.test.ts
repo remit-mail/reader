@@ -29,7 +29,7 @@ const trashThroughReader = async (): Promise<{
 		specialUse: MailboxSpecialUse.Trash,
 	});
 	const { messageId } = await w.message(inbox);
-	await w.client.messageMove.deleteMessage(
+	await w.client.trash.deleteMessage(
 		w.account.accountConfigId,
 		messageId,
 		w.account.accountId,
@@ -81,7 +81,7 @@ describe("mail trashed through reader (#1497)", () => {
 	it("is hidden once Empty Trash marks it for expunge", async () => {
 		const { w, trashId, messageId } = await trashThroughReader();
 
-		await w.client.messageMove.emptyTrash(
+		await w.client.trash.emptyTrash(
 			w.account.accountConfigId,
 			w.account.accountId,
 		);

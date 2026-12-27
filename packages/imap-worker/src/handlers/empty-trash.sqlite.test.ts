@@ -59,7 +59,7 @@ const arrange = async (count = 2): Promise<Arranged> => {
 
 /** Empty Trash through the service the API calls, and hand back its event. */
 const emptyTrash = async (a: Arranged): Promise<EmptyTrashEvent> => {
-	await a.w.client.messageMove.emptyTrash(
+	await a.w.client.trash.emptyTrash(
 		a.w.account.accountConfigId,
 		a.w.account.accountId,
 	);
@@ -201,7 +201,7 @@ describe("Empty Trash", () => {
 	it("leaves a message whose move into Trash has not settled", async () => {
 		const a = await arrange(1);
 		const moving = await a.w.message(a.inbox);
-		await a.w.client.messageMove.deleteMessage(
+		await a.w.client.trash.deleteMessage(
 			a.w.account.accountConfigId,
 			moving.messageId,
 			a.w.account.accountId,
@@ -383,7 +383,7 @@ describe("Empty Trash", () => {
 			assert.equal(await a.w.row(other.messageId), undefined);
 			assert.deepEqual(await visible(a), [true, false]);
 
-			await a.w.client.messageMove.emptyTrash(
+			await a.w.client.trash.emptyTrash(
 				a.w.account.accountConfigId,
 				a.w.account.accountId,
 			);
@@ -594,7 +594,7 @@ describe("Empty Trash", () => {
 
 	describe("beside a permanent delete of one message", () => {
 		const deleteOne = (a: Arranged, message: SeededMessage) =>
-			a.w.client.messageMove.deleteMessage(
+			a.w.client.trash.deleteMessage(
 				a.w.account.accountConfigId,
 				message.messageId,
 				a.w.account.accountId,
@@ -721,7 +721,7 @@ describe("Empty Trash with the question first, as the app asks it", () => {
 	it("keeps mail that reaches Trash after the press, under a version that a worker of version 3 refuses", async () => {
 		const a = await arrange();
 		const arriving = await a.w.message(a.inbox);
-		await a.w.client.messageMove.deleteMessage(
+		await a.w.client.trash.deleteMessage(
 			a.w.account.accountConfigId,
 			arriving.messageId,
 			a.w.account.accountId,
