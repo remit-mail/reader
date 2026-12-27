@@ -802,6 +802,17 @@ const findMadeBefore = async (
 	return { ok: true, value: null };
 };
 
+/** Edits an event as it was read before. When it changed since, the caller reads it again. */
+const updateAsRead = async (
+	...edit: Parameters<typeof updateCalendarEventFor>
+): ReturnType<typeof updateCalendarEventFor> => {
+	const updated = await updateCalendarEventFor(...edit);
+	if (!updated.ok && updated.error.code === "EtagMismatch") {
+		throw new CalendarOvertakenError();
+	}
+	return updated;
+};
+
 /** The UID of a new event starts with its `eventId`, and so do those of its later parts. */
 const uidPrefixOf = (eventId: string): string => `${eventId}-`;
 
@@ -932,17 +943,6 @@ export const createCalendarEventFor = async (
 		ok: true,
 		value: { collection: collection.value, object: written[0], sends },
 	};
-};
-
-/** Edits an event as it was read before. When it changed since, the caller reads it again. */
-const updateAsRead = async (
-	...edit: Parameters<typeof updateCalendarEventFor>
-): ReturnType<typeof updateCalendarEventFor> => {
-	const updated = await updateCalendarEventFor(...edit);
-	if (!updated.ok && updated.error.code === "EtagMismatch") {
-		throw new CalendarOvertakenError();
-	}
-	return updated;
 };
 
 /** Guests that the input says nothing about stay: a program adds them afterwards. */
