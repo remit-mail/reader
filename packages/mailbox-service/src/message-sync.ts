@@ -1489,6 +1489,11 @@ export class MessageSyncService {
 		// Every write is idempotent and keyed on a derived id, so a save that fails
 		// part-way is repaired by the next round repeating it: the UID's watermark
 		// only moves once the save returns.
+		const addresses = await this.harvestAddresses(
+			accountConfigId,
+			envelope,
+			sighting,
+		);
 		const stored = await this.messageService.saveSighted({
 			message: {
 				messageId,
@@ -1506,14 +1511,18 @@ export class MessageSyncService {
 				messageIdValue: envelope.messageId,
 			},
 			references: messageReferencesOf(envelope, msg.references),
-			addresses: await this.harvestAddresses(
-				accountConfigId,
-				envelope,
-				sighting,
-			),
+			addresses,
 			bodyParts,
 		});
-		if (!stored) return false;
+		if (!stored) {
+			// The removal of a Remit account clears the address book after the folders,
+			// so only addresses of a mail whose folder is gone can come too late for it.
+			await this.addressService.takeBackWhenRemoved(
+				accountConfigId,
+				addresses.map(({ addressId }) => addressId),
+			);
+			return false;
+		}
 
 		await this.mirrorFlags(messageId, msg.flags);
 

@@ -14,6 +14,7 @@ import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { organizeJobRequestTable } from "../schema/i4-organize-job-request.js";
+import { takeBackWhenConfigRemoved } from "./removed-account.js";
 
 type DB = RepositoryDb;
 
@@ -50,7 +51,11 @@ function rowToItem(
 }
 
 export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
-	constructor(private db: DB) {}
+	/** `app` holds the account config, whose removal a new job looks at. */
+	constructor(
+		private db: DB,
+		private app: DB,
+	) {}
 
 	async create(
 		input: CreateOrganizeJobRequestInput,
@@ -84,6 +89,11 @@ export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 				updatedAt: now,
 			})
 			.returning();
+		await takeBackWhenConfigRemoved(this.app, input.accountConfigId, () =>
+			this.db
+				.delete(organizeJobRequestTable)
+				.where(eq(organizeJobRequestTable.organizeJobId, row.organizeJobId)),
+		);
 		return rowToItem(row);
 	}
 

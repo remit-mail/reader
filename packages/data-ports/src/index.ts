@@ -263,6 +263,7 @@ export type {
 	MailboxSummary,
 	MailboxTransitionIntent,
 	MailboxTransitionWrite,
+	MailWithoutFolder,
 	MessageBodyOrigin,
 	MessageData,
 	MessageDescription,

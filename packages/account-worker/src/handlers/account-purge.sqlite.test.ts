@@ -36,6 +36,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 	let databases: Awaited<ReturnType<typeof openSqliteDatabases>>;
 	let stores: SqliteStores;
 	let repos: ReturnType<typeof composeSqliteRepositories>;
+	let message: (typeof repos)["message"];
 	let queue: ReturnType<typeof recordingQueue>;
 	let cascadeDelete: DeletionCapabilities["cascadeDelete"];
 	let invalidateContent: DeletionCapabilities["invalidateContent"];
@@ -56,6 +57,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 
 	beforeEach(() => {
 		queue = recordingQueue();
+		message = Object.create(repos.message);
 		cascadeDelete = (entities, log) =>
 			runDrizzleCascadeDelete(stores, entities, log);
 		invalidateContent = async () => {};
@@ -64,7 +66,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 
 	const deliver = (event: AccountPurgeEvent): Promise<void> =>
 		processAccountPurgeEvent(event, {
-			client: repos as unknown as RemitClient,
+			client: { ...repos, message } as unknown as RemitClient,
 			purgeQueue: queue.grouped,
 			capabilities: {
 				assertReady: async () => {},
@@ -131,7 +133,8 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		mailboxId: string,
 		uid: number,
 	): Promise<string> => {
-		const messageId = deriveMessageId(accountId, `<${uid}@example.com>`);
+		const messageIdValue = `<${uid}@example.com>`;
+		const messageId = deriveMessageId(accountId, messageIdValue);
 		await repos.message.saveSighted({
 			message: {
 				messageId,
@@ -146,6 +149,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 				dateValue: uid,
 				dateRaw: "",
 				subject: `mail of ${accountId}`,
+				messageIdValue,
 			},
 			references: [],
 			addresses: [],
@@ -367,6 +371,42 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 
 		assert.notDeepEqual(imported, []);
 		assert.deepEqual(await heldOf("during-files"), imported);
+	});
+
+	it("leaves a mailbox alone that was imported again between two reads of its mail", async () => {
+		for (const [accountId, step] of [
+			["during-read", "listWithoutFolder"],
+			["during-delete", "deleteWithoutFolder"],
+		] as const) {
+			const mailboxId = await mailboxWith(accountId, 2);
+			await repos.mailbox.delete(accountId, mailboxId);
+			await repos.account.markRemoved(accountId, 1);
+			const { container } = await jobsFor(accountId);
+			let imported: string[] = [];
+			const importAgain = async () => {
+				// The second delivery ends the purge, and the person imports.
+				message = Object.create(repos.message);
+				await deliver(container);
+				await mailboxWith(accountId, 2);
+				imported = await heldOf(accountId);
+			};
+			message.listWithoutFolder = async (...args) => {
+				const page = await repos.message.listWithoutFolder(...args);
+				assert.equal(page.items.length, 2);
+				if (step === "listWithoutFolder") await importAgain();
+				return page;
+			};
+			message.deleteWithoutFolder = async (messageIds) => {
+				assert.equal(step, "deleteWithoutFolder");
+				await importAgain();
+				await repos.message.deleteWithoutFolder(messageIds);
+			};
+
+			await assert.rejects(deliver(container), /not marked as removed/);
+
+			assert.notDeepEqual(imported, []);
+			assert.deepEqual(await heldOf(accountId), imported);
+		}
 	});
 
 	it("deletes the files of this mailbox alone, before its row, and once", async () => {

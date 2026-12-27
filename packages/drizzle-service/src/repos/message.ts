@@ -82,6 +82,7 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
+import { hasNoFolder, readMailWithoutFolder } from "./mail-without-folder.js";
 import {
 	toBodyPartItems,
 	toBodyPartParameterItem,
@@ -1211,6 +1212,41 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			),
 			continuationToken: last && encodeToken({ row: last.row }),
 		};
+	}
+
+	async listWithoutFolder(
+		{
+			accountConfigId,
+			accountId,
+		}: Parameters<IMessageRepository["listWithoutFolder"]>[0],
+		options?: Parameters<IMessageRepository["listWithoutFolder"]>[1],
+	): ReturnType<IMessageRepository["listWithoutFolder"]> {
+		const { mails, last } = await readMailWithoutFolder(
+			this.db,
+			{ accountConfigId, accountIds: [accountId] },
+			{
+				after: options?.continuationToken
+					? (decodeToken(options.continuationToken).messageId as string)
+					: "",
+				limit: options?.limit ?? 1_000,
+			},
+		);
+		return {
+			items: mails,
+			continuationToken: last && encodeToken({ messageId: last }),
+		};
+	}
+
+	/** The search documents go first, while the listings still lead to them. */
+	async deleteWithoutFolder(messageIds: string[]): Promise<void> {
+		const listings = await this.db
+			.select({ threadMessageId: threadMessageTable.threadMessageId })
+			.from(threadMessageTable)
+			.where(inList(threadMessageTable.messageId, messageIds));
+		await this.search.remove(listings.map((row) => row.threadMessageId));
+		await this.removeMessages(messageIds, "Gone", (messageId) =>
+			hasNoFolder(this.db, messageId),
+		);
 	}
 
 	async listWithoutText(

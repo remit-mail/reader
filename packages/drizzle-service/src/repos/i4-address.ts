@@ -44,6 +44,7 @@ import {
 	addressSearchMatch,
 } from "./address-search-predicates.js";
 import { inList } from "./in-list.js";
+import { takeBackWhenConfigRemoved } from "./removed-account.js";
 
 type DB = RepositoryDb;
 
@@ -260,7 +261,10 @@ const addressesById = (
 	);
 
 export class AddressRepo implements IAddressRepository {
-	constructor(private db: DB) {}
+	constructor(
+		private db: DB,
+		private app: DB,
+	) {}
 
 	async createAddress(input: CreateAddressInput): Promise<AddressItem> {
 		const now = Date.now();
@@ -687,6 +691,15 @@ export class AddressRepo implements IAddressRepository {
 		await this.db
 			.delete(addressTable)
 			.where(addressesById(accountConfigId, addressIds));
+	}
+
+	async takeBackWhenRemoved(
+		accountConfigId: string,
+		addressIds: string[],
+	): Promise<void> {
+		await takeBackWhenConfigRemoved(this.app, accountConfigId, () =>
+			this.deleteManyAddresses(accountConfigId, addressIds),
+		);
 	}
 
 	async listSuggestedVips(input: {

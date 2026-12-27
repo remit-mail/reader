@@ -411,6 +411,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			const config = deriveAccountConfigId(sub);
 			const times = <T>(count: number, seed: (i: number) => Promise<T>) =>
 				Promise.all(Array.from({ length: count }, (_, i) => seed(i)));
+			await ensureAccountConfig(repos.accountConfig, config);
 			const labelIds = await times(501, (i) => seedLabel(config, `label ${i}`));
 			const folders = (
 				await times(2, async () => {

@@ -46,7 +46,7 @@ const executeUnifiedThreadListing = (
 let client: UnifiedThreadClient & RemitClient;
 let close: () => void;
 
-beforeEach(() => {
+beforeEach(async () => {
 	const store = createShippedSqliteDb();
 	close = store.close;
 	const repos = createSqliteRepositories(
@@ -54,6 +54,10 @@ beforeEach(() => {
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
+	await repos.accountConfig.create({
+		accountConfigId: ACCOUNT_CONFIG_ID,
+		userId: ACCOUNT_CONFIG_ID,
+	});
 	client = {
 		accountConfig: repos.accountConfig,
 		account: repos.account,

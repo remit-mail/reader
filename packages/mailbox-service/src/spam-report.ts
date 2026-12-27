@@ -172,6 +172,9 @@ export class SpamReportService {
 				`${from.displayName.toLowerCase()} ${from.normalizedEmail}`.trim(),
 			displayName: from.displayName,
 		});
+		await this.addressService.takeBackWhenRemoved(accountConfigId, [
+			from.addressId,
+		]);
 	};
 
 	reportSpam = async (params: SpamReportParams): Promise<void> => {
