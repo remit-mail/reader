@@ -655,6 +655,24 @@ apply() {
 		die "docker compose up failed (see above)"
 	fi
 	check_migrate
+	refresh_gateway
+}
+
+# The gateway keeps the address it looked up for the backend, and a container
+# that stops and starts can get another one while its old address goes to another
+# service. Compose restarts the gateway only when it makes the backend again, so
+# one that is older than the backend's last start is restarted here (reader#2069).
+refresh_gateway() {
+	if awk -v g="$(started_at apisix)" -v b="$(started_at backend)" 'BEGIN { exit !(g "" < b "") }'; then
+		compose restart apisix || die "the gateway could not be restarted (see above)"
+	fi
+}
+
+# Whether the app answers, asked the way Caddy asks it. Docker's word alone is
+# not enough: a gateway that was healthy stays so for ten failed checks.
+app_answers() {
+	compose up -d --no-deps --wait apisix &&
+		compose exec -T caddy wget -q -T 5 -O /dev/null http://apisix:9080/health
 }
 
 # A command that starts services would start them in the middle of an update, so
@@ -697,6 +715,11 @@ cmd_restart() {
 	# ignores .env changes, so config edits appear to apply but do not.
 	apply
 	restore_profiles "$_profiled"
+	if ! app_answers; then
+		report_profiles_gone
+		report_profiles_down
+		die "the services were started, but the app does not answer (see above). Look at '$PROG logs apisix' and '$PROG logs backend'."
+	fi
 	report_serving
 	printf 'Configuration in %s/.env is live.\n' "$REMIT_DIR"
 	# Last, because it is the one line here the operator has to act on, and the
@@ -2594,9 +2617,9 @@ baseline_of() {
 	printf '%s' "$_v"
 }
 
-# When the migrate container last started, and nothing when there is none.
-migrate_started_at() {
-	docker inspect -f '{{.State.StartedAt}}' "$(service_cid migrate)" 2>/dev/null || true
+# When the container of a service last started, and nothing when there is none.
+started_at() {
+	docker inspect -f '{{.State.StartedAt}}' "$(service_cid "$1")" 2>/dev/null || true
 }
 
 # Condition 1. The one-shot has to have started since the reading in $1 before
@@ -2610,7 +2633,7 @@ gate_migrate() {
 		GATE_REASON="the database migration never ran"
 		return 2
 	fi
-	if [ "$(migrate_started_at)" = "$1" ]; then
+	if [ "$(started_at migrate)" = "$1" ]; then
 		GATE_REASON="the database migration did not run"
 		return 2
 	fi
@@ -2870,7 +2893,7 @@ start_gate_set() {
 	# over its own database. `none` is the reading taken when there was no
 	# migrate container at all: a value, so a later run can tell it from never
 	# having looked.
-	_started=$(migrate_started_at)
+	_started=$(started_at migrate)
 	if [ -z "$RUN_MIGRATE_BEFORE" ]; then RUN_MIGRATE_BEFORE=${_started:-none}; fi
 	breadcrumb_write
 	# shellcheck disable=SC2086 # GATE_SET is a service list, split on purpose
