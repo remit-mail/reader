@@ -156,6 +156,33 @@ test.describe("Deleting a folder", () => {
 		expect(threads.map(({ subject }) => subject)).toEqual([late]);
 	});
 
+	// What the app does for "move the mail and delete the folder".
+	test("deletes the folder right after the app moved its mail out", async () => {
+		test.setTimeout(240_000);
+
+		const path = `Emptied ${STAMP}`;
+		const subject = `Moved out before the delete ${STAMP}`;
+
+		const kept = await api.createSettledMailbox(run.accountId, `Kept ${STAMP}`);
+		const folder = await api.createSettledMailbox(run.accountId, path);
+		await appendMessages(run.imapUser, [{ subject }], path);
+		await readMail(folder, 1);
+		const threads = await api.listThreads(folder.mailboxId);
+
+		await api.moveMessages(
+			threads.map(({ messageId }) => messageId),
+			kept.mailboxId,
+		);
+		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		expect(response.status).toBe(204);
+
+		expect(await settledDelete(folder)).toBeUndefined();
+		expect(await listServerMailboxes(run.imapUser)).not.toContain(path);
+		expect(await listServerSubjects(run.imapUser, kept.fullPath)).toEqual([
+			subject,
+		]);
+	});
+
 	test("keeps a folder that got mail the app has not seen", async () => {
 		test.setTimeout(240_000);
 
