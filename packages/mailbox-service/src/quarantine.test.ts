@@ -51,7 +51,7 @@ const record = (uid: number, mailboxPath = "Spam") =>
 			uidValidity: 1_712_000_000,
 			attempts: 2,
 		},
-		uid,
+		{ messageId: `mail-${uid}`, uid },
 		failure,
 	);
 

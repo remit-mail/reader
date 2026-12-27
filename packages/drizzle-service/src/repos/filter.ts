@@ -10,6 +10,7 @@ import {
 	type UpdateFilterInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import {
 	ConfigImportRefKind,
 	FilterDisabledReason,
@@ -25,6 +26,8 @@ import { resultList } from "../pagination.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
 import { holdsRef, isFilterRef, swapRefs } from "./config-import-refs.js";
+import { insertRowWhere } from "./sighted-mail.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -188,26 +191,31 @@ export class FilterRepo implements IFilterRepository {
 	private insertion(filterId: string | SQL, input: CreateFilterInput) {
 		const now = Date.now();
 		const createdRuleChangedAt = nowSeconds();
-		return this.db.insert(filterTable).values({
-			filterId,
-			accountConfigId: input.accountConfigId,
-			name: input.name,
-			scope: input.scope,
-			expiresAt: input.expiresAt ?? null,
-			ttl: input.ttl ?? null,
-			state: input.state ?? FilterState.Active,
-			disabledReason: input.disabledReason ?? FilterDisabledReason.None,
-			ruleChangedAt: createdRuleChangedAt,
-			actionChangedAt: createdRuleChangedAt,
-			literalClauses: [],
-			rule: input.rule,
-			priority: input.priority ?? 0,
-			stop: input.stop ?? false,
-			actionLabelId: input.actionLabelId ?? "None",
-			actionMailboxId: input.actionMailboxId ?? "None",
-			createdAt: now,
-			updatedAt: now,
-		});
+		return insertRowWhere(
+			this.db,
+			filterTable,
+			{
+				filterId,
+				accountConfigId: input.accountConfigId,
+				name: input.name,
+				scope: input.scope,
+				expiresAt: input.expiresAt ?? null,
+				ttl: input.ttl ?? null,
+				state: input.state ?? FilterState.Active,
+				disabledReason: input.disabledReason ?? FilterDisabledReason.None,
+				ruleChangedAt: createdRuleChangedAt,
+				actionChangedAt: createdRuleChangedAt,
+				literalClauses: [],
+				rule: input.rule,
+				priority: input.priority ?? 0,
+				stop: input.stop ?? false,
+				actionLabelId: input.actionLabelId ?? "None",
+				actionMailboxId: input.actionMailboxId ?? "None",
+				createdAt: now,
+				updatedAt: now,
+			},
+			keptConfigExists(this.db, input.accountConfigId),
+		);
 	}
 
 	async create(
@@ -219,6 +227,7 @@ export class FilterRepo implements IFilterRepository {
 			this.insertion(filterId, input).returning(),
 			...this.awaitFolder(input.accountConfigId, filterId, awaitedFolder),
 		]);
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
 		return rowToFilter(row);
 	}
 

@@ -84,14 +84,19 @@ const outlookAccount = (): Promise<AccountItem> =>
 		connectionState: ConnectionState.Authenticated,
 	});
 
-before(() => {
+before(async () => {
 	const db = createShippedSqliteDb();
 	close = db.close;
-	repo = createSqliteRepositories(
+	const repos = createSqliteRepositories(
 		sharedDatabases(db),
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
-	).account;
+	);
+	await repos.accountConfig.create({
+		accountConfigId: "cfg-1",
+		userId: "cfg-1",
+	});
+	repo = repos.account;
 });
 
 after(() => {

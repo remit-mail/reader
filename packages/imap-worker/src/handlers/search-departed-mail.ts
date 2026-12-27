@@ -24,6 +24,7 @@ import {
 	mayBeErased,
 	type SoughtMail,
 	soughtMailsOf,
+	stillUnlistedOf,
 	unlistedRowsOf,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
@@ -47,7 +48,7 @@ import {
 import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
-const MAILS_PER_SECOND_LOOK = 5000;
+const MAILS_PER_SECOND_LOOK = 1000;
 
 /** Keeps a job far below the time and memory it may take. The next one takes the rest. */
 const MAILS_PER_SEARCH = 5000;
@@ -191,8 +192,8 @@ export const searchDepartedMail = async (
 /**
  * Whether another search has taken this row in since the job was sent. Other jobs
  * write a row too, so only a write after such a search began counts. A search takes
- * in the rows of other mail only when they have a UID and a person moved or deleted
- * that mail.
+ * in the rows of other mail only when a person moved or deleted that mail. In a large
+ * folder it also leaves out the ones without a UID.
  */
 const wasSearchedFor = async (
 	{ client }: ProcessContext,
@@ -220,12 +221,13 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
-	{ messageId, departedFrom, isErase, soughtBefore }: PlacementMovePushEvent,
+	event: PlacementMovePushEvent,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
 	ask: AskServer,
 ): Promise<boolean> => {
+	const { messageId, departedFrom, isErase, soughtBefore } = event;
 	const { log, config } = ctx;
 	const {
 		mailbox: mailboxService,
@@ -270,7 +272,9 @@ const search = async (
 	const listed = new Set(
 		await askSource((connection) => connection.search(["ALL"])),
 	);
-	const among = soughtBefore && new Set(soughtBefore);
+	const among =
+		soughtBefore &&
+		new Map(soughtBefore.map(({ messageId, uid }) => [messageId, uid]));
 	const rows = new Map<string, RowPlacement>();
 	const addDeparted = async (some: readonly RowPlacement[]) => {
 		const departed = await askSource((connection) =>
@@ -282,20 +286,20 @@ const search = async (
 	if (
 		givenBack &&
 		!listed.has(givenBack.uid) &&
-		(among?.has(givenBack.uid) ?? true)
+		(!among || among.get(givenBack.messageId) === givenBack.uid)
 	) {
 		await addDeparted([givenBack]);
 	}
-	const others = among ? "All" : givenBack ? "Asked" : "Settled";
-	// The search before a full second look can have left some.
-	let isMoreLeft = soughtBefore?.length === MAILS_PER_SECOND_LOOK;
-	for await (const some of unlistedRowsOf(
-		listed,
-		messageService,
-		mailboxId,
-		others,
-		among,
-	)) {
+	let isMoreLeft = event.isMoreLeft ?? false;
+	const others = among
+		? [await stillUnlistedOf(listed, messageService, mailboxId, among)]
+		: unlistedRowsOf(
+				listed,
+				messageService,
+				mailboxId,
+				givenBack ? "Asked" : "Settled",
+			);
+	for await (const some of others) {
 		if (rows.size >= MAILS_PER_SEARCH) {
 			isMoreLeft = true;
 			break;
@@ -315,7 +319,7 @@ const search = async (
 		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
 	const found: Found[] = [];
 	const labelled: RowPlacement[] = [];
-	const unproven: number[] = [];
+	const unproven: NonNullable<typeof soughtBefore> = [];
 	let isAnotherLookDue = false;
 	const settle = async (
 		mail: SoughtMail,
@@ -341,7 +345,7 @@ const search = async (
 			count.inDoubt += 1;
 			await keep(row);
 		} else if (!where.isCertain && !soughtBefore) {
-			unproven.push(row.uid);
+			unproven.push({ messageId: row.messageId, uid: row.uid });
 		} else if (
 			!(isErase && isOwn(row)) &&
 			!mayBeErased(row) &&
@@ -430,11 +434,17 @@ const search = async (
 			await keep(row);
 		}
 	}
+	// While all of these wait for their second look, the last one asks for the round.
+	const isAnswered = unproven.length < rows.size;
 	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
 		await requestSearch(emitFrom(ctx), account, messageId, {
 			departedFrom: mailboxId,
 			isErase,
 			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
+			isMoreLeft:
+				isMoreLeft &&
+				!isAnswered &&
+				at + MAILS_PER_SECOND_LOOK >= unproven.length,
 		});
 	}
 	if (found.length > FOLLOWS_PER_SEARCH) isMoreLeft = true;
@@ -472,12 +482,14 @@ const search = async (
 			`No folder shows some mail that left ${mailboxId}; asking once more before its rows go`,
 		);
 	}
-	// While all of these wait for their second look, that one asks for the round.
-	const isAnswered = unproven.length < rows.size;
 	if (isMoreLeft && isAnswered) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 	}
-	return isAnswered && !(givenBack && unproven.includes(givenBack.uid));
+	const isOwnUnproven = unproven.some(
+		({ messageId, uid }) =>
+			messageId === givenBack?.messageId && uid === givenBack.uid,
+	);
+	return isAnswered && !isOwnUnproven;
 };
 
 const hasLabels = async (

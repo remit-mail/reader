@@ -4,7 +4,6 @@ import {
 	Transform,
 	type TransformCallback,
 } from "node:stream";
-import { buffer } from "node:stream/consumers";
 import { finished } from "node:stream/promises";
 import type { Attachment, AttachmentStream } from "mailparser";
 import { addressHeaderBound, type HeaderLine } from "./address-headers.js";
@@ -57,13 +56,23 @@ export type OpenMail = () => Readable | Promise<Readable>;
 /**
  * Gets every file of a mail while the mail is read, with its place among the files.
  * The mail is read on once it is done with the file. What it returns is kept as the
- * content of the file in the parsed mail; the content is empty otherwise.
+ * content of the file in the parsed mail; the content is empty otherwise. `hold` reads
+ * the content in place of `content`, and gives it if it fits beside the text.
  */
 export type TakeFile = (
 	file: AttachmentStream,
 	content: Readable,
 	at: number,
+	hold: () => Promise<Buffer | undefined>,
 ) => Promise<Buffer | undefined>;
+
+/** The text of a mail is larger than the host takes. */
+export class MailTextTooLargeError extends Error {
+	constructor() {
+		super("The text of this message is larger than this server takes.");
+		this.name = "MailTextTooLargeError";
+	}
+}
 
 /** How much of a text is worked on at once. */
 const TEXT_HELD = 65_536;
@@ -98,12 +107,27 @@ const withLineFeeds = (text: Buffer): Buffer => {
 	return text.subarray(0, length);
 };
 
+/** How much a file takes once it is written into the HTML. */
+const writtenBytes = (bytes: number): number => Math.ceil(bytes / 3) * 4;
+
+async function* followedBy(
+	pieces: Buffer[],
+	rest: Readable,
+): AsyncGenerator<Buffer> {
+	yield* pieces;
+	yield* rest;
+}
+
 /**
  * Reads the text of a part in place of mailparser, in memory in proportion to the
  * text. mailparser gets empty pieces, and the text once it sets the empty text those
- * make.
+ * make. A piece that `fits` refuses is dropped.
  */
-const readText = (part: TextPart, onHtml: (html: string) => void): TextPart => {
+const readText = (
+	part: TextPart,
+	onHtml: (html: string) => void,
+	fits: (piece: Buffer) => boolean,
+): TextPart => {
 	let stream: Readable | undefined;
 	let pieces: Buffer[] = [];
 	let text: string | undefined;
@@ -114,9 +138,10 @@ const readText = (part: TextPart, onHtml: (html: string) => void): TextPart => {
 				stream = next;
 				const read = next.read.bind(next);
 				next.read = () => {
-					const piece: Buffer | string | null = read();
-					if (piece === null || next !== stream) return piece;
-					pieces.push(typeof piece === "string" ? Buffer.from(piece) : piece);
+					const chunk: Buffer | string | null = read();
+					if (chunk === null || next !== stream) return chunk;
+					const piece = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+					if (fits(piece)) pieces.push(piece);
 					return NO_BYTES;
 				};
 			},
@@ -201,13 +226,21 @@ export class MailSource extends Transform {
 	bytes = 0;
 	/** What went wrong outside the mail: while it was fetched, or with a file of it. */
 	failure?: { error: unknown };
-	/** The pictures the HTML shows whose link was read before them. */
-	readonly pictures = new Map<unknown, Buffer>();
+	/** How much text is read. */
+	textBytes = 0;
+	/**
+	 * The pictures the HTML shows whose link was read before them, without content if
+	 * they do not fit beside the text.
+	 */
+	readonly pictures = new Map<unknown, Buffer | undefined>();
 
 	private files = 0;
+	private heldBytes = 0;
 
 	constructor(
 		mail: Readable,
+		/** How much text the host takes, with the files that are held beside it. */
+		private readonly maxTextBytes: number,
 		private readonly onFile: TakeFile = async () => undefined,
 		/** The content ids the HTML links to. More are added while HTML is read. */
 		private readonly linked: Set<string> = new Set(),
@@ -238,6 +271,44 @@ export class MailSource extends Transform {
 		this.destroy(error instanceof Error ? error : new Error(String(error)));
 	}
 
+	private get room(): number {
+		return this.maxTextBytes - this.textBytes - this.heldBytes;
+	}
+
+	/** Counts a piece of text. Pictures make room for it, and only then it is too much. */
+	private readonly fits = (piece: Buffer): boolean => {
+		this.textBytes += piece.length;
+		if (this.textBytes > this.maxTextBytes) {
+			this.fail(new MailTextTooLargeError());
+			return false;
+		}
+		for (const [file, picture] of this.pictures) {
+			if (this.room >= 0) break;
+			if (!picture) continue;
+			this.pictures.set(file, undefined);
+			this.heldBytes -= writtenBytes(picture.length);
+		}
+		return true;
+	};
+
+	/** The content of a file if it fits beside the text, and all of it to read. */
+	private async hold(
+		content: Readable,
+	): Promise<{ held?: Buffer; content: Readable }> {
+		const pieces: Buffer[] = [];
+		let bytes = 0;
+		for await (const piece of content.iterator({ destroyOnReturn: false })) {
+			pieces.push(piece);
+			bytes += piece.length;
+			if (writtenBytes(bytes) > this.room) {
+				return { content: Readable.from(followedBy(pieces, content)) };
+			}
+		}
+		const held = Buffer.concat(pieces);
+		this.heldBytes += writtenBytes(bytes);
+		return { held, content: Readable.from([held]) };
+	}
+
 	/** Hands a file on, reads it to its end, and gives what is kept of it. */
 	private async takeFile(
 		file: AttachmentStream,
@@ -250,13 +321,12 @@ export class MailSource extends Transform {
 			cid !== undefined &&
 			this.linked.has(cid) &&
 			PICTURE.test(file.contentType);
-		const picture = isShown ? await buffer(content) : undefined;
-		if (picture) this.pictures.set(file, picture);
-		const kept = await this.onFile(
-			file,
-			picture ? Readable.from([picture]) : content,
-			at,
-		);
+		const picture = isShown ? await this.hold(content) : { content };
+		if (isShown) this.pictures.set(file, picture.held);
+		const kept = await this.onFile(file, picture.content, at, async () => {
+			const { held } = await this.hold(picture.content);
+			return held;
+		});
 		// mailparser holds on to a file nobody reads, and knows its size at its end.
 		if (!content.readableEnded) await finished(content.resume());
 		return kept;
@@ -284,7 +354,8 @@ export class MailSource extends Transform {
 		const addLinks = (html: string): void => {
 			for (const [, cid] of html.matchAll(PICTURE_LINK)) this.linked.add(cid);
 		};
-		parser.createNode = (part) => readText(createNode(part), addLinks);
+		parser.createNode = (part) =>
+			readText(createNode(part), addLinks, this.fits);
 		parser.processHeaders = (lines) => processHeaders(withinBound(lines));
 		// simpleParser puts every file together before the mail is read on. It gets
 		// what is kept of a file in place of the file.

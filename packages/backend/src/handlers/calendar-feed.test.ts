@@ -10,6 +10,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { CalendarSource } from "@remit/domain-enums";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
@@ -376,6 +377,7 @@ describe("the feed a person manages", () => {
 	it("refuses an address for a connected calendar", async () => {
 		const owner = new Subscriber();
 		const accountConfigId = deriveAccountConfigId(owner.sub);
+		await ensureAccountConfig(client.accountConfig, accountConfigId);
 		const connected = await client.calendarCollection.createExclusive({
 			accountConfigId,
 			urlSegment: "family",

@@ -4,6 +4,7 @@ import type { RowToRebuild } from "@remit/data-ports";
 import {
 	type CursorRebuildSnapshot,
 	matchCursorRebuild,
+	RebuildSide,
 } from "./mailbox-cursor-rebuild.js";
 
 const ARRIVED = 1_700_000_000_000;
@@ -30,19 +31,17 @@ const snapshot = (
 	...over,
 });
 
-const match = (snapshots: CursorRebuildSnapshot[], rows: RowToRebuild[]) => {
-	const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
-		snapshots,
-		rows,
-	);
-	return {
-		matched: Object.fromEntries(
-			matched.map(({ messageId, newUid }) => [messageId, newUid]),
+/** The UID of the mail that each row gets. A row that gets none is left out. */
+const match = (snapshots: CursorRebuildSnapshot[], stored: RowToRebuild[]) => {
+	const mails = new RebuildSide();
+	const rows = new RebuildSide();
+	mails.add(snapshots);
+	rows.add(stored);
+	return Object.fromEntries(
+		[...matchCursorRebuild(mails, rows)].flatMap((mail, at) =>
+			mail < 0 ? [] : [[stored[at]?.messageId, mails.uids[mail]]],
 		),
-		newUids,
-		inDoubt: inDoubt.map(({ messageId }) => messageId),
-		gone: gone.map(({ messageId }) => messageId),
-	};
+	);
 };
 
 describe("matchCursorRebuild", () => {
@@ -58,50 +57,32 @@ describe("matchCursorRebuild", () => {
 					row({ messageId: "gone", messageIdHeader: "<gone@example.com>" }),
 				],
 			),
-			{ matched: { keep: 105 }, newUids: [200], inDoubt: [], gone: ["gone"] },
-		);
-	});
-
-	it("has sync list a row again that lost its listing", () => {
-		assert.deepEqual(
-			match([snapshot({ uid: 55 })], [row({ isListed: false })]),
-			{
-				matched: { "msg-1": 55 },
-				newUids: [55],
-				inDoubt: [],
-				gone: [],
-			},
+			{ keep: 105 },
 		);
 	});
 
 	it("knows a mail by its Message-ID, envelope and size when the arrival time changed", () => {
-		assert.deepEqual(
-			match([snapshot({ uid: 55, internalDate: 1 })], [row()]).matched,
-			{ "msg-1": 55 },
-		);
+		assert.deepEqual(match([snapshot({ uid: 55, internalDate: 1 })], [row()]), {
+			"msg-1": 55,
+		});
 	});
 
 	it("needs the arrival time too for a mail without a Message-ID", () => {
 		const bare = { messageIdHeader: "" };
 		assert.deepEqual(match([snapshot({ uid: 77, ...bare })], [row(bare)]), {
-			matched: { "msg-1": 77 },
-			newUids: [],
-			inDoubt: [],
-			gone: [],
+			"msg-1": 77,
 		});
 		assert.deepEqual(
 			match([snapshot({ uid: 77, internalDate: 1, ...bare })], [row(bare)]),
-			{ matched: {}, newUids: [77], inDoubt: ["msg-1"], gone: [] },
+			{},
 		);
 	});
 
 	it("leaves a row in doubt when a mail has its Message-ID and another size", () => {
-		assert.deepEqual(match([snapshot({ uid: 50, rfc822Size: 101 })], [row()]), {
-			matched: {},
-			newUids: [50],
-			inDoubt: ["msg-1"],
-			gone: [],
-		});
+		assert.deepEqual(
+			match([snapshot({ uid: 50, rfc822Size: 101 })], [row()]),
+			{},
+		);
 	});
 
 	it("tells two mails with one Message-ID apart by size, and by arrival time", () => {
@@ -117,7 +98,7 @@ describe("matchCursorRebuild", () => {
 					row({ messageId: "large", rfc822Size: 200 }),
 					row({ messageId: "late", internalDate: ARRIVED + 1 }),
 				],
-			).matched,
+			),
 			{ small: 51, large: 50, late: 52 },
 		);
 	});
@@ -128,7 +109,7 @@ describe("matchCursorRebuild", () => {
 				[snapshot({ uid: 50 })],
 				[row({ messageId: "one" }), row({ messageId: "two" })],
 			),
-			{ matched: {}, newUids: [50], inDoubt: ["one", "two"], gone: [] },
+			{},
 		);
 	});
 });

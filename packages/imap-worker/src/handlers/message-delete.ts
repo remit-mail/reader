@@ -29,6 +29,7 @@ import {
 	MailboxCursorPausedError,
 	mailFinderFor,
 	OtherMailMarkedError,
+	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -47,6 +48,7 @@ import {
 	type PausedPlacement,
 	probePausedPlacement,
 } from "./message-move.js";
+import { gatherRows, ownUidOf } from "./second-row.js";
 
 interface Folders {
 	source: MailboxItem;
@@ -133,7 +135,7 @@ export const handleMessageDelete = async (
 	// is gone can't say whether it was rebuilt first. One queued by
 	// the release before this mark existed carries no UIDVALIDITY, and its mark
 	// reads as Empty Trash's.
-	const { uid } = message;
+	let { uid } = message;
 	const isRenumbered =
 		event.uidValidity !== undefined &&
 		(source.kind === "gone" ||
@@ -318,7 +320,9 @@ export const handleMessageDelete = async (
 	const claimMail = async (
 		connection: IImapConnection,
 	): Promise<MessageItem[] | "NotOurs" | "NotOneMail" | "Needed"> => {
-		const rows = await messageService.listAllInOrLeaving(mailboxId, uid);
+		const rows = (
+			await messageService.listAllInOrLeaving(mailboxId, uid)
+		).filter((row) => uidMailboxIdOf(row) === mailboxId);
 		const own = rows.find((row) => row.messageId === messageId);
 		if (!own || !awaitsOwnErase(own)) return "NotOurs";
 		// The person chose only their own row. Every other row needs the same proof
@@ -446,7 +450,7 @@ export const handleMessageDelete = async (
 	 * connection. Where either says the server may have been asked, it is
 	 * asked again — {@link probePausedPlacement}, on the unguarded handle. A
 	 * permanent delete has no second folder to ask: its row goes back on the
-	 * source, and the source's rebuild removes it if the erase had landed.
+	 * source, and the search after the rebuild removes it if the erase had landed.
 	 */
 	const settlePausedDelete = async (
 		getRawConnection: () => Promise<IImapConnection>,
@@ -481,7 +485,7 @@ export const handleMessageDelete = async (
 		} else {
 			// `gone` lands here with `at-source`: the source pair is the set the
 			// rebuild walks, and a row it cannot match against a fresh envelope
-			// snapshot is the one thing it reconciles away.
+			// snapshot is one it has searched for.
 			await handBackDelete(
 				MessageSyncStatus.synced,
 				{ metric: "message_delete_dropped_on_pause" },
@@ -651,6 +655,14 @@ export const handleMessageDelete = async (
 						mailbox,
 					);
 					const box = await connection.openBox(mailboxPath, false, true);
+					if (operation === "move_to_trash") {
+						uid = await ownUidOf(
+							{ ctx, account, mailbox, connection },
+							message,
+							"Move",
+						);
+						outstanding = { ...outstanding, uid };
+					}
 
 					if (
 						operation !== "move_to_trash" &&
@@ -732,7 +744,7 @@ export const handleMessageDelete = async (
 							uid,
 						);
 						// A row that is claimed already passed the checks of the job that
-						// began this erase. Empty Trash asks for no proof of a mail.
+						// began this erase. Empty Trash compares only the envelope.
 						const isUnproven = isOwnMail === "Unrecognisable";
 						const isConfirmedMail =
 							isOwnMail === "Yes" || (isUnproven && isBeingErased(message));
@@ -772,7 +784,13 @@ export const handleMessageDelete = async (
 						// copy is still to be made from, is given back as not deleted.
 						const others: MessageItem[] = [];
 						if (isConfirmedMail) {
-							const claim = await claimMail(connection);
+							const { neededUids } = await gatherRows(
+								{ ctx, account, mailbox, connection },
+								messageId,
+							);
+							const claim = neededUids.has(uid)
+								? "Needed"
+								: await claimMail(connection);
 							if (claim === "NotOurs") {
 								log.info(
 									{ accountId, messageId, mailboxId, uid },

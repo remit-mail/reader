@@ -11,6 +11,7 @@ import { openBuffer } from "../mail-source.js";
 export const partsOf = async (
 	bodyParts: readonly MapperInput[],
 	mail: Buffer,
+	maxTextBytes = Number.POSITIVE_INFINITY,
 ): Promise<Map<string, Buffer>> => {
 	const parts = new Map<string, Buffer>();
 	const store: PartStore = {
@@ -27,7 +28,7 @@ export const partsOf = async (
 			return Readable.from([part]);
 		},
 	};
-	await storeMessageParts(bodyParts, openBuffer(mail), store);
+	await storeMessageParts(bodyParts, openBuffer(mail), maxTextBytes, store);
 	return new Map(
 		bodyParts.flatMap(({ partPath }) => {
 			const part = parts.get(partPath);

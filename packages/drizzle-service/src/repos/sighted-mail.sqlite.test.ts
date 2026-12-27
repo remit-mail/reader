@@ -297,13 +297,33 @@ describe("saving a sighted mail", () => {
 			status: "deleted",
 		});
 
-		const rows = await repos.message.listRowsToRebuild("folder");
-		assert.deepEqual(rows.map((row) => row.messageId).sort(), [
-			"changed",
-			"deleting",
-			"leaving",
-			"stays",
-		]);
+		await place("bare", { mailboxId: "folder", uid: 0 });
+		await place("bare too", { mailboxId: "folder", uid: 0 });
+		await place("bare last", { mailboxId: "folder", uid: 0 });
+		await place("copy", { mailboxId: "folder", uid: 0, status: "moving" });
+
+		for (const limit of [1, 2, 100]) {
+			const listed: string[] = [];
+			let continuationToken: string | undefined;
+			do {
+				const page = await repos.message.listRowsToRebuild("folder", {
+					limit,
+					continuationToken,
+				});
+				assert.ok(page.items.length <= limit);
+				listed.push(...page.items.map(({ messageId }) => messageId));
+				continuationToken = page.continuationToken;
+			} while (continuationToken);
+			assert.deepEqual(listed, [
+				"bare",
+				"bare too",
+				"bare last",
+				"stays",
+				"deleting",
+				"leaving",
+				"changed",
+			]);
+		}
 
 		await repos.message.renumberUids("folder", [
 			{ messageId: "stays", uid: 1, newUid: 11 },

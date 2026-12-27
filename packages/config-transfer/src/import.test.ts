@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type {
 	AccountAsRead,
-	AccountConfigItem,
 	AccountItem,
 	AccountSettingItem,
 	AddressItem,
@@ -12,7 +11,7 @@ import type {
 	LabelItem,
 	MailboxItem,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
+import { AccountRemovedError, NotFoundError } from "@remit/data-ports/errors";
 import {
 	composeFolderRoleAppointmentLabelName,
 	composeFolderRoleAppointmentName,
@@ -26,6 +25,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savingAccountConfig,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import type { AccountProvider } from "@remit/mail-oauth-service";
@@ -79,12 +79,14 @@ const OAUTH_INBOX_ID = "mbx-oauth-inbox";
 // ---------------------------------------------------------------------------
 
 interface Store {
-	accountConfigs: Map<string, AccountConfigItem>;
 	settings: Map<string, AccountSettingItem>;
 	mailboxes: MailboxItem[];
 	labels: LabelItem[];
 	addresses: AddressItem[];
-	sql: Pick<SqliteRepositories, "account" | "filter" | "configImport">;
+	sql: Pick<
+		SqliteRepositories,
+		"accountConfig" | "account" | "filter" | "configImport"
+	>;
 	/** Set to make the write of this kind or this filter fail, for the abort path. */
 	failOn?: string;
 }
@@ -93,15 +95,19 @@ const NOW = 1756281600000;
 let ids = 0;
 const nextId = (prefix: string): string => `${prefix}-${++ids}`;
 
-const openSql = (): Store["sql"] =>
-	createSqliteRepositories(
-		sharedDatabases(createShippedSqliteDb()),
+const openSql = (): Store["sql"] => {
+	const handle = createShippedSqliteDb();
+	const sql = createSqliteRepositories(
+		sharedDatabases(handle),
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
+	savingAccountConfig(handle.db, sql.account, "create");
+	savingAccountConfig(handle.db, sql.configImport, "create");
+	return sql;
+};
 
 const emptyStore = (): Store => ({
-	accountConfigs: new Map(),
 	settings: new Map(),
 	mailboxes: [],
 	labels: [],
@@ -111,11 +117,9 @@ const emptyStore = (): Store => ({
 
 const storeFromFixture = async (fixture: ConfigFixture): Promise<Store> => {
 	const sql = openSql();
+	await sql.accountConfig.create(fixture.accountConfig);
 	for (const account of fixture.accounts) await sql.account.create(account);
 	return {
-		accountConfigs: new Map([
-			[fixture.accountConfig.accountConfigId, fixture.accountConfig],
-		]),
 		settings: new Map(
 			fixture.settings.map((setting) => [setting.name, setting] as const),
 		),
@@ -164,36 +168,7 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 		if (store.failOn === kind) throw new Error(`store refused a ${kind} write`);
 	};
 	return {
-		accountConfig: {
-			get: async (id: string) => {
-				const held = store.accountConfigs.get(id);
-				if (!held) throw new NotFoundError(`AccountConfig not found: ${id}`);
-				return held;
-			},
-			create: async (input: {
-				accountConfigId?: string;
-				userId: string;
-				name?: string;
-			}) => {
-				const row: AccountConfigItem = {
-					accountConfigId: input.accountConfigId ?? nextId("cfg"),
-					userId: input.userId,
-					name: input.name ?? "",
-					state: "active",
-					createdAt: NOW,
-					updatedAt: NOW,
-				};
-				store.accountConfigs.set(row.accountConfigId, row);
-				return row;
-			},
-			update: async (id: string, patch: Partial<AccountConfigItem>) => {
-				const held = store.accountConfigs.get(id);
-				if (!held) throw new NotFoundError(`AccountConfig not found: ${id}`);
-				const next = { ...held, ...patch };
-				store.accountConfigs.set(id, next);
-				return next;
-			},
-		},
+		accountConfig: store.sql.accountConfig,
 		account: {
 			listAllByAccountConfig: (id: string) =>
 				store.sql.account.listAllByAccountConfig(id),
@@ -275,6 +250,11 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				items: [...store.addresses],
 				continuationToken: undefined,
 			}),
+			deleteManyAddresses: async (_: string, addressIds: string[]) => {
+				store.addresses = store.addresses.filter(
+					({ addressId }) => !addressIds.includes(addressId),
+				);
+			},
 			upsertAddress: async (
 				input: Partial<AddressItem> & {
 					addressId: string;
@@ -877,6 +857,28 @@ test("a flagged sender arrives ahead of its mail, keyed on the email string", as
 	assert.equal(news?.flags?.unsubscribed?.value, true);
 });
 
+test("an import keeps no flagged sender for a Remit account that is gone", async () => {
+	const store = emptyStore();
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { address } = deps.repositories;
+	const { mergeFlags } = address;
+	address.mergeFlags = async (...args) => {
+		await store.sql.accountConfig.deleteMany([TARGET_CONFIG_ID]);
+		return mergeFlags(...args);
+	};
+
+	await assert.rejects(
+		importConfig(deps, {
+			accountConfigId: TARGET_CONFIG_ID,
+			document: await exportSource(),
+			mode: "apply",
+			onExisting: "abort",
+		}),
+		AccountRemovedError,
+	);
+	assert.deepEqual(store.addresses, []);
+});
+
 test("a flag that arrives at the sentinel is stored at the sentinel", async () => {
 	const document = await exportSource(sourceWithLegacyFlagsFixture());
 	const store = emptyStore();
@@ -1382,6 +1384,10 @@ test("a folder still pending on the server is waited for, never bound", async ()
 
 test("a running filter whose folder another client deleted turns off with FolderMissing", async () => {
 	const store = emptyStore();
+	await store.sql.accountConfig.create({
+		accountConfigId: TARGET_CONFIG_ID,
+		userId: TARGET_CONFIG_ID,
+	});
 	store.mailboxes.push(
 		makeMailbox({
 			mailboxId: INVOICES_ID,
@@ -1659,11 +1665,9 @@ test("the configuration row is created when the database holds none, and named f
 
 	await apply(store, document);
 
-	assert.equal(store.accountConfigs.get(TARGET_CONFIG_ID)?.name, "Matthijs");
-	assert.equal(
-		store.accountConfigs.get(TARGET_CONFIG_ID)?.userId,
-		TARGET_CONFIG_ID,
-	);
+	const created = await store.sql.accountConfig.get(TARGET_CONFIG_ID);
+	assert.equal(created.name, "Matthijs");
+	assert.equal(created.userId, TARGET_CONFIG_ID);
 	assert.equal(
 		store.settings.get("DefaultComposerFormat")?.value.value,
 		"markdown",

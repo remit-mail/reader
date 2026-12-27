@@ -6,7 +6,10 @@ import type {
 import { deriveCalendarFeedTokenId } from "@remit/data-ports/id";
 import { and, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { NotFoundError } from "../error.js";
 import { calendarFeedTokenTable } from "../schema.js";
+import { insertWhere } from "./sighted-mail.js";
+import { calendarExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -36,17 +39,22 @@ export class CalendarFeedTokenRepo implements ICalendarFeedTokenRepository {
 	 */
 	async put(input: PutCalendarFeedTokenInput): Promise<CalendarFeedTokenItem> {
 		const now = Date.now();
-		const [row] = await this.db
-			.insert(calendarFeedTokenTable)
-			.values({
-				feedTokenId: deriveCalendarFeedTokenId(input.calendarId),
-				accountConfigId: input.accountConfigId,
-				calendarId: input.calendarId,
-				tokenHash: input.tokenHash,
-				createdAt: now,
-				rotatedAt: 0,
-				updatedAt: now,
-			})
+		const [row] = await insertWhere(
+			this.db,
+			calendarFeedTokenTable,
+			[
+				{
+					feedTokenId: deriveCalendarFeedTokenId(input.calendarId),
+					accountConfigId: input.accountConfigId,
+					calendarId: input.calendarId,
+					tokenHash: input.tokenHash,
+					createdAt: now,
+					rotatedAt: 0,
+					updatedAt: now,
+				},
+			],
+			calendarExists(this.db, input.calendarId),
+		)
 			.onConflictDoUpdate({
 				target: [
 					calendarFeedTokenTable.accountConfigId,
@@ -55,6 +63,8 @@ export class CalendarFeedTokenRepo implements ICalendarFeedTokenRepository {
 				set: { tokenHash: input.tokenHash, rotatedAt: now, updatedAt: now },
 			})
 			.returning();
+		if (!row)
+			throw new NotFoundError(`Calendar not found: ${input.calendarId}`);
 		return rowToFeedToken(row);
 	}
 

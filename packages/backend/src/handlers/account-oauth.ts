@@ -4,6 +4,7 @@ import type {
 	OAuthStartRequest,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
 import { AccountService } from "@remit/domain-enums";
@@ -178,6 +179,7 @@ export const oauthCallback: PublicOperationHandler<
 	const finishRefused = (code: string) => finish({ kind: "Refused", code });
 
 	const { accountConfigId, services: asked } = statePayload;
+	await ensureAccountConfig(ctx.client.accountConfig, accountConfigId);
 
 	const signedIn = await provider.signIn
 		.redeem(code, asked)

@@ -432,6 +432,8 @@ export class BodySyncService {
 		private envelopeService: IEnvelopeRepository,
 		private readonly syncWarningService: SyncWarningService,
 		private readonly spamConfig: SpamConfig,
+		/** How much text of one mail the host takes. */
+		private readonly maxMailTextBytes: number,
 		logger?: BodySyncLogger,
 		private readonly placementConfig?: PlacementConfig,
 		private readonly filterConfig?: FilterConfig,
@@ -807,7 +809,7 @@ export class BodySyncService {
 				uidValidity: config.uidValidity,
 				attempts: config.attempts,
 			},
-			message.uid,
+			message,
 			{
 				stage: QuarantineFailureStage.BodyParse,
 				code: error.failureCode,
@@ -973,7 +975,7 @@ export class BodySyncService {
 		// one (issue #72). The ThreadMessage write these feed happens later,
 		// alongside the Message write (see below), once the write-once category is
 		// decided.
-		const parsed = await parseMessageBody(open);
+		const parsed = await parseMessageBody(open, this.maxMailTextBytes);
 		const contentHash = await contentHashOfStream(await open());
 		const bodyOrigin = {
 			imapHost: lookups.imapHost,
@@ -1293,8 +1295,9 @@ export class BodySyncService {
 			this.log.debug?.({ messageId }, "Retrieving body from storage");
 			try {
 				const { bodyStorageKey } = message;
-				parsed = await parseMessageBody(() =>
-					this.storageService.retrieveStream(bodyStorageKey),
+				parsed = await parseMessageBody(
+					() => this.storageService.retrieveStream(bodyStorageKey),
+					this.maxMailTextBytes,
 				);
 			} catch (err) {
 				if (err instanceof BodyParseError) throw err;
@@ -1910,6 +1913,7 @@ export class BodySyncService {
 		await storeMessageParts(
 			bodyParts,
 			open,
+			this.maxMailTextBytes,
 			{
 				store: async ({ partPath, contentType }, content) => {
 					partCount++;

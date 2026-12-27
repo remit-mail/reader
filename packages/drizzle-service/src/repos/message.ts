@@ -8,12 +8,12 @@ import {
 	type PlacementPredicate,
 	type RemovedMail,
 	type RowPlacement,
-	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
 	readSpamScoreBands,
 	readStoredClassifierScores,
 	readStoredSpamVerdict,
+	type ServerFlagsWrite,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
 	type WhichPlacements,
@@ -59,6 +59,7 @@ import {
 	bodyPartParameterId as deriveBodyPartParameterId,
 	envelopeAddressId as deriveEnvelopeAddressId,
 	envelopeId as deriveEnvelopeId,
+	messageFlagId as deriveMessageFlagId,
 	messageReferenceId as deriveMessageReferenceId,
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
@@ -84,6 +85,7 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
+import { hasNoFolder, readMailWithoutFolder } from "./mail-without-folder.js";
 import {
 	toBodyPartItems,
 	toBodyPartParameterItem,
@@ -416,6 +418,7 @@ const toMailFacts = (
 });
 
 const RENUMBER_BATCH_SIZE = 500;
+const REBUILD_PAGE_SIZE = 1000;
 const MAIL_ERASE_BATCH_SIZE = 500;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
@@ -1096,31 +1099,6 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
-	async deleteManyIfPlacement(
-		mailboxId: string,
-		placements: ReadonlyArray<{ messageId: string; uid: number }>,
-	): Promise<void> {
-		const placed = this.db
-			.select({ messageId: messageTable.messageId })
-			.from(messageTable)
-			.where(
-				and(
-					eq(messageTable.mailboxId, mailboxId),
-					ownsItsUid,
-					pairInList(
-						messageTable.messageId,
-						messageTable.uid,
-						placements.map(({ messageId, uid }) => [messageId, uid] as const),
-					),
-				),
-			);
-		await this.removeMessages(
-			placements.map((placement) => placement.messageId),
-			"MayReturn",
-			(column) => inArray(column, placed),
-		);
-	}
-
 	async deleteMany(messageIds: string[], mail: RemovedMail): Promise<void> {
 		await this.removeMessages(messageIds, mail);
 	}
@@ -1302,6 +1280,41 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			),
 			continuationToken: last && encodeToken({ row: last.row }),
 		};
+	}
+
+	async listWithoutFolder(
+		{
+			accountConfigId,
+			accountId,
+		}: Parameters<IMessageRepository["listWithoutFolder"]>[0],
+		options?: Parameters<IMessageRepository["listWithoutFolder"]>[1],
+	): ReturnType<IMessageRepository["listWithoutFolder"]> {
+		const { mails, last } = await readMailWithoutFolder(
+			this.db,
+			{ accountConfigId, accountIds: [accountId] },
+			{
+				after: options?.continuationToken
+					? (decodeToken(options.continuationToken).messageId as string)
+					: "",
+				limit: options?.limit ?? 1_000,
+			},
+		);
+		return {
+			items: mails,
+			continuationToken: last && encodeToken({ messageId: last }),
+		};
+	}
+
+	/** The search documents go first, while the listings still lead to them. */
+	async deleteWithoutFolder(messageIds: string[]): Promise<void> {
+		const listings = await this.db
+			.select({ threadMessageId: threadMessageTable.threadMessageId })
+			.from(threadMessageTable)
+			.where(inList(threadMessageTable.messageId, messageIds));
+		await this.search.remove(listings.map((row) => row.threadMessageId));
+		await this.removeMessages(messageIds, "Gone", (messageId) =>
+			hasNoFolder(this.db, messageId),
+		);
 	}
 
 	async listWithoutText(
@@ -1558,8 +1571,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		mailboxId: string,
 		uids: readonly number[],
 		which: WhichPlacements,
+		page?: Parameters<IMessageRepository["listActivePlacements"]>[3],
 	): Promise<RowPlacement[]> {
-		return this.db
+		const row = sql`${messageTable}.rowid`;
+		const placements = this.db
 			.select({
 				messageId: messageTable.messageId,
 				mailboxId: messageTable.mailboxId,
@@ -1574,17 +1589,24 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(messageTable.mailboxId, mailboxId),
 					inList(messageTable.uid, uids),
 					eq(messageTable.status, "active"),
-					which === "All"
-						? undefined
-						: or(
-								ne(messageTable.syncStatus, "abandoned"),
-								which === "Asked"
-									? ne(messageTable.abandonedMutation, "none")
-									: undefined,
-							),
+					or(
+						ne(messageTable.syncStatus, "abandoned"),
+						which === "Asked"
+							? ne(messageTable.abandonedMutation, "none")
+							: undefined,
+					),
 					ownsItsUid,
+					page?.after
+						? gt(
+								row,
+								sql`(SELECT rowid FROM ${messageTable} WHERE message_id = ${page.after})`,
+							)
+						: undefined,
 				),
 			);
+		return page
+			? placements.orderBy(messageTable.uid, row).limit(page.limit)
+			: placements;
 	}
 
 	async listIdentityCandidates(
@@ -1660,20 +1682,59 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return [...byId.values()];
 	}
 
-	async listRowsToRebuild(mailboxId: string): Promise<RowToRebuild[]> {
-		// One OR over both halves reads every message; each half has an index.
-		const numberedHere = unionAll(
+	async listRowsToRebuild(
+		mailboxId: string,
+		options?: Parameters<IMessageRepository["listRowsToRebuild"]>[1],
+	): ReturnType<IMessageRepository["listRowsToRebuild"]> {
+		const limit = options?.limit ?? REBUILD_PAGE_SIZE;
+		const after = (
+			options?.continuationToken
+				? decodeToken(options.continuationToken)
+				: { uid: -1, row: 0 }
+		) as { uid: number; row: number };
+		const row = sql<number>`${messageTable}.rowid`;
+		// One OR over these reads every message, and a row value over the UID and the
+		// rowid reads all rows without a UID again for each page. Each of the three has
+		// an index with its rows in this order.
+		const sameUid = and(eq(messageTable.uid, after.uid), gt(row, after.row));
+		const pageOf = (half: SQL | undefined, name: string) =>
 			this.db
-				.select({ messageId: messageTable.messageId })
+				.select({ uid: messageTable.uid, row: row.as("row") })
 				.from(messageTable)
-				.where(standsIn(mailboxId)),
+				.where(and(half, ne(messageTable.status, "deleted")))
+				.orderBy(asc(messageTable.uid), sql`${row}`)
+				.limit(limit)
+				.as(name);
+		const page = unionAll(
 			this.db
-				.select({ messageId: messageTable.messageId })
-				.from(messageTable)
-				.where(isLeaving(mailboxId)),
-		).as("numbered_here");
+				.select()
+				.from(pageOf(and(standsIn(mailboxId), sameUid), "same_uid")),
+			this.db
+				.select()
+				.from(
+					pageOf(
+						and(standsIn(mailboxId), gt(messageTable.uid, after.uid)),
+						"standing",
+					),
+				),
+			this.db
+				.select()
+				.from(
+					pageOf(
+						and(
+							isLeaving(mailboxId),
+							or(sameUid, gt(messageTable.uid, after.uid)),
+						),
+						"leaving",
+					),
+				),
+		)
+			.orderBy(sql`1`, sql`2`)
+			.limit(limit)
+			.as("page");
 		const rows = await this.db
 			.select({
+				row: page.row,
 				messageId: messageTable.messageId,
 				uid: messageTable.uid,
 				internalDate: messageTable.internalDate,
@@ -1681,7 +1742,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				listing: threadMessageTable.threadMessageId,
 				facts: mailFacts,
 			})
-			.from(numberedHere)
+			.from(page)
 			.crossJoin(messageTable)
 			.leftJoin(
 				threadMessageTable,
@@ -1691,20 +1752,22 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				envelopeTable,
 				eq(envelopeTable.messageId, messageTable.messageId),
 			)
-			.where(
-				and(
-					eq(messageTable.messageId, numberedHere.messageId),
-					gt(messageTable.uid, 0),
-					ne(messageTable.status, "deleted"),
-				),
-			);
+			.where(sql`${row} = ${page.row}`)
+			.orderBy(asc(page.uid), asc(page.row));
 		const byId = new Map(
-			rows.map(({ facts, listing, ...row }) => [
-				row.messageId,
-				{ ...row, ...toMailFacts(facts), isListed: listing !== null },
+			rows.map(({ facts, listing, row: _, ...stored }) => [
+				stored.messageId,
+				{ ...stored, ...toMailFacts(facts), isListed: listing !== null },
 			]),
 		);
-		return [...byId.values()];
+		const last = rows.at(-1);
+		return {
+			items: [...byId.values()],
+			continuationToken:
+				last && byId.size === limit
+					? encodeToken({ uid: last.uid, row: last.row })
+					: undefined,
+		};
 	}
 
 	async renumberUids(
@@ -1966,6 +2029,74 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 		await this.search.sync(listings.map((listing) => listing.threadMessageId));
 		return stored && toMessageItem(stored);
+	}
+
+	async saveServerFlags({
+		messageId,
+		at,
+		added,
+		removed,
+		listing,
+	}: ServerFlagsWrite): Promise<boolean> {
+		const now = Date.now();
+		const row = this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.messageId, messageId), ...placementTerms(at)));
+		const standsThere = exists(row);
+		const holds = (flagNames: string[]) =>
+			and(
+				eq(messageFlagTable.messageId, messageId),
+				inArray(messageFlagTable.flagName, flagNames),
+			);
+		const writes: SqliteBatchItem[] = added.map((flagName) =>
+			insertWhere(
+				this.db,
+				messageFlagTable,
+				[
+					{
+						messageFlagId: deriveMessageFlagId(messageId, flagName),
+						messageId,
+						flagName,
+						setAt: now,
+						createdAt: now,
+						updatedAt: now,
+					},
+				],
+				and(
+					standsThere,
+					notExists(
+						this.db
+							.select({ flagName: messageFlagTable.flagName })
+							.from(messageFlagTable)
+							.where(holds([flagName])),
+					),
+				) as SQL,
+			),
+		);
+		if (removed.length > 0) {
+			writes.push(
+				this.db
+					.delete(messageFlagTable)
+					.where(and(holds(removed), standsThere)),
+			);
+		}
+		if (listing) {
+			const { threadMessageId, ...shown } = listing;
+			writes.push(
+				this.db
+					.update(threadMessageTable)
+					.set({ ...shown, updatedAt: now })
+					.where(
+						and(
+							eq(threadMessageTable.threadMessageId, threadMessageId),
+							standsThere,
+						),
+					),
+			);
+		}
+		const [placed] = await this.batch([row, ...writes]);
+		return placed.length > 0;
 	}
 
 	async updateUid(

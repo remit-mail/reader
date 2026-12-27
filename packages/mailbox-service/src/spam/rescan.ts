@@ -225,7 +225,7 @@ export class RescanService {
 			return failed(messageId, RescanFailureCode.NotFound);
 		}
 		const raw = await deps.storage.retrieve(message.bodyStorageKey);
-		const parsed = await parseMessageBody(raw);
+		const parsed = await parseMessageBody(raw, Number.POSITIVE_INFINITY);
 		const { accountConfigId } = account;
 		const sender = await readMailSenderPlacement(
 			deps.address,

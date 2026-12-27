@@ -3,6 +3,7 @@ import type {
 	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
+	MailWithoutFolder,
 	MailWithoutText,
 	MessageDescription,
 	MessageItem,
@@ -11,6 +12,7 @@ import type {
 	ResultList,
 	RowPlacement,
 	RowToRebuild,
+	ServerFlagsWrite,
 	SightedMailWrite,
 	UpdateMessageInput,
 	WhichPlacements,
@@ -74,14 +76,6 @@ export interface IMessageRepository {
 		mail: "MayReturn",
 		copy: { messageId: string; expected: PlacementPredicate },
 	): Promise<boolean>;
-	/**
-	 * {@link deleteIfPlacement} for many rows of one folder, each still at its
-	 * uid and with that uid its own.
-	 */
-	deleteManyIfPlacement(
-		mailboxId: string,
-		placements: ReadonlyArray<{ messageId: string; uid: number }>,
-	): Promise<void>;
 	listByMailbox(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string },
@@ -99,6 +93,16 @@ export interface IMessageRepository {
 		accountIds: readonly string[],
 		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<AccountMail>>;
+	/**
+	 * The mail of this account and of the person it belongs to that no folder leads
+	 * to. A page can be empty and still have a token.
+	 */
+	listWithoutFolder(
+		account: { accountConfigId: string; accountId: string },
+		options?: { limit?: number; continuationToken?: string | undefined },
+	): Promise<ResultList<MailWithoutFolder>>;
+	/** Delete these mails with all that hangs off them, each only while no folder leads to it. */
+	deleteWithoutFolder(messageIds: string[]): Promise<void>;
 	/**
 	 * Mail of this account that has been without its text for longer than
 	 * `lateAfterMs`, in folders that can be read now. Leaves out mail that is
@@ -155,11 +159,15 @@ export interface IMessageRepository {
 	 * and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
-	/** Where the `active` rows of {@link listByUids} stand. */
+	/**
+	 * Where the `active` rows of {@link listByUids} stand. Any number of rows can
+	 * have the UID 0, so those are read a page at a time: the first `limit` after a row.
+	 */
 	listActivePlacements(
 		mailboxId: string,
 		uids: readonly number[],
 		which: WhichPlacements,
+		page?: { after?: string | undefined; limit: number },
 	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
@@ -250,10 +258,20 @@ export interface IMessageRepository {
 	 */
 	saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined>;
 	/**
-	 * Every row whose UID this folder gave out: the rows that stand in it, and
-	 * the rows a move or delete of our own is taking out of it.
+	 * Store the flags that a sync read, in the flags of the mail and in the list,
+	 * in one commit and only while the row stands where they were read. Resolves
+	 * `false` when it doesn't and nothing was written.
 	 */
-	listRowsToRebuild(mailboxId: string): Promise<RowToRebuild[]>;
+	saveServerFlags(write: ServerFlagsWrite): Promise<boolean>;
+	/**
+	 * Every row whose UID this folder gave out: the rows that stand in it, and
+	 * the rows a move or delete of our own is taking out of it. A row without a UID
+	 * is one of them, unless it is a copy that still has to be made.
+	 */
+	listRowsToRebuild(
+		mailboxId: string,
+		options?: { limit?: number; continuationToken?: string | undefined },
+	): Promise<ResultList<RowToRebuild>>;
 	/**
 	 * Give rows the UIDs their mail has now in this folder, each only while it
 	 * still carries the UID the caller read, in the message row and its listings.

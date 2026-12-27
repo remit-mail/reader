@@ -11,14 +11,22 @@ import type { MailboxItem } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	createSqliteCascadeDeleter,
+	NODE_SQLITE_LIMITS,
 	openSqliteDatabases,
+	runDrizzleAccountConfigErase,
 	sqliteDatabasePathsFromEnv,
+	syncStores,
 } from "@remit/drizzle-service";
 import type { FakeImapConnection } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { sql } from "drizzle-orm";
 import type { WorkerEvent } from "./events.js";
 import { processEvent } from "./processor.js";
-import { mail, openStore, type World } from "./test-helpers/test-world.js";
+import {
+	mail,
+	openStore,
+	unnamedMail,
+	type World,
+} from "./test-helpers/test-world.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 let databases: Awaited<ReturnType<typeof openSqliteDatabases>>;
@@ -50,13 +58,16 @@ const jobOf = (w: World, event: Record<string, unknown>): WorkerEvent =>
 const mark = (w: World): Promise<void> =>
 	w.client.account.markRemoved(w.account.accountId, Date.now());
 
-/** Remove the mailbox and run its whole clean-up, as the account worker does. */
-const removeAndCleanUp = async (w: World): Promise<void> => {
-	const { accountId, accountConfigId } = w.account;
+/** Run an event and the jobs it queues, as the account worker does. */
+const cleanUp = async (
+	w: World,
+	event: AccountPurgeEvent,
+	client: World["client"] = w.client,
+): Promise<void> => {
 	const queue = recordingQueue();
 	const deliver = (event: AccountPurgeEvent): Promise<void> =>
 		processAccountPurgeEvent(event, {
-			client: w.client,
+			client,
 			purgeQueue: queue.grouped,
 			capabilities: {
 				assertReady: async () => {},
@@ -64,12 +75,40 @@ const removeAndCleanUp = async (w: World): Promise<void> => {
 				invalidateContent: async () => {},
 				deleteStoragePrefix: (prefix) => w.client.storage.deletePrefix(prefix),
 				cascadeDelete,
-				eraseAccountConfig: async () => {},
+				eraseAccountConfig: (removal, log) =>
+					runDrizzleAccountConfigErase(
+						syncStores(databases, NODE_SQLITE_LIMITS),
+						removal,
+						log,
+					),
 			},
 		});
-	await mark(w);
-	await deliver({ type: "AccountDataPurge", accountId, accountConfigId });
+	await deliver(event);
 	for (const { body } of queue.sent) await deliver(body as AccountPurgeEvent);
+};
+
+/** Remove the whole Remit account and run its whole clean-up. */
+const eraseWhole = async (w: World): Promise<void> => {
+	const { accountConfigId } = w.account;
+	await w.client.accountConfig.update(accountConfigId, {
+		deletedAt: Date.now(),
+	});
+	await cleanUp(w, { type: "FinalizeAccountDelete", accountConfigId });
+	assert.deepEqual(await w.client.accountConfig.get([accountConfigId]), []);
+};
+
+/** Remove the mailbox and run its whole clean-up. */
+const removeAndCleanUp = async (
+	w: World,
+	client?: World["client"],
+): Promise<void> => {
+	const { accountId, accountConfigId } = w.account;
+	await mark(w);
+	await cleanUp(
+		w,
+		{ type: "AccountDataPurge", accountId, accountConfigId },
+		client,
+	);
 	assert.deepEqual(await w.client.account.get([accountId]), []);
 };
 
@@ -130,6 +169,9 @@ const held = async (): Promise<Set<string>> => {
 const isShared = (row: string): boolean =>
 	/^(address|domain_registration) /.test(row);
 
+/** The address book does go with the whole Remit account. */
+const isPublic = (row: string): boolean => /^domain_registration /.test(row);
+
 /**
  * Run a job, and `remove` once in the middle of it: where it calls `halfway`.
  * Whatever is stored after that is stored too late. Every file that is there then
@@ -140,6 +182,7 @@ const storedAfter = async (
 	remove: () => Promise<void>,
 	event: Record<string, unknown>,
 	arrange: (halfway: () => Promise<void>) => Parameters<World["ctx"]>[0],
+	stays = isShared,
 ): Promise<string[]> => {
 	let atRemoval: Promise<Set<string>> | undefined;
 	const halfway = async (): Promise<void> => {
@@ -163,9 +206,7 @@ const storedAfter = async (
 		[...before].filter((one) => isFile(one) && !left.has(one)),
 		[],
 	);
-	return [...(await held())].filter(
-		(one) => !before.has(one) && !isShared(one),
-	);
+	return [...(await held())].filter((one) => !before.has(one) && !stays(one));
 };
 
 const connectedBy = (
@@ -204,7 +245,7 @@ const textJob = async (w: World, mailboxId: string) => {
 
 const removals: [string, (w: World) => Promise<void>][] = [
 	["is removed", mark],
-	["is removed and cleaned up", removeAndCleanUp],
+	["is removed and cleaned up", (w) => removeAndCleanUp(w)],
 	[
 		"is removed, cleaned up and imported again",
 		async (w) => {
@@ -314,30 +355,35 @@ for (const [happens, remove] of removals) {
 }
 
 describe("a mailbox that is cleaned up while a sync is storing", () => {
-	it("gets no more mail of that batch", async () => {
-		const w = await store.world();
-		const { mailboxId } = await inboxWith(w, 30);
-		let saves = 0;
+	for (const [removed, remove, stays] of [
+		["alone", removeAndCleanUp, isShared],
+		["with the whole Remit account", eraseWhole, isPublic],
+	] as const)
+		it(`gets no more mail of that batch when it goes ${removed}`, async () => {
+			const w = await store.world();
+			const { mailboxId } = await inboxWith(w, 30);
+			let saves = 0;
 
-		const late = await storedAfter(
-			w,
-			() => removeAndCleanUp(w),
-			{ type: "SYNC_MESSAGES", mailboxId },
-			(halfway) => {
-				const { message } = w.client;
-				const slowed: typeof message = Object.create(message);
-				slowed.saveSighted = async (write) => {
-					saves += 1;
-					if (saves === 5) await halfway();
-					return message.saveSighted(write);
-				};
-				return { client: { ...w.client, message: slowed } };
-			},
-		);
+			const late = await storedAfter(
+				w,
+				() => remove(w),
+				{ type: "SYNC_MESSAGES", mailboxId },
+				(halfway) => {
+					const { message } = w.client;
+					const slowed: typeof message = Object.create(message);
+					slowed.saveSighted = async (write) => {
+						saves += 1;
+						if (saves >= 5) await halfway();
+						return message.saveSighted(write);
+					};
+					return { client: { ...w.client, message: slowed } };
+				},
+				stays,
+			);
 
-		assert.ok(saves > 5);
-		assert.deepEqual(late, []);
-	});
+			assert.ok(saves > 10);
+			assert.deepEqual(late, []);
+		});
 
 	it("gets no folder that remit was about to add", async () => {
 		const w = await store.world();
@@ -413,5 +459,203 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 			late.filter((one) => !one.startsWith("message_search_text ")),
 			[],
 		);
+	});
+});
+
+type FolderChange = (imap: World["imap"], path: string) => void;
+
+const folderChanges: [string, FolderChange][] = [
+	["was deleted", (imap, path) => imap.removeFolder(path)],
+	["was renamed", (imap, path) => imap.renameFolder(path, `${path} 2`)],
+	[
+		"only holds folders now",
+		(imap, path) => {
+			imap.removeFolder(path);
+			imap.addFolder(path, { attributes: ["\\Noselect"] });
+		},
+	],
+];
+
+/**
+ * A folder that another mail program changed, with a mail of each kind: with and
+ * without a Message-ID, with and without its text, and one that is on its way into
+ * the folder and one out of it. Gives the ids of the mail that has neither.
+ */
+const changedFolder = async (
+	w: World,
+	change: FolderChange,
+	path = "Projects",
+): Promise<{ messageId: string; threadMessageId: string }> => {
+	const { accountId, accountConfigId } = w.account;
+	const inbox = await w.folder("INBOX");
+	const folder = await w.folder(path);
+	const coming = await w.message(inbox);
+	const leaving = await w.message(folder);
+	await w.message(folder);
+	await w.unnamedMessage(folder);
+	await processEvent(
+		jobOf(w, await textJob(w, folder.mailboxId)),
+		w.ctx(),
+		1,
+		async () => 3,
+	);
+	await w.message(folder);
+	const uid = w.imap.deliver(path, unnamedMail("a mail of another length"));
+	await w.sync(folder.mailboxId);
+	const mails = await w.client.message.listAllByMailbox(folder.mailboxId);
+	assert.equal(mails.length, 5);
+	const plain = mails.find((one) => one.uid === uid);
+	assert.ok(plain && plain.bodyStorageKey === undefined);
+	const { messageId } = plain;
+	const [listing] = await w.client.threadMessage.findAllByMessageId(
+		accountConfigId,
+		messageId,
+	);
+	assert.ok(listing);
+	for (const [mail, from, to] of [
+		[coming, inbox, folder],
+		[leaving, folder, inbox],
+	] as const) {
+		await w.client.messageMove.moveMessage(
+			accountConfigId,
+			mail.messageId,
+			to.mailboxId,
+			accountId,
+			from.mailboxId,
+		);
+	}
+	change(w.imap, path);
+	await processEvent(
+		jobOf(w, { type: "SYNC_MAILBOXES", explicitRequest: true }),
+		w.ctx(),
+		1,
+		async () => 3,
+	);
+	return { messageId, threadMessageId: listing.threadMessageId };
+};
+
+const own = (rows: Iterable<string>): string[] =>
+	[...rows].filter((row) => !isShared(row)).sort();
+
+for (const [happened, change] of folderChanges) {
+	describe(`an account with a folder that ${happened}`, () => {
+		it("takes along what belongs to it", async () => {
+			const w = await store.world();
+			const before = await held();
+			await changedFolder(w, change);
+
+			await removeAndCleanUp(w);
+
+			assert.deepEqual(
+				own(await held()).filter((row) => !before.has(row)),
+				[],
+			);
+		});
+
+		it("takes along what belongs to it with the whole Remit account", async () => {
+			const other = await store.world();
+			await changedFolder(other, change);
+			const before = await held();
+			const w = await store.world();
+			const { accountConfigId } = w.account;
+			await changedFolder(w, change);
+			const second = await store.world(accountConfigId);
+			const { messageId } = await changedFolder(second, change);
+			await databases.mail.run(
+				sql`delete from thread_message where message_id = ${messageId}`,
+			);
+
+			await eraseWhole(w);
+
+			const left = (rows: Set<string>) =>
+				[...rows].filter((row) => !isPublic(row)).sort();
+			assert.deepEqual(left(await held()), left(before));
+		});
+
+		it("leaves alone what belongs to another account", async () => {
+			const other = await store.world();
+			await changedFolder(other, change);
+			const ofOthers = await held();
+			const kept = await store.world();
+			const { accountConfigId } = kept.account;
+			await changedFolder(kept, change);
+			const before = await held();
+			const w = await store.world(accountConfigId);
+			const plain = await changedFolder(w, change);
+
+			await removeAndCleanUp(w);
+
+			const after = await held();
+			assert.deepEqual(
+				own(before).filter((row) => !after.has(row)),
+				[],
+			);
+			assert.ok(await w.row(plain.messageId));
+			// It doesn't say which of the two accounts it is of.
+			assert.deepEqual(
+				own(after).filter(
+					(row) =>
+						!before.has(row) &&
+						!row.includes(plain.messageId) &&
+						!row.includes(plain.threadMessageId),
+				),
+				[],
+			);
+
+			await removeAndCleanUp(kept);
+			assert.deepEqual(
+				own(await held()).filter(
+					(row) => !ofOthers.has(row) && !row.startsWith("account_config "),
+				),
+				[],
+			);
+		});
+	});
+}
+
+describe("a last account that is removed", () => {
+	it("takes along what belongs to it while the other one is removed too", async () => {
+		const before = await held();
+		const w = await store.world();
+		const other = await store.world(w.account.accountConfigId);
+		const [, change] = folderChanges[0] ?? assert.fail();
+		await changedFolder(w, change);
+		await changedFolder(other, change);
+		await mark(other);
+		const message: typeof w.client.message = Object.create(w.client.message);
+		message.deleteWithoutFolder = async (messageIds) => {
+			await w.client.message.deleteWithoutFolder(messageIds);
+			await removeAndCleanUp(other);
+		};
+
+		await removeAndCleanUp(w, { ...w.client, message });
+
+		assert.deepEqual(
+			own(await held()).filter(
+				(row) => !before.has(row) && !row.startsWith("account_config "),
+			),
+			[],
+		);
+	});
+
+	it("leaves alone what belongs to an account that is added meanwhile", async () => {
+		const w = await store.world();
+		const [, change] = folderChanges[0] ?? assert.fail();
+		await changedFolder(w, change);
+		const message: typeof w.client.message = Object.create(w.client.message);
+		let added: string | undefined;
+		message.listWithoutFolder = async (...args) => {
+			const page = await w.client.message.listWithoutFolder(...args);
+			if (added === undefined) {
+				const next = await store.world(w.account.accountConfigId);
+				added = (await changedFolder(next, change)).messageId;
+			}
+			return page;
+		};
+
+		await removeAndCleanUp(w, { ...w.client, message });
+
+		assert.ok(added);
+		assert.ok(await w.row(added));
 	});
 });
