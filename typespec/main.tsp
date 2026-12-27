@@ -909,7 +909,7 @@ namespace RemitApi {
 
       A change that says what the event has already mails no guest again. It only queues the mails about the event that were never sent.
 
-      In a connected calendar `change.state` is `Pending` until the provider has the change. When the change can't be put on its way, nothing is saved and the answer is 500, so you can send the same request again. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
+      In a connected calendar the change still has to go to the provider, and the list of calendar changes has it until it is there. After a 500, look in that list before you send the request again. A change that is in it is saved, and goes out by itself. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
 
       In an event with `organizedElsewhere`, a change of the title, description, place, time, repeat rule or guests is refused (400 `not_organizer`). Your own answer goes through.
       """)
@@ -2124,7 +2124,7 @@ namespace RemitApi {
     @doc("""
       Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. When it cancels one date of a series, only that date is taken out. The organizer gets no mail.
 
-      When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, `change` says how that stands. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider doesn't have it, or Remit can't pass the answer on, `change` is `Refused` with the reason and `answersIn` is absent. Accept it again to put it in another calendar.
+      When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, the list of calendar changes has the answer. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider refuses the answer, that list says why and `answersIn` is absent. Accept it again to put it in another calendar.
 
       Accepting a suggestion again gives the same event, not a second one.
 
@@ -2179,7 +2179,7 @@ namespace RemitApi {
     @doc("""
       Take the answer to a suggested event back, and remove the event it added. The suggestion is `Pending` again, also when you had declined it or put it aside. When you had changed the event from one occurrence on, the later part is removed too. The event stays when the answer to another suggestion still uses it. A filter that `muteSender` made stays, and you can delete it with your other filters. No mail is sent. A suggestion that is `Pending` already stays as it is.
 
-      An event in a connected calendar is never removed. Only your answer on it is taken back, as a `change` that goes to the provider, and the provider can tell the organizer. An answer that hadn't reached the provider yet is simply gone.
+      An event in a connected calendar is never removed. Only your answer on it is taken back, as a change that goes to the provider, and the provider can tell the organizer. An answer that hadn't reached the provider yet is simply gone.
 
       Refused (400) for a suggestion that a newer one replaced (`Superseded`), for a cancellation (`Cancel`), and when the event was cancelled since (`answerOvertakenBy` is `Cancellation`). Refused (409 `change_open`) when taking the answer back has to wait for another open change of the event in a connected calendar.
       """)
