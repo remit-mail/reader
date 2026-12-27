@@ -34,6 +34,7 @@ const row = (
 	fromEmail: "sender@example.com",
 	subject: "Hello",
 	rfc822Size: 100,
+	updatedAt: SENT,
 	folderIsGone: false,
 	...overrides,
 });

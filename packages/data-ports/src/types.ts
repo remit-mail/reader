@@ -138,6 +138,7 @@ export type IdentityCandidate = Pick<
 	| "rfc822Size"
 	| "contentHash"
 	| "bodyStorageKey"
+	| "updatedAt"
 > &
 	Partial<
 		Pick<

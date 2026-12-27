@@ -173,7 +173,8 @@ export interface SyncedMessage {
  * the save threw (and was caught) — its UID must NOT advance the watermark, so
  * the message is re-fetched and retried on the next cycle. A `saved` outcome
  * names the rows the mail was written to, and in `bodyless` the rows that need a
- * body job. One without rows is a UID this round
+ * body job. `isUnqueued` says that no finished round has queued that job, because
+ * the rows were written after the last one. One without rows is a UID this round
  * finished with but has no body to sync for: a mail whose row stands in another
  * folder, a change applied to an existing row, or a mail that left the folder
  * since it was fetched.
@@ -190,7 +191,7 @@ type BatchOutcome =
 			uid: number;
 			rows: SyncedMessage[];
 			bodyless: SyncedMessage[];
-			isNew: boolean;
+			isUnqueued: boolean;
 	  }
 	| { kind: "waiting"; uid: number }
 	| { kind: "failed"; uid: number };
@@ -244,17 +245,17 @@ const syncedMessagesOf = (outcomes: BatchOutcome[]): SyncedMessage[] =>
 	outcomes.flatMap((outcome) => (outcome.kind === "saved" ? outcome.rows : []));
 
 /**
- * The rows to queue a body job for now. A mail that is new gets its job at once.
- * One that an earlier round already listed gets it only when the cursor moves
- * past it: a held cursor serves the same mails every round, and each round would
- * queue them again although nothing changed.
+ * The rows to queue a body job for now. A mail that no finished round queued gets
+ * its job at once, also when the round that saved it was cut off. Any other gets
+ * it only when the cursor moves past it: a held cursor serves the same mails every
+ * round, and each round would queue them again although nothing changed.
  */
 const bodiesToQueue = (
 	outcomes: BatchOutcome[],
 	isPassed: (uid: number) => boolean,
 ): SyncedMessage[] =>
 	outcomes.flatMap((outcome) =>
-		outcome.kind === "saved" && (outcome.isNew || isPassed(outcome.uid))
+		outcome.kind === "saved" && (outcome.isUnqueued || isPassed(outcome.uid))
 			? outcome.bodyless
 			: [],
 	);
@@ -590,14 +591,10 @@ export class MessageSyncService {
 			serverUids: { kind: "Listed", uids: allUids },
 		});
 
-		// Without CONDSTORE every round lists the folder, and a body that is not
-		// stored yet is queued again while the watermark is held (#1749).
 		await queueBodies(
 			bodiesToQueue(
 				outcomes,
-				(uid) =>
-					!connection.supportsCondstore() ||
-					(uid <= newHighWaterMark && uid >= newLastSyncUid),
+				(uid) => uid <= newHighWaterMark && uid >= newLastSyncUid,
 			),
 		);
 		await this.mailboxService.update(accountId, mailboxId, {
@@ -1140,14 +1137,20 @@ export class MessageSyncService {
 		const landed = (messageId: string, saved: boolean): BatchOutcome => {
 			if (!saved) return { kind: "waiting", uid };
 			const rows = [{ messageId, uid }];
-			return { kind: "saved", uid, rows, bodyless: rows, isNew: true };
+			return { kind: "saved", uid, rows, bodyless: rows, isUnqueued: true };
 		};
 
 		switch (identity.kind) {
 			case "NotYet":
 				return { kind: "waiting", uid };
 			case "Left":
-				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
+				return {
+					kind: "saved",
+					uid,
+					rows: [],
+					bodyless: [],
+					isUnqueued: false,
+				};
 			case "ListedElsewhere": {
 				const { messageId, status, mailboxId, uid: from } = identity.row;
 				// While a move of our own is on its way, the row has its new folder and
@@ -1162,12 +1165,15 @@ export class MessageSyncService {
 				);
 				return applied === "Elsewhere"
 					? { kind: "waiting", uid }
-					: { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
+					: { kind: "saved", uid, rows: [], bodyless: [], isUnqueued: false };
 			}
 			case "Known": {
 				const written: SyncedMessage[] = [];
 				const bodyless: SyncedMessage[] = [];
 				let waiting = false;
+				const isUnqueued = identity.rows.some(
+					({ updatedAt }) => updatedAt > round.mailbox.lastMessageSyncAt,
+				);
 				for (const { messageId, status, bodyStorageKey } of identity.rows) {
 					const applied = await this.applyFlagsTo(
 						round,
@@ -1195,7 +1201,7 @@ export class MessageSyncService {
 				}
 				return waiting
 					? { kind: "waiting", uid }
-					: { kind: "saved", uid, rows: written, bodyless, isNew: false };
+					: { kind: "saved", uid, rows: written, bodyless, isUnqueued };
 			}
 			case "Moved": {
 				const { messageId, status, mailboxId, uid: from } = identity.row;
