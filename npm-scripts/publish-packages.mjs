@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Generated packages live in gitignored build/, so no commit touches them; they
-// release on changes to the inputs listed in their `rootFiles`.
-import { execFileSync } from "node:child_process";
+// A package is released when a commit touched it. Generated packages live in
+// gitignored build/, so no commit touches them; they are released when what they
+// pack differs from what npm has.
+import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import multiSemanticRelease from "@anolilab/multi-semantic-release";
 import { GENERATED_PACKAGES } from "./lib/generated-packages.mjs";
 import { newerReleases } from "./lib/newer-releases.mjs";
@@ -29,12 +31,6 @@ const typespecPackages = GENERATED_PACKAGES.map(({ dir, name }) => ({
 	name,
 	peerDependencies: generatedPeerDependencies[name] ?? {},
 }));
-const typespecInputs = [
-	"typespec",
-	"openapi-ts.config.js",
-	"npm-scripts/build-api-client.mjs",
-	"npm-scripts/generate-request-validators.mjs",
-];
 
 // The Hunspell WebAssembly engine npm run build:hunspell compiles from
 // docker/hunspell/. The web client stages it into its build, and only this repo
@@ -63,11 +59,6 @@ const spellcheckEngine = {
 		},
 	},
 };
-const spellcheckInputs = [
-	"docker/hunspell",
-	"npm-scripts/build-hunspell.mjs",
-	".github/actions/hunspell",
-];
 
 const generated = [...typespecPackages, spellcheckEngine];
 
@@ -111,6 +102,25 @@ const stampGeneratedMetadata = ({ dir, peerDependencies, license }) => {
 	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 };
 
+// The version is part of the checksum, so the package is packed with the one npm
+// has. A package that npm doesn't have yet counts as changed.
+const outputChanged = async ({ dir, name }) => {
+	const response = await fetch(`https://registry.npmjs.org/${name}/latest`);
+	const manifest = readManifest(dir);
+	const { version = manifest.version, dist } = await response.json();
+	writeFileSync(
+		join(repoRoot, dir, "package.json"),
+		`${JSON.stringify({ ...manifest, version }, null, 2)}\n`,
+	);
+	const { stdout } = await promisify(execFile)(
+		"npm",
+		["pack", "--dry-run", "--json", "--loglevel=error"],
+		{ cwd: join(repoRoot, dir) },
+	);
+	const [packed] = Object.values(JSON.parse(stdout));
+	return packed.integrity !== dist?.integrity;
+};
+
 // multi-semantic-release finds packages only through the root `workspaces`, and
 // build/ cannot stay there because npm resolves it through `file:build/*`
 // dependencies, so the generated directories join the list for the run only.
@@ -147,6 +157,8 @@ const withDryRunBranch = async (fn) => {
 	}
 };
 
+const changedOutput = new Set();
+
 const plugins = [
 	[
 		"@semantic-release/commit-analyzer",
@@ -161,12 +173,21 @@ const plugins = [
 			],
 		},
 	],
+	{
+		analyzeCommits: (_config, { cwd }) =>
+			changedOutput.has(cwd) ? "patch" : null,
+	},
 	...(dryRun ? [] : ["@semantic-release/npm"]),
 ];
 
-const release = async ({ paths, rootFiles, branch, env }) =>
+// Packages ask for each other with ">=" the newest version. The empty `release`
+// is undocumented: it keeps a package from being released because one it depends
+// on was. check-publish-main-moves.mjs tests both.
+const releaseAll = async (branch, env) =>
 	await multiSemanticRelease(
-		paths,
+		[...generated.map(({ dir }) => dir), ...workspacePackages()].map((dir) =>
+			join(dir, "package.json"),
+		),
 		{
 			plugins,
 			...(dryRun ? { repositoryUrl: pathToFileURL(repoRoot).href } : {}),
@@ -175,33 +196,9 @@ const release = async ({ paths, rootFiles, branch, env }) =>
 		{
 			dryRun,
 			branches: [branch],
-			deps: { bump: "override" },
-			rootFiles,
+			deps: { bump: "override", prefix: ">=", release: "" },
 		},
 	);
-
-const manifestPaths = (dirs) => dirs.map((dir) => join(dir, "package.json"));
-
-const releaseAll = async (branch, env) => [
-	...(await release({
-		paths: manifestPaths([
-			...typespecPackages.map(({ dir }) => dir),
-			...workspacePackages(),
-		]),
-		rootFiles: {
-			files: typespecInputs,
-			packages: typespecPackages.map(({ name }) => name),
-		},
-		branch,
-		env,
-	})),
-	...(await release({
-		paths: manifestPaths([spellcheckEngine.dir]),
-		rootFiles: { files: spellcheckInputs, packages: [spellcheckEngine.name] },
-		branch,
-		env,
-	})),
-];
 
 const describe = ({ result }) => {
 	if (!result?.nextRelease) return "no release";
@@ -249,6 +246,11 @@ for (const pkg of generated) {
 	synthesizeManifest(pkg);
 	stampGeneratedMetadata(pkg);
 }
+await Promise.all(
+	generated.map(async (pkg) => {
+		if (await outputChanged(pkg)) changedOutput.add(join(repoRoot, pkg.dir));
+	}),
+);
 
 const dryRunEnv = Object.fromEntries(
 	Object.entries(process.env).filter(([key]) => key !== "GITHUB_ACTIONS"),
