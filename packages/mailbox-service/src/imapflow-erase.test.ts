@@ -196,12 +196,34 @@ describe("erasing on a server with UIDPLUS", () => {
 	});
 });
 
+const ALL = ["1:3"] as const;
+
 describe("leaving a folder", () => {
+	it("moves nothing by copy and erase while other mail is marked as deleted", async () => {
+		const { connection, inbox, folders } = await mailServer("", [3]);
+
+		await assert.rejects(
+			connection.moveOut(["1:2"], "Other"),
+			OtherMailMarkedError,
+		);
+
+		assert.deepEqual([...inbox], [1, 2, 3]);
+		assert.deepEqual([...(folders.Other ?? [])], []);
+	});
+
+	it("erases a range and leaves the mail after it", async () => {
+		const { connection, inbox } = await mailServer("UIDPLUS");
+
+		await connection.deleteMessages(["1:2"]);
+
+		assert.deepEqual([...inbox], [3]);
+	});
+
 	it("keeps mail that arrives while all mail is moved on a server without MOVE", async () => {
 		const { connection, state, inbox, folders } = await mailServer("UIDPLUS");
 		state.afterCopy = () => inbox.add(4);
 
-		await connection.moveAllMessages("Other");
+		await connection.moveOut(ALL, "Other");
 
 		assert.deepEqual([...(folders.Other ?? [])], [1, 2, 3]);
 		assert.deepEqual([...inbox], [4]);
@@ -210,13 +232,13 @@ describe("leaving a folder", () => {
 	it("says that the server refused to move all mail", async () => {
 		const { connection } = await mailServer("UIDPLUS MOVE");
 
-		assert.equal(await connection.moveAllMessages("Other"), false);
+		assert.equal(await connection.moveOut(ALL, "Other"), false);
 	});
 
 	it("says so too on a server without MOVE", async () => {
 		const { connection, inbox } = await mailServer("UIDPLUS");
 
-		assert.equal(await connection.moveAllMessages("Missing"), false);
+		assert.equal(await connection.moveOut(ALL, "Missing"), false);
 
 		assert.deepEqual([...inbox], [1, 2, 3]);
 	});
@@ -225,10 +247,7 @@ describe("leaving a folder", () => {
 		const { connection, state } = await mailServer("UIDPLUS MOVE");
 		state.hangsUpOn = "UID MOVE";
 
-		await assert.rejects(
-			connection.moveAllMessages("Other"),
-			MailConnectionError,
-		);
+		await assert.rejects(connection.moveOut(ALL, "Other"), MailConnectionError);
 	});
 
 	for (const step of ["UID COPY", "UID STORE", "UID EXPUNGE"]) {
@@ -237,7 +256,7 @@ describe("leaving a folder", () => {
 			state.hangsUpOn = step;
 
 			await assert.rejects(
-				connection.moveAllMessages("Other"),
+				connection.moveOut(ALL, "Other"),
 				MoveBrokenOffError,
 			);
 		});
@@ -249,7 +268,7 @@ describe("leaving a folder", () => {
 			state.refuses = step;
 
 			await assert.rejects(
-				connection.moveAllMessages("Other"),
+				connection.moveOut(ALL, "Other"),
 				MoveBrokenOffError,
 			);
 

@@ -1,6 +1,6 @@
 ---
 title: Sync
-description: A scheduler ticks, workers pull, and the mutator rules push changes back.
+description: A scheduler ticks, workers pull, and send your changes to the server.
 ---
 
 # Sync
@@ -21,7 +21,7 @@ Changes made elsewhere flow in the same way. Reader shares the mailbox with ever
 
 ## Pushing back
 
-Changes made in Reader (flags, moves, deletes, sends, filing rules) go out through queue workers under the [mutation rules](../mutations/): the local row is marked pending, a worker performs the IMAP operation, and the row settles when the server confirms. The projection never claims something the server has not said yes to.
+Changes made in Reader (flags, moves, deletes, sends, filing rules) go out through queue workers under the [mutation rules](../mutations/). A worker gives the command, and the answer of the server is what Reader keeps. When the server refuses, Reader shows what the server has, and one error.
 
 ## Knowing it works
 

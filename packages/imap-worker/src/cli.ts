@@ -140,10 +140,7 @@ if (values.type === "MAILBOX_RENAME" && (!values.oldPath || !values.newPath)) {
 // folder that intent was recorded for.
 if (values.type === "MAILBOX_DELETE" && values.mailboxId) {
 	const { mailboxQueue } = await getClient();
-	await mailboxQueue.deleteMailbox(values.mailboxId, values.accountId, {
-		requireEmpty: true,
-		moveMailTo: null,
-	});
+	await mailboxQueue.deleteMailbox(values.mailboxId, values.accountId, {});
 	console.log("Delete enqueued successfully");
 	process.exit(0);
 }

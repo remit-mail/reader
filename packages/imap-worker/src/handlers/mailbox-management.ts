@@ -10,6 +10,7 @@ import { MailboxSyncStatus } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	CUT_OFF,
+	ExpungeRefusedError,
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
@@ -193,6 +194,7 @@ const isRefused = (error: unknown): boolean =>
 	error instanceof FolderGoneUpstreamError ||
 	error instanceof FolderKeptError ||
 	error instanceof MoveBrokenOffError ||
+	error instanceof ExpungeRefusedError ||
 	// T9. The API refuses a delete of INBOX; this is the worker's own backstop.
 	(error instanceof Error && error.message.includes("Cannot delete INBOX"));
 
@@ -305,12 +307,11 @@ const deleteChange = (
 	const folder = {
 		timestamp: event.timestamp,
 		path,
-		// An event queued before these fields existed carries neither. Without a
-		// UIDVALIDITY nothing says which folder it meant, so the folder stays.
+		// An event queued before this field existed doesn't carry it. Nothing says
+		// which folder it meant, so the folder stays.
 		uidValidity: event.uidValidity ?? 0,
-		requireEmpty: event.requireEmpty === true,
+		lastUid: event.lastUid,
 		moveMailTo: event.moveMailTo,
-		confirmedCount: event.confirmedCount,
 	};
 	return {
 		attempt: (service, getConnection, account) =>
