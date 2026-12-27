@@ -70,9 +70,10 @@ const identityFromSession = async (
  * the session cookie.
  *
  * Claims that come with the event are trusted as they stand. A token that fails
- * verification is an anonymous caller, so the operation table answers 401. With neither a token nor a session the local bypass, when one is
- * configured, is the caller. Only an operation that needs a caller resolves
- * this, so a public route never does.
+ * verification is an anonymous caller, so the operation table answers 401. With
+ * neither a token nor a session the local bypass, when one is configured, is the
+ * caller. Only an operation that needs a caller resolves this, so a public route
+ * never does.
  */
 export const identityFromSelfHostRequest = async (
 	event: APIGatewayProxyEvent,
