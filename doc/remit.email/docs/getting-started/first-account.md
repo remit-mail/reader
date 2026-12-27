@@ -14,7 +14,13 @@ Remit then asks for the first of those. Press **Add your first account**. You ad
 You sign in on the page of Google or Microsoft, and come back to Remit. It works when the person who runs the server has set it up:
 
 - **Google** brings your Gmail, your Google Calendar or both. [Gmail and Google Calendar](../../operations/google-sign-in/) has every step, and explains the warning that Google shows.
-- **Microsoft** brings your mail from Outlook.com or Microsoft 365. For this, register an app in Microsoft Entra with the redirect address `https://mail.example.com/api/accounts/oauth/microsoft/callback`, with your own name in it. Put its id and secret in `.env` as `MSOAUTH_CLIENT_ID` and `MSOAUTH_CLIENT_SECRET`, and run `remit restart`.
+- **Microsoft** brings your mail from Outlook.com or Microsoft 365. For this, register an app in Microsoft Entra, with the redirect address below. Put its id and secret in `.env` as `MSOAUTH_CLIENT_ID` and `MSOAUTH_CLIENT_SECRET`, and run `remit restart`.
+
+The redirect address for Microsoft has your own name in it:
+
+```
+https://mail.example.com/api/accounts/oauth/microsoft/callback
+```
 
 ## Connect with a password
 
