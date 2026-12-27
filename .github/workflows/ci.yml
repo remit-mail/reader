@@ -23,7 +23,9 @@ jobs:
   #
   # The answer comes from the diff and only the diff. A title, a label or a
   # branch name is a claim about the change rather than the change itself, and
-  # the one thing that must not be forgeable here is what gets skipped.
+  # the one thing that must not be forgeable here is what gets skipped. For the
+  # same reason the script comes from the base commit: a pull request that edits
+  # it does not get to judge itself.
   docs-only:
     runs-on: ubuntu-latest
     outputs:
@@ -45,7 +47,7 @@ jobs:
             echo "result=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
-          answer=$(bash npm-scripts/lib/docs-only.sh "$BASE" "$HEAD")
+          answer=$(git show "$BASE:npm-scripts/lib/docs-only.sh" | bash -s "$BASE" "$HEAD")
           echo "result=$answer" >>"$GITHUB_OUTPUT"
 
   # Static validation that needs no workspace install: the installer script, the
