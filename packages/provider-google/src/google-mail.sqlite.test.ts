@@ -18,13 +18,23 @@ import {
 	OutboxMessageStatus,
 } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { handleAppendSentMessage } from "@remit/imap-worker/append-sent-message";
+import { createConnectionScopeWithCredentials } from "@remit/imap-worker/connection-scope";
+import {
+	type AppendSentMessageEvent,
+	createConnectionPool,
+} from "@remit/imap-worker/process";
+import { syncMessages } from "@remit/imap-worker/sync-messages";
+import {
+	openStore,
+	type World,
+} from "@remit/imap-worker/test-helpers/test-world";
 import { noopLogger } from "@remit/logger";
 import {
 	connectProvider,
 	createAccessTokenService,
 	type ListedProvider,
 } from "@remit/mail-oauth-service";
-import { googlePlugin } from "@remit/provider-google";
 import { directSmtpSocket } from "@remit/smtp-service";
 import { buildDataPortsFromEnv } from "@remit/smtp-worker/data-ports";
 import {
@@ -32,12 +42,7 @@ import {
 	type SendMessageContext,
 	type SendMessageEvent,
 } from "@remit/smtp-worker/process";
-import { createConnectionPool } from "../connection-pool.js";
-import { createConnectionScopeWithCredentials } from "../connection-scope.js";
-import type { AppendSentMessageEvent } from "../events.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
-import { handleAppendSentMessage } from "./append-sent-message.js";
-import { syncMessages } from "./sync-messages.js";
+import { googlePlugin } from "./provider.js";
 
 const PERSON = "ada@example.com";
 const { Mail } = AccountService;

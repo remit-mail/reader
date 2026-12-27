@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { providerPlugins } from "@remit/backend/provider-plugins";
+import { signInProvidersOf } from "@remit/backend/sign-in";
 import { AccountService } from "@remit/domain-enums";
 import { connectProvider } from "@remit/mail-oauth-service";
-import { providerPlugins } from "../config/provider-plugins.js";
-import { signInProvidersOf } from "./sign-in.js";
 
 it("shows every provider with its logo and the mail servers it is for", () => {
 	const shown = signInProvidersOf(

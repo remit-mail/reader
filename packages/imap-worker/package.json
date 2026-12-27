@@ -31,6 +31,22 @@
     "./test-helpers/test-world": {
       "types": "./src/test-helpers/test-world.ts",
       "default": "./src/test-helpers/test-world.ts"
+    },
+    "./calendar-change": {
+      "types": "./src/calendar-change.ts",
+      "default": "./src/calendar-change.ts"
+    },
+    "./connection-scope": {
+      "types": "./src/connection-scope.ts",
+      "default": "./src/connection-scope.ts"
+    },
+    "./append-sent-message": {
+      "types": "./src/handlers/append-sent-message.ts",
+      "default": "./src/handlers/append-sent-message.ts"
+    },
+    "./sync-messages": {
+      "types": "./src/handlers/sync-messages.ts",
+      "default": "./src/handlers/sync-messages.ts"
     }
   },
   "packManifest": {
@@ -75,15 +91,13 @@
     "bundle": "esbuild src/index.ts --sourcemap --bundle --platform=node --format=esm --outfile=dist/index.js",
     "cli": "node --env-file=../../localhost-dev-aws.env src/cli.ts",
     "test:typecheck": "tsgo --noEmit",
-    "test:run": "node $NODE_TEST_FLAGS --env-file=../../localhost-test-unit.env --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/**/*.test.tsx' --test-coverage-lines=86 --test 'src/**/*.test.ts'",
+    "test:run": "node $NODE_TEST_FLAGS --env-file=../../localhost-test-unit.env --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/**/*.test.tsx' --test-coverage-lines=93 --test 'src/**/*.test.ts'",
     "test": "npm run test:typecheck && npm run test:run",
     "dev": "node --import tsx src/e2e-processor-shim.ts"
   },
   "devDependencies": {
     "@remit/account-worker": "*",
     "@remit/drizzle-service": "*",
-    "@remit/fake-google": "*",
-    "@remit/provider-google": "*",
     "@remit/queue-sidecar": "*",
     "@remit/smtp-worker": "*",
     "@remit/storage-service": "*",

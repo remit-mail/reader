@@ -14,6 +14,7 @@ import {
 	MailboxSpecialUse,
 	MessageStatus,
 } from "@remit/domain-enums";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	encryptRefreshToken,
 	type IImapConnection,
@@ -40,7 +41,19 @@ import { syncMessageBody } from "./sync-message-body.js";
 let store: Awaited<ReturnType<typeof openStore>>;
 
 before(async () => {
-	store = await openStore();
+	store = await openStore(async () => [
+		{ provider: madeUpProvider() },
+		{
+			provider: madeUpProvider({
+				key: "keeps-junk",
+				mailServer: {
+					imapHosts: ["imap.keeps-junk.test"],
+					trustedAuthservIds: [],
+					spamCheckKeepsOutOf: [],
+				},
+			}),
+		},
+	]);
 });
 
 after(() => store.close());
@@ -716,12 +729,12 @@ describe("the next mail of a sender the person reported", () => {
 
 	for (const [name, imapHost, signIn] of [
 		[
-			"a Google sign-in",
-			"imap.gmail.com",
-			{ authType: AccountAuthType.Oauth, provider: "google" },
+			"a sign-in at a provider that empties Junk",
+			"imap.example.test",
+			{ authType: AccountAuthType.Oauth, provider: "example" },
 		],
-		["an app password at Gmail", "imap.gmail.com", {}],
-		["an app password at Gmail's older name", "IMAP.googlemail.com", {}],
+		["an app password there", "imap.example.test", {}],
+		["an app password at its other name", "IMAP2.example.test", {}],
 	] as const) {
 		it(`stays where it is with the Spam label, with ${name}`, async () => {
 			const at = await reportAndReceive(imapHost, signIn);
@@ -734,9 +747,9 @@ describe("the next mail of a sender the person reported", () => {
 
 	for (const [name, imapHost, signIn] of [
 		[
-			"a Microsoft sign-in",
-			"outlook.office365.com",
-			{ authType: AccountAuthType.Oauth, provider: "microsoft" },
+			"a sign-in at a provider that keeps Junk",
+			"imap.keeps-junk.test",
+			{ authType: AccountAuthType.Oauth, provider: "keeps-junk" },
 		],
 		["another mail server", "imap.example.com", {}],
 	] as const) {

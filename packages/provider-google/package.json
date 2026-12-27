@@ -28,7 +28,7 @@
 		"prepack": "node ../../npm-scripts/pack-dist.mjs prepack",
 		"postpack": "node ../../npm-scripts/pack-dist.mjs postpack",
 		"test:typecheck": "tsgo --noEmit",
-		"test:run": "node $NODE_TEST_FLAGS --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-lines=95 --test 'src/**/*.test.ts'"
+		"test:run": "node $NODE_TEST_FLAGS --env-file=../../localhost-test-unit.env --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-lines=95 --test 'src/**/*.test.ts'"
 	},
 	"dependencies": {
 		"@remit/calendar-service": "*",
@@ -37,7 +37,15 @@
 		"ical.js": "^2.2.1"
 	},
 	"devDependencies": {
-		"@remit/fake-google": "*"
+		"@remit/api-openapi-types": "*",
+		"@remit/backend": "*",
+		"@remit/data-ports": "*",
+		"@remit/fake-google": "*",
+		"@remit/imap-worker": "*",
+		"@remit/logger": "*",
+		"@remit/mailbox-service": "*",
+		"@remit/smtp-service": "*",
+		"@remit/smtp-worker": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {
