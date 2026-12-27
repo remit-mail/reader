@@ -1095,6 +1095,77 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			assert.deepEqual(await shown(), [...LUNCHES, ...DINNERS]);
 		});
 
+		/** A dinner from this date on. */
+		const makeDinner = (
+			event: CalendarObjectItem,
+			recurrenceId: string,
+			by?: Caller,
+		) =>
+			ask(
+				updateEvent as never,
+				{
+					params: { calendarObjectId: event.calendarObjectId },
+					query: { calendarId, scope: "Following", recurrenceId },
+					headers: {},
+					requestBody: { summary: "Dinner" },
+				},
+				by,
+			);
+
+		it("gives the later part the same name and UID when the same change is made again", async () => {
+			const event = await create(DAILY)();
+			/** The name and UID of the later part, from a try that isn't saved. */
+			const tried = async (recurrenceId: string): Promise<string[]> => {
+				const names: string[] = [];
+				const commit: typeof client.calendarStore.commit = async (writes) => {
+					for (const write of writes) {
+						if (write.kind !== "PutObject") continue;
+						names.push(write.object.resourceName, write.object.icalUid);
+					}
+					throw new Error("not now");
+				};
+				const calendarStore = { repos: client.calendarStore.repos, commit };
+				const by = { ...caller, client: { ...caller.client, calendarStore } };
+				await assert.rejects(makeDinner(event, recurrenceId, by));
+				return names.slice(-2);
+			};
+
+			const first = await tried("2026-09-05T10:00:00Z");
+			assert.match(first[0], /^later-/);
+			assert.deepEqual(await tried("2026-09-05T12:00:00+02:00"), first);
+			const other = await tried("2026-09-06T10:00:00Z");
+			assert.ok(other.every((one) => !first.includes(one)));
+
+			await makeDinner(event, "2026-09-05T10:00:00Z");
+			const names = (await events()).map((one) => [
+				one.resourceName,
+				one.icalUid,
+			]);
+			assert.equal(names.length, 2);
+			assert.ok(
+				names.some(([name, uid]) => `${name} ${uid}` === first.join(" ")),
+			);
+		});
+
+		it("keeps a later part that was made meanwhile, also when the event is as it was again", async () => {
+			const made = await create({ attendees: [] })();
+			const event = await update(made, DAILY)();
+			let kept: Answer | undefined;
+			onStep = async (step) => {
+				if (step !== "save") return;
+				onStep = async () => {};
+				kept = await makeDinner(event, "2026-09-05T10:00:00Z");
+				await update(await read(event), DAILY)();
+				assert.equal((await read(event)).etag, event.etag);
+			};
+
+			await makeDinner(event, "2026-09-05T10:00:00Z");
+
+			assert.ok(kept);
+			assert.equal((await read(kept)).etag, kept.etag);
+			assert.equal((await events()).length, 3);
+		});
+
 		/** An event of somebody else, with the reader as its guest. */
 		const invitation = async (
 			series: string[] = [],

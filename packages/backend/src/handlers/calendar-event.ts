@@ -69,7 +69,11 @@ import type {
 	RequireEventWrite,
 } from "@remit/data-ports";
 import { CalendarOvertakenError } from "@remit/data-ports/errors";
-import { base36uuid, deriveCalendarObjectId } from "@remit/data-ports/id";
+import {
+	base36uuid,
+	deriveCalendarObjectId,
+	deriveLaterPartId,
+} from "@remit/data-ports/id";
 import {
 	CalendarChangeKind,
 	CalendarComponentSet,
@@ -491,7 +495,7 @@ const LATER_PART = "later-";
  * of either one commits nothing: half a split is never stored.
  */
 const prepareScopedWrite = async (
-	deps: CalendarEventDeps,
+	{ recurrenceId }: Pick<ScopedRequest, "recurrenceId">,
 	collection: CalendarCollectionItem,
 	object: CalendarObjectItem,
 	write: ScopedWrite,
@@ -520,7 +524,7 @@ const prepareScopedWrite = async (
 	const following = await prepareCalendarObject(collection, {
 		accountConfigId,
 		calendarId,
-		resourceName: `${LATER_PART}${deps.newId()}.ics`,
+		resourceName: `${LATER_PART}${deriveLaterPartId(object, recurrenceId)}.ics`,
 		icalData: write.following,
 	});
 	if (!following.ok) return following;
@@ -1119,7 +1123,7 @@ export const updateCalendarEventFor = async (
 			recurrenceId: request.recurrenceId,
 			followingUid: followingUidOf(
 				object.icalUid,
-				`${deps.newId()}@reader.remit`,
+				`${deriveLaterPartId(object, request.recurrenceId)}@reader.remit`,
 			),
 		},
 		patch,
@@ -1168,7 +1172,7 @@ export const updateCalendarEventFor = async (
 	}
 
 	const prepared = await prepareScopedWrite(
-		deps,
+		request,
 		collection,
 		object,
 		shaped.value,
@@ -1190,6 +1194,16 @@ export const updateCalendarEventFor = async (
 			request.scope,
 			part.recurrenceId,
 		),
+		// A later part only goes where no other event is.
+		resourcesOf(prepared.value)
+			.slice(1)
+			.map(({ calendarObjectId }) => ({
+				kind: "RequireEvent",
+				accountConfigId,
+				calendarObjectId,
+				object: null,
+				change: null,
+			})),
 	);
 	if (!saved.ok) return saved;
 	const { written, sends } = saved.value;
@@ -1269,7 +1283,7 @@ export const deleteCalendarEventFor = async (
 	if (!write.ok) return write;
 	const accounts = await accountsOf(deps, accountConfigId);
 	const prepared = await prepareScopedWrite(
-		deps,
+		request,
 		collection,
 		object,
 		// A provider numbers the revisions of a connected calendar itself.
