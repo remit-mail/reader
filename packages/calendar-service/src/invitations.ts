@@ -364,6 +364,9 @@ export const shapeScheduledUpdate = async <A extends Account>(
 	guestsFollowScope: boolean,
 ): Promise<CalendarResult<ScopedWrite>> => {
 	const slot = scope === RecurrenceScope.This ? recurrenceId : "";
+	// Also while nobody is invited, because a guest can be put back.
+	const isOwn =
+		planned.storedOrganizer === "" || planned.organizer !== undefined;
 	const finish = async (
 		icalData: string,
 		patched: boolean,
@@ -377,7 +380,7 @@ export const shapeScheduledUpdate = async <A extends Account>(
 				{ collectionTimezone, recurrenceId: guestsFollowScope ? slot : "" },
 			);
 		}
-		if (planned.organized && (!patched || touchesSchedule(patch))) {
+		if (isOwn && (!patched || touchesSchedule(patch))) {
 			next = await bumpSequence(next);
 		}
 		return next;

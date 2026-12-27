@@ -871,7 +871,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				await savedWithoutReaching(2, removeDates);
 				assert.deepEqual(await outbox(), [`${BEN} failed`]);
 				const left = await read(event);
-				await update(left, { summary: "Lunch" })();
+				await update(left, LUNCH)();
 				await deliver();
 
 				assert.deepEqual(mails.sort(), [
@@ -889,6 +889,17 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				assert.deepEqual([saved.sequence, saved.etag], [raised, left.etag]);
 			});
 		}
+
+		it("gives a guest who is put back a higher SEQUENCE when the series changed meanwhile", async () => {
+			const event = await create({ ...WEEKLY, attendees: people(ANNA) })();
+			await update(event, { attendees: [] })();
+			const alone = await read(event);
+			await update(alone, { recurrenceRule: "FREQ=WEEKLY;COUNT=3" })();
+			await update(await read(event), { attendees: people(ANNA) })();
+			await deliver();
+
+			assert.equal(lastPart.get(ANNA)?.sequence, event.sequence + 1);
+		});
 
 		it("leaves a mail that may have arrived to the person, whatever its last send said", async () => {
 			const event = await invited();
@@ -1148,8 +1159,8 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		});
 
 		it("keeps a later part that was made meanwhile, also when the event is as it was again", async () => {
-			const made = await create({ attendees: [] })();
-			const event = await update(made, DAILY)();
+			// Of somebody else, because a split raises the SEQUENCE of the person's own.
+			const event = await update(await invitation(), DAILY)();
 			let kept: Answer | undefined;
 			onStep = async (step) => {
 				if (step !== "save") return;

@@ -682,7 +682,7 @@ const followUntil = (
 	const rule = property?.getFirstValue();
 	const now = seriesShape(master);
 	if (!property || !(rule instanceof ICAL.Recur) || !now) return;
-	if (rule.until === null) return;
+	if (rule.until === null || !hasMoved(before, now)) return;
 
 	const previous = ruleSlots(before, collectionTimezone, work, () => false);
 	if (previous.length === 0 || previous.length >= CALENDAR_WINDOW_MAX_STEPS) {
