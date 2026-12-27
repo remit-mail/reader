@@ -348,6 +348,19 @@ describe("one way to erase mail", () => {
 		assert.deepEqual(s.w.imap.uids("Trash"), [1]);
 	});
 
+	it("asks again when the folder was read anew since the question", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.trash);
+		await s.erase(s.trash, m);
+		const [job] = s.jobs();
+		s.w.imap.renumber("Trash", 2);
+		await s.w.sync(s.trash.mailboxId);
+		await s.w.sync(s.trash.mailboxId);
+		await s.run(job as Job);
+		assert.equal(await s.place(m), "Trash/1 listed in Trash");
+		assert.deepEqual(s.w.imap.uids("Trash"), [1]);
+	});
+
 	it("erases no other mail that stands at the number of the row", async () => {
 		const s = await setup();
 		const m = await s.w.message(s.trash);
