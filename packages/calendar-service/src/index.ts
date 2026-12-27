@@ -78,7 +78,6 @@ export {
 	planUpdateSends,
 	type SchedulingSendPlan,
 	type SchedulingSends,
-	schedulingBody,
 	sendingAccountFor,
 	sendsMail,
 	shapeScheduledUpdate,
@@ -232,4 +231,5 @@ export {
 	listObjectInstances,
 	mergeBusySpans,
 } from "./window.js";
+export { whenInWords } from "./words.js";
 export { CALENDAR_WORK, CalendarWork } from "./work.js";

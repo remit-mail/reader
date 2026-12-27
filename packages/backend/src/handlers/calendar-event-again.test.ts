@@ -752,6 +752,17 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			return saved;
 		};
 
+		it("says in the mail when the event is", async () => {
+			await savedWithoutReaching(2, create());
+			const { items } = await client.outboxMessage.listByAccount(accountId);
+			assert.deepEqual(
+				items.map(({ textBody }) => textBody),
+				[
+					"Invitation: Lunch\nWhen: Wednesday, 2 September 2026, 10:00–11:00, Coordinated Universal Time\n",
+				],
+			);
+		});
+
 		for (const [what, series, date] of [
 			["an event", {}, ""],
 			["a series", WEEKLY, ""],
