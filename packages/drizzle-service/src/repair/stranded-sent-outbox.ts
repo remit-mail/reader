@@ -61,7 +61,7 @@ export type StrandedSentReport = {
 export const STRANDED_AFTER_MILLIS = 60 * 60 * 1000;
 
 const STRANDED_SENT_REASON =
-	"Sent, but not filed: filing a copy in the Sent folder never completed. The message was delivered.";
+	"This message was sent, but remit couldn't store a copy in Sent. You don't need to send it again.";
 
 /**
  * The cutoff is computed once and bound to all four statements, rather than

@@ -6,12 +6,12 @@
  * the account submits to a port nothing listens on, so nodemailer throws
  * before a session exists and the handler never sees a `SendResult` to settle
  * from. That threw straight past the row, which stayed at `sending` until the
- * record dead-lettered — a spinner with no Retry, no Delete and no reason,
+ * record dead-lettered — a spinner with no Send again, no Delete and no reason,
  * and the exact shape the stale-SMTP-password case takes on a self-hosted
  * instance.
  *
  * What the settle has to produce is what this asserts: a row at `failed`
- * carrying the reason the connection gave, the Retry button that status is
+ * carrying the reason in plain words, the Send again button that status is
  * what unlocks, and a send that actually goes out once the account is
  * corrected. The stack's `SEND_MESSAGE_MAX_ATTEMPTS` is 1 (`e2e.env`), so the
  * first delivery is also the exhausted one.
@@ -21,7 +21,11 @@ import type { BrowserContext } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
 import { baseUrl, imap, smtpFromStack } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
-import { waitForOutboxStatus, waitForSettledOutboxRow } from "../src/outbox.js";
+import {
+	openNotSentMessage,
+	waitForOutboxStatus,
+	waitForSettledOutboxRow,
+} from "../src/outbox.js";
 import { expectNoFatalOverlay } from "../src/overlay.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
@@ -46,7 +50,7 @@ const RECIPIENT = "ada@remit.test";
 
 const BODY = "The server was never there, and the user has to be told so.";
 
-/** Three of the send watch's two-second polls, so a watch still running shows. */
+/** Longer than the five seconds after which the app reads the Outbox again. */
 const QUIET_WINDOW_MS = 6_000;
 
 test.describe("A send that never reaches the outgoing server (#951)", () => {
@@ -120,32 +124,25 @@ test.describe("A send that never reaches the outgoing server (#951)", () => {
 			"failed",
 		);
 		const reason = settled.lastError ?? "";
-		expect(reason).not.toBe("");
+		expect(reason).toBe(
+			"Remit couldn't connect to the mail server. Send this message again later.",
+		);
 
 		// Nothing left the process: there was no server to take it.
 		await expectNothingAccepted(subject, QUIET_WINDOW_MS);
 
 		await expectNoFatalOverlay(page);
+		await openNotSentMessage(page, { subject, reason });
 
-		await page.goto("/mail/outbox");
-		await expect(page.getByText(subject)).toBeVisible({ timeout: 30_000 });
-		await expect(page.getByText("Failed", { exact: true })).toBeVisible();
-		await expect(page.getByText(reason)).toBeVisible();
-
-		// The status is what unlocks this control, so its presence is the settle
-		// having landed somewhere the user can act on rather than in a log line.
-		const retry = page.getByRole("button", { name: "Retry sending" });
-		await expect(retry).toHaveCount(1);
-
-		// A `failed` row cannot be edited as a draft, so what changes here is the
-		// account's outgoing server — the same PATCH the settings panel makes.
+		// Nothing is wrong with the message, so what changes here is the account's
+		// outgoing server — the same PATCH the settings panel makes.
 		await api.updateAccount(run.accountId, {
 			smtpHost: smtpFromStack.host,
 			smtpPort: smtpFromStack.port,
 			password: imap.password,
 		});
 
-		await retry.click();
+		await page.getByRole("button", { name: "Send again" }).click();
 
 		// Sent, filed and dropped: the row the Outbox held is gone, which is the
 		// same settled state a first-time send ends on.

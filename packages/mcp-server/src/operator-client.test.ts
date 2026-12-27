@@ -11,11 +11,14 @@ import {
 	openIdentityStore,
 	type PeopleAdmin,
 } from "@remit/auth-service";
+import {
+	MCP_ACCOUNT_SCOPE,
+	MCP_OPERATOR_SCOPE,
+} from "@remit/auth-service/scopes";
 import type { RemitClient } from "@remit/backend/create-remit-client";
 import { ClassificationPresetId } from "@remit/domain-enums";
 import { migrateSqlite, openSqlite } from "@remit/drizzle-service/sqlite";
 import { createClient } from "../../../build/remit-client/client/index.js";
-import { MCP_ACCOUNT_SCOPE, MCP_OPERATOR_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createOperatorClient } from "./operator-client.js";
 import { createMcpHandler } from "./server.js";

@@ -42,6 +42,7 @@ import {
 } from "./calendar-task.js";
 import { ClassificationStatsOperations } from "./classification-stats.js";
 import { configOperations } from "./config.js";
+import { ConnectedAppOperations } from "./connected-apps.js";
 import { FilterDetailOperations, FilterOperations } from "./filter.js";
 import { FolderRoleOperations } from "./folder-role.js";
 import {
@@ -78,6 +79,7 @@ export const handlers = {
 	...ConfigOperations,
 	...SystemOperations,
 	...PeopleOperations,
+	...ConnectedAppOperations,
 	...AccountOperations,
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,

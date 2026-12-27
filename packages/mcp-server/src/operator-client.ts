@@ -36,6 +36,7 @@ export const createOperatorClient = (
 						email: `${userId}@subject.invalid`,
 					}),
 					operator: async () => true,
+					connectedApps: async () => null,
 				},
 				"mcp-operator",
 			),

@@ -54,6 +54,7 @@ import {
 	selfAddressSet,
 	selfIn,
 	shapeScheduledUpdate,
+	shapeShortenedSeries,
 	toOffsetIso,
 	toUtcIso,
 	versionOfPerson,
@@ -219,12 +220,17 @@ export const collectionsForListing = async (
 
 type Organizer = Pick<AccountItem, "accountId" | "email" | "syncedServices">;
 
-/** The account config's accounts: who the reader is, and who can send. */
-const accountsOf = (
+/**
+ * The account config's accounts: who the reader is, and who can send. A removed
+ * one is neither, though its row can still be there.
+ */
+const accountsOf = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 ): Promise<AccountItem[]> =>
-	deps.accounts.listAllByAccountConfig(accountConfigId);
+	(await deps.accounts.listAllByAccountConfig(accountConfigId)).filter(
+		(account) => account.deletedAt === undefined,
+	);
 
 /** Who can organize an event in this calendar and answer one. */
 const organizersIn = async (
@@ -640,6 +646,11 @@ const resourcesOf = (writes: readonly EventWrite[]) =>
 					},
 				],
 	);
+
+/** Whether a write leaves an event with a date. A series can lose its last one. */
+const leavesDates = (write: EventWrite): boolean =>
+	write.kind === "PutObject" &&
+	(write.occurrences.length > 0 || write.object.expandedThrough !== "");
 
 const readWritten = async (
 	deps: CalendarEventDeps,
@@ -1210,8 +1221,8 @@ export const updateCalendarEventFor = async (
 
 /**
  * Deletes an event, or one occurrence of it, and queues what that owes its
- * guests: a cancellation each when the whole event goes, the shortened event
- * when part of a series does. Only an event the reader organizes owes anything.
+ * guests: a cancellation each when the whole event or one date goes, and the
+ * series when it ends earlier. Only an event the reader organizes owes anything.
  *
  * A second delete finds no event. It queues the cancellations that the first one
  * stored and never sent.
@@ -1266,31 +1277,37 @@ export const deleteCalendarEventFor = async (
 		followingUid: "",
 	});
 	if (!write.ok) return write;
+	const accounts = await accountsOf(deps, accountConfigId);
 	const prepared = await prepareScopedWrite(
 		deps,
 		collection,
 		object,
-		write.value,
+		// A provider numbers the revisions of a connected calendar itself.
+		request.scope === RecurrenceScope.Following && !isConnected(collection)
+			? await shapeShortenedSeries(write.value, parsed, accounts)
+			: write.value,
 	);
 	if (!prepared.ok) return prepared;
 	// Without its later dates a series is still there, so that is an edit of it.
 	const takesPartAway =
 		write.value.kind === "Delete" || request.scope === RecurrenceScope.This;
+	const part = partOf(
+		takesPartAway ? CalendarChangeKind.Delete : CalendarChangeKind.Put,
+		request,
+	);
 	const saved = await saveEdit(
 		deps,
 		collection,
 		object,
 		prepared.value,
-		partOf(
-			takesPartAway ? CalendarChangeKind.Delete : CalendarChangeKind.Put,
-			request,
-		),
-		planDeleteSends(
+		part,
+		await planDeleteSends(
 			parsed,
-			await accountsOf(deps, accountConfigId),
+			accounts,
 			object,
-			resourcesOf(prepared.value).at(-1) ?? null,
+			resourcesOf(prepared.value.filter(leavesDates)).at(-1) ?? null,
 			collection.timezone,
+			part.recurrenceId,
 		),
 	);
 	if (!saved.ok) return saved;

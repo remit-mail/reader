@@ -2,23 +2,14 @@
  * Issue #921: a message that was sent, delivered and filed put the full-screen
  * fatal page over the app anyway, dozens of times.
  *
- * A send is confirmed by the outbox row disappearing — the worker APPENDs the
- * message to Sent and then drops the row — and the `sent` status it passes
- * through on the way lives for well under a second. The watch above the composer
- * polls every two, so what it reads is the row's absence. It read that 404 as a
- * failure: its stop condition only looked at a status it no longer had, so it
- * polled to the sixty-second cap and escalated every answer.
+ * The app reads the Outbox every few seconds for as long as a message is on its
+ * way. A message that is filed ends with its outbox row deleted, so what tells the
+ * app that it can stop is a list without that row. A watch on the one row read its
+ * 404 as a failure, and asked again until its time was up.
  *
- * The poll is held here until the API confirms the row is gone, which is the
- * race the user hits, made certain: what the watch gets back is a real 404 from
- * a real delete, and it is the first answer it sees. Both claims then stand
- * together — the watch settles and stops, and the send it settled on really did
- * leave the process and land in Sent.
- *
- * The watch is not the only reader of that row. The draft is a path segment, so
- * Back after a send reopens the composer on the id that was just deleted; the
- * second test is that address, and it has to close the surface rather than fail
- * on it.
+ * The draft is also a path segment, so Back after a send reopens the composer on
+ * the id that was just deleted; the second test is that address, and it has to
+ * close the surface rather than fail on it.
  */
 
 import type { BrowserContext } from "@playwright/test";
@@ -29,22 +20,16 @@ import { listServerSubjects } from "../src/imap.js";
 import { waitForOutboxStatus } from "../src/outbox.js";
 import { expectNoFatalOverlay } from "../src/overlay.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
-import { holdRoute } from "../src/routes.js";
 import { waitForAcceptedMessage } from "../src/smtp-sink.js";
 import { COMPOSE_URL } from "../src/urls.js";
 
 const DESKTOP = { width: 1512, height: 864 };
 
-/**
- * One outbox message, addressed by id. The list endpoint has no id segment and
- * the sub-resources all have one more, so neither is matched — and the id itself
- * is left unread, because what it is made of is the server's business.
- */
-const OUTBOX_DETAIL = /\/api\/outbox\/[^/?]+(?:\?|$)/;
+const OUTBOX_LIST = /\/api\/outbox(?:\?|$)/;
 
 const SEND_REQUEST = /\/api\/outbox\/([^/?]+)\/send(?:\?|$)/;
 
-/** Three poll intervals, so a watch that had not stopped would have shown it. */
+/** Longer than the five seconds after which the app reads the Outbox again. */
 const QUIET_WINDOW_MS = 6_000;
 
 const BODY = "Filed and forgotten, which is the whole point.";
@@ -79,30 +64,19 @@ test.describe("A send settled by its outbox row disappearing (#921)", () => {
 		await context.close();
 	});
 
-	test("the watch stops on the deleted row and the app stays standing", async () => {
+	test("the app stops asking once the message is filed, and stays standing", async () => {
 		test.setTimeout(240_000);
 
 		const page = await context.newPage();
 		const subject = `Poll settles ${Date.now()}`;
 
-		const polls: number[] = [];
+		let reads = 0;
 		let sentOutboxMessageId: string | undefined;
-		let rowGoneAt: number | undefined;
-
 		page.on("request", (request) => {
 			const send = SEND_REQUEST.exec(request.url());
 			if (request.method() === "POST" && send) sentOutboxMessageId = send[1];
-			if (request.method() === "GET" && OUTBOX_DETAIL.test(request.url())) {
-				polls.push(Date.now());
-			}
-		});
-		page.on("response", (response) => {
-			if (
-				response.status() === 404 &&
-				response.request().method() === "GET" &&
-				OUTBOX_DETAIL.test(response.url())
-			) {
-				rowGoneAt ??= Date.now();
+			if (request.method() === "GET" && OUTBOX_LIST.test(request.url())) {
+				reads += 1;
 			}
 		});
 
@@ -118,21 +92,8 @@ test.describe("A send settled by its outbox row disappearing (#921)", () => {
 		await body.click();
 		await page.keyboard.type(BODY);
 
-		let openTheGate: (() => void) | undefined;
-		const rowIsGone = new Promise<void>((resolve) => {
-			openTheGate = resolve;
-		});
-		// Only the watch is held: the composer reads a saved draft before it writes
-		// to it, and holding that read would keep the send from going out.
-		await holdRoute(page, OUTBOX_DETAIL, {
-			until: rowIsGone,
-			when: () => sentOutboxMessageId !== undefined,
-		});
-
+		const readsBeforeSend = reads;
 		await page.getByRole("button", { name: "Send", exact: true }).click();
-
-		// Compose closing is the app saying the send was accepted, and is what leaves
-		// the watch running above it with nothing on screen to own its failures.
 		await expect(body).toBeHidden({ timeout: 30_000 });
 
 		await expect
@@ -141,24 +102,18 @@ test.describe("A send settled by its outbox row disappearing (#921)", () => {
 		if (!sentOutboxMessageId) {
 			throw new Error("unreachable: the send was matched but not captured");
 		}
-
 		await waitForOutboxStatus(api, sentOutboxMessageId, 404);
-		openTheGate?.();
 
-		await expect
-			.poll(() => rowGoneAt !== undefined, {
-				timeout: 60_000,
-				message: "the send watch to read the deleted outbox row",
-			})
-			.toBe(true);
-
-		const polledWhenSettled = polls.length;
-
-		// The defect in two lines: the 404 took the whole screen, and because the
-		// overlay is a sibling of the watch rather than above it, the watch that
-		// produced the 404 kept going and produced dozens more.
+		// The first read after this one no longer has the message.
 		await expectNoFatalOverlay(page, QUIET_WINDOW_MS);
-		expect(polls.length).toBe(polledWhenSettled);
+		const readsWhenFiled = reads;
+		expect(readsWhenFiled).toBeGreaterThan(readsBeforeSend);
+
+		await expectNoFatalOverlay(page, QUIET_WINDOW_MS);
+		expect(reads).toBe(readsWhenFiled);
+		await expect(
+			page.getByText(/^Message (not|may have been) sent$/),
+		).toHaveCount(0);
 
 		// And the absence really was settlement, not a give-up: the message left the
 		// process and its copy is on the server.

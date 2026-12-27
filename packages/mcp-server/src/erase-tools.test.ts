@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+	MCP_ACCOUNT_SCOPE,
+	MCP_ACTIONS_SCOPE,
+	MCP_CALENDAR_SCOPE,
+	MCP_RULES_SCOPE,
+} from "@remit/auth-service/scopes";
 import type { MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
@@ -20,12 +26,6 @@ import {
 } from "@remit/imap-worker/test-helpers/test-world";
 import { MessageMoveService } from "@remit/mailbox-service";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
-import {
-	MCP_ACCOUNT_SCOPE,
-	MCP_ACTIONS_SCOPE,
-	MCP_CALENDAR_SCOPE,
-	MCP_RULES_SCOPE,
-} from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";

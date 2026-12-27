@@ -1,6 +1,7 @@
 import type { CalendarSchedulingSend } from "@remit/api-openapi-types";
 import {
 	buildSchedulingMessage,
+	isAboutOneDate,
 	messageSubjectOf,
 	type SchedulingSends,
 	schedulingSubject,
@@ -140,14 +141,16 @@ const isReply = ({ method }: Part): boolean =>
 
 /**
  * Whether a guest who gets `next` has no use for `earlier`, which is about the
- * same `calendarObjectId`. A cancellation stays when `next` is about a newer
- * event under that id, because the guest still has the older one. An answer
- * stays when `next` answers for another date.
+ * same `calendarObjectId`. An invitation stays when `next` cancels one date of
+ * it, because the guest still has to get the other dates. A cancellation stays
+ * when `next` is about a newer event under that id, because the guest still has
+ * the older one. An answer stays when `next` answers for another date.
  */
 const isOvertaken = async (earlier: Part, next: Part): Promise<boolean> =>
 	earlier.recipient === next.recipient &&
 	isReply(earlier) === isReply(next) &&
-	(earlier.method === CalendarInviteMethod.Request ||
+	((earlier.method === CalendarInviteMethod.Request &&
+		!(await isAboutOneDate(next.icalData))) ||
 		(await messageSubjectOf(earlier.icalData)) ===
 			(await messageSubjectOf(next.icalData)));
 

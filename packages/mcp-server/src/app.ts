@@ -1,3 +1,9 @@
+import type { ConnectedApp } from "@remit/auth-service/connected-apps";
+import {
+	describeScopes,
+	MCP_OPERATOR_SCOPE,
+	MCP_SCOPES,
+} from "@remit/auth-service/scopes";
 import { extractBearerToken } from "@remit/auth-service/verifier";
 import { z } from "zod";
 import {
@@ -18,16 +24,10 @@ import {
 	mcpResource,
 	PROTECTED_RESOURCE_METADATA_PATH,
 } from "./auth/authorization-server.js";
-import {
-	describeScopes,
-	MCP_OPERATOR_SCOPE,
-	MCP_SCOPES,
-} from "./auth/scopes.js";
 import type { TokenVerifier } from "./auth/token-verifier.js";
 import type { McpDeps } from "./deps.js";
 import { errorPage, pageError } from "./pages/render.js";
 import {
-	type ConnectedAppGrant,
 	connectedAppsView,
 	consentView,
 	deviceView,
@@ -112,9 +112,11 @@ const connectedAppsSchema = z.object({
 	apps: z.array(
 		z.object({
 			clientId: z.string(),
-			clientName: z.string(),
-			scopes: z.array(z.string()),
-			connectedAt: z.coerce.date(),
+			name: z.string(),
+			permissions: z.array(
+				z.object({ scope: z.string(), description: z.string() }),
+			),
+			connectedAt: z.number(),
 		}),
 	),
 });
@@ -390,7 +392,7 @@ export const createMcpPages = ({
 
 	const listConnectedApps = async (
 		request: Request,
-	): Promise<ConnectedAppGrant[] | Response> => {
+	): Promise<ConnectedApp[] | Response> => {
 		const response = await authRoutes.connectedApps(request.headers);
 		if (response.status === 401) {
 			await response.body?.cancel();
@@ -419,7 +421,7 @@ export const createMcpPages = ({
 		const before = await listConnectedApps(request);
 		if (before instanceof Response) return before;
 		const name =
-			before.find((app) => app.clientId === clientId)?.clientName ?? clientId;
+			before.find((app) => app.clientId === clientId)?.name ?? clientId;
 		const response = await authRoutes.revokeClient(request.headers, clientId);
 		if (response.status === 401) return toLogin(CONNECTED_APPS_PATH);
 		if (!response.ok) {

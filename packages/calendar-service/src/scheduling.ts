@@ -10,6 +10,7 @@ import { overridesBySlot } from "./expand.js";
 import {
 	type ParsedCalendar,
 	parseCalendar,
+	parseEventPart,
 	serializeCalendar,
 } from "./parse.js";
 import {
@@ -19,6 +20,7 @@ import {
 	PARTSTAT_OF_ANSWER,
 } from "./participation.js";
 import { readString } from "./project.js";
+import { eventPartOf } from "./scope.js";
 
 /** A person as the scheduling lines name them. */
 export interface CalendarPerson {
@@ -238,7 +240,7 @@ export interface SchedulingMessageInput {
 	 * ATTENDEE it carries.
 	 */
 	attendee: CalendarPerson;
-	/** A REPLY to one occurrence names it here; `""` answers the series. */
+	/** The one date a REPLY or CANCEL is about; `""` for the whole event. */
 	recurrenceId: string;
 	collectionTimezone: string;
 }
@@ -248,6 +250,22 @@ export interface SchedulingMessage {
 	sequence: number;
 	summary: string;
 }
+
+/** One date of a series alone, as its `master`. */
+const oneDateOf = async (
+	icalData: string,
+	collectionTimezone: string,
+	recurrenceId: string,
+): Promise<ParsedCalendar> => {
+	const part = await eventPartOf(icalData, collectionTimezone, recurrenceId);
+	const parsed = part.ok ? await parseEventPart(part.value) : part;
+	if (!parsed.ok) {
+		throw new Error(
+			`the series has no date ${recurrenceId} to send: ${parsed.error.message}`,
+		);
+	}
+	return parsed.value;
+};
 
 /**
  * The VCALENDAR one scheduling message carries (RFC 5546), built from the
@@ -259,7 +277,11 @@ export const buildSchedulingMessage = async (
 	icalData: string,
 	input: SchedulingMessageInput,
 ): Promise<SchedulingMessage> => {
-	const calendar = await parsedOrThrow(icalData);
+	const { collectionTimezone, recurrenceId } = input;
+	const calendar =
+		recurrenceId === ""
+			? await parsedOrThrow(icalData)
+			: await oneDateOf(icalData, collectionTimezone, recurrenceId);
 	const { component } = calendar;
 	component.removeAllProperties("method");
 	component.addPropertyWithValue("method", ICAL_METHOD[input.method]);
@@ -267,18 +289,7 @@ export const buildSchedulingMessage = async (
 	const stamp = ICAL.Time.fromJSDate(input.now, true);
 	const attendee = normalized(input.attendee.email);
 
-	let events = eventsOf(calendar);
-	if (
-		input.method === CalendarInviteMethod.Reply &&
-		input.recurrenceId !== ""
-	) {
-		events = eventsAt(calendar, input.collectionTimezone, input.recurrenceId);
-		for (const event of eventsOf(calendar)) {
-			if (!events.includes(event)) component.removeSubcomponent(event);
-		}
-	}
-
-	for (const event of events) {
+	for (const event of eventsOf(calendar)) {
 		event.removeAllProperties("dtstamp");
 		event.addPropertyWithValue("dtstamp", stamp);
 		if (input.method === CalendarInviteMethod.Cancel) {

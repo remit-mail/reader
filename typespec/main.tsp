@@ -112,6 +112,35 @@ namespace RemitApi {
   }
 
   // ============================================
+  // Connected App Operations
+  // ============================================
+
+  @route("/connected-apps")
+  namespace ConnectedAppOperations {
+    @doc("List the apps connected to your mail, with what each may do. 404 on a server that has no connector.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("One connected app must not see the others, so the list stays on the screen.")
+    @get
+    op listConnectedApps():
+      | ConnectedAppListResponse
+      | NotFoundError
+      | UnauthorizedError;
+
+    @doc("Disconnect an app from your mail. Its next call is refused. An app that is already gone counts as disconnected. 404 only on a server that has no connector.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("One connected app must not sign out the others, so it stays on the screen.")
+    @delete
+    @route("/{clientId}")
+    op disconnectApp(
+      @doc("The `clientId` of the app in the list.")
+      @path
+      clientId: string,
+    ): NoContent | NotFoundError | UnauthorizedError;
+  }
+
+  // ============================================
   // Configuration Operations
   // ============================================
 
@@ -410,10 +439,9 @@ namespace RemitApi {
       @doc("Permanently delete the mail in the folder with it. Default: false")
       @query(#{ explode: true })
       @harmlessWhen(false)
-      @needsPerson
       permanent?: boolean = false,
 
-      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @minValue(0)
       @query(#{ explode: true })
@@ -1564,7 +1592,7 @@ namespace RemitApi {
     op disconnectSignIn(
       @path accountId: UUID,
 
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be anything. A program with a token always has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
@@ -1607,12 +1635,12 @@ namespace RemitApi {
     op deleteAccount(
       @path accountId: UUID,
 
-      @doc("The email address of the account, as the user saw it in the question. With another address nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The email address of the account, as the user saw it in the question. With another address nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
 
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While the account has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out. `remit` fills it in itself.")
       @query(#{ explode: true })
       changesConfirmation?: string,
     ):
@@ -2218,7 +2246,7 @@ namespace RemitApi {
     op deleteMessages(
       @body input: DeleteMessagesInput,
 
-      @doc("The number of messages to erase, as the user saw it in the question. Only read with `permanent`. When the request has another number of messages, nothing is erased and the answer is 400. With it only messages that are in Trash are erased, and the others count in `failureCount`. A program with a token has to send it with `permanent`, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @doc("The number of messages to erase, as the user saw it in the question. Only read with `permanent`. When the request has another number of messages, nothing is erased and the answer is 400. With it only messages that are in Trash are erased, and the others count in `failureCount`. A program with a token has to send it with `permanent`, or the answer is 400. `remit` fills it in itself, unless the body comes from standard input.")
       @extension("x-remit-token-required-with", "permanent")
       @minValue(0)
       @query(#{ explode: true })
@@ -2344,7 +2372,7 @@ namespace RemitApi {
   @route("/calendar-suggestions/{suggestionId}")
   namespace CalendarSuggestionActionOperations {
     @doc("""
-      Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. The organizer gets no mail.
+      Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. When it cancels one date of a series, only that date is taken out. The organizer gets no mail.
 
       When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, `change` says how that stands. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider doesn't have it, or Remit can't pass the answer on, `change` is `Refused` with the reason and `answersIn` is absent. Accept it again to put it in another calendar.
 
@@ -2354,7 +2382,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Accept into the calendar in `answersIn` when it is there: its provider then tells the organizer. Otherwise the organizer gets no mail.")
+    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. A cancellation of one date takes only that date out. Accept into the calendar in `answersIn` when it is there: its provider then tells the organizer. Otherwise the organizer gets no mail.")
     @commandName("suggestions accept")
     @toolEffect(ToolEffect.Change)
     @post

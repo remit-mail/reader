@@ -29,7 +29,11 @@ export const calendarAddressOf = (value: unknown): string =>
 
 /** The addresses that are the reader, lower-cased once for every comparison. */
 export const selfAddressSet = (addresses: readonly string[]): Set<string> =>
-	new Set(addresses.map((address) => address.trim().toLowerCase()));
+	new Set(
+		addresses
+			.map((address) => address.trim().toLowerCase())
+			.filter((address) => address !== ""),
+	);
 
 const STATUS_BY_PARTSTAT: Record<
 	string,

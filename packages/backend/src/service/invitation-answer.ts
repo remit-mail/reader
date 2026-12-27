@@ -279,12 +279,14 @@ export const answerPlaces = async (
 				? readEvent(collection, standIn)
 				: null,
 		);
+		// The cancellation of one date can't be read as an event, and the answer to
+		// its series stays.
+		const invitation = await parseCalendar(icalData);
+		if (!invitation.ok) return NOWHERE;
 		// The provider takes a cancelled event out by itself, but never had this one.
 		if (method === CalendarInviteMethod.Cancel) {
 			return { ...NOWHERE, replaced: waiting };
 		}
-		const invitation = await parseCalendar(icalData);
-		if (!invitation.ok) return NOWHERE;
 
 		const isRefused = waiting?.change?.state === CalendarChangeState.Refused;
 		const recurs = hasRecurrence(invitation.value);

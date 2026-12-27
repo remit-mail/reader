@@ -447,6 +447,88 @@ describe("a v0.9.22 remit.db migrated in place", () => {
 	});
 });
 
+describe("a v0.9.22 remit.db with a mailbox that was removed", () => {
+	test("loses what the removed mailbox left, and nothing of a living one", () => {
+		const path = freshPath();
+		seedV0922(path);
+		const sqlite = openFile(path, "create");
+		const mailbox = (
+			accountId: string,
+			accountConfigId: string,
+			deletedAt: number | null,
+		): void => {
+			insert(sqlite, "account", {
+				account_id: accountId,
+				account_config_id: accountConfigId,
+				...MICROSOFT_SIGN_IN,
+				username: "me@example.test",
+				email: "me@example.test",
+				password_hash: "password-ciphertext",
+				smtp_host: "smtp.example.test",
+				smtp_username: "me@example.test",
+				smtp_password_hash: "smtp-password-ciphertext",
+				last_error: "me@example.test did not sign in",
+				deleted_at: deletedAt,
+			});
+			insert(sqlite, "account_setting", {
+				account_setting_id: `signature-${accountId}`,
+				account_config_id: accountConfigId,
+				name: `signature.plainText#${accountId}`,
+			});
+		};
+		mailbox("living", "cfg-1", null);
+		mailbox("removed", "cfg-1", 1_700_000_000_000);
+		mailbox("living-elsewhere", "cfg-2", null);
+		for (const [id, name] of [
+			["of-the-person", "theme"],
+			["of-somebody-else", "signature.plainText#removed"],
+		]) {
+			insert(sqlite, "account_setting", {
+				account_setting_id: id,
+				account_config_id: id === "of-the-person" ? "cfg-1" : "cfg-2",
+				name,
+			});
+		}
+		sqlite.close();
+
+		const living = `SELECT ${rows(path, "SELECT name FROM pragma_table_info('account')").map(firstValue).join(", ")} FROM account WHERE deleted_at IS NULL ORDER BY account_id`;
+		const kept =
+			"SELECT * FROM account_setting WHERE account_setting_id <> 'signature-removed' ORDER BY 1";
+		const before = [rows(path, living), rows(path, kept)];
+		assert.deepEqual(
+			before.map((held) => held.length),
+			[3, 4],
+		);
+
+		migrateSqliteFiles(sameFile(path), ROOT, quiet);
+
+		assert.deepEqual([rows(path, living), rows(path, kept)], before);
+		assert.equal(rows(path, "SELECT * FROM account_setting").length, 4);
+		assert.deepEqual(
+			rows(
+				path,
+				"SELECT account_id, username, email, password_hash, oauth_refresh_token_hash, granted_scopes, imap_host, smtp_host, smtp_username, smtp_password_hash, last_error, deleted_at FROM account WHERE deleted_at IS NOT NULL",
+			),
+			[
+				{
+					account_id: "removed",
+					username: "",
+					email: "",
+					password_hash: null,
+					oauth_refresh_token_hash: null,
+					granted_scopes: "[]",
+					imap_host: "",
+					smtp_host: "",
+					smtp_username: "",
+					smtp_password_hash: null,
+					last_error: null,
+					deleted_at: 1_700_000_000_000,
+				},
+			],
+		);
+	});
+});
+
 describe("an account's sign-in with a provider", () => {
 	test("is on one live row, and free again once that row is deleted", () => {
 		const sqlite = openMemorySqlite();

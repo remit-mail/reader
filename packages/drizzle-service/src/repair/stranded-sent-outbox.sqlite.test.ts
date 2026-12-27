@@ -104,7 +104,7 @@ describe("outbox rows stranded at sent", () => {
 		assert.equal(report.settled, 1);
 		const row = read("stranded");
 		assert.equal(row?.status, "unfiled");
-		assert.match(String(row?.last_error), /not filed/);
+		assert.match(String(row?.last_error), /couldn't store a copy in Sent/);
 	});
 
 	test("a second run writes nothing", async () => {

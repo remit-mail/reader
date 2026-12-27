@@ -147,7 +147,7 @@ describe("finding the row of a sighted mail", () => {
 		);
 		assert.deepEqual(
 			placed.map(({ messageId }) => messageId),
-			["listed", "in doubt"],
+			["in doubt", "listed"],
 		);
 	});
 

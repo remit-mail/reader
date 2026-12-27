@@ -28,12 +28,17 @@ import {
 } from "./scheduling.js";
 import type { RecurrenceScopeValue, ScopedWrite } from "./scope.js";
 
-type Account = Pick<AccountItem, "accountId" | "email" | "syncedServices">;
+type Account = Pick<
+	AccountItem,
+	"accountId" | "email" | "syncedServices" | "deletedAt"
+>;
 
 /** Whether an account can send: a scheduling message goes out as mail. */
 export const sendsMail = (
-	account: Pick<AccountItem, "syncedServices">,
-): boolean => account.syncedServices.includes(AccountService.Mail);
+	account: Pick<AccountItem, "syncedServices" | "deletedAt">,
+): boolean =>
+	account.deletedAt === undefined &&
+	account.syncedServices.includes(AccountService.Mail);
 
 /**
  * The account invitations go out from by default: the one the reader set, while
@@ -110,22 +115,6 @@ const personAmong = (
 	);
 	return (email) => byEmail.get(email) ?? { email, displayName: "" };
 };
-
-/**
- * What a delete sends. Removing the whole event cancels it for every guest.
- * Removing one occurrence or the rest of a series leaves an event behind, and
- * the guests get that event — with the EXDATE or the shortened rule — rather
- * than a cancellation of a series that still exists.
- */
-export const planDeleteFanOut = (
-	removedWhole: boolean,
-	guests: readonly string[],
-): { method: SchedulingMethod; recipients: string[] } => ({
-	method: removedWhole
-		? CalendarInviteMethod.Cancel
-		: CalendarInviteMethod.Request,
-	recipients: [...new Set(guests)],
-});
 
 /** One message to queue: about which stored resource, to whom, saying what. */
 export interface SchedulingSendPlan {
@@ -496,14 +485,56 @@ export const planUpdateSends = async <A extends Account>(
 	};
 };
 
+/**
+ * The series a delete of this and following leaves. It ends earlier, so SEQUENCE
+ * moves past the last revision. Somebody else's series keeps the revision its
+ * organizer gave it.
+ */
+export const shapeShortenedSeries = async (
+	write: ScopedWrite,
+	{ master }: ParsedCalendar,
+	accounts: readonly Account[],
+): Promise<ScopedWrite> => {
+	const organizer = organizerOf(master);
+	const self = selfAddressSet(accounts.map((account) => account.email));
+	return write.kind === "Replace" && self.has(organizer)
+		? { kind: "Replace", icalData: await bumpSequence(write.icalData) }
+		: write;
+};
+
+/**
+ * What a delete tells every guest, as Google Calendar and Outlook do. A series
+ * that ends earlier is sent as it is now. The whole event or one date alone is
+ * cancelled, with a SEQUENCE past the one the guests have. A stored series keeps
+ * its own then: the guests still have that one, and answer it.
+ */
+const deleteMessageOf = async (
+	original: StoredResource,
+	remaining: StoredResource | null,
+	recurrenceId: string,
+): Promise<
+	Pick<SchedulingSendPlan, "method" | "icalData" | "recurrenceId">
+> => {
+	if (remaining !== null && recurrenceId === "") {
+		const { icalData } = remaining;
+		return { method: CalendarInviteMethod.Request, icalData, recurrenceId };
+	}
+	return {
+		method: CalendarInviteMethod.Cancel,
+		icalData: await bumpSequence(original.icalData),
+		recurrenceId: remaining === null ? "" : recurrenceId,
+	};
+};
+
 /** The messages a delete owes, only on an event the reader organizes. */
-export const planDeleteSends = <A extends Account>(
+export const planDeleteSends = async <A extends Account>(
 	calendar: ParsedCalendar,
 	accounts: readonly A[],
 	original: StoredResource,
 	remaining: StoredResource | null,
 	collectionTimezone: string,
-): SchedulingSends<A> | null => {
+	recurrenceId: string,
+): Promise<SchedulingSends<A> | null> => {
 	const self = selfAddressSet(accounts.map((account) => account.email));
 	const storedOrganizer = organizerOf(calendar.master);
 	const guests = guestPeopleOf(calendar);
@@ -511,23 +542,16 @@ export const planDeleteSends = <A extends Account>(
 		? accountByAddress(accounts, storedOrganizer)
 		: undefined;
 	if (!organizer || guests.length === 0) return null;
-	const fanOut = planDeleteFanOut(
-		remaining === null,
-		guests.map((guest) => guest.email),
-	);
-	const source = remaining ?? original;
+	const message = await deleteMessageOf(original, remaining, recurrenceId);
+	const recipients = [...new Set(guests.map((guest) => guest.email))];
 	return {
 		from: organizer,
-		plans: fanOut.recipients.map(personAmong(guests)).map((person) => {
-			return {
-				method: fanOut.method,
-				calendarObjectId: original.calendarObjectId,
-				icalData: source.icalData,
-				collectionTimezone,
-				recipient: person,
-				attendee: person,
-				recurrenceId: "",
-			};
-		}),
+		plans: recipients.map(personAmong(guests)).map((person) => ({
+			...message,
+			calendarObjectId: original.calendarObjectId,
+			collectionTimezone,
+			recipient: person,
+			attendee: person,
+		})),
 	};
 };

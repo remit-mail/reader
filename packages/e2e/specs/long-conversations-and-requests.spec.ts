@@ -88,6 +88,7 @@ const HIGHEST = {
 		"POST /messages/flags": 1,
 	},
 	comeBackToNewMailInTwoAccounts: {
+		"GET /outbox": 1,
 		"GET /sidebar": 1,
 		"GET /threads": 1,
 		"GET /threads (count)": 1,

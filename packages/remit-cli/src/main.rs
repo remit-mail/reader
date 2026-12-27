@@ -19,7 +19,6 @@ mod tidy;
 mod upgrade;
 mod writing;
 
-use api::cli::Effect;
 use api::client::{ExportConfig, GetConfig, GetMailbox, ListAccountOpenChanges};
 use api::http::{Client, Error, Operation, Reply};
 use api::runtime::visible;
@@ -30,7 +29,7 @@ use clap_complete::Shell;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use store::{Place, SignIn};
@@ -335,7 +334,8 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
 }
 
 /// What the server wants to hear before it erases something for good. A person sees it above
-/// the question that the command asks. A script has to say it with `--confirmation`.
+/// the question that the command asks, and `--force` only skips that question: when it is no
+/// longer right, the server refuses.
 /// A mail account can need a second one, for its open calendar changes.
 fn confirmation(
     session: &Session,
@@ -356,9 +356,8 @@ fn confirmation(
     if is_folder && !is_on(value("permanent")) {
         return Ok(Some(Confirmation::of("0".to_owned())));
     }
-    let is_for_person = matches!(command.effect, Effect::DestroyByPerson(_));
-    let is_asked = is_for_person || !arguments.get_flag("yes");
-    if !is_asked || !std::io::stdin().is_terminal() {
+    // Nobody can answer, so the command stops at its question by itself.
+    if !arguments.get_flag("force") && !mail::can_ask() {
         return Ok(None);
     }
     // One of its own, because the connections of a client end with the runtime that made them.
@@ -366,8 +365,11 @@ fn confirmation(
     let (what, confirmation) = match command.name[0] {
         "messages" => {
             let input = arguments.get_one::<String>("input");
-            // A pipe can be read only once, and the command reads it.
-            let input = input.filter(|path| Path::new(path).is_file());
+            // A pipe can be read only once, and the command reads it. The server then asks for
+            // `--confirmation`.
+            if input.is_some_and(|path| !Path::new(path).is_file()) {
+                return Ok(None);
+            }
             let input = input.and_then(|path| std::fs::read_to_string(path).ok());
             // The command itself says what is wrong with the file.
             let body: Value = input

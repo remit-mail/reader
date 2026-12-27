@@ -42,6 +42,11 @@ export class SmtpConnectionError extends Error {
 		this.kind = kind;
 		this.afterData = afterData;
 	}
+
+	/** The server's own words, when it gave any. */
+	get response(): string | undefined {
+		return (this.cause as SmtpFailure | undefined)?.response?.trim();
+	}
 }
 
 /** The server doesn't have the STARTTLS that the account needs. Asking again gets the same answer. */
@@ -410,6 +415,7 @@ export const sendMail = async (
 				smtpCode !== undefined && smtpCode >= 400 && smtpCode < 500;
 			return {
 				success: false,
+				response: error.response?.trim(),
 				error,
 				smtpCode,
 				isTransient,

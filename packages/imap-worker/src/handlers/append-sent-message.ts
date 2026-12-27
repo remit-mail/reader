@@ -8,8 +8,12 @@ import {
 } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
+import { serverResponseText } from "@remit/mailbox-service/imapflow-connection";
 import { OutboxAttachmentUnavailableError } from "@remit/mailbox-service/outbox-attachment-content";
-import type { IImapConnection } from "@remit/mailbox-service/types";
+import {
+	type IImapConnection,
+	MailConnectionError,
+} from "@remit/mailbox-service/types";
 import {
 	buildMailMessage,
 	renderRawMessage,
@@ -22,18 +26,25 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
 const UNFILED_NO_SENT_MAILBOX =
-	"Sent, but not filed: this account has no folder appointed to the Sent role and none that a Sent folder could be recognised by. Appoint one in the account's folder settings and later messages will be filed there.";
+	"This message was sent, but remit found no Sent folder in this account for the copy. Choose one in Settings for your next messages.";
 
 const UNFILED_SIGNED_OUT =
-	"Sent, but not filed: this account has to be signed in again before a copy can be stored in Sent.";
+	"This message was sent, but remit couldn't store a copy in Sent, because this account has to sign in again. Do that in Settings → Accounts for your next messages.";
 
 const ROW_SURVIVED_ITS_DELETE =
 	"Sent message was filed but its outbox row survived its delete and stays hidden until the boot-time repair";
 
-const unfiledAppendRefused = (fullPath: string, error: unknown): string =>
-	error instanceof OutboxAttachmentUnavailableError
-		? `Sent, but not filed: the copy for ${fullPath} could not be built because ${error.answer}.`
-		: `Sent, but not filed: the mail server refused to store a copy in ${fullPath} (${error instanceof Error ? error.message : String(error)}).`;
+const unfiledNotStored = (fullPath: string, error: unknown): string => {
+	const sent = `This message was sent, but remit couldn't store a copy in ${fullPath}`;
+	if (error instanceof OutboxAttachmentUnavailableError) {
+		return `${sent}, because "${error.filename}" could not be read. You don't need to send it again.`;
+	}
+	const response = error instanceof Error ? serverResponseText(error) : "";
+	const said = response && ` The server said: ${response}`;
+	return error instanceof MailConnectionError && error.kind === "auth"
+		? `${sent}, because the mail server refused the sign-in. Check the password of this account in Settings for your next messages.${said}`
+		: `${sent}. You don't need to send it again.${said}`;
+};
 
 type WithConnection = <T>(
 	work: (connection: IImapConnection) => Promise<T>,
@@ -203,7 +214,7 @@ export const handleAppendSentMessage = async (
 				error === undefined
 					? settleUnfiled(UNFILED_SIGNED_OUT)
 					: settleUnfiled(
-							unfiledAppendRefused(fullPath, error),
+							unfiledNotStored(fullPath, error),
 							`${fullPath}: ${String(error)}`,
 						),
 			run: async (withConnection) => {

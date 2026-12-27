@@ -646,7 +646,9 @@ describe("a deleted event in a connected calendar", () => {
 
 		await remove(object, {}, on(DAY_2));
 
-		assert.match((await stored(object)).icalData, /EXDATE/);
+		const left = await stored(object);
+		assert.match(left.icalData, /EXDATE/);
+		assert.equal(left.sequence, object.sequence);
 		const change = await openChange(object);
 		assert.deepEqual([change.kind, change.recurrenceId], ["Delete", DAY_2]);
 		assert.match(change.baseIcalData, /RECURRENCE-ID/);
@@ -660,9 +662,11 @@ describe("a deleted event in a connected calendar", () => {
 		await remove(object, {}, on(DAY_3, "Following"));
 
 		assert.equal((await list()).length, 2);
+		const left = await stored(object);
+		assert.equal(left.sequence, object.sequence);
 		const change = await openChange(object);
 		assert.deepEqual([change.kind, change.recurrenceId], ["Put", ""]);
-		assert.equal(change.icalData, (await stored(object)).icalData);
+		assert.equal(change.icalData, left.icalData);
 		assert.notEqual(change.icalData, change.baseIcalData);
 	});
 });

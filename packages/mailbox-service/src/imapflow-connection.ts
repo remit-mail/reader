@@ -1641,7 +1641,7 @@ const buildImapAuth = (
  * dropping the text leaves the account card telling the user to do the one
  * thing that cannot help.
  */
-const serverResponseText = (error: Error): string => {
+export const serverResponseText = (error: Error): string => {
 	const text = (error as { responseText?: unknown }).responseText;
 	return typeof text === "string" ? text.trim() : "";
 };
@@ -1713,11 +1713,14 @@ const classifyImapError = (
 				`The IMAP server takes no login right now: [${serverResponseCode}] ${serverText}`.trim(),
 			);
 		}
-		return new MailConnectionError(
-			"auth",
-			serverText
-				? `IMAP authentication failed: ${serverText}`
-				: "IMAP authentication failed",
+		return Object.assign(
+			new MailConnectionError(
+				"auth",
+				serverText
+					? `IMAP authentication failed: ${serverText}`
+					: "IMAP authentication failed",
+			),
+			{ responseText: serverText },
 		);
 	}
 

@@ -58,6 +58,7 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				}),
 				operator: async () => false,
 				peopleDirectory: async () => null,
+				connectedApps: async () => null,
 			},
 			"sync-test",
 		);

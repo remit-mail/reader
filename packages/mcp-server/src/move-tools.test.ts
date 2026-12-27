@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { processOrganizeJob } from "@remit/account-worker/organize-job";
+import { MCP_RULES_SCOPE } from "@remit/auth-service/scopes";
 import { filterRuleFromClauses, type MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { MailboxSpecialUse, MessageStatus } from "@remit/domain-enums";
@@ -12,7 +13,6 @@ import {
 } from "@remit/imap-worker/test-helpers/test-world";
 import { noopLogger } from "@remit/logger";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
-import { MCP_RULES_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { encodeMoveCursor } from "./move-cursor.js";
 import { createMcpHandler } from "./server.js";

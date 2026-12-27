@@ -150,7 +150,7 @@ export interface IMessageRepository {
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
-	 * Where the `active` rows of {@link listByUids} stand, lowest UID first. Any number
+	 * Where the `active` rows of {@link listByUids} stand, highest UID first. Any number
 	 * of rows can have the UID 0, so this reads the first `limit`.
 	 */
 	listActivePlacements(

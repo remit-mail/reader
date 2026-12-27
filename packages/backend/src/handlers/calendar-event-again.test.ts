@@ -135,15 +135,9 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				by as never,
 			)) as unknown as Answer;
 
-		const somebody = async (): Promise<{
-			by: Caller;
-			calendar: string;
-			account: string;
-		}> => {
-			const sub = base36uuid();
-			const accountConfigId = deriveAccountConfigId(sub);
-			await client.accountConfig.create({ accountConfigId, userId: sub });
-			const account = await client.account.create({
+		const addMailbox = (accountConfigId: string, id?: string) =>
+			client.account.create({
+				accountId: id,
 				accountConfigId,
 				username: OWN,
 				email: OWN,
@@ -156,6 +150,16 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				isActive: true,
 				connectionState: ConnectionState.Authenticated,
 			});
+
+		const somebody = async (): Promise<{
+			by: Caller;
+			calendar: string;
+			account: string;
+		}> => {
+			const sub = base36uuid();
+			const accountConfigId = deriveAccountConfigId(sub);
+			await client.accountConfig.create({ accountConfigId, userId: sub });
+			const account = await addMailbox(accountConfigId);
 			const { outboxMessage, calendarStore } = client;
 			const openQueue = () =>
 				new OutboxQueueService({
@@ -472,7 +476,8 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				await failing(remove(event));
 				await remove(event)();
 
-				await check([`Cancel ${ANNA}`, `Cancel ${BEN}`, `Cancel ${CLEO}`]);
+				await check(CANCELLED);
+				assert.equal(lastPart.get(BEN)?.sequence, event.sequence + 1);
 				assert.deepEqual(await events(), []);
 			});
 		});
@@ -559,6 +564,16 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			await create({ eventId, attendees: [] })();
 			await deliver();
 			assert.deepEqual(mails.sort(), [`Cancel ${ANNA}`, `Cancel ${BEN}`]);
+		});
+
+		it("still changes an event when its organizer's mailbox was removed and added again", async () => {
+			await create()();
+			const [event] = await events();
+			await client.account.markRemoved(accountId, 1);
+			// After the removed one in the order in which the rows are read.
+			await addMailbox(caller.identity.accountConfigId, "z".repeat(25));
+			const { statusCode } = await update(event, { summary: "Late lunch" })();
+			assert.equal(statusCode, undefined);
 		});
 
 		it("doesn't mix up two people who use the same id", async () => {
@@ -854,30 +869,100 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			});
 		});
 
-		it("keeps the mails about a date that was taken out in the Outbox, and sends them at the next save of the series", async () => {
-			const event = await create(WEEKLY)();
-			await deliver();
-			mails = [];
-			const removeDate: Try = () =>
+		const removeDates =
+			(
+				event: CalendarObjectItem,
+				scope: string,
+				recurrenceId = "2026-09-09T10:00:00Z",
+			): Try =>
+			() =>
 				ask(deleteEvent as never, {
 					...addressed(event),
-					query: {
-						calendarId,
-						scope: "This",
-						recurrenceId: "2026-09-09T10:00:00Z",
-					},
+					query: { calendarId, scope, recurrenceId },
 				});
 
-			await savedWithoutReaching(2, removeDate);
-			assert.deepEqual(await outbox(), [`${BEN} failed`]);
-			await update(await read(event), LUNCH)();
+		for (const [what, scope, method] of [
+			["cancels one date alone", "This", "Cancel"],
+			["sends the series that ends earlier", "Following", "Request"],
+		]) {
+			it(`${what} for every guest once`, async () => {
+				await afterEveryError(async (failing, check) => {
+					const event = await create(WEEKLY)();
+					await deliver();
+					mails = [];
+
+					await failing(removeDates(event, scope));
+					await removeDates(event, scope)();
+					// Dates that are gone can't be deleted again. The next save sends what is left.
+					await update(await read(event), { summary: "Lunch" })();
+
+					await check([ANNA, BEN, CLEO].map((guest) => `${method} ${guest}`));
+					const told = lastPart.get(BEN);
+					assert.equal(told?.sequence, event.sequence + 1);
+					const text = told?.icalData ?? "";
+					const [, ...parts] = text.split("BEGIN:VEVENT");
+					assert.equal(parts.length, 1);
+					assert.equal(
+						/RECURRENCE-ID:20260909T100000Z/.test(text),
+						scope === "This",
+					);
+					assert.equal(
+						/RRULE:.*UNTIL=20260909T095959Z/.test(text),
+						scope === "Following",
+					);
+					assert.equal(/RRULE/.test(text), scope === "Following");
+				});
+			});
+		}
+
+		it("cancels the whole event when its last date is deleted", async () => {
+			const event = await create({ recurrenceRule: "FREQ=WEEKLY;COUNT=2" })();
+			await removeDates(event, "This")();
+			await deliver();
+			mails = [];
+
+			await removeDates(await read(event), "This", LUNCH.start)();
 			await deliver();
 
-			assert.deepEqual(mails.sort(), [
-				`Request ${ANNA}`,
-				`Request ${BEN}`,
-				`Request ${CLEO}`,
-			]);
+			assert.deepEqual(mails.sort(), CANCELLED);
+			const told = lastPart.get(BEN);
+			assert.equal(told?.sequence, event.sequence + 1);
+			assert.doesNotMatch(told?.icalData ?? "", /RECURRENCE-ID/);
+		});
+
+		it("still takes the answers to a series that one date was deleted of", async () => {
+			const event = await create(WEEKLY)();
+			await removeDates(event, "This")();
+
+			const left = await read(event);
+			assert.equal(left.sequence, event.sequence);
+			const outcome = await recordCalendarReply(client.calendarStore, {
+				accountConfigId: caller.identity.accountConfigId,
+				selfAddresses: [OWN],
+				icalData: answerOf(ANNA, event.icalUid, ""),
+			});
+			assert.equal(outcome, "Recorded");
+		});
+
+		it("keeps an invitation that never went out when one date is deleted", async () => {
+			const event = await savedWithoutReaching(2, create(WEEKLY));
+			await removeDates(event, "This")();
+			await deliver();
+			assert.deepEqual(await outbox(), [`${BEN} failed`]);
+			mails = [];
+
+			await update(await read(event), { summary: "Dinner" })();
+			await deliver();
+
+			assert.deepEqual(
+				mails.sort(),
+				[ANNA, BEN, CLEO].map((guest) => `Request ${guest}`),
+			);
+			assert.match(
+				lastPart.get(BEN)?.icalData ?? "",
+				/EXDATE:20260909T100000Z/,
+			);
+			assert.deepEqual(await outbox(), []);
 		});
 
 		it("leaves a mail that may have arrived to the person, whatever its last send said", async () => {

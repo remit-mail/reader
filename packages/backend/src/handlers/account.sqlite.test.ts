@@ -946,7 +946,9 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 				lastError,
 			});
 		const mail = await blocked(PASSWORD_NEEDED_TO_SEND);
-		const other = await blocked("SMTP not configured for this account");
+		const other = await blocked(
+			"This account has no mail server to send with.",
+		);
 
 		const waiting = bodyOf<AccountResponse>(
 			await patch(account.accountId, appForm),
