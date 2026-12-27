@@ -19,6 +19,7 @@ import {
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
 	mayBeErased,
+	REFUSED_SYNC_STATUS,
 	recognisedUids,
 	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
@@ -47,7 +48,7 @@ const UNTOUCHED: HandedBackAs = {
 };
 
 const NOT_DELETED: HandedBackAs = {
-	syncStatus: MessageSyncStatus.abandoned,
+	syncStatus: REFUSED_SYNC_STATUS,
 	abandonedMutation: MessageMutation.delete,
 };
 
