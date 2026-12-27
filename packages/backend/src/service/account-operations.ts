@@ -44,6 +44,7 @@ import {
 	hasStoredCredential,
 	ownedAccount,
 	resolveConnectionCredentials,
+	saveSyncMonths,
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
@@ -178,6 +179,7 @@ export const appointFolderRoleFor = async (
 export const triggerAccountSyncSafe = async (
 	client: RemitClient<"sync">,
 	accountId: string,
+	explicitRequest = false,
 ): Promise<void> => {
 	// Best-effort: account creation must still return 200 even if the sync
 	// enqueue fails. fireAndForget catches and logs every rejection loudly with
@@ -189,6 +191,7 @@ export const triggerAccountSyncSafe = async (
 			const { eventId } = await triggerAccountSync({
 				queue: client.queues.sync,
 				accountId,
+				explicitRequest,
 			});
 			// biome-ignore lint/plugin/no-logger-info: sync-triggered-for-new-account is an audit-grade signal
 			logger.info({ accountId, eventId }, "Sync triggered for new account");
@@ -428,6 +431,10 @@ export const createAccountFor = async (
 		);
 	}
 
+	if (input.syncMonths !== undefined) {
+		await saveSyncMonths(client, newAccount, input.syncMonths);
+	}
+
 	await triggerAccountSyncSafe(client, newAccount.accountId);
 
 	return accountResponseFor(client, newAccount);
@@ -621,7 +628,8 @@ type AccountSettingField =
 	| "signaturePlainText"
 	| "signatureHtml"
 	| "outsideClassification"
-	| "outsideClassificationBaseUrl";
+	| "outsideClassificationBaseUrl"
+	| "syncMonths";
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
@@ -680,7 +688,12 @@ export const updateAccountFor = async (
 	if (answer) await accountSetting.upsertOfAccount(existing, answer);
 	if (input.password || input.smtpPassword)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
-	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
+	const isNewChoice =
+		input.syncMonths !== undefined &&
+		(await saveSyncMonths(client, existing, input.syncMonths));
+	if (getsMissingPassword || isNewChoice) {
+		await triggerAccountSyncSafe(client, accountId, isNewChoice);
+	}
 
 	// Display name and the mute flag live in per-account AccountSetting rows
 	// (RFC 032), not on the account entity. Display name upserts when supplied;

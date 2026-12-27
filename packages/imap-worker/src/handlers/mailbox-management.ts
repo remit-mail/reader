@@ -17,6 +17,7 @@ import {
 	type MailboxManagementEvent,
 	MoveBrokenOffError,
 	type RenamedFolder,
+	readSyncChoice,
 	renameOnServer,
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
@@ -92,6 +93,7 @@ export const processMailboxManagement = async (
 			mailboxes: client.mailbox,
 			messages: client.message,
 			account,
+			limit: (await readSyncChoice(client.accountSetting, account)).limit,
 		};
 		if (type === "MAILBOX_CREATE") {
 			return createOnServer(deps, folder, event.subscribe);

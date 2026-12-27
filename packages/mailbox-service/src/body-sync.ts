@@ -275,6 +275,13 @@ export interface BodySyncFolder
 	fullPath: string;
 	uidValidity: number;
 	placement: FolderPlacement;
+	/**
+	 * Mail that arrived in this folder before this moment isn't new mail when its text
+	 * comes in now: the folder is read again, for example because a person chose more
+	 * months of mail. Remit then only stores it, with its labels. A folder that was made
+	 * later is read for the first time.
+	 */
+	readAgainFrom?: number;
 }
 
 export interface PlacementConfig {
@@ -341,6 +348,8 @@ interface Arrival {
 	isChecked: boolean;
 	folderCreatedAt: number;
 	textIsLate: boolean;
+	/** See {@link BodySyncFolder.readAgainFrom}. */
+	isReadAgain: boolean;
 }
 
 /**
@@ -357,13 +366,20 @@ const folderSynced = (folder: BodySyncFolder): boolean =>
 const arrivalOf = (
 	message: Pick<MessageItem, "internalDate" | "createdAt">,
 	folder: BodySyncFolder,
-): Arrival => ({
-	placement: folder.placement,
-	internalDate: message.internalDate,
-	isChecked: folderSynced(folder) || message.internalDate > folder.createdAt,
-	folderCreatedAt: folder.createdAt,
-	textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
-});
+): Arrival => {
+	const { internalDate } = message;
+	const { createdAt, readAgainFrom = 0 } = folder;
+	const isReadAgain = createdAt < readAgainFrom && internalDate < readAgainFrom;
+	return {
+		placement: folder.placement,
+		internalDate,
+		isChecked:
+			!isReadAgain && (folderSynced(folder) || internalDate > createdAt),
+		folderCreatedAt: createdAt,
+		textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
+		isReadAgain,
+	};
+};
 
 const arrivalIn = (
 	arrivals: ReadonlyMap<string, Arrival>,
@@ -1122,9 +1138,10 @@ export class BodySyncService {
 			decidedRow.bodyStorageKey,
 		);
 
+		const staysAsItIs = arrival.textIsLate || arrival.isReadAgain;
 		let filterMove: MessageFilterMove | undefined;
 		let filterMoved = false;
-		if (filterDecision.move && !arrival.textIsLate) {
+		if (filterDecision.move && !staysAsItIs) {
 			const destinationMailboxId = filterDecision.move.destinationMailboxId;
 			// Capture the source mailbox BEFORE the move rewrites mailboxId, so the
 			// auto-moved badge can name where the filter took the message from and
@@ -1198,7 +1215,7 @@ export class BodySyncService {
 							roles: await lookups.roleMailboxes(),
 							sender: await senderPlacement(),
 							move: !filterDecision.move,
-							textIsLate: arrival.textIsLate,
+							textIsLate: staysAsItIs,
 							junkExit: {
 								state:
 									arrival.internalDate <= arrival.folderCreatedAt
@@ -1223,7 +1240,7 @@ export class BodySyncService {
 		// mark-as-read goes through — idempotent on a retry (flipFlag no-ops when
 		// the message is already \Seen), so a failure here safely re-fires on the
 		// next attempt rather than being lost behind the bodyStorageKey skip guard.
-		if (!arrival.textIsLate) {
+		if (!staysAsItIs) {
 			await this.applyUnsubscribedAutoRead(
 				messageId,
 				accountId,
@@ -1271,7 +1288,7 @@ export class BodySyncService {
 		);
 
 		// The mail is stored, so the next try skips it and can't count either.
-		if (!keptFromJunk) {
+		if (!keptFromJunk && !arrival.isReadAgain) {
 			await this.countSender(
 				lookups,
 				storedMessage,
