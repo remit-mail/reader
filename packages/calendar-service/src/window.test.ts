@@ -917,7 +917,7 @@ describe("an occurrence a client edited on its own", () => {
 		);
 
 		assert.deepEqual(
-			spans.map((span) => new Date(span.startMs).toISOString()),
+			events.map(({ startMs }) => new Date(startMs).toISOString()),
 			["2026-09-07T09:00:00.000Z", "2026-09-21T09:00:00.000Z"],
 		);
 	});
