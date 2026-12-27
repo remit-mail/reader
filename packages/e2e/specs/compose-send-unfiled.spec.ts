@@ -13,11 +13,9 @@
  *
  * The other way to make the APPEND impossible is to appoint a folder and delete
  * it off the server: what that produces is an APPEND the server refuses, which
- * is retried to the redrive budget a visibility timeout apart, and the watch
- * above the composer gives up after a minute. The row would settle long after
- * the client stopped looking and the client's half of this — the settle, the
- * reason on screen — could not be asserted at all. Nothing here is refused; the
- * account simply has no folder, which is what #824 delivered mail into.
+ * is retried to the redrive budget a visibility timeout apart, so the row would
+ * settle minutes later. Nothing here is refused; the account simply has no
+ * folder, which is what #824 delivered mail into.
  *
  * The folder made behind the app's back marks the opening sync: once it is
  * listed, that sync has enumerated the folders. Deleting Sent before then would
@@ -35,9 +33,13 @@ import {
 	listServerMailboxes,
 	listServerSubjects,
 } from "../src/imap.js";
+import {
+	outboxReason,
+	outboxRow,
+	waitForSettledOutboxRow,
+} from "../src/outbox.js";
 import { expectNoFatalOverlay } from "../src/overlay.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
-import { holdRoute } from "../src/routes.js";
 import {
 	countAcceptedMessages,
 	waitForAcceptedMessage,
@@ -45,12 +47,9 @@ import {
 
 const DESKTOP = { width: 1512, height: 864 };
 
-/** One outbox message by id: the row the watch above the composer reads. */
-const OUTBOX_DETAIL = /\/api\/outbox\/[^/?]+(?:\?|$)/;
-
 const SEND_REQUEST = /\/api\/outbox\/([^/?]+)\/send(?:\?|$)/;
 
-/** Three poll intervals, so a watch that had not stopped would have shown it. */
+/** Longer than the five seconds after which the app reads the Outbox again. */
 const QUIET_WINDOW_MS = 6_000;
 
 const SENT_FOLDER = "Sent";
@@ -134,27 +133,10 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 
 		const page = await context.newPage();
 
-		const polls: number[] = [];
-		let sentOutboxMessageId: string | undefined;
-		let watchReadUnfiledAt: number | undefined;
-
+		let outboxMessageId: string | undefined;
 		page.on("request", (request) => {
 			const send = SEND_REQUEST.exec(request.url());
-			if (request.method() === "POST" && send) sentOutboxMessageId = send[1];
-			if (request.method() === "GET" && OUTBOX_DETAIL.test(request.url())) {
-				polls.push(Date.now());
-			}
-		});
-		page.on("response", async (response) => {
-			if (response.request().method() !== "GET") return;
-			if (!OUTBOX_DETAIL.test(response.url()) || response.status() !== 200) {
-				return;
-			}
-			const row = await response
-				.json()
-				.then((body: { status?: string }) => body)
-				.catch(() => ({ status: undefined }));
-			if (row.status === "unfiled") watchReadUnfiledAt ??= Date.now();
+			if (request.method() === "POST" && send) outboxMessageId = send[1];
 		});
 
 		await page.goto("/mail");
@@ -208,32 +190,10 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 		await body.click();
 		await page.keyboard.type(BODY);
 
-		// The watch's first read lands about a tenth of a second after Send, which
-		// is inside the row's own trip from `queued` through `sent` to `unfiled`.
-		// Whichever of those three it caught was a coin toss, and the spec's
-		// answers are only about the last one — so the reads are held until the
-		// server has settled the row, and every read the watch gets is of a state
-		// the server already committed. Only the watch is held: the composer reads
-		// a saved draft before it writes to it, and that comes before the send.
-		let openTheGate: (() => void) | undefined;
-		const rowHasSettled = new Promise<void>((resolve) => {
-			openTheGate = resolve;
-		});
-		await holdRoute(page, OUTBOX_DETAIL, {
-			until: rowHasSettled,
-			when: () => sentOutboxMessageId !== undefined,
-		});
-
 		await page.getByRole("button", { name: "Send", exact: true }).click();
-
-		// Compose closing is the app saying the send was accepted, and is what
-		// leaves the watch running with nothing on screen to own its answers.
 		await expect(body).toBeHidden({ timeout: 30_000 });
 
-		await expect
-			.poll(() => sentOutboxMessageId, { timeout: 30_000 })
-			.toBeDefined();
-		const outboxMessageId = sentOutboxMessageId;
+		await expect.poll(() => outboxMessageId, { timeout: 30_000 }).toBeDefined();
 		if (!outboxMessageId) {
 			throw new Error("unreachable: the send was matched but not captured");
 		}
@@ -241,40 +201,21 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 		// `sent` is a status the row holds for well under a second on its way
 		// through; `unfiled` is where the filing stops, and it is what the user is
 		// left with.
-		//
-		// Nothing else is read before the gate opens, and this budget is under the
-		// watch's own minute: a settle that outlives the watch is a settle that
-		// took too long, and it says so here rather than as a watch that read
-		// nothing forty seconds later.
-		const settled = await waitFor(
-			() => api.getOutboxMessage(outboxMessageId),
-			(row) => row.status === "unfiled",
-			{
-				timeoutMs: 45_000,
-				what: "the outbox row to settle as sent but unfiled",
-			},
+		const settled = await waitForSettledOutboxRow(
+			api,
+			outboxMessageId,
+			"unfiled",
 		);
 		expect(settled.lastError).toBe(REASON);
 
-		openTheGate?.();
-
-		await expect
-			.poll(() => watchReadUnfiledAt !== undefined, {
-				timeout: 60_000,
-				message: "the send watch to read the unfiled outbox row",
-			})
-			.toBe(true);
-		const polledWhenSettled = polls.length;
-
-		// A settled row is an answer, not a failure: the watch stops on it and the
-		// app stays standing (#921).
+		// The message did go out, so no notice says that it wasn't.
 		await expectNoFatalOverlay(page, QUIET_WINDOW_MS);
-		expect(polls.length).toBe(polledWhenSettled);
+		await expect(
+			page.getByText(/^Message (not|may have been) sent$/),
+		).toHaveCount(0);
 
 		// The recipient's half: the message left the process. Counted under this
-		// run's own subject, because the sink is shared and never emptied — and
-		// read after the gate, because the sink is slow enough to spend the
-		// watch's minute waiting on it.
+		// run's own subject, because the sink is shared and never emptied.
 		await waitForAcceptedMessage(subject);
 		expect(await countAcceptedMessages(subject)).toBe(1);
 
@@ -292,13 +233,18 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 		}
 		expect(everythingOnTheServer).not.toContain(subject);
 
-		// The outbox row is the only copy of a delivered message, so it is listed,
-		// and it says which folder is missing and how to give the account one.
+		// The outbox row is the only copy of a delivered message, so it is listed.
+		// The opened message says which folder is missing and how to give the
+		// account one, and offers nothing that sends it a second time.
 		await page.goto("/mail/outbox");
-		const row = page.locator("[data-list-row]").filter({ hasText: subject });
-		await expect(row).toBeVisible({ timeout: 30_000 });
-		await expect(row).toContainText("Sent, not filed");
-		await expect(row).toContainText(REASON);
+		const row = outboxRow(page, subject);
+		await expect(row).toContainText("Sent, not filed", { timeout: 30_000 });
+		await row.click();
+		await expect(outboxReason(page, REASON)).toBeVisible();
+		await expect(page.getByRole("button", { name: "Delete" })).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: /^(Send again|Edit as draft)$/ }),
+		).toHaveCount(0);
 		await expectNoFatalOverlay(page);
 	});
 });
