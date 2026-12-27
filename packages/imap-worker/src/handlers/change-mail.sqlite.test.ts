@@ -4,7 +4,11 @@ import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
 import { eraseMails, moveMails } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
-import type { EraseMailEvent, MoveMailEvent } from "../events.js";
+import type {
+	EraseMailEvent,
+	MailboxManagementEvent,
+	MoveMailEvent,
+} from "../events.js";
 import {
 	mail,
 	openStore,
@@ -12,6 +16,7 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleEraseMail } from "./erase-mail.js";
+import { processMailboxManagement } from "./mailbox-management.js";
 import { handleMoveMail } from "./move-mail.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -428,5 +433,47 @@ describe("one way to erase mail", () => {
 		await s.settle();
 		assert.equal(s.w.imap.uids("Trash").length, 2);
 		assert.equal(await s.notMade(m), "delete");
+	});
+});
+
+describe("deleting a folder beside a move", () => {
+	const deleteProjects = async (s: Setup) => {
+		await s.w.client.mailboxQueue.deleteMailbox(
+			s.projects.mailboxId,
+			s.w.account.accountId,
+			{ permanent: true },
+		);
+		return s.w.queue.sent
+			.map(({ body }) => body)
+			.filter(({ type }) => type === "MAILBOX_DELETE")
+			.at(-1) as unknown as MailboxManagementEvent;
+	};
+	const run = (s: Setup, event: MailboxManagementEvent) =>
+		processMailboxManagement(event, s.w.ctx(), 1, async () => 3);
+
+	for (const way of ["out", "in"] as const) {
+		it(`waits for a mail on its way ${way}, and takes no mail that went out`, async () => {
+			const s = await setup();
+			const m = await s.w.message(way === "out" ? s.projects : s.inbox);
+			await s.move(m, way === "out" ? s.archive : s.projects);
+			const moves = s.jobs();
+			await run(s, await deleteProjects(s));
+			assert.ok(s.w.imap.hasFolder("Projects"));
+			for (const job of moves) await s.run(job);
+			await run(s, await deleteProjects(s));
+			assert.equal(s.w.imap.hasFolder("Projects"), false);
+			assert.equal(s.w.imap.uids("Archive").length, way === "out" ? 1 : 0);
+			assert.deepEqual(s.w.imap.uids("INBOX"), []);
+		});
+	}
+
+	it("lets no mail out or in once it waits", async () => {
+		const s = await setup();
+		const out = await s.w.message(s.projects);
+		const into = await s.w.message(s.inbox);
+		await deleteProjects(s);
+		assert.deepEqual(await s.move(out, s.archive), []);
+		assert.deepEqual(await s.move(into, s.projects), []);
+		assert.equal(await s.place(into), "INBOX/1 listed in INBOX");
 	});
 });
