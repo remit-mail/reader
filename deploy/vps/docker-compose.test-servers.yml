@@ -26,6 +26,11 @@
 # Fill a mailbox with made-up mail:
 #
 #   docker compose -f docker-compose.test-servers.yml --env-file test-servers.env run --rm fill large@example.com 50000
+#
+# Docker keeps the stand-in for Google that it built first. To get the newest one
+# from npm, build it again and repeat the `up` from above:
+#
+#   docker compose -f docker-compose.test-servers.yml --env-file test-servers.env build --no-cache fake-google
 name: remit-test-servers
 
 services:
