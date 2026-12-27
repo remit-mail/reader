@@ -20,6 +20,7 @@ import type { MessageCopyEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { showCopyNotMade } from "./copy-not-made.js";
 import { emitMoveResync } from "./message-move.js";
 import { ownUidOf } from "./second-row.js";
 
@@ -44,6 +45,9 @@ import { ownUidOf } from "./second-row.js";
  * row out of `uid: 0`/`moving` (#1097). A server that cannot be reached at all
  * gives no verdict — the record dead-letters with the row untouched, because
  * absence is only ever concluded from an answer.
+ *
+ * Every settle without a copy shows on the original (`showCopyNotMade`), so the
+ * person can ask for the copy again.
  */
 export const handleMessageCopy = async (
 	event: MessageCopyEvent,
@@ -115,7 +119,19 @@ export const handleMessageCopy = async (
 		mailboxId: copyRow.mailboxId,
 		uid: copyRow.uid,
 	};
+	const finishGivingUp = async (): Promise<boolean> => {
+		await showCopyNotMade(ctx.client, account, sourceMessageId);
+		return messageService.deleteIfPlacement(
+			newMessageId,
+			{ ...copyPlacement, status: MessageStatus.deleted },
+			"MayReturn",
+		);
+	};
 	if (copyRow.status !== MessageStatus.moving) {
+		// The attempt before this one can have stopped halfway through giving up.
+		if (receiveCount > 1 && copyRow.status === MessageStatus.deleted) {
+			await finishGivingUp();
+		}
 		log.info(
 			{ accountId, newMessageId, uid: copyRow.uid, status: copyRow.status },
 			"Skipping MESSAGE_COPY: the copy already settled against confirmed IMAP state",
@@ -128,27 +144,28 @@ export const handleMessageCopy = async (
 	const earlierAttempt =
 		receiveCount > 1 || copyRow.syncStatus === MessageSyncStatus.failed;
 
-	// The server never answered where the copy is, so nothing here may
-	// delete a row that might describe real mail. The row is settled out of
-	// `moving` instead — `status: deleted` is the state this handler already
-	// writes for a copy that will not happen. If that COPY did land, the next
-	// sync of the destination lists it as a mail of its own, since a `deleted`
-	// row names no mail.
-	const settleBroken = async (reason: string): Promise<void> => {
-		// A transition, not a plain update (imap-mutations R3): the copy row
-		// is only this handler's to settle while its own placement is still
-		// unsettled. The row it leaves is `deleted`, so no listing carries it
-		// and the marker is read by nothing — it is written anyway, because a
-		// give-up that does not name itself is the gap #1229 came from.
-		await messageService.transitionPlacement(
+	/**
+	 * The copy will not be made. Its row says so first (a transition, imap-mutations
+	 * R3), so a job that is cut off after that finds it and finishes. If an earlier COPY
+	 * did land, the next sync of the destination lists it as a mail of its own: the row
+	 * holds nothing that the original doesn't have.
+	 */
+	const giveUpCopy = async (): Promise<boolean> => {
+		const givenUp = await messageService.transitionPlacement(
 			newMessageId,
-			{ status: MessageStatus.moving },
+			copyPlacement,
 			{
 				status: MessageStatus.deleted,
 				syncStatus: MessageSyncStatus.abandoned,
 				abandonedMutation: MessageMutation.copy,
 			},
 		);
+		return givenUp !== undefined && finishGivingUp();
+	};
+
+	// The server never answered where the copy is.
+	const settleBroken = async (reason: string): Promise<void> => {
+		await giveUpCopy();
 		log.error(
 			{
 				alert: "message_copy_unconfirmed",
@@ -159,7 +176,7 @@ export const handleMessageCopy = async (
 				destinationMailboxId,
 				reason,
 			},
-			"Copy could not be bound to a destination UID; row settled failed for operator investigation",
+			"Copy could not be bound to a destination UID; the copy was given up and its row removed",
 		);
 	};
 
@@ -167,11 +184,7 @@ export const handleMessageCopy = async (
 		findMailboxRow(mailboxService, accountId, destinationMailboxId);
 
 	const settleDestinationGone = async (): Promise<void> => {
-		const reconciled = await messageService.deleteIfPlacement(
-			newMessageId,
-			copyPlacement,
-			"MayReturn",
-		);
+		const reconciled = await giveUpCopy();
 		log.warn(
 			{
 				metric: "message_copy_destination_gone",
@@ -300,11 +313,7 @@ export const handleMessageCopy = async (
 			// does not have. Deleting it (with its ThreadMessage rows) is the exact
 			// reality. Routine: metric, no alarm.
 			const settleNeverLanded = async (reason: string): Promise<void> => {
-				const reconciled = await messageService.deleteIfPlacement(
-					newMessageId,
-					copyPlacement,
-					"MayReturn",
-				);
+				const reconciled = await giveUpCopy();
 				log.info(
 					{
 						metric: "message_copy_not_landed",
@@ -512,15 +521,7 @@ export const handleMessageCopy = async (
 							{ sourceMessageId, uid },
 							"Source message not found on IMAP, marking copy as failed",
 						);
-						await messageService.transitionPlacement(
-							newMessageId,
-							{ status: MessageStatus.moving },
-							{
-								status: MessageStatus.deleted,
-								syncStatus: MessageSyncStatus.abandoned,
-								abandonedMutation: MessageMutation.copy,
-							},
-						);
+						await giveUpCopy();
 						return;
 					}
 

@@ -77,6 +77,20 @@ describe("abandonedMutationOf", () => {
 		}
 	});
 
+	test("names a copy that was not made on its original, whatever `syncStatus` says", () => {
+		const original = { abandonedMutation: MessageMutation.copy };
+		for (const syncStatus of Object.values(MessageSyncStatus)) {
+			assert.equal(
+				abandonedMutationOf(row({ ...original, syncStatus })),
+				MessageMutation.copy,
+			);
+		}
+		assert.equal(
+			abandonedMutationOf(row({ ...original, status: MessageStatus.moving })),
+			MessageMutation.none,
+		);
+	});
+
 	/**
 	 * Every handler writes `failed` before it re-throws for redelivery (imap-mutations
 	 * R3), also on a permanent delete, whose mark is `delete` (issue #1153).

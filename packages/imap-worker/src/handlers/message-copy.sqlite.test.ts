@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { abandonedMutationOf } from "@remit/data-ports";
 import {
 	ConnectionState,
 	MailboxCursorState,
@@ -83,12 +84,25 @@ const arrange = async (
 const run = (a: Arranged, receiveCount = 1) =>
 	handleMessageCopy(a.event, a.w.ctx(), receiveCount);
 
+/** The copy is in no list, the app reads again, and the original says why. */
+const assertNotMade = async (a: Arranged): Promise<void> => {
+	assert.equal(await a.w.row(a.copyId), undefined);
+	assert.deepEqual(await a.w.threadRows(a.copyId), []);
+	assert.ok(await a.w.undoneAt());
+	const original = await a.w.row(a.sourceMessageId);
+	assert.ok(original);
+	assert.equal(original.status, MessageStatus.active);
+	assert.equal(abandonedMutationOf(original), MessageMutation.copy);
+};
+
 describe("a message copy", () => {
 	it("lands at the destination, leaves the source alone and settles the copy row", async () => {
 		const a = await arrange();
+		const original = await a.w.row(a.sourceMessageId);
 
 		await run(a);
 
+		assert.deepEqual(await a.w.row(a.sourceMessageId), original);
 		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
 		const [copyUid] = a.w.imap.uids("Projects", a.messageIdHeader);
 		const row = await a.w.row(a.copyId);
@@ -96,10 +110,9 @@ describe("a message copy", () => {
 		assert.equal(row?.uid, copyUid);
 		assert.equal(row?.status, MessageStatus.active);
 		assert.equal(row?.syncStatus, MessageSyncStatus.synced);
-		assert.equal((await a.w.row(a.sourceMessageId))?.mailboxId, a.inboxId);
 	});
 
-	it("refuses a job without version 3 and settles the copy row as failed, also while the account must sign in again", async () => {
+	it("refuses a job without version 3 and gives the copy up, also while the account must sign in again", async () => {
 		const a = await arrange();
 		const { schemaVersion: _, ...unversioned } = a.event;
 		await a.w.client.account.update(a.w.account.accountId, {
@@ -113,9 +126,7 @@ describe("a message copy", () => {
 		);
 
 		assert.equal(a.w.imap.connections, 0);
-		const row = await a.w.row(a.copyId);
-		assert.equal(row?.status, MessageStatus.deleted);
-		assert.equal(row?.abandonedMutation, MessageMutation.copy);
+		await assertNotMade(a);
 		assert.equal(
 			a.w.logs.filter(
 				(line) => line.fields.alert === "message_copy_unconfirmed",
@@ -187,7 +198,7 @@ describe("a message copy", () => {
 
 		await run(a);
 
-		assert.equal(await a.w.row(a.copyId), undefined);
+		await assertNotMade(a);
 		assert.equal(
 			a.w.logs.filter(
 				(line) => line.fields.metric === "message_copy_not_landed",
@@ -247,10 +258,7 @@ describe("a message copy", () => {
 		await run(a, 2);
 
 		assert.deepEqual(a.w.imap.commands("COPY"), []);
-		const row = await a.w.row(a.copyId);
-		assert.equal(row?.status, MessageStatus.deleted);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
-		assert.equal(row?.abandonedMutation, MessageMutation.copy);
+		await assertNotMade(a);
 	});
 
 	// The rebuild gave the original another UID, and the event still names the
@@ -310,10 +318,7 @@ describe("a message copy", () => {
 
 		await run(a);
 
-		const row = await a.w.row(a.copyId);
-		assert.equal(row?.status, MessageStatus.deleted);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
-		assert.equal(row?.abandonedMutation, MessageMutation.copy);
+		await assertNotMade(a);
 	});
 
 	it("marks the copy failed and redelivers when the connection drops", async () => {
@@ -347,7 +352,7 @@ describe("a message copy", () => {
 
 		await run(a, 3);
 
-		assert.equal(await a.w.row(a.copyId), undefined);
+		await assertNotMade(a);
 	});
 
 	it("reconciles the copy row away without connecting when the destination mailbox was deleted", async () => {
@@ -389,6 +394,158 @@ describe("a message copy", () => {
 		await run(a);
 
 		assert.equal(a.w.imap.connections, 0);
+	});
+});
+
+describe("a copy that was not made", () => {
+	const ask = (a: Arranged): Promise<string> =>
+		a.w.client.messageMove.copyMessage(
+			a.w.account.accountConfigId,
+			a.sourceMessageId,
+			a.projectsId,
+			a.w.account.accountId,
+		);
+	const next = <T>(a: Arranged): T => a.w.queued().at(-1) as T;
+	const giveUp = async (a: Arranged): Promise<void> => {
+		a.w.imap.failNext.COPY = new Error("Connection reset");
+		await run(a, 3);
+	};
+
+	// The server can't say whether such a mail arrived, so one lost answer ends the
+	// first request.
+	it("is made when it is asked for again, also of a mail without a Message-ID", async () => {
+		const a = await arrange({ unnamed: true });
+		a.w.imap.deliver("Projects", unnamedMail("another"));
+		a.w.imap.failNext.COPY = new Error("Connection reset");
+		await assert.rejects(run(a), /Connection reset/);
+		await run(a, 2);
+		await assertNotMade(a);
+
+		assert.equal(await ask(a), a.copyId);
+		assert.equal(
+			(await a.w.row(a.sourceMessageId))?.abandonedMutation,
+			MessageMutation.none,
+		);
+		await handleMessageCopy(next(a), a.w.ctx(), 1);
+
+		const copy = await a.w.row(a.copyId);
+		assert.equal(copy?.status, MessageStatus.active);
+		assert.ok(a.w.imap.uids("Projects").includes(copy?.uid ?? 0));
+		assert.equal((await a.w.threadRows(a.copyId))[0]?.uid, copy?.uid);
+	});
+
+	it("is made when it is asked for again after an earlier version gave it up, which left its row", async () => {
+		const a = await arrange();
+		await a.w.client.message.transitionPlacement(
+			a.copyId,
+			{},
+			{
+				status: MessageStatus.deleted,
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.copy,
+			},
+		);
+
+		await ask(a);
+		await handleMessageCopy(next(a), a.w.ctx(), 1);
+
+		const copy = await a.w.row(a.copyId);
+		assert.equal(copy?.status, MessageStatus.active);
+		assert.deepEqual(a.w.imap.uids("Projects"), [copy?.uid]);
+	});
+
+	it("still shows when the job is cut off before the original says so", async (t) => {
+		const a = await arrange();
+		const { message } = a.w.client;
+		const transition = message.transitionPlacement.bind(message);
+		const cutOff = t.mock.method(
+			message,
+			"transitionPlacement",
+			(...args: Parameters<typeof transition>) =>
+				args[0] === a.sourceMessageId
+					? Promise.reject(new Error("cut off"))
+					: transition(...args),
+		);
+		a.w.imap.uidplus = false;
+		a.w.imap.ignoreNext.add("COPY");
+		await assert.rejects(run(a), /cut off/);
+		cutOff.mock.restore();
+
+		await run(a, 2);
+
+		await assertNotMade(a);
+		assert.equal(a.w.imap.commands("COPY").length, 1);
+	});
+
+	it("still shows after the folder of the original was read and renumbered", async () => {
+		const a = await arrange();
+		a.w.imap.setUidValidity("INBOX", 2);
+		await run(a);
+
+		await a.w.sync(a.inboxId);
+		await a.w.sync(a.inboxId);
+
+		await assertNotMade(a);
+	});
+
+	it("shows in the new folder when the original is on its way there", async () => {
+		const a = await arrange();
+		const archive = await a.w.folder("Archive");
+		await a.w.client.messageMove.moveMessage(
+			a.w.account.accountConfigId,
+			a.sourceMessageId,
+			archive.mailboxId,
+			a.w.account.accountId,
+			a.inboxId,
+		);
+		const move = next<MessageMoveEvent>(a);
+
+		await giveUp(a);
+		await handleMessageMove(move, a.w.ctx(), 1);
+
+		await assertNotMade(a);
+		assert.equal(
+			(await a.w.row(a.sourceMessageId))?.mailboxId,
+			archive.mailboxId,
+		);
+	});
+
+	it("keeps the original in its folder when a permanent delete of it waits", async () => {
+		const a = await arrange();
+		await a.w.client.messageMove.deleteMessages(
+			a.w.account.accountConfigId,
+			[a.sourceMessageId],
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+		const erase = next<MessageDeleteEvent>(a);
+
+		await giveUp(a);
+		await handleMessageDelete(erase, a.w.ctx(), 1);
+
+		await assertNotMade(a);
+		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+		assert.deepEqual(await a.w.threadRows(a.sourceMessageId), [
+			{ mailboxId: a.inboxId, uid: a.uid, isDeleted: false },
+		]);
+	});
+
+	// The search reads that mark to know what the person asked for.
+	it("leaves an original alone whose own move has no answer yet", async () => {
+		const a = await arrange();
+		const unanswered = {
+			syncStatus: MessageSyncStatus.failed,
+			abandonedMutation: MessageMutation.move,
+		};
+		await a.w.client.message.transitionPlacement(
+			a.sourceMessageId,
+			{},
+			unanswered,
+		);
+
+		await giveUp(a);
+
+		assert.partialDeepStrictEqual(await a.w.row(a.sourceMessageId), unanswered);
 	});
 });
 

@@ -2118,8 +2118,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				// alone already gates every reader of it, so this is tidiness
 				// rather than correctness — but a row that has just settled has
 				// nothing it gave up on, and leaving a value there invites a
-				// reader that forgets the gate.
-				abandonedMutation: "none",
+				// reader that forgets the gate. A copy that was not made is not
+				// about this settle, so the row goes on saying it.
+				abandonedMutation: sql`case when ${messageTable.abandonedMutation} = 'copy' then 'copy' else 'none' end`,
 				updatedAt: Date.now(),
 			})
 			.where(eq(messageTable.messageId, messageId))
