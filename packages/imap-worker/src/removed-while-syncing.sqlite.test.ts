@@ -87,6 +87,16 @@ const cleanUp = async (
 	for (const { body } of queue.sent) await deliver(body as AccountPurgeEvent);
 };
 
+/** Remove the whole Remit account and run its whole clean-up. */
+const eraseWhole = async (w: World): Promise<void> => {
+	const { accountConfigId } = w.account;
+	await w.client.accountConfig.update(accountConfigId, {
+		deletedAt: Date.now(),
+	});
+	await cleanUp(w, { type: "FinalizeAccountDelete", accountConfigId });
+	assert.deepEqual(await w.client.accountConfig.get([accountConfigId]), []);
+};
+
 /** Remove the mailbox and run its whole clean-up. */
 const removeAndCleanUp = async (
 	w: World,
@@ -159,6 +169,9 @@ const held = async (): Promise<Set<string>> => {
 const isShared = (row: string): boolean =>
 	/^(address|domain_registration) /.test(row);
 
+/** The address book does go with the whole Remit account. */
+const isPublic = (row: string): boolean => /^domain_registration /.test(row);
+
 /**
  * Run a job, and `remove` once in the middle of it: where it calls `halfway`.
  * Whatever is stored after that is stored too late. Every file that is there then
@@ -169,6 +182,7 @@ const storedAfter = async (
 	remove: () => Promise<void>,
 	event: Record<string, unknown>,
 	arrange: (halfway: () => Promise<void>) => Parameters<World["ctx"]>[0],
+	stays = isShared,
 ): Promise<string[]> => {
 	let atRemoval: Promise<Set<string>> | undefined;
 	const halfway = async (): Promise<void> => {
@@ -192,9 +206,7 @@ const storedAfter = async (
 		[...before].filter((one) => isFile(one) && !left.has(one)),
 		[],
 	);
-	return [...(await held())].filter(
-		(one) => !before.has(one) && !isShared(one),
-	);
+	return [...(await held())].filter((one) => !before.has(one) && !stays(one));
 };
 
 const connectedBy = (
@@ -343,30 +355,35 @@ for (const [happens, remove] of removals) {
 }
 
 describe("a mailbox that is cleaned up while a sync is storing", () => {
-	it("gets no more mail of that batch", async () => {
-		const w = await store.world();
-		const { mailboxId } = await inboxWith(w, 30);
-		let saves = 0;
+	for (const [removed, remove, stays] of [
+		["alone", removeAndCleanUp, isShared],
+		["with the whole Remit account", eraseWhole, isPublic],
+	] as const)
+		it(`gets no more mail of that batch when it goes ${removed}`, async () => {
+			const w = await store.world();
+			const { mailboxId } = await inboxWith(w, 30);
+			let saves = 0;
 
-		const late = await storedAfter(
-			w,
-			() => removeAndCleanUp(w),
-			{ type: "SYNC_MESSAGES", mailboxId },
-			(halfway) => {
-				const { message } = w.client;
-				const slowed: typeof message = Object.create(message);
-				slowed.saveSighted = async (write) => {
-					saves += 1;
-					if (saves === 5) await halfway();
-					return message.saveSighted(write);
-				};
-				return { client: { ...w.client, message: slowed } };
-			},
-		);
+			const late = await storedAfter(
+				w,
+				() => remove(w),
+				{ type: "SYNC_MESSAGES", mailboxId },
+				(halfway) => {
+					const { message } = w.client;
+					const slowed: typeof message = Object.create(message);
+					slowed.saveSighted = async (write) => {
+						saves += 1;
+						if (saves >= 5) await halfway();
+						return message.saveSighted(write);
+					};
+					return { client: { ...w.client, message: slowed } };
+				},
+				stays,
+			);
 
-		assert.ok(saves > 5);
-		assert.deepEqual(late, []);
-	});
+			assert.ok(saves > 10);
+			assert.deepEqual(late, []);
+		});
 
 	it("gets no folder that remit was about to add", async () => {
 		const w = await store.world();
@@ -425,7 +442,7 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 		assert.deepEqual(await removedAfterFirstFile(removeAndCleanUp), []);
 	});
 
-	it("keeps its files when it was imported again meanwhile", async () => {
+	it("keeps its files and rows when it was imported again meanwhile", async () => {
 		const late = await removedAfterFirstFile(async (w) => {
 			await removeAndCleanUp(w);
 			await importAgain(w);
@@ -437,7 +454,11 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 			);
 		});
 
-		assert.deepEqual(late.filter(isFile), []);
+		// The text to search by is the same mail's, and is saved before the job looks.
+		assert.deepEqual(
+			late.filter((one) => !one.startsWith("message_search_text ")),
+			[],
+		);
 	});
 });
 
@@ -543,13 +564,12 @@ for (const [happened, change] of folderChanges) {
 			await databases.mail.run(
 				sql`delete from thread_message where message_id = ${messageId}`,
 			);
-			await w.client.accountConfig.update(accountConfigId, {
-				deletedAt: Date.now(),
-			});
 
-			await cleanUp(w, { type: "FinalizeAccountDelete", accountConfigId });
+			await eraseWhole(w);
 
-			assert.deepEqual(own(await held()), own(before));
+			const left = (rows: Set<string>) =>
+				[...rows].filter((row) => !isPublic(row)).sort();
+			assert.deepEqual(left(await held()), left(before));
 		});
 
 		it("leaves alone what belongs to another account", async () => {

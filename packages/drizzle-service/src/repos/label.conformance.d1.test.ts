@@ -3,7 +3,7 @@ import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { openD1TestStores } from "../test-d1.js";
-import { accountConfigIn } from "../test-stores.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import { LabelRepo } from "./label.js";
 
 let db: RepositoryDb;
@@ -20,6 +20,6 @@ labelRepositoryConformance({
 		await close?.();
 	},
 	makeId: () => randomId(),
-	createAccountConfig: () => accountConfigIn(db),
+	createAccountConfig: () => savedAccountConfig(db),
 	isNotFoundError: (error) => error instanceof NotFoundError,
 });

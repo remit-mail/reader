@@ -15,6 +15,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savingAccountConfig,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { capturingLogger, type LogLine } from "../test-helpers/test-world.js";
@@ -30,11 +31,15 @@ let close: () => void;
 beforeEach(() => {
 	const store = createShippedSqliteDb();
 	close = store.close;
-	accounts = createSqliteRepositories(
-		sharedDatabases(store),
-		NODE_SQLITE_LIMITS,
-		messageObjectsInMemory(),
-	).account;
+	accounts = savingAccountConfig(
+		store.db,
+		createSqliteRepositories(
+			sharedDatabases(store),
+			NODE_SQLITE_LIMITS,
+			messageObjectsInMemory(),
+		).account,
+		"create",
+	);
 });
 
 afterEach(() => close());

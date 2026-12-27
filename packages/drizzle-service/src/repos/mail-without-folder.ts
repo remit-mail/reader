@@ -7,6 +7,7 @@ import {
 	eq,
 	exists,
 	gt,
+	ne,
 	notExists,
 	type SQL,
 	sql,
@@ -23,6 +24,7 @@ import {
 import { threadMessageTable } from "../schema/thread-message.js";
 
 const placed = alias(messageTable, "placed");
+const elsewhere = alias(threadMessageTable, "elsewhere");
 
 /** Holds for a mail that stands in no folder, and for a listing without a mail. */
 export const hasNoFolder = (db: RepositoryDb, messageId: Column): SQL =>
@@ -44,6 +46,9 @@ export interface MailWithoutFolderPage {
  * The mail of this person that no folder leads to, by id. The listing, the key
  * of the text and the addresses say whose it is. An account is only known by the
  * key, or by an id that is made from the account and the mail's own Message-ID.
+ * An account can be imported by somebody else once it is removed, with the ids of
+ * its mail. So mail that somebody else lists too stays, unless it is of an account
+ * that was asked for.
  */
 export const readMailWithoutFolder = async (
 	db: RepositoryDb,
@@ -97,6 +102,17 @@ export const readMailWithoutFolder = async (
 						),
 					),
 			)}`,
+			isListedElsewhere: sql<number>`${exists(
+				db
+					.select({ messageId: elsewhere.messageId })
+					.from(elsewhere)
+					.where(
+						and(
+							eq(elsewhere.messageId, found.messageId),
+							ne(elsewhere.accountConfigId, accountConfigId),
+						),
+					),
+			)}`,
 		})
 		.from(found)
 		.leftJoin(messageTable, eq(messageTable.messageId, found.messageId))
@@ -112,7 +128,14 @@ export const readMailWithoutFolder = async (
 		.limit(limit);
 
 	const mails = rows.flatMap(
-		({ messageId, listing, bodyStorageKey, messageIdHeader, hasAddress }) => {
+		({
+			messageId,
+			listing,
+			bodyStorageKey,
+			messageIdHeader,
+			hasAddress,
+			isListedElsewhere,
+		}) => {
 			const isKeptUnder = (prefix: string): boolean =>
 				bodyStorageKey?.includes(`accounts/${prefix}/`) ?? false;
 			const isOfAccount = accountIds.some(
@@ -123,9 +146,10 @@ export const readMailWithoutFolder = async (
 			);
 			const isOfPerson =
 				isOfAccount ||
-				listing !== null ||
-				isKeptUnder(accountConfigId) ||
-				Boolean(hasAddress);
+				(!isListedElsewhere &&
+					(listing !== null ||
+						isKeptUnder(accountConfigId) ||
+						Boolean(hasAddress)));
 			return isOfPerson ? [{ messageId, isOfAccount }] : [];
 		},
 	);

@@ -804,6 +804,102 @@ describe("an import onto an account that is already there", () => {
 	}
 });
 
+describe("an import while one of its accounts is removed", () => {
+	const signatureOf = async (accountId: string) =>
+		(
+			await repos.accountSetting.get(
+				ACCOUNT_CONFIG_ID,
+				`AccountSignaturePlainText#${accountId}`,
+			)
+		)?.value.value;
+	const sign = async (accountId: string, value: string) =>
+		repos.accountSetting.upsertOfAccount(await repos.account.get(accountId), {
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			name: `AccountSignaturePlainText#${accountId}`,
+			value: { kind: "String", value },
+		});
+
+	for (const isAddedAgain of [false, true]) {
+		it(
+			isAddedAgain
+				? "leaves an account that is added again its own settings"
+				: "saves nothing for it, and goes on with the rest",
+			async (t) => {
+				t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+				await givenAccount();
+				const inbox = await givenFolder("INBOX");
+				const { accountId: _, ...other } = await repos.account.get(ACCOUNT_ID);
+				const kept = await repos.account.create({
+					...other,
+					username: "kept@example.com",
+					email: "kept@example.com",
+				});
+				await sign(kept.accountId, "Kept");
+				const exported = await exportDocument();
+				const everySetting = {
+					displayName: "Work",
+					muted: { value: true, setAt: 1 },
+					composeLanguages: ["en"],
+					signature: { plainText: "Regards", html: "<p>Regards</p>" },
+					folderRoles: [{ role: "Sent", folderPath: "INBOX" }],
+					folderOverrides: [
+						{
+							folderPath: "INBOX",
+							displayName: "Mine",
+							muted: { value: true, setAt: 1 },
+						},
+					],
+				};
+				const file = {
+					...exported,
+					labels: [{ name: "Later", color: "Blue" }],
+					accounts: exported.accounts.map((account) =>
+						account.accountId === ACCOUNT_ID
+							? { ...account, ...everySetting }
+							: { ...account, signature: { plainText: "From file", html: "" } },
+					),
+				};
+				const { upsertByName } = repos.label;
+				t.mock.method(
+					repos.label,
+					"upsertByName",
+					async (...label: Parameters<typeof upsertByName>) => {
+						await repos.account.markRemoved(ACCOUNT_ID, Date.now());
+						await repos.account.delete(ACCOUNT_ID);
+						t.mock.timers.tick(1000);
+						if (isAddedAgain) {
+							await givenAccount();
+							await sign(ACCOUNT_ID, "Its own");
+						}
+						return upsertByName.apply(repos.label, label);
+					},
+					{ times: 1 },
+				);
+
+				const report = await importDocument(file);
+
+				assert.deepEqual(report.errors, []);
+				assert.equal(report.applied, true);
+				assert.equal(await signatureOf(kept.accountId), "From file");
+				assert.equal(
+					await signatureOf(ACCOUNT_ID),
+					isAddedAgain ? "Its own" : undefined,
+				);
+				const settings =
+					await repos.accountSetting.listByAccountConfig(ACCOUNT_CONFIG_ID);
+				assert.deepEqual(
+					settings
+						.map(({ name }) => name)
+						.filter(
+							(name) => name.includes(ACCOUNT_ID) || name.includes(inbox),
+						),
+					isAddedAgain ? [`AccountSignaturePlainText#${ACCOUNT_ID}`] : [],
+				);
+			},
+		);
+	}
+});
+
 describe("the provider of an account, through an export and an import", () => {
 	const OTHER_ID = "b3a1d0c75e644f1b8c2a77e9d";
 	const PERSON = { provider: "example", providerAccountId: "person-1" };

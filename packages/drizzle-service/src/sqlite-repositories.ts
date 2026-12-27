@@ -52,7 +52,7 @@ export const composeSqliteRepositories = (
 	const searchIndex = new SearchIndex(mail.db, search);
 	const messageObjects = new MessageObjects(mail.db, objects);
 	const accountSetting = new AccountSettingRepo(app.db);
-	const address = new AddressRepo(mail.db);
+	const address = new AddressRepo(mail.db, app.db);
 	const message = new DrizzleMessageRepository(
 		mail,
 		searchIndex,

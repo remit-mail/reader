@@ -1,8 +1,15 @@
 import { refreshFolderAppointmentLabels } from "@remit/backend/folder-role-labels";
-import type { AccountItem, IMailboxRepository } from "@remit/data-ports";
+import type {
+	AccountItem,
+	IAccountSettingRepository,
+	IMailboxRepository,
+	IMessageRepository,
+} from "@remit/data-ports";
 import { AccountRemovedError, isNotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
+import type { Logger } from "@remit/logger";
 import {
+	CUT_OFF,
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
@@ -12,6 +19,7 @@ import {
 	isMailboxRefusedUpstream,
 	MailboxManagementService,
 	MoveBrokenOffError,
+	type RenamedFolder,
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
 import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
@@ -49,6 +57,61 @@ export const recordCreateOutcome = async (
 		set: { syncFailureReason },
 	});
 };
+
+/**
+ * Settles a rename or a delete whose job was given up before it could record its
+ * own outcome, as `failed`. The person sees that and can ask again. It is only
+ * about the change the event was sent for: a folder that waits for a later one,
+ * or is gone, is left as it is, however late this comes.
+ *
+ * It waits for nothing. A rename that did happen on the server is reconciled by
+ * the next folder sync, which gives the row its new path.
+ *
+ * Exported for a host whose dead-letter consumer settles such a job.
+ */
+export const recordGivenUpChange = (
+	client: { mailbox: IMailboxRepository; message: IMessageRepository },
+	event: MailboxRenameEvent | MailboxDeleteEvent,
+	log?: Logger,
+): Promise<void> => {
+	const { type, accountId, mailboxId } = event;
+	const service = new MailboxManagementService(
+		client.mailbox,
+		client.message,
+		log,
+	);
+	return type === "MAILBOX_RENAME"
+		? service.failRename(accountId, mailboxId, event, CUT_OFF)
+		: service.failDelete(accountId, mailboxId, event, CUT_OFF);
+};
+
+/**
+ * The path recorded beside each role appointment (#887) moves with the settle,
+ * because under D2 that is the first moment the new path is one the server holds.
+ *
+ * A label is display-only and this runs after the server rename landed, so
+ * letting it fail would take the job down the failure path and mark a completed
+ * rename refused. Logged and dropped; the next appointment write records the
+ * folder's current path anyway.
+ */
+export const moveAppointmentLabels = (
+	accountSetting: IAccountSettingRepository,
+	account: AccountItem,
+	renamed: RenamedFolder,
+	log: Logger,
+): Promise<void> =>
+	refreshFolderAppointmentLabels(
+		accountSetting,
+		account.accountConfigId,
+		account,
+		renamed,
+		renamed.delimiter,
+	).catch((error: unknown) => {
+		log.error(
+			{ accountId: account.accountId, ...renamed, error },
+			"Renamed folder settled, but its role-appointment labels did not move",
+		);
+	});
 
 const SIGN_IN_NEEDED = "The account has to sign in to its mail server again";
 
@@ -154,7 +217,8 @@ const hasLanded = (error: unknown): boolean =>
  * Once the row says `failed` the event is done and leaves the queue. The row and
  * the queue are two stores, so an event can still come again after that: the
  * guards in the service compare it with the row (D10). A change that landed waits
- * on, also after the last delivery: sending its event again finishes it.
+ * on, also after the last delivery: sending its event again finishes it, and so
+ * does the next folder sync (D7).
  */
 const runChange = async (
 	event: MailboxManagementEvent,
@@ -206,13 +270,14 @@ const createChange = (
 });
 
 const renameChange = (
-	{ accountId, mailboxId, oldPath, newPath }: MailboxRenameEvent,
+	event: MailboxRenameEvent,
 	ctx: ProcessContext,
 ): FolderChange => ({
 	attempt: async (service, getConnection, account) => {
 		const { log } = ctx;
+		const { accountId, mailboxId, oldPath } = event;
 		const renamed = await service
-			.syncRename(accountId, mailboxId, oldPath, newPath, getConnection)
+			.syncRename(accountId, mailboxId, event, getConnection)
 			.catch(async (error: unknown) => {
 				// The folder the rename was to move is confirmed gone: the server
 				// refused the RENAME as non-existent and its own listing held neither
@@ -226,39 +291,25 @@ const renameChange = (
 					"Source mailbox not found, deleting local folder and its mail",
 				);
 				await service
-					.abandonRenameSubtree(accountId, mailboxId, oldPath, newPath)
+					.abandonRenameSubtree(accountId, mailboxId, event)
 					.catch((cause: unknown) => {
 						throw new FolderDeleteSettleError(mailboxId, cause);
 					});
 				return undefined;
 			});
 		if (!renamed) return;
-		// The path recorded beside each role appointment (#887) moves with the
-		// settle, because under D2 that is the first moment the new path is one the
-		// server holds.
-		//
-		// A label is display-only and this runs after the server rename landed, so
-		// letting it fail would take the job down the failure path and mark a
-		// completed rename refused. Logged and dropped; the next appointment write
-		// records the folder's current path anyway.
-		await refreshFolderAppointmentLabels(
+		await moveAppointmentLabels(
 			ctx.client.accountSetting,
-			account.accountConfigId,
-			accountId,
-			{ mailboxId, oldPath: renamed.oldPath, newPath: renamed.newPath },
-			renamed.delimiter,
-		).catch((error: unknown) => {
-			log.error(
-				{ accountId, mailboxId, oldPath, newPath, error },
-				"Renamed folder settled, but its role-appointment labels did not move",
-			);
-		});
+			account,
+			renamed,
+			log,
+		);
 	},
 	// T6. Nothing is restored — `fullPath` was never written, and each
 	// intent-carrying row keeps its target so the client can name what the rename
 	// was aiming at and offer a retry.
 	recordFailure: (reason) =>
-		serviceOf(ctx).failRename(accountId, mailboxId, oldPath, newPath, reason),
+		serviceOf(ctx).failRename(event.accountId, event.mailboxId, event, reason),
 });
 
 const deleteChange = (
@@ -280,7 +331,7 @@ const deleteChange = (
 		attempt: (service, getConnection, account) =>
 			service.syncDelete(account, mailboxId, folder, getConnection),
 		recordFailure: (reason) =>
-			serviceOf(ctx).failDelete(accountId, mailboxId, reason),
+			serviceOf(ctx).failDelete(accountId, mailboxId, event, reason),
 	};
 };
 

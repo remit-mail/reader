@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import type { Db } from "../db.js";
 import { organizeJobRequestTable } from "../schema/i4-organize-job-request.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { accountConfigIn } from "../test-stores.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import { OrganizeJobRequestRepo } from "./i4-organize-job-request.js";
 
 describe("OrganizeJobRequestRepo", () => {
@@ -94,7 +94,7 @@ describe("OrganizeJobRequestRepo", () => {
 
 		test("create stores version 1 with empty clauses", async () => {
 			const job = await repo.create({
-				accountConfigId: await accountConfigIn(db as never),
+				accountConfigId: await savedAccountConfig(db as never),
 				userId: randomId(),
 				filterId: "None",
 				rule: filterRuleFromClauses({

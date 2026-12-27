@@ -64,6 +64,18 @@ export const takeBackWhenRemoved = async (
 	throw new AccountRemovedError(accountId);
 };
 
+/** Tells an insert that wrote nothing whether the Remit account was removed. */
+export const stopWhenConfigRemoved = async (
+	app: RepositoryDb,
+	accountConfigId: string,
+): Promise<void> => {
+	const [kept] = await app
+		.select({ accountConfigId: accountConfigTable.accountConfigId })
+		.from(accountConfigTable)
+		.where(isKeptConfig(accountConfigId));
+	if (!kept) throw new AccountRemovedError(accountConfigId);
+};
+
 /** The same for a write that belongs to no account but to the whole Remit account. */
 export const takeBackWhenConfigRemoved = async (
 	app: RepositoryDb,

@@ -10,6 +10,7 @@ import type {
 	CalendarEventIndexItem,
 	CalendarObjectItem,
 } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
@@ -279,6 +280,7 @@ describe("deleteCalendarFor", () => {
 
 	it("keeps a connected calendar, which is turned off instead", async () => {
 		const account = anAccount();
+		await ensureAccountConfig(client.accountConfig, account.accountConfigId);
 		const connected = await client.calendarCollection.createExclusive({
 			accountConfigId: account.accountConfigId,
 			urlSegment: "family",
@@ -1014,6 +1016,23 @@ const subscribe = async (
 	);
 
 describe("a subscribed calendar", () => {
+	it("belongs to the Remit account that asked for it, and to no later one", async () => {
+		const account = anAccount();
+		const { accountConfigId } = account;
+		const feed = serving(feedOf(FERRY));
+
+		await assert.rejects(
+			subscribe(account, async (...args) => {
+				await client.accountConfig.deleteMany([accountConfigId]);
+				return feed(...args);
+			}),
+			{ statusCode: 404 },
+		);
+
+		assert.deepEqual(await account.collections(), []);
+		assert.deepEqual(await client.accountConfig.get([accountConfigId]), []);
+	});
+
 	it("is created with the feed's events already in it", async () => {
 		const account = anAccount();
 
@@ -1220,6 +1239,7 @@ describe("a subscribed calendar", () => {
 
 	it("turns a connected calendar off and on, and keeps its cursor", async () => {
 		const account = anAccount();
+		await ensureAccountConfig(client.accountConfig, account.accountConfigId);
 		const connected = await client.calendarCollection.createExclusive({
 			accountConfigId: account.accountConfigId,
 			urlSegment: "family",
@@ -1250,6 +1270,7 @@ describe("a subscribed calendar", () => {
 	it("refuses another time zone for a connected calendar, and takes the one it has", async (t) => {
 		const account = anAccount();
 		const timezone = "Europe/Amsterdam";
+		await ensureAccountConfig(client.accountConfig, account.accountConfigId);
 		const connected = await client.calendarCollection.createExclusive({
 			accountConfigId: account.accountConfigId,
 			urlSegment: "family",

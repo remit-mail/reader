@@ -5,7 +5,7 @@ import { randomId } from "../id.js";
 import { accountConfigTable } from "../schema/i4-account-config.js";
 import { labelTable } from "../schema.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
-import { accountConfigIn } from "../test-stores.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import { LabelRepo } from "./label.js";
 
 let db: RepositoryDb;
@@ -25,6 +25,6 @@ labelRepositoryConformance({
 		await close?.();
 	},
 	makeId: () => randomId(),
-	createAccountConfig: () => accountConfigIn(db),
+	createAccountConfig: () => savedAccountConfig(db),
 	isNotFoundError: (error) => error instanceof NotFoundError,
 });

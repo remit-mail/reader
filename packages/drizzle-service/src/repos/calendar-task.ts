@@ -6,7 +6,10 @@ import type {
 import { deriveCalendarTaskId } from "@remit/data-ports/id";
 import { and, asc, eq, gte, lt } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { NotFoundError } from "../error.js";
 import { calendarTaskTable } from "../schema.js";
+import { insertWhere } from "./sighted-mail.js";
+import { calendarExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -38,14 +41,19 @@ export class CalendarTaskRepo implements ICalendarTaskRepository {
 			input.calendarId,
 			input.resourceName,
 		);
-		const [row] = await this.db
-			.insert(calendarTaskTable)
-			.values({ ...input, calendarTaskId, createdAt: now, updatedAt: now })
+		const [row] = await insertWhere(
+			this.db,
+			calendarTaskTable,
+			[{ ...input, calendarTaskId, createdAt: now, updatedAt: now }],
+			calendarExists(this.db, input.calendarId),
+		)
 			.onConflictDoUpdate({
 				target: calendarTaskTable.calendarTaskId,
 				set: { ...input, updatedAt: now },
 			})
 			.returning();
+		if (!row)
+			throw new NotFoundError(`Calendar not found: ${input.calendarId}`);
 		return rowToTask(row);
 	}
 

@@ -10,9 +10,11 @@ import type {
 	PlacementPredicate,
 	PlacementTransitionInput,
 	ResultList,
+	RowPlacement,
 	RowToRebuild,
 	SightedMailWrite,
 	UpdateMessageInput,
+	WhichPlacements,
 } from "../types.js";
 
 /**
@@ -61,14 +63,6 @@ export interface IMessageRepository {
 		expected: PlacementPredicate,
 		mail: RemovedMail,
 	): Promise<boolean>;
-	/**
-	 * {@link deleteIfPlacement} for many rows of one folder, each still at its
-	 * uid and with that uid its own.
-	 */
-	deleteManyIfPlacement(
-		mailboxId: string,
-		placements: ReadonlyArray<{ messageId: string; uid: number }>,
-	): Promise<void>;
 	listByMailbox(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string },
@@ -113,8 +107,11 @@ export interface IMessageRepository {
 	 * With a `uid`, only the rows that carry it.
 	 */
 	listAllInOrLeaving(mailboxId: string, uid?: number): Promise<MessageItem[]>;
-	/** The UID of every row that names this folder, also one that is still on its way in or out. */
-	listUids(mailboxId: string): Promise<number[]>;
+	/**
+	 * The first `limit` UIDs above `after`, in order, of the rows that name this
+	 * folder, also of one that is still on its way in or out.
+	 */
+	listUids(mailboxId: string, after: number, limit: number): Promise<number[]>;
 	/**
 	 * Whether a move, copy or delete of our own that has not settled takes a mail
 	 * into or out of this folder. Does not see a copy that is still to be made of
@@ -135,11 +132,26 @@ export interface IMessageRepository {
 		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid" | "updatedAt">>,
 	): Promise<MessageItem[]>;
 	/**
+	 * {@link deleteIfPlacement} for the rows of mail that was erased from this
+	 * folder, each only while it still stands there at that UID.
+	 */
+	deleteErased(
+		mailboxId: string,
+		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid">>,
+		mail: RemovedMail,
+	): Promise<void>;
+	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
 	 * still belongs to the folder it is moving out of, a move that names no source,
 	 * and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
+	/** Where the `active` rows of {@link listByUids} stand. */
+	listActivePlacements(
+		mailboxId: string,
+		uids: readonly number[],
+		which: WhichPlacements,
+	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
 	 * one of these ids whatever their Date, so one read also says which ids are
@@ -154,6 +166,7 @@ export interface IMessageRepository {
 	): Promise<IdentityCandidate[]>;
 	/**
 	 * Rows `moving` or `deleting` that nothing has written since `untouchedSince`.
+	 * A move belongs to its source folder, and to its destination once that is gone.
 	 * They include the moves that name no source: uid-0 copies, and the rows whose
 	 * source an earlier release cleared.
 	 */

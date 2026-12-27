@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type {
+	AccountAsRead,
 	AccountItem,
 	AccountSettingItem,
 	AddressItem,
@@ -10,7 +11,7 @@ import type {
 	LabelItem,
 	MailboxItem,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
+import { AccountRemovedError, NotFoundError } from "@remit/data-ports/errors";
 import {
 	composeFolderRoleAppointmentLabelName,
 	composeFolderRoleAppointmentName,
@@ -24,11 +25,12 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savingAccountConfig,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import type { AccountProvider } from "@remit/mail-oauth-service";
 import {
-	bindImportedFolders,
+	bindImportedFolders as bindFoldersOf,
 	type ConfigBinderDeps,
 	disableFiltersMissingFolders,
 	pendingImportOf,
@@ -93,12 +95,17 @@ const NOW = 1756281600000;
 let ids = 0;
 const nextId = (prefix: string): string => `${prefix}-${++ids}`;
 
-const openSql = (): Store["sql"] =>
-	createSqliteRepositories(
-		sharedDatabases(createShippedSqliteDb()),
+const openSql = (): Store["sql"] => {
+	const handle = createShippedSqliteDb();
+	const sql = createSqliteRepositories(
+		sharedDatabases(handle),
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
+	savingAccountConfig(handle.db, sql.account, "create");
+	savingAccountConfig(handle.db, sql.configImport, "create");
+	return sql;
+};
 
 const emptyStore = (): Store => ({
 	settings: new Map(),
@@ -183,6 +190,12 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				store.settings.set(input.name, row);
 				return row;
 			},
+			upsertOfAccount: async (
+				_account: AccountAsRead,
+				input: { name: string; value: AccountSettingItem["value"] },
+			) => {
+				store.settings.set(input.name, makeSetting(input.name, input.value));
+			},
 		},
 		mailbox: {
 			listAllByAccount: async (accountId: string) =>
@@ -237,6 +250,11 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				items: [...store.addresses],
 				continuationToken: undefined,
 			}),
+			deleteManyAddresses: async (_: string, addressIds: string[]) => {
+				store.addresses = store.addresses.filter(
+					({ addressId }) => !addressIds.includes(addressId),
+				);
+			},
 			upsertAddress: async (
 				input: Partial<AddressItem> & {
 					addressId: string;
@@ -285,7 +303,7 @@ const appointFolderRoleInto =
 	(store: Store) =>
 	async (
 		_accountConfigId: string,
-		accountId: string,
+		{ accountId }: AccountAsRead,
 		role: string,
 		mailboxId: string,
 		lastKnownPath: string,
@@ -304,6 +322,12 @@ const appointFolderRoleInto =
 			makeSetting(labelled, { kind: "String", value: lastKnownPath }),
 		);
 	};
+
+const bindImportedFolders = (
+	binder: ConfigBinderDeps,
+	accountConfigId: string,
+	accountId: string,
+) => bindFoldersOf(binder, accountConfigId, { accountId, createdAt: NOW });
 
 const createFolderInto =
 	(store: Store) =>
@@ -831,6 +855,28 @@ test("a flagged sender arrives ahead of its mail, keyed on the email string", as
 		deriveAddressId(TARGET_CONFIG_ID, "noreply@newsletter.example"),
 	);
 	assert.equal(news?.flags?.unsubscribed?.value, true);
+});
+
+test("an import keeps no flagged sender for a Remit account that is gone", async () => {
+	const store = emptyStore();
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { address } = deps.repositories;
+	const { mergeFlags } = address;
+	address.mergeFlags = async (...args) => {
+		await store.sql.accountConfig.deleteMany([TARGET_CONFIG_ID]);
+		return mergeFlags(...args);
+	};
+
+	await assert.rejects(
+		importConfig(deps, {
+			accountConfigId: TARGET_CONFIG_ID,
+			document: await exportSource(),
+			mode: "apply",
+			onExisting: "abort",
+		}),
+		AccountRemovedError,
+	);
+	assert.deepEqual(store.addresses, []);
 });
 
 test("a flag that arrives at the sentinel is stored at the sentinel", async () => {

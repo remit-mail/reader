@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+	AccountAsRead,
 	AccountSettingItem,
 	AccountSettingValue,
 	ClaimDailyCountInput,
@@ -7,12 +8,13 @@ import type {
 	IAccountSettingRepository,
 	UpsertAccountSettingInput,
 } from "@remit/data-ports";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import { and, eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { inList } from "./in-list.js";
 import { insertWhere } from "./sighted-mail.js";
-import { accountExists } from "./still-there.js";
+import { accountExists, keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -89,16 +91,21 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 	async upsert(input: UpsertAccountSettingInput): Promise<AccountSettingItem> {
 		const now = Date.now();
 		const accountSettingId = deriveId(input.accountConfigId, input.name);
-		const [row] = await this.db
-			.insert(accountSettingTable)
-			.values({
-				accountSettingId,
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				value: input.value as never,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await insertWhere(
+			this.db,
+			accountSettingTable,
+			[
+				{
+					accountSettingId,
+					accountConfigId: input.accountConfigId,
+					name: input.name,
+					value: input.value as never,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			keptConfigExists(this.db, input.accountConfigId),
+		)
 			.onConflictDoUpdate({
 				target: accountSettingTable.accountSettingId,
 				set: {
@@ -107,11 +114,12 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 				},
 			})
 			.returning();
+		if (!row) throw new AccountRemovedError(input.accountConfigId);
 		return rowToAccountSetting(row);
 	}
 
 	async upsertOfAccount(
-		accountId: string,
+		account: AccountAsRead,
 		{ accountConfigId, name, value }: UpsertAccountSettingInput,
 	): Promise<void> {
 		const now = Date.now();
@@ -128,7 +136,7 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 					updatedAt: now,
 				},
 			],
-			accountExists(this.db, accountId),
+			accountExists(this.db, account),
 		).onConflictDoUpdate({
 			target: accountSettingTable.accountSettingId,
 			set: { value: value as never, updatedAt: now },
@@ -142,6 +150,24 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 			.where(eq(accountSettingTable.accountSettingId, accountSettingId));
 	}
 
+	async deleteOfAccount(
+		account: AccountAsRead,
+		accountConfigId: string,
+		name: string,
+	): Promise<void> {
+		await this.db
+			.delete(accountSettingTable)
+			.where(
+				and(
+					eq(
+						accountSettingTable.accountSettingId,
+						deriveId(accountConfigId, name),
+					),
+					accountExists(this.db, account),
+				),
+			);
+	}
+
 	async claimDailyCount(input: ClaimDailyCountInput): Promise<DailyCountClaim> {
 		const now = Date.now();
 		const fresh: AccountSettingValue = {
@@ -151,16 +177,21 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 		const value = accountSettingTable.value;
 		const storedDate = sql`json_extract(${value}, '$.value.date')`;
 		const storedCalls = sql`json_extract(${value}, '$.value.calls')`;
-		const rows = await this.db
-			.insert(accountSettingTable)
-			.values({
-				accountSettingId: deriveId(input.accountConfigId, input.name),
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				value: fresh as never,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const rows = await insertWhere(
+			this.db,
+			accountSettingTable,
+			[
+				{
+					accountSettingId: deriveId(input.accountConfigId, input.name),
+					accountConfigId: input.accountConfigId,
+					name: input.name,
+					value: fresh as never,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			keptConfigExists(this.db, input.accountConfigId),
+		)
 			.onConflictDoUpdate({
 				target: accountSettingTable.accountSettingId,
 				set: {

@@ -33,7 +33,7 @@ describe("AddressRepo", () => {
 
 	before(async () => {
 		({ db, sqlite, immediate, close } = await createTestDb());
-		repo = new AddressRepo(db as never);
+		repo = new AddressRepo(db, db);
 	});
 
 	after(async () => {

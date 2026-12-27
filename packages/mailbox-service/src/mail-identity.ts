@@ -135,6 +135,19 @@ export const likenessOf = (mail: MailFacts): string =>
 export const couldBeSameMail = (a: MailFacts, b: MailFacts): boolean =>
 	likenessOf(a) === likenessOf(b);
 
+/**
+ * Whether the mail at a row's UID can be the row's own. Without a Date, the time is
+ * the one of arrival, which can change.
+ */
+export const canBeMailOf = (
+	row: IdentityCandidate,
+	mail: SightedMail,
+): boolean =>
+	couldBeSameMail(
+		row.dateRaw ? mail : { ...mail, sentDate: row.sentDate },
+		row,
+	);
+
 export interface SightingFolder {
 	mailboxId: string;
 	/** All Mail, Starred and Important: a view of mail filed elsewhere. */
@@ -192,11 +205,16 @@ export const resolveSighting = (
 		? alike.filter((row) => row.folderIsGone)
 		: alike;
 
-	if (candidates.some(isPlacementUnsettled)) return { kind: "NotYet" };
-
 	const departed = candidates.filter((row) =>
 		departures.departed.has(row.messageId),
 	);
+	if (
+		candidates.some(
+			(row) => isPlacementUnsettled(row) && !departed.includes(row),
+		)
+	) {
+		return { kind: "NotYet" };
+	}
 	const held = candidates.filter((row) => departures.held.has(row.messageId));
 
 	const [moved, ...others] = isValidMessageId(mail.messageIdHeader)

@@ -123,21 +123,26 @@ describe("runDrizzleAccountConfigErase", () => {
 		}
 	});
 
-	test("keeps a mail that a folder leads to again when it is deleted", async () => {
-		const messageId = `${ERASED}-late`;
-		const mailboxId = `${KEPT}-late`;
-		const rowIn = (table: SQLiteTable, ids: Record<string, string>) =>
-			db.insert(table).values({ ...rowOf(table, ERASED), ...ids } as never);
-		await rowIn(mailTables.messageRecords, { messageId, mailboxId });
-		await rowIn(mailTables.threadMessages, { messageId, mailboxId });
+	const erasedRow = (table: SQLiteTable, ids: Record<string, string>) =>
+		db.insert(table).values({ ...rowOf(table, ERASED), ...ids } as never);
 
-		await runDrizzleAccountConfigErase(
+	const mailOf = (messageId: string) =>
+		db
+			.select()
+			.from(mailTables.messageRecords)
+			.where(eq(mailTables.messageRecords.messageId, messageId));
+
+	/** Another process gets its turn right before each write to the mail database. */
+	const eraseBeside = (turn: (write: number) => PromiseLike<unknown>) => {
+		let writes = 0;
+		return runDrizzleAccountConfigErase(
 			{
 				...stores,
 				mail: {
 					...stores.mail,
 					batch: async (items) => {
-						await rowIn(mailTables.mailboxes, { mailboxId });
+						writes += 1;
+						await turn(writes);
 						return stores.mail.batch(items);
 					},
 				},
@@ -145,25 +150,53 @@ describe("runDrizzleAccountConfigErase", () => {
 			{ accountConfigId: ERASED, deletedAt: DELETED_AT },
 			log,
 		);
+	};
 
-		const mails = await db
-			.select()
-			.from(mailTables.messageRecords)
-			.where(eq(mailTables.messageRecords.messageId, messageId));
-		assert.equal(mails.length, 1);
+	test("keeps a mail that a folder leads to again when it is deleted", async () => {
+		const messageId = `${ERASED}-late`;
+		const mailboxId = `${KEPT}-late`;
+		await erasedRow(mailTables.messageRecords, { messageId, mailboxId });
+		await erasedRow(mailTables.threadMessages, { messageId, mailboxId });
+
+		await eraseBeside(async (write) => {
+			if (write !== 2) return;
+			await erasedRow(mailTables.mailboxes, {
+				mailboxId,
+				accountId: mailboxId,
+			});
+		});
+
+		assert.equal((await mailOf(messageId)).length, 1);
 	});
 
-	test("keeps the app rows when the mark is of another removal, or gone", async () => {
+	test("takes a mail along that a job puts back in a folder that is gone", async () => {
+		const messageId = `${ERASED}-back`;
+		const mailboxId = `${ERASED}-back`;
+		await erasedRow(appTables.accounts, {});
+		await erasedRow(mailTables.mailboxes, { mailboxId });
+		await erasedRow(mailTables.messageRecords, { messageId, mailboxId });
+		await erasedRow(mailTables.threadMessages, { messageId, mailboxId });
+
+		await eraseBeside(async (write) => {
+			if (write !== 1) return;
+			await db
+				.update(mailTables.messageRecords)
+				.set({ mailboxId: "gone" })
+				.where(eq(mailTables.messageRecords.messageId, messageId));
+		});
+
+		assert.deepEqual(await mailOf(messageId), []);
+	});
+
+	test("keeps every row when the mark is of another removal, or gone", async () => {
 		for (const deletedAt of [DELETED_AT + 1, null]) {
 			await db
 				.update(appTables.accountConfigs)
 				.set({ deletedAt })
 				.where(eq(appTables.accountConfigs.accountConfigId, KEPT));
-			await eraseAccountConfigAppRows(
-				stores.app,
-				{ accountConfigId: KEPT, deletedAt: DELETED_AT },
-				[`${KEPT}-account`],
-			);
+			const removal = { accountConfigId: KEPT, deletedAt: DELETED_AT };
+			await runDrizzleAccountConfigErase(stores, removal, log);
+			await eraseAccountConfigAppRows(stores.app, removal, [`${KEPT}-account`]);
 			for (const entry of owned) {
 				assert.equal(await countOf(db, entry, KEPT), 1, entry.name);
 			}

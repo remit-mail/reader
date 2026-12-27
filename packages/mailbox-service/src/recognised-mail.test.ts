@@ -26,8 +26,8 @@ const served = (uid: number, sentAs: string, size = 100) =>
 const recognise = async (
 	rows: IdentityCandidate[],
 	mails: ImapEnvelopeSnapshot[],
-) => [
-	...(await recognisedUids(
+) => {
+	const { recognised, unproven } = await recognisedUids(
 		{
 			listIdentityCandidates: async (_config, _account, _dates, ids) =>
 				rows.filter(({ messageId }) => ids.includes(messageId)),
@@ -38,8 +38,9 @@ const recognise = async (
 				mails.filter(({ uid }) => uids.includes(uid)),
 		},
 		rows,
-	)),
-];
+	);
+	return { recognised: [...recognised], unproven: [...unproven] };
+};
 
 it("answers the UIDs where the only row describes the mail that is there", async () => {
 	assert.deepEqual(
@@ -54,7 +55,7 @@ it("answers the UIDs where the only row describes the mail that is there", async
 			],
 			[served(1, "a"), served(2, "x"), served(3, "c", 99), served(5, "e")],
 		),
-		[1],
+		{ recognised: [1], unproven: [2, 4] },
 	);
 });
 
@@ -65,6 +66,6 @@ it("asks for the mail of a large folder in pieces", async () => {
 			uids.map((uid) => row(`m${uid}`, uid)),
 			uids.map((uid) => served(uid, `m${uid}`)),
 		),
-		uids,
+		{ recognised: uids, unproven: [] },
 	);
 });

@@ -9,6 +9,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import { contentHashOf } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
@@ -352,15 +353,6 @@ describe("a move to Trash", () => {
 
 		assert.deepEqual(a.w.imap.uids("Old/Inbox"), []);
 		assert.equal(a.w.imap.uids("Trash", a.messageIdHeader).length, 1);
-	});
-
-	it("acks without connecting when the source mailbox was deleted", async () => {
-		const a = await arrange();
-		await client().mailbox.delete(a.w.account.accountId, a.inboxId);
-
-		await run(a);
-
-		assert.equal(a.w.imap.connections, 0);
 	});
 
 	it("refuses an event minted under an unknown contract and hands the row back", async () => {
@@ -754,6 +746,11 @@ describe("a permanent delete", () => {
 		await renumbered(a);
 		await run(a);
 		const stale = { uid: a.uid };
+		const there = a.w.imap.folder("INBOX").messages.get(a.uid)?.raw;
+		assert.ok(there);
+		await client().message.update(a.messageId, {
+			contentHash: contentHashOf(there),
+		});
 		await client().message.transitionPlacement(a.messageId, {}, stale);
 		const listing = await client().threadMessage.getByMessageId(
 			a.w.account.accountConfigId,

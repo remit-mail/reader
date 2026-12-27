@@ -4,6 +4,7 @@
 
 import type { Readable } from "node:stream";
 import type { ImapTransport } from "imapflow";
+import type { RenamedFolder } from "./mailbox-rename-settle.js";
 
 export type { ImapTransport };
 
@@ -301,6 +302,8 @@ export interface MailboxSyncResult {
 	deleted: number;
 	/** Folders holding something message sync has not applied yet. */
 	unsyncedMailboxIds: string[];
+	/** Folders whose rename had already happened on the server. */
+	renamed: RenamedFolder[];
 }
 
 /** A message that changed, and the mod-sequence of that change. */
@@ -392,13 +395,15 @@ export interface IImapConnection {
 	 * Add or remove one flag of one message. Requires the mailbox to be open for
 	 * writing. Throws {@link FlagRefusedError} when the server still shows the
 	 * read or star state from before, and {@link MailLeftFolderError} when a read
-	 * or star change finds no message.
+	 * or star change finds no message. `isMarkedDeleted` says that a read or star
+	 * change is on a message marked `\Deleted`. A client that moves by COPY plus
+	 * `\Deleted` leaves such an original behind.
 	 */
 	changeFlag(
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<void>;
+	): Promise<{ isMarkedDeleted: boolean }>;
 	/**
 	 * Create a new mailbox.
 	 */

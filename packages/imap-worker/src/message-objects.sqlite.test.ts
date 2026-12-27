@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 import { MailboxSpecialUse } from "@remit/domain-enums";
 import type { WorkerEvent } from "./events.js";
@@ -20,6 +21,9 @@ after(() => store.close());
 
 const storedPartPaths = new Map<string, string[]>();
 
+/** A file that older versions wrote next to the body of every mail. */
+const parsedFiles = new Map<string, string>();
+
 const storeBody = async (w: World, message: SeededMessage): Promise<void> => {
 	const { accountConfigId, accountId } = w.account;
 	const { messageId } = message;
@@ -34,12 +38,9 @@ const storeBody = async (w: World, message: SeededMessage): Promise<void> => {
 		messageId,
 		content: Buffer.from(`Message-ID: ${message.messageIdHeader}\r\n\r\nhi`),
 	});
-	await w.client.storage.storeParsedBody({
-		accountConfigId,
-		accountId,
-		messageId,
-		parsed: { text: "hi", html: null, attachments: [] },
-	});
+	const parsedFile = body.uri.replace(/body\.eml$/, "parsed.json.gz");
+	await writeFile(new URL(parsedFile), "{}");
+	parsedFiles.set(messageId, parsedFile);
 	for (const partPath of partPaths) {
 		await w.client.storage.storeBodyPart({
 			accountConfigId,
@@ -56,17 +57,15 @@ const stored = async (w: World, message: SeededMessage) => {
 	const { accountConfigId, accountId } = w.account;
 	const { messageId } = message;
 	const { storage } = w.client;
+	const parsedFile = parsedFiles.get(messageId);
+	assert.ok(parsedFile);
 	return {
 		body: await storage.retrieveMessageBody(
 			accountConfigId,
 			accountId,
 			messageId,
 		),
-		parsed: await storage.retrieveParsedBody(
-			accountConfigId,
-			accountId,
-			messageId,
-		),
+		parsed: await storage.exists(parsedFile),
 		parts: await Promise.all(
 			(storedPartPaths.get(messageId) ?? []).map((partPath) =>
 				storage.retrieveBodyPart(
@@ -84,7 +83,7 @@ const assertGone = async (w: World, message: SeededMessage): Promise<void> => {
 	assert.equal(await w.row(message.messageId), undefined);
 	const objects = await stored(w, message);
 	assert.equal(objects.body, null);
-	assert.equal(objects.parsed, null);
+	assert.equal(objects.parsed, false);
 	assert.ok(objects.parts.length > 0);
 	assert.ok(objects.parts.every((part) => part === null));
 };
@@ -159,7 +158,7 @@ const messageData = async (w: World, messageId: string) => {
 };
 
 describe("removing a message's last row removes its stored objects", () => {
-	it("a permanent delete removes the body, parsed body and parts", async () => {
+	it("a permanent delete removes the body, the parsed file of older versions and the parts", async () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const deleted = await w.message(inbox);
@@ -232,17 +231,24 @@ describe("removing a message's last row removes its stored objects", () => {
 		w.imap.expunge("INBOX", expunged.uid);
 		w.imap.renumber("INBOX", 2);
 
-		const sync = (): Promise<void> =>
+		const sync = (isSecondLook?: boolean): Promise<void> =>
 			run(w, {
 				type: "SYNC_MESSAGES",
 				eventId: randomUUID(),
 				timestamp: Date.now(),
 				accountId: w.account.accountId,
 				mailboxId: inbox.mailboxId,
+				isSecondLook,
 			});
 
 		await sync();
 		await sync();
+		await sync(true);
+		const search = w
+			.queued()
+			.findLast(({ type }) => type === "PLACEMENT_MOVE_PUSH");
+		assert.ok(search);
+		await run(w, search as never as WorkerEvent);
 
 		await assertGone(w, expunged);
 		await assertKept(w, kept);

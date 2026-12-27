@@ -36,7 +36,8 @@ import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
-import { accountConfigIn, type OpenTestStores } from "../test-stores.js";
+import { savedAccountConfig, savingAccountConfig } from "../test-sqlite.js";
+import type { OpenTestStores } from "../test-stores.js";
 import {
 	type CascadeEntity,
 	runDrizzleCascadeDelete,
@@ -86,6 +87,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 		before(async () => {
 			({ stores, close } = await open());
 			repos = composeSqliteRepositories(stores, messageObjectsInMemory());
+			savingAccountConfig(stores.app.db, repos.account, "create");
 		});
 
 		after(() => close());
@@ -474,6 +476,29 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			];
 		};
 
+		const listed = (
+			accountConfigId: string,
+			listing: {
+				messageId: string;
+				messageIdHeader?: string;
+				mailboxId: string;
+				subject: string;
+			},
+		) =>
+			repos.threadMessage.create({
+				...listing,
+				accountConfigId,
+				threadId: randomId(),
+				uid: 1,
+				referenceOrder: 0,
+				internalDate: 1,
+				sentDate: 1,
+				isRead: false,
+				isDeleted: false,
+				hasAttachment: false,
+				hasStars: false,
+			});
+
 		/** A mail that no folder leads to, with what it says about where it belongs. */
 		const mailWithoutFolder = async (
 			accountConfigId: string,
@@ -499,21 +524,11 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				internalDate: 1,
 				bodyStorageKey,
 			});
-			await repos.threadMessage.create({
-				accountConfigId,
-				threadId: randomId(),
+			await listed(accountConfigId, {
 				messageId,
 				messageIdHeader,
 				mailboxId,
-				uid: 1,
-				referenceOrder: 0,
-				internalDate: 1,
-				sentDate: 1,
 				subject,
-				isRead: false,
-				isDeleted: false,
-				hasAttachment: false,
-				hasStars: false,
 			});
 			return messageId;
 		};
@@ -536,6 +551,20 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			await mailWithoutFolder(randomId(), {
 				bodyStorageKey: keyOf(randomId(), accountId),
 			});
+			const listedElsewhere = async (mail?: {
+				messageId: string;
+				messageIdHeader: string;
+			}) => {
+				const messageId = await mailWithoutFolder(accountConfigId, mail);
+				await listed(randomId(), {
+					messageId,
+					mailboxId: randomId(),
+					subject: messageId,
+				});
+				return messageId;
+			};
+			await listedElsewhere();
+			const other = `<${randomId()}@example.com>`;
 
 			const expected = new Map([
 				[
@@ -559,6 +588,13 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 					false,
 				],
 				[await mailWithoutFolder(accountConfigId), false],
+				[
+					await listedElsewhere({
+						messageId: deriveMessageId(accountId, other),
+						messageIdHeader: other,
+					}),
+					true,
+				],
 			]);
 			const found: [string, boolean][] = [];
 			let continuationToken: string | undefined;
@@ -867,9 +903,9 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				await repos.accountConfig.delete({ accountConfigId, deletedAt: 1 });
 			},
 		}))
-			test(`a Remit account ${name} gets no label, filter or organize job any more`, async () => {
-				const accountConfigId = await accountConfigIn(stores.app.db);
-				await accountConfigIn(stores.app.db);
+			test(`a Remit account ${name} gets no label, filter, organize job or address any more`, async () => {
+				const accountConfigId = await savedAccountConfig(stores.app.db);
+				await savedAccountConfig(stores.app.db);
 				const rule = filterRuleFromClauses({
 					matchOperator: FilterMatchOperator.And,
 					literalClauses: [],
@@ -901,6 +937,19 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 							sentBefore: "None",
 							ttl: 0,
 						}),
+					async () => {
+						const { addressId } = await repos.address.upsertAddress({
+							addressId: randomId(),
+							accountConfigId,
+							localPart: SECRET,
+							domain: "example.com",
+							normalizedEmail: `${SECRET}@example.com`,
+							normalizedCompound: SECRET,
+						});
+						await repos.address.takeBackWhenRemoved(accountConfigId, [
+							addressId,
+						]);
+					},
 				])
 					await assert.rejects(write(), AccountRemovedError);
 				assert.equal(await repos.filter.createUnlessNamed(filter), null);
@@ -1005,35 +1054,6 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				mailTables.outboxAttachments,
 			])
 				assert.deepEqual(await stores.mail.db.select().from(table), []);
-		});
-
-		test("no setting is written for an account that went, and one that is there keeps the newest", async () => {
-			const accountConfigId = randomId();
-			const kept = await seedMailbox(accountConfigId, "kept");
-			const removed = await seedMailbox(accountConfigId, SECRET);
-			await repos.account.markRemoved(removed.accountId, Date.now());
-			await purge(removed.accountId, removed.mailboxId);
-
-			for (const { accountId } of [kept, removed]) {
-				for (const role of ["Sent", "Trash"]) {
-					await repos.accountSetting.upsertOfAccount(accountId, {
-						accountConfigId,
-						name: `FolderRoleAppointmentLabel#${accountId}#${role}`,
-						value: { kind: "String", value: "late" },
-					});
-				}
-			}
-
-			const settings =
-				await repos.accountSetting.listByAccountConfig(accountConfigId);
-			assert.deepEqual(
-				settings
-					.filter(({ value }) => value.value === "late")
-					.map(({ name }) => name),
-				["Sent", "Trash"].map(
-					(role) => `FolderRoleAppointmentLabel#${kept.accountId}#${role}`,
-				),
-			);
 		});
 
 		test("nothing is written for a folder or a message that went", async () => {

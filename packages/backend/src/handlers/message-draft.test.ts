@@ -32,6 +32,7 @@ import {
 	syncFolder,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import { buildMailMessage, renderRawMessage } from "@remit/smtp-service";
+import type { StorageService } from "@remit/storage-service";
 import { buildBodyPartKey, buildMessageBodyKey } from "@remit/storage-service";
 import { simpleParser } from "mailparser";
 import type { Context } from "openapi-backend";
@@ -131,6 +132,26 @@ let client: RemitClient;
 let sends: RecordingQueue;
 let bodies: RecordingQueue;
 
+/** What of the client depends on how much text of one mail the server takes. */
+const takingTextOf = (
+	maxMailTextBytes: number,
+	storage: StorageService = client.storage,
+) => ({
+	maxMailTextBytes,
+	bodySync: new BodySyncService(
+		store.message,
+		storage,
+		store.threadMessage,
+		store.address,
+		store.mailboxSpecialUse,
+		store.envelope,
+		new SyncWarningService(store.syncWarning),
+		spamConfigFor(store),
+		maxMailTextBytes,
+		silentLog,
+	),
+});
+
 beforeEach(async () => {
 	store = await openStore();
 	account = await seedAccount(store, {
@@ -159,17 +180,7 @@ beforeEach(async () => {
 			accountService: store.account,
 			queue: sends,
 		}),
-		bodySync: new BodySyncService(
-			store.message,
-			storage,
-			store.threadMessage,
-			store.address,
-			store.mailboxSpecialUse,
-			store.envelope,
-			new SyncWarningService(store.syncWarning),
-			spamConfigFor(store),
-			silentLog,
-		),
+		...takingTextOf(Number.POSITIVE_INFINITY, storage),
 		bodySyncQueue: new BodySyncQueueService({ queue: bodies }),
 		createConnectionScope: async () => ({
 			getConnection: async () => imap.connection(),
@@ -299,13 +310,13 @@ describe("a draft made from a mail", () => {
 		await upsertAccountSignature(
 			store.accountSetting,
 			accountConfigId,
-			account.accountId,
+			account,
 			{ plainText: "First account" },
 		);
 		await upsertAccountSignature(
 			store.accountSetting,
 			accountConfigId,
-			second.accountId,
+			second,
 			{ plainText: "Second account" },
 		);
 
@@ -437,6 +448,58 @@ describe("a description of a mail with a long text", () => {
 		assert.equal(status, 200);
 		assert.equal(body.body, undefined);
 		assert.equal(body.bodyParts.length, 1);
+	});
+});
+
+describe("a mail with more text than the server takes", () => {
+	const TEXT = "a ".repeat(5000);
+	const arriveAs = (size: number) => {
+		const structure = { type: "text/plain", encoding: "7bit", size };
+		return arrive(mail("Content-Type: text/plain", "", TEXT), structure);
+	};
+	const rawOf = (messageId: string) =>
+		answer(
+			MessageOperations.MessageOperations_getRawMessage(
+				{ request: { params: { messageId } } } as unknown as Context,
+				contextOf(SUB),
+			),
+		);
+
+	it("is not fetched to open it, and opens once the server takes more", async () => {
+		const messageId = await arriveAs(TEXT.length);
+		Object.assign(client, takingTextOf(TEXT.length - 1));
+
+		const { status, body } = await describeMail(messageId);
+
+		assert.equal(status, 422);
+		assert.match(body.message, /too large for this server/);
+		assert.deepEqual(imap.commands("BODY"), []);
+
+		Object.assign(client, takingTextOf(TEXT.length + 10));
+		assert.equal((await describeMail(messageId)).status, 200);
+	});
+
+	it("is refused in the same words when the mail server names another size", async () => {
+		const messageId = await arriveAs(10);
+		Object.assign(client, takingTextOf(TEXT.length - 1));
+
+		for (const read of [describeMail, rawOf]) {
+			const { status, body } = await read(messageId);
+			assert.equal(status, 422);
+			assert.match(body.message, /too large for this server/);
+		}
+	});
+
+	it("opens with a large file beside its text", async () => {
+		const [file, text] = TEXT_FILE_MAIL_PARTS.childNodes;
+		const structure = {
+			...TEXT_FILE_MAIL_PARTS,
+			childNodes: [{ ...file, size: 5000 }, text],
+		};
+		const messageId = await arrive(TEXT_FILE_MAIL, structure);
+		Object.assign(client, takingTextOf(1000));
+
+		assert.equal((await describeMail(messageId)).status, 200);
 	});
 });
 

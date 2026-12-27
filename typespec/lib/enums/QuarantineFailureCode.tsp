@@ -24,4 +24,7 @@ enum QuarantineFailureCode {
 
   @doc("The body parser refused the message and the defect is not attributable further. The parser's own words go to `failureMessage`, which stays on screen.")
   UnreadableBody: "UnreadableBody",
+
+  @doc("The text of the message is larger than the host takes. The message is not at fault and there is nothing to report, so the list of quarantined messages leaves it out.")
+  TooLarge: "TooLarge",
 }

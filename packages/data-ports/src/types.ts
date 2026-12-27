@@ -508,6 +508,23 @@ export interface SightedMailWrite {
 	bodyParts: BodyPartUpsertInput[];
 }
 
+/** Where a row stands, and nothing about its mail. */
+export type RowPlacement = Pick<
+	MessageItem,
+	| "messageId"
+	| "mailboxId"
+	| "uid"
+	| "status"
+	| "syncStatus"
+	| "abandonedMutation"
+>;
+
+/**
+ * `Settled` leaves out the rows that a move, a delete or a search gave up on
+ * (`abandoned`). `Asked` leaves out only those that nobody asked for since.
+ */
+export type WhichPlacements = "All" | "Settled" | "Asked";
+
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<
 	IdentityCandidate,
@@ -598,11 +615,13 @@ export type UpdateMailboxInput = Partial<
  * (docs/architecture/folder-rename-and-delete.md D3). `from` becomes an
  * `IN (…)` term; `wherePendingPath` becomes an equality or an `IS NULL` term,
  * and is omitted only by a caller that genuinely does not care which of the two
- * states sharing a `syncStatus` it is looking at.
+ * states sharing a `syncStatus` it is looking at. `recordedBy` is the time in the
+ * event of a change: a change that was recorded after it is another one (D10).
  */
 export type MailboxStatePredicate = {
 	from: readonly MailboxItem["syncStatus"][];
 	wherePendingPath?: string | null;
+	recordedBy?: number;
 };
 
 /**

@@ -61,6 +61,14 @@ const IDS_PER_STATEMENT = 5_000;
 
 type OwnerIds = Readonly<Record<OwnerKey, readonly string[]>>;
 
+const NO_IDS: OwnerIds = {
+	account_config_id: [],
+	account_id: [],
+	mailbox_id: [],
+	message_id: [],
+	calendar_id: [],
+};
+
 const keyedDeletes = (
 	store: SqliteStore<Record<string, unknown>>,
 	tables: readonly OwnedTable[],
@@ -156,12 +164,34 @@ export const runDrizzleAccountConfigErase = async (
 			.where(inList(mailboxTable.accountId, accountIds)),
 		(row) => row.mailboxId,
 	);
+	// Another delivery can end the removal at any moment, and the person can be back
+	// after that with the same ids. Then nothing more is deleted here.
+	const isEnded = async (): Promise<boolean> => {
+		const [removed] = await app.db
+			.select({ accountConfigId: accountConfigTable.accountConfigId })
+			.from(accountConfigTable)
+			.where(isOfRemoval(removal));
+		return !removed;
+	};
+	const mailDeletes = (ids: Partial<OwnerIds>): SqliteBatchItem[] =>
+		keyedDeletes(mail, MAIL_TABLES, { ...NO_IDS, ...ids });
+
 	// What hangs off a message goes first, while the message still leads to it.
 	const messageIds = mail.db
 		.select({ messageId: messageTable.messageId })
 		.from(messageTable)
 		.where(inList(messageTable.mailboxId, mailboxIds));
-	const withoutFolder: SqliteBatchItem[] = [];
+	if (await isEnded()) return;
+	await mail.batch([
+		...MAIL_TABLES.filter(({ ownerKey }) => ownerKey === "message_id").map(
+			({ table, ownerColumn }) =>
+				mail.db.delete(table).where(inArray(ownerColumn, messageIds)),
+		),
+		...mailDeletes({ account_id: accountIds, mailbox_id: mailboxIds }),
+	]);
+	// A running job can put a mail back in a folder that is gone. With no folder
+	// left, all mail that is still there is found here. The listings and the
+	// addresses say whose it is, so they go last.
 	let after: string | undefined = "";
 	while (after !== undefined) {
 		const page = await readMailWithoutFolder(
@@ -169,8 +199,9 @@ export const runDrizzleAccountConfigErase = async (
 			{ accountConfigId, accountIds },
 			{ after, limit: IDS_PER_STATEMENT },
 		);
-		withoutFolder.push(
-			...deleteMessageSubtree(
+		if (await isEnded()) return;
+		await mail.batch(
+			deleteMessageSubtree(
 				mail.db,
 				page.mails.map(({ messageId }) => messageId),
 				(messageId) => hasNoFolder(mail.db, messageId),
@@ -178,20 +209,9 @@ export const runDrizzleAccountConfigErase = async (
 		);
 		after = page.last;
 	}
-	await mail.batch([
-		...withoutFolder,
-		...MAIL_TABLES.filter(({ ownerKey }) => ownerKey === "message_id").map(
-			({ table, ownerColumn }) =>
-				mail.db.delete(table).where(inArray(ownerColumn, messageIds)),
-		),
-		...keyedDeletes(mail, MAIL_TABLES, {
-			account_config_id: [accountConfigId],
-			account_id: accountIds,
-			mailbox_id: mailboxIds,
-			message_id: [],
-			calendar_id: [],
-		}),
-	]);
+	if (await isEnded()) return;
+	await mail.batch(mailDeletes({ account_config_id: [accountConfigId] }));
+	if (await isEnded()) return;
 	// After the mail, which a running job reads again once it has indexed it.
 	await new SearchIndex(mail.db, search).removeAccount(accountConfigId);
 	await eraseAccountConfigAppRows(app, removal, accountIds);

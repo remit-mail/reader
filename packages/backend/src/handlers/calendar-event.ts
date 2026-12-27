@@ -3,7 +3,7 @@ import type {
 	CalendarEventChange,
 	CalendarEventInstance,
 	CalendarEventResponse,
-	CalendarFreeBusySpan,
+	CalendarFreeBusyResponse,
 	CalendarInviteAnswer,
 	CalendarSchedulingSend,
 	CreateCalendarEventInput,
@@ -14,6 +14,7 @@ import {
 	applyScopedDelete,
 	applyScopedUpdate,
 	attendeesOf,
+	type BusySpan,
 	buildEventCalendar,
 	type CalendarEventFields,
 	type CalendarInstance,
@@ -25,9 +26,10 @@ import {
 	type EventSchedulingUpdate,
 	followingUidOf,
 	isConnected,
-	listBusySpans,
+	listBusyEvents,
 	listCalendarInstances,
 	listObjectInstances,
+	mergeBusySpans,
 	messageSubjectOf,
 	OFFSET_BEARING,
 	organizedElsewhere,
@@ -1493,6 +1495,11 @@ export const CalendarEventDetailOperations: Record<
 	},
 };
 
+const toBusyTime = ({ startMs, endMs }: BusySpan) => ({
+	start: toOffsetIso(startMs, "UTC"),
+	end: toOffsetIso(endMs, "UTC"),
+});
+
 export const CalendarFreeBusyOperations: Record<
 	CalendarFreeBusyOperationIds,
 	OperationHandler<CalendarFreeBusyOperationIds>
@@ -1512,16 +1519,19 @@ export const CalendarFreeBusyOperations: Record<
 				collection.componentSet === CalendarComponentSet.VeventOnly,
 		);
 		const accounts = await accountsOf(deps, accountConfigId);
-		const spans = await listBusySpans(
+		const events = await listBusyEvents(
 			deps,
 			turnedOnOf(accounts, collections),
 			window.value,
 			selfOf(accounts),
 		);
-		const items: CalendarFreeBusySpan[] = spans.map((span) => ({
-			start: toOffsetIso(span.startMs, "UTC"),
-			end: toOffsetIso(span.endMs, "UTC"),
-		}));
-		return { items };
+		const response: CalendarFreeBusyResponse = {
+			items: mergeBusySpans(events).map(toBusyTime),
+			events: events.map((event) => ({
+				icalUid: event.icalUid,
+				...toBusyTime(event),
+			})),
+		};
+		return response;
 	},
 };

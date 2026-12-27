@@ -1,18 +1,30 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
+import type { AccountAsRead } from "@remit/data-ports";
+import { eq } from "drizzle-orm";
+import type { RepositoryDb } from "../db.js";
 import { randomId } from "../id.js";
+import { accountTable } from "../schema/i4-account-config.js";
+import { savedAccount, savingAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { AccountSettingRepo } from "./i4-account-setting.js";
 
 export const accountSettingRepoSuite = (open: OpenTestStores): void => {
 	describe("AccountSettingRepo", () => {
 		let close: () => Promise<void>;
+		let db: RepositoryDb;
 		let repo: AccountSettingRepo;
 
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
-			repo = new AccountSettingRepo(opened.stores.app.db);
+			db = opened.stores.app.db;
+			repo = savingAccountConfig(
+				db,
+				new AccountSettingRepo(db),
+				"upsert",
+				"claimDailyCount",
+			);
 		});
 
 		after(async () => {
@@ -154,6 +166,41 @@ export const accountSettingRepoSuite = (open: OpenTestStores): void => {
 
 			const setting = await repo.get(accountConfigId, "Theme");
 			assert.equal(setting, null);
+		});
+
+		test("a setting of an account changes only while that account is there", async () => {
+			const accountConfigId = randomId();
+			const accountId = await savedAccount(db);
+			const row = eq(accountTable.accountId, accountId);
+			const [account] = await db.select().from(accountTable).where(row);
+			assert.ok(account);
+			const name = `AccountSignaturePlainText#${accountId}`;
+			const save = (from: AccountAsRead, value: string) =>
+				repo.upsertOfAccount(from, {
+					accountConfigId,
+					name,
+					value: { kind: "String", value },
+				});
+			const stored = async () =>
+				(await repo.get(accountConfigId, name))?.value.value;
+
+			await save(account, "first");
+			await save(account, "newest");
+			assert.equal(await stored(), "newest");
+
+			const sameIdBefore = { accountId, createdAt: account.createdAt - 1 };
+			await save(sameIdBefore, "late");
+			await repo.deleteOfAccount(sameIdBefore, accountConfigId, name);
+			assert.equal(await stored(), "newest");
+
+			await repo.deleteOfAccount(account, accountConfigId, name);
+			assert.equal(await stored(), undefined);
+
+			await db.update(accountTable).set({ deletedAt: 1 }).where(row);
+			await save(account, "late");
+			await db.delete(accountTable).where(row);
+			await save(account, "late");
+			assert.equal(await stored(), undefined);
 		});
 	});
 };

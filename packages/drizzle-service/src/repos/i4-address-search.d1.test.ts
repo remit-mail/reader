@@ -6,7 +6,7 @@ import { AddressRepo } from "./i4-address.js";
 const { store, close } = await openD1TestStore("mail");
 after(close);
 
-const repo = new AddressRepo(store.db);
+const repo = new AddressRepo(store.db, store.db);
 const accountConfigId = "config";
 
 // D1 refuses a statement with more than 100 parameters.

@@ -10,7 +10,13 @@ import {
 } from "./databases.js";
 import type { RepositoryDb } from "./db.js";
 import { randomId } from "./id.js";
-import { accountTable, mailboxTable, messageTable } from "./schema.js";
+import {
+	accountConfigTable,
+	accountTable,
+	calendarTable,
+	mailboxTable,
+	messageTable,
+} from "./schema.js";
 import { openMemorySqlite, openSqlite, type SqliteHandle } from "./sqlite.js";
 import { statementLog } from "./test-query-plan.js";
 import {
@@ -85,6 +91,64 @@ export const sharedDatabases = ({
 		search: db,
 		transactions: { app: run, mail: run, search: run },
 	};
+};
+
+/** The row of a Remit account that nobody is removing, which all it owns needs. */
+export const savedAccountConfig = async (
+	db: RepositoryDb,
+	accountConfigId: string = randomId(),
+): Promise<string> => {
+	await db
+		.insert(accountConfigTable)
+		.values({
+			accountConfigId,
+			userId: accountConfigId,
+			state: "active",
+			createdAt: 0,
+			updatedAt: 0,
+		})
+		.onConflictDoNothing();
+	return accountConfigId;
+};
+
+/** The row of a calendar, which its address and its tasks need. */
+export const savedCalendar = async (
+	db: RepositoryDb,
+	calendarId: string,
+): Promise<void> => {
+	await db
+		.insert(calendarTable)
+		.values({
+			calendarId,
+			accountConfigId: randomId(),
+			urlSegment: calendarId,
+			displayName: "Calendar",
+			createdAt: 0,
+			updatedAt: 0,
+		})
+		.onConflictDoNothing();
+};
+
+type OwnedWrite = (input: { accountConfigId: string }) => Promise<unknown>;
+
+/** Makes these methods save the row of the Remit account too. */
+export const savingAccountConfig = <
+	M extends string,
+	R extends Record<M, unknown>,
+>(
+	db: RepositoryDb,
+	repo: R,
+	...methods: M[]
+): R => {
+	for (const method of methods) {
+		const write = (repo[method] as OwnedWrite).bind(repo);
+		const saving = async (...args: Parameters<OwnedWrite>) => {
+			await savedAccountConfig(db, args[0].accountConfigId);
+			return write(...args);
+		};
+		Object.assign(repo, { [method]: saving });
+	}
+	return repo;
 };
 
 /** The row of an account that nobody is removing, which its folders and messages need. */

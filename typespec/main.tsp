@@ -1164,6 +1164,7 @@ namespace RemitApi {
     @doc("List when you are busy between two moments, over all your calendars together. The moments have the same limits as for the list of events (400). Events of a subscribed calendar can be old. `calendars refresh` reads them again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @extension("x-remit-app-only", #["events"])
     @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together. Events of a subscribed calendar can be old. `refresh_calendars` reads them again.")
     @commandName("events busy")
     @commandColumns("start", "end")
@@ -2170,6 +2171,7 @@ namespace RemitApi {
       | RawMessageResponse
       | MessageNotFoundError
       | MessagePlacementConflict
+      | UnprocessableEntityError
       | UnauthorizedError;
 
     @doc("Get the whole text of a message, for reading it outside a browser. A message with only HTML answers with the text made from it. Marks nothing as read. 422 when the text can never be read.")

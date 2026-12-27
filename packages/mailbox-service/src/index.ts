@@ -37,7 +37,6 @@ export {
 	type QuarantineConfig,
 	type SyncBodiesResult,
 	TEXT_IS_LATE_AFTER_MS,
-	toParsedBody,
 } from "./body-sync.js";
 export {
 	type BodySyncQueueConfig,
@@ -81,7 +80,11 @@ export {
 } from "./connection-test.js";
 export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
-export { departedRowsOf, MIN_CUT_OFF } from "./departed-rows.js";
+export {
+	departedOf,
+	MIN_CUT_OFF,
+	unlistedRowsOf,
+} from "./departed-rows.js";
 export {
 	type CreatedFilter,
 	createFilter,
@@ -254,11 +257,13 @@ export {
 	MailboxQueueService,
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
+export type { RenamedFolder } from "./mailbox-rename-settle.js";
 export {
 	MailboxSyncService,
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	CUT_OFF,
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
@@ -400,6 +405,7 @@ export {
 	isGivenBack,
 	isPlacementUnsettled,
 	lacksSource,
+	mayBeErased,
 	type PlacementBinding,
 	placementBindingOf,
 	sourcesOfWaitingCopies,
