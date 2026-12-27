@@ -1,6 +1,7 @@
 //! Moving mail, taking it back, and erasing it for good. A person points at mail as in `read`,
 //! and every move is written down before it goes out, so that `undo` can put it back.
 
+use crate::api::cli::{agrees, force};
 use crate::api::client::{
     DeleteLabel, DeleteMessages, DescribeMessage, EmptyTrash, GetLabel, GetTrash, MoveMessages,
 };
@@ -12,7 +13,7 @@ use crate::api::types::{
     MessageBulkOperationResult, MessageStatus, MoveMessagesInput, Uuid,
 };
 use crate::last::{Change, Last, Move};
-use crate::mail::{Reader, can_ask, flag, json_text, moment, person, subject, tell, yes};
+use crate::mail::{Reader, flag, json_text, moment, person, subject, tell};
 use crate::names::{Names, trash};
 use crate::{Failure, Session, code, is_doubtful, numbers};
 use clap::{Arg, ArgMatches, Command};
@@ -45,10 +46,11 @@ pub fn commands() -> [Command; 3] {
         Command::new("erase")
             .about("Erase mail that is in Trash for good")
             .arg(mails())
+            .arg(force())
             .arg(flag("json", JSON))
             .after_help(
-                "It shows the mail and asks first, so it needs a person in a terminal. Mail that \
-                 isn't in Trash stays: move it there with `remit trash`.",
+                "It shows the mail and asks first. Mail that isn't in Trash stays: move it there \
+                 with `remit trash`.",
             ),
         Command::new("undo")
             .about("Put back what the last `remit move` or `remit trash` moved")
@@ -67,15 +69,14 @@ pub fn add_to_generated(command: Command) -> Command {
     let empty = Command::new("empty")
         .about("Erase everything in Trash for good")
         .arg(Arg::new("account").long("account").help(account))
+        .arg(force())
         .arg(flag("json", "Print what the server sent, unchanged"))
-        .after_help(
-            "It says how many mails go and asks first, so it needs a person in a terminal.",
-        );
+        .after_help("It says how many mails go and asks first.");
     let label = Arg::new("label").required(true);
     let delete = Command::new("delete")
         .about("Delete a label and the filters that use it")
         .arg(label.help("The name of the label"))
-        .arg(flag("yes", "Go on without a question"))
+        .arg(force())
         .after_help("Its folders stay on the mail server, with the mail in them.");
     command
         .mut_subcommand("trash", |own| {
@@ -152,13 +153,7 @@ async fn delete_label(session: &Session, matches: &ArgMatches) -> Result<(), Fai
         "This deletes the label \"{name}\" and takes it off all mail. {filters} \
          Its folders stay, with the mail in them."
     );
-    if !matches.get_flag("yes") {
-        if !can_ask() {
-            let way = "Nothing was sent. Add --yes to go on without a question.";
-            return Err(Failure::wrong_use(format!("{what}\n{way}")));
-        }
-        ask_first(&what)?;
-    }
+    ask_first(&what, matches)?;
     let delete = DeleteLabel {
         account_id,
         label_id,
@@ -167,22 +162,11 @@ async fn delete_label(session: &Session, matches: &ArgMatches) -> Result<(), Fai
     tell(&format!("The label \"{name}\" is deleted.\n"))
 }
 
-/// Asks somebody who sees the question, before something goes for good.
-fn ask_first(what: &str) -> Result<(), Failure> {
-    match yes(&format!("{what}\nGo on?"))? {
+/// Asks before something goes for good.
+fn ask_first(what: &str, matches: &ArgMatches) -> Result<(), Failure> {
+    match agrees(&format!("{what}\nGo on?"), matches)? {
         true => Ok(()),
         false => Err(Failure::wrong_use("Nothing was sent.".to_owned())),
-    }
-}
-
-/// Stops a script before it asks the server anything.
-fn check_person() -> Result<(), Failure> {
-    let text = "Nothing was erased. Only a person in a terminal can say yes to erasing mail for \
-                good, so a script can't do this. A script can move mail to Trash with \
-                `remit trash`.";
-    match can_ask() {
-        true => Ok(()),
-        false => Err(Failure::wrong_use(text.to_owned())),
     }
 }
 
@@ -395,7 +379,6 @@ impl Tidy<'_> {
     }
 
     async fn erase(&self, matches: &ArgMatches) -> Result<(), Failure> {
-        check_person()?;
         let names = Names::read(self.reader.session, &self.reader.client).await?;
         let (all, mut report) = self.chosen(matches, &names).await?;
         let mut orders = Vec::new();
@@ -419,7 +402,7 @@ impl Tidy<'_> {
         let places = orders.iter().map(|(order, _)| names.place(&order.to().0));
         let places: Vec<_> = places.collect();
         let what = erases(going.len(), &places.join(" and "));
-        ask_first(&format!("{list}{what}"))?;
+        ask_first(&format!("{list}{what}"), matches)?;
         let mut last = Last::open()?;
         let mut journal = Journal::new(&mut last, &self.reader.session.api);
         for (order, found) in orders {
@@ -434,7 +417,6 @@ impl Tidy<'_> {
     }
 
     async fn empty(&self, matches: &ArgMatches) -> Result<(), Failure> {
-        check_person()?;
         let names = Names::read(self.reader.session, &self.reader.client).await?;
         let account = names.one_account(matches.get_one("account"))?;
         let account_id = account.account_id.clone();
@@ -453,7 +435,7 @@ impl Tidy<'_> {
                 return Ok(());
             }
             let total = number(now.message_count);
-            ask_first(&erases(total, &place))?;
+            ask_first(&erases(total, &place), matches)?;
             // Before the mail goes, so that nothing after it can fail unsaid.
             let mut last = Last::open()?;
             let empty = EmptyTrash {
@@ -463,7 +445,12 @@ impl Tidy<'_> {
             let (text, answer) = match self.reader.try_ask(&empty).await {
                 Ok(answer) => answer,
                 Err(Error::Refused { reply, .. }) if code(&reply) == "trash_changed" => {
-                    eprintln!("{place} holds other mail by now, so nothing was erased.");
+                    let text = format!("{place} holds other mail by now, so nothing was erased.");
+                    // Nobody said that the other mail may go too.
+                    if matches.get_flag("force") {
+                        return Err(text.into());
+                    }
+                    eprintln!("{text}");
                     continue;
                 }
                 Err(error) => return Err(self.reader.session.explain(error)),

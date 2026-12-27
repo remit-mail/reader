@@ -301,43 +301,39 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		);
 	}
 
-	// A script can't erase mail for good, with or without a yes.
+	// A script erases mail for good only with --force, which tells the server how many.
 	const id = "a".repeat(25);
-	for (const yes of [[], ["--yes"]]) {
-		for (const command of [
-			["messages", "delete", "--message-ids", id],
-			["folders", "delete", id, id],
-		]) {
-			const erased = await remit([...command, "--permanent", ...yes]);
-			assert.equal(erased.code, 2);
-			assert.match(erased.stderr, /A person has to confirm it in a terminal/);
-		}
+	const message = ["messages", "delete", "--message-ids", id, "--permanent"];
+	const folder = ["folders", "delete", id, id, "--permanent"];
+	for (const [command, answer] of [
+		[message, /This erases 1 message .*failureCount is 1/s],
+		[folder, /not found/i],
+	] as const) {
+		const asked = await remit(command);
+		assert.equal(asked.code, 2);
+		assert.match(asked.stderr, /Go on\?\nNothing was sent\. Add --force to/);
+		const forced = await remit([...command, "--force"]);
+		assert.equal(forced.code, 1);
+		assert.match(forced.stderr, answer);
 	}
-
-	for (const command of [
-		["erase", id],
-		["trash", "empty"],
-	]) {
-		const erased = await remit(command);
-		assert.equal(erased.code, 2);
-		assert.match(erased.stderr, /^Nothing was erased. Only a person/);
-	}
+	const piped = await remit(["messages", "delete", "--input", "-", "--force"], {
+		input: JSON.stringify({ messageIds: [id], permanent: true }),
+	});
+	assert.match(piped.stderr, /confirmation is required/);
 
 	// A mail is made first, and then sent by its id. The help offers nothing else.
 	const mail = join(home, "mail.json");
 	const input = { accountId: id, toAddresses: [EMAIL], sendImmediately: true };
 	writeFileSync(mail, JSON.stringify(input));
 	const create = ["drafts", "create"];
-	const sent = await remit([...create, "--input", mail, "--yes"]);
+	const sent = await remit([...create, "--input", mail, "--force"]);
 	assert.equal(sent.code, 1);
 	assert.match(sent.stderr, /made as a draft first/);
 	const help = await remit([...create, "--help"]);
 	assert.doesNotMatch(help.stdout, /--send-immediately/);
 
-	// It has to say itself which account goes. An empty folder needs nothing.
-	const removal = ["accounts", "delete", id, "--yes"];
-	const unconfirmed = await remit(removal);
-	assert.match(unconfirmed.stderr, /confirmation is required/);
+	// It can say itself which account goes. An empty folder needs nothing.
+	const removal = ["accounts", "delete", id, "--force"];
 	const confirmed = await remit([...removal, "--confirmation", EMAIL]);
 	const emptyFolder = await remit(["folders", "delete", id, id]);
 	for (const { code, stderr } of [confirmed, emptyFolder]) {
@@ -347,11 +343,10 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 
 	// A person sees how many go, and types nothing but the answer.
 	if (process.platform === "linux") {
-		const erase = ["messages", "delete", "--message-ids", id, "--permanent"];
-		const refused = await inTerminal(erase, "n");
+		const refused = await inTerminal(message, "n");
 		assert.match(refused.shown, /This erases 1 message from the mail server/);
 		assert.match(refused.shown, /Nothing was sent/);
-		const agreed = await inTerminal(erase, "y");
+		const agreed = await inTerminal(message, "y");
 		assert.match(agreed.shown, /failureCount is 1/);
 		assert.equal(agreed.code, 1);
 	}
@@ -570,21 +565,22 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.match(again.shown, /may already have arrived\. Send it again\?/);
 	assert.match(again.shown, /Nothing was sent/);
 	cut = undefined;
-	assert.equal((await remit(["send", id], { env })).code, 1);
+	assert.equal((await remit(["send", id], { env })).code, 2);
 	for (const status of ["draft", "failed"] as const) {
 		await store.outboxMessage.update(account.accountConfigId, id, { status });
 		assert.match(
 			(await remit(["outbox", id], { env })).stdout,
 			status === "failed" ? /May have been sent/ : /earlier attempt may have/,
 		);
-		for (const refused of [
-			["send", id],
-			["edit", id, "--subject", "Again"],
-		]) {
-			const { code, stderr } = await remit(refused, { env });
-			assert.equal(code, 1);
-			assert.match(stderr, /may already have arrived/);
-		}
+		const edited = await remit(["edit", id, "--subject", "Again"], { env });
+		assert.equal(edited.code, 1);
+		assert.match(edited.stderr, /may already have arrived/);
+		const unasked = await remit(["send", id], { env });
+		assert.equal(unasked.code, 2);
+		assert.match(
+			unasked.stderr,
+			/Send it again\?\nNothing was sent\. Add --force/,
+		);
 		const asked = await inTerminal(["send", id], "n", env);
 		assert.match(asked.shown, /may already have arrived\. Send it again\?/);
 	}
@@ -650,7 +646,7 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.match((await remit(["outbox"], { env })).stdout, /\(nobody\)/);
 	const unaddressed = await remit(["send", nobody], { env });
 	assert.match(unaddressed.stderr, /nobody to send to/);
-	await remit(["drafts", "delete", nobody, "--yes"], { env });
+	await remit(["drafts", "delete", nobody, "--force"], { env });
 	const tooLate = await make("Back again.");
 	assert.equal(tooLate.code, 1);
 	assert.match(tooLate.stderr, /no longer there/);
@@ -740,7 +736,7 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 	const exported = await run("config export");
 	assert.ok(JSON.parse(exported.stdout).schemaVersion, exported.stderr);
 	writeFileSync(saved, exported.stdout);
-	const removal = `accounts delete ${second} --yes --confirmation ${second}`;
+	const removal = `accounts delete ${second} --force`;
 	assert.equal((await run(removal)).code, 0);
 	// The worker that clears a removed account doesn't run here.
 	const database = openSqlite({ filename: databases.app, mode: "open" });
@@ -797,18 +793,18 @@ it("saves events in the backend, and nothing without it", async () => {
 	);
 	const calendar = ["--calendar-id", calendarId];
 	const lunch = [
-		...[...calendar, "--summary", "Lunch", "--yes"],
+		...[...calendar, "--summary", "Lunch", "--force"],
 		...["--start", "2027-01-11T12:00:00Z", "--end", "2027-01-11T13:00:00Z"],
 	];
 
 	const made = read(await events("create", ...lunch));
 	const id = made.calendarObjectId;
-	const change = [id, ...calendar, "--if-match", made.etag, "--yes"];
+	const change = [id, ...calendar, "--if-match", made.etag, "--force"];
 	const dinner = ["update", ...change, "--summary", "Dinner"];
 	assert.equal(read(await events(...dinner)).summary, "Dinner");
 	assert.match((await events(...dinner)).stderr, /precondition_failed/);
 	assert.deepEqual(await titles(), ["Dinner"]);
-	read(await events("delete", id, ...calendar, "--yes"));
+	read(await events("delete", id, ...calendar, "--force"));
 	const requests = log
 		.split("\n")
 		.filter((line) => line.includes('"Request completed"'))
