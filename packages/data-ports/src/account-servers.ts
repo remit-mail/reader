@@ -16,7 +16,7 @@ export const smtpLoginOf = ({
 
 /**
  * Which servers become another one, by what a connection is opened with. That
- * leaves STARTTLS out: the server decides it. Taking the SMTP server away puts
+ * leaves STARTTLS out: it doesn't lead to another server. Taking the SMTP server away puts
  * no other one in its place.
  */
 export const changedServers = (

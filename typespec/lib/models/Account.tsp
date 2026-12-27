@@ -205,7 +205,7 @@ model Account {
   @visibility(Lifecycle.Read)
   imapTls: boolean;
 
-  @doc("Whether to use STARTTLS upgrade (typically for port 143)")
+  @doc("Switch to encryption with STARTTLS before signing in. The account can't sign in when the server doesn't offer it. Ignored with `imapTls`. Typically for port 143.")
   @visibility(Lifecycle.Read)
   imapStartTls: boolean;
 
@@ -237,7 +237,7 @@ model Account {
   @visibility(Lifecycle.Read)
   smtpTls: boolean = false;
 
-  @doc("Whether to use STARTTLS upgrade for SMTP")
+  @doc("Switch to encryption with STARTTLS before signing in to send mail. The account can't sign in when the server doesn't offer it. Ignored with `smtpTls`.")
   @visibility(Lifecycle.Read)
   smtpStartTls: boolean = true;
 
@@ -572,7 +572,7 @@ model CreateAccountInput {
   @doc("Use TLS encryption")
   imapTls: boolean;
 
-  @doc("Use STARTTLS upgrade")
+  @doc("Switch to encryption with STARTTLS before signing in. The account can't sign in when the server doesn't offer it. Ignored with `imapTls`.")
   imapStartTls: boolean;
 
   @doc("Whether you can send mail from this account. Left out, you can when an SMTP host is given.")
@@ -589,7 +589,7 @@ model CreateAccountInput {
   @doc("Use TLS encryption for SMTP")
   smtpTls?: boolean;
 
-  @doc("Use STARTTLS upgrade for SMTP")
+  @doc("Switch to encryption with STARTTLS before signing in to send mail. The account can't sign in when the server doesn't offer it. Ignored with `smtpTls`.")
   smtpStartTls?: boolean;
 
   @doc("SMTP username if different from IMAP")
@@ -620,7 +620,7 @@ model UpdateAccountInput {
   @doc("Use TLS encryption")
   imapTls?: boolean;
 
-  @doc("Use STARTTLS upgrade")
+  @doc("Switch to encryption with STARTTLS before signing in. The account can't sign in when the server doesn't offer it. Ignored with `imapTls`.")
   imapStartTls?: boolean;
 
   @doc("Whether you can send mail from this account. Left out, you can when an SMTP host is given or saved.")
@@ -637,7 +637,7 @@ model UpdateAccountInput {
   @doc("Use TLS encryption for SMTP")
   smtpTls?: boolean;
 
-  @doc("Use STARTTLS upgrade for SMTP")
+  @doc("Switch to encryption with STARTTLS before signing in to send mail. The account can't sign in when the server doesn't offer it. Ignored with `smtpTls`.")
   smtpStartTls?: boolean;
 
   @doc("SMTP username, if it is another login than the account has. An empty one, or the username of the account, removes the separate login, and sending uses the login and password of the account. When an SMTP password is saved, another login needs `smtpPassword` with it, and removing the separate login needs `password`, or `smtpPassword`. That replaces the saved SMTP password. An account that signs in with a provider, or that has no SMTP server, needs no password for it.")
@@ -699,7 +699,7 @@ model TestConnectionInput {
   @doc("Use TLS encryption")
   imapTls: boolean;
 
-  @doc("Use STARTTLS upgrade")
+  @doc("Switch to encryption with STARTTLS before signing in. The account can't sign in when the server doesn't offer it. Ignored with `imapTls`.")
   imapStartTls: boolean;
 
   @doc("SMTP server hostname (optional)")
@@ -713,7 +713,7 @@ model TestConnectionInput {
   @doc("Use TLS encryption for SMTP")
   smtpTls?: boolean;
 
-  @doc("Use STARTTLS upgrade for SMTP")
+  @doc("Switch to encryption with STARTTLS before signing in to send mail. The account can't sign in when the server doesn't offer it. Ignored with `smtpTls`.")
   smtpStartTls?: boolean;
 
   @doc("SMTP username (defaults to IMAP username)")

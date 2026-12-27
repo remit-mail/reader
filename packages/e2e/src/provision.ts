@@ -56,8 +56,7 @@ export interface StorageState {
  *
  * No SMTP password: the sink accepts any credential, and leaving it off is what
  * exercises the ordinary shape where SMTP reuses the IMAP secret. No
- * `smtpStartTls` either — the send path does not read it, and setting it here
- * would read as configuration it honours.
+ * `smtpStartTls` either: the sink doesn't offer STARTTLS, so nothing would be sent.
  */
 const sendingEnabled = {
 	smtpEnabled: true,

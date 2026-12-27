@@ -6,6 +6,7 @@ export interface ImapTestConfig {
 	host: string;
 	port: number;
 	secure: boolean;
+	startTls: boolean;
 	credentials: MailCredentials;
 	user: string;
 }
@@ -20,6 +21,7 @@ export const testImapConnection = async (
 		host: config.host,
 		port: config.port,
 		tls: config.secure,
+		startTls: config.startTls,
 		user: config.user,
 		credentials: config.credentials,
 		transport,

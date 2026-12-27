@@ -523,6 +523,7 @@ export const testConnectionFor = async (
 			host: connection.imapHost,
 			port: connection.imapPort,
 			secure: connection.imapTls,
+			startTls: connection.imapStartTls,
 			user: connection.username,
 			credentials: { kind: "password", password: imapPassword },
 		},
@@ -540,6 +541,7 @@ export const testConnectionFor = async (
 			host: connection.smtpHost,
 			port: connection.smtpPort ?? 587,
 			secure: connection.smtpTls ?? false,
+			startTls: connection.smtpStartTls ?? false,
 			user: connection.smtpUsername || connection.username,
 			credentials: {
 				kind: "password",

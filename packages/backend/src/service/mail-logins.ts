@@ -16,10 +16,12 @@ export const testMailLogins = async (
 		| "imapHost"
 		| "imapPort"
 		| "imapTls"
+		| "imapStartTls"
 		| "smtpEnabled"
 		| "smtpHost"
 		| "smtpPort"
 		| "smtpTls"
+		| "smtpStartTls"
 		| "smtpUsername"
 	>,
 	credentials: MailCredentials,
@@ -30,6 +32,7 @@ export const testMailLogins = async (
 				host: account.imapHost,
 				port: account.imapPort,
 				secure: account.imapTls,
+				startTls: account.imapStartTls,
 				user: account.username,
 				credentials,
 			},
@@ -40,6 +43,7 @@ export const testMailLogins = async (
 					host: account.smtpHost ?? "",
 					port: account.smtpPort ?? 587,
 					secure: account.smtpTls ?? false,
+					startTls: account.smtpStartTls,
 					user: account.smtpUsername || account.username,
 					credentials,
 					getSocket: mailTransports.smtp,

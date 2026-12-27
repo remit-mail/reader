@@ -45,6 +45,7 @@ import {
 	type SendResult,
 	SmtpConnectionError,
 	type SmtpGetSocket,
+	StartTlsMissingError,
 	sendMail,
 } from "@remit/smtp-service";
 import type { AppendSentMessageEvent, SendMessageEvent } from "../events.js";
@@ -572,7 +573,9 @@ const sendQueued = async (
 		// Once the whole message is written the server may hold a copy, so a
 		// redelivery or a Retry could deliver it twice.
 		if (err instanceof SmtpConnectionError) {
-			if (!err.afterData && (await giveBack())) throw err;
+			const canPassLater =
+				!err.afterData && !(err instanceof StartTlsMissingError);
+			if (canPassLater && (await giveBack())) throw err;
 			const settled = err.afterData
 				? {
 						status: OutboxMessageStatus.unfiled,

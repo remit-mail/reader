@@ -255,7 +255,8 @@ export class ImapFlowConnection {
 	 * Connect to the IMAP server with retry logic.
 	 *
 	 * Retries up to 3 times with exponential backoff (1s, 2s, 4s) on connection errors.
-	 * A login that the server answered with a no is not retried.
+	 * A login that the server answered with a no is not retried, and neither is a
+	 * server without the STARTTLS that the account needs.
 	 */
 	connect = async (): Promise<void> => {
 		const maxRetries = 3;
@@ -271,6 +272,7 @@ export class ImapFlowConnection {
 			}
 			if (
 				failure instanceof LoginUnavailableError ||
+				failure instanceof StartTlsMissingError ||
 				(failure instanceof MailConnectionError && failure.kind === "auth")
 			) {
 				throw failure;
@@ -326,6 +328,8 @@ export class ImapFlowConnection {
 			host: this.config.host,
 			port: this.config.port,
 			secure: this.config.tls,
+			// Left out, imapflow still switches to encryption when the server offers it.
+			doSTARTTLS: (!this.config.tls && this.config.startTls) || undefined,
 			transport: this.config.transport,
 			connectionTimeout: this.config.connTimeout,
 			greetingTimeout: this.config.connTimeout,
@@ -1649,6 +1653,22 @@ class LoginUnavailableError extends MailConnectionError {
 	}
 }
 
+/** The account needs STARTTLS, and the server doesn't have it. */
+class StartTlsMissingError extends MailConnectionError {
+	constructor() {
+		super(
+			"network",
+			"The incoming mail server doesn't offer STARTTLS, so this account did not sign in. Choose another security for that server in Settings → Accounts, such as TLS.",
+		);
+	}
+}
+
+/** What imapflow says when STARTTLS is required and it can't ask for it. */
+const STARTTLS_MISSING_MESSAGES = new Set([
+	"Server does not support STARTTLS",
+	"STARTTLS is not possible after a PREAUTH greeting",
+]);
+
 /** The codes of RFC 5530 for a no that is about the server, not the credentials. */
 const LOGIN_UNAVAILABLE_CODES = new Set([
 	"UNAVAILABLE",
@@ -1673,6 +1693,8 @@ const classifyImapError = (
 
 	const msg = error.message;
 	const code = (error as NodeJS.ErrnoException).code ?? "";
+
+	if (STARTTLS_MISSING_MESSAGES.has(msg)) return new StartTlsMissingError();
 
 	// Authentication failures
 	if (

@@ -17,6 +17,7 @@ export interface PoolAccount {
 	readonly imapHost: string;
 	readonly imapPort: number;
 	readonly imapTls: boolean;
+	readonly imapStartTls: boolean;
 }
 
 export type ConnectImap = (
@@ -53,7 +54,7 @@ interface AccountSlots {
 
 const isLive = (slot: Slot): boolean => slot.connection?.isConnected ?? false;
 
-/** A connection is used again only for the server it was opened to. */
+/** A connection is used again only for the server and security it was opened with. */
 const slotKeyOf = (account: PoolAccount): string =>
 	JSON.stringify([
 		account.accountId,
@@ -61,6 +62,7 @@ const slotKeyOf = (account: PoolAccount): string =>
 		account.imapHost,
 		account.imapPort,
 		account.imapTls,
+		account.imapStartTls,
 	]);
 
 const disconnectQuietly = async (slot: Slot): Promise<void> => {
