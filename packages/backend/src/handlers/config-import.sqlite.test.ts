@@ -776,31 +776,6 @@ describe("an import onto an account that is already there", () => {
 		);
 		assert.deepEqual(await repos.account.get(ACCOUNT_ID), before);
 	});
-
-	for (const signIn of [
-		{ authType: "oauthMicrosoft", provider: "" },
-		{ authType: "oauth", provider: "microsoft" },
-	] as const) {
-		it(`keeps the sign-in of a Microsoft account stored as ${signIn.authType} when its login for sending goes away`, async () => {
-			await givenPasswordAccount();
-			await signedInWith("microsoft");
-			await repos.account.update(ACCOUNT_ID, signIn);
-			const document = withServers(await exportDocument(), {
-				smtp: { username: "" },
-			});
-
-			const preview = await importDocument(document, "validate");
-			const report = await importDocument(document);
-
-			assert.deepEqual(preview.accountsNeedingCredentials, []);
-			assert.deepEqual(report.accountsNeedingCredentials, []);
-			assert.equal(
-				(await repos.account.get(ACCOUNT_ID)).oauthRefreshTokenHash,
-				"stored-token",
-			);
-			assert.equal((await shownAccount()).connectionState, "authenticated");
-		});
-	}
 });
 
 describe("an import while one of its accounts is removed", () => {
@@ -1055,7 +1030,7 @@ describe("the provider of an account, through an export and an import", () => {
 		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
 	});
 
-	it("takes a version 4 file with a Microsoft account, in the form such a row has", async () => {
+	it("takes a version 4 file with a Microsoft account", async () => {
 		const source = await fileWith({
 			...SERVERS,
 			authType: "oauth",
@@ -1066,8 +1041,8 @@ describe("the provider of an account, through an export and an import", () => {
 
 		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
 		const landed = await onlyAccount();
-		assert.equal(landed.authType, "oauthMicrosoft");
-		assert.equal(landed.provider, "");
+		assert.equal(landed.authType, "oauth");
+		assert.equal(landed.provider, "microsoft");
 		assert.equal(landed.connectionState, "reauth_required");
 	});
 

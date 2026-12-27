@@ -835,7 +835,8 @@ describe("starting from an account", () => {
 				...body,
 			});
 		await client.account.update(accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
 		});
 
 		const elsewhere = await start({ accountId });

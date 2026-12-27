@@ -1,12 +1,8 @@
 import {
-	type AccessToken,
 	type AccountProvider,
-	type AccountServiceName,
 	type IssuedToken,
-	orderServices,
 	type ProviderPlugin,
 	parseJwtClaims,
-	redeemServices,
 	requestToken,
 	requireClient,
 	type ServerAddress,
@@ -14,9 +10,9 @@ import {
 } from "@remit/mail-oauth-service";
 import { classifyMicrosoftError } from "./errors.js";
 import {
-	microsoftScopes,
+	givenScopes,
+	MICROSOFT_SCOPES,
 	microsoftServicesGranted,
-	normalizeMicrosoftScopes,
 } from "./scopes.js";
 
 const TOKEN_ENDPOINT =
@@ -57,10 +53,7 @@ const connect = (
 	client: SignInClient | undefined,
 	overrides: MicrosoftOverrides = {},
 ): AccountProvider => {
-	const issueToken = (
-		service: AccountServiceName,
-		grant: Record<string, string>,
-	): Promise<IssuedToken> => {
+	const issueToken = (grant: Record<string, string>): Promise<IssuedToken> => {
 		const { clientId, clientSecret } = requireClient(client);
 		return requestToken(
 			overrides.tokenEndpoint ?? TOKEN_ENDPOINT,
@@ -68,26 +61,10 @@ const connect = (
 				...grant,
 				client_id: clientId,
 				client_secret: clientSecret,
-				scope: microsoftScopes([service]).join(" "),
+				scope: MICROSOFT_SCOPES,
 			},
 			classifyMicrosoftError,
 		);
-	};
-
-	const refresh = async (
-		refreshToken: string,
-		service: AccountServiceName,
-	): Promise<AccessToken> => {
-		const { accessToken, expiresAt, scope, ...issued } = await issueToken(
-			service,
-			{ grant_type: "refresh_token", refresh_token: refreshToken },
-		);
-		return {
-			accessToken,
-			expiresAt,
-			grantedScopes: normalizeMicrosoftScopes(scope),
-			...(issued.refreshToken ? { refreshToken: issued.refreshToken } : {}),
-		};
 	};
 
 	return {
@@ -95,39 +72,42 @@ const connect = (
 		name: "Microsoft",
 		outsideClassificationNeedsConsent: false,
 		signIn: {
-			authorizationUrl: ({ state, services, email }) => {
+			authorizationUrl: ({ state, email }) => {
 				const { clientId, redirectUri } = requireClient(client);
 				const url = new URL(AUTHORIZATION_ENDPOINT);
 				url.searchParams.set("client_id", clientId);
 				url.searchParams.set("response_type", "code");
-				url.searchParams.set("scope", microsoftScopes(services).join(" "));
+				url.searchParams.set("scope", MICROSOFT_SCOPES);
 				url.searchParams.set("redirect_uri", redirectUri);
 				url.searchParams.set("state", state);
 				if (email) url.searchParams.set("login_hint", email);
 				return url.toString();
 			},
-			// A Microsoft token covers one service, so the code goes in for the
-			// first one and its refresh token for each of the others.
-			redeem: async (code, services) => {
-				const [first, ...others] = orderServices(services);
-				const issued = await issueToken(first, {
+			redeem: async (code) => {
+				const issued = await issueToken({
 					grant_type: "authorization_code",
 					code,
 					redirect_uri: requireClient(client).redirectUri,
 				});
-				return redeemServices(
-					refresh,
-					{
-						providerAccountId: "",
-						email: emailOf(issued),
-						refreshToken: issued.refreshToken,
-						grantedScopes: normalizeMicrosoftScopes(issued.scope),
-					},
-					others,
-				);
+				return {
+					providerAccountId: "",
+					email: emailOf(issued),
+					refreshToken: issued.refreshToken,
+					grantedScopes: givenScopes(issued.scope),
+				};
 			},
 			servicesGranted: microsoftServicesGranted,
-			refresh,
+			refresh: async (refreshToken) => {
+				const {
+					scope,
+					idToken: _idToken,
+					...token
+				} = await issueToken({
+					grant_type: "refresh_token",
+					refresh_token: refreshToken,
+				});
+				return { ...token, grantedScopes: givenScopes(scope) };
+			},
 			sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
 		},
 		mailServer: {

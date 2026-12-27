@@ -33,7 +33,6 @@ import {
 } from "@remit/data-ports/account-settings";
 import {
 	linkedProviderOf,
-	signInFieldsFor,
 	signInProviderOf,
 } from "@remit/data-ports/account-sign-in";
 import { AccountRemovedError } from "@remit/data-ports/errors";
@@ -397,9 +396,11 @@ const mailChangeOf = (
 const signInFieldsOf = (account: ConfigAccount) => {
 	const { provider, providerAccountId } = account.credentials;
 	return {
-		...(mailProviderOf(account) === undefined
-			? { authType: AccountAuthType.Password, provider }
-			: signInFieldsFor(provider)),
+		authType:
+			mailProviderOf(account) === undefined
+				? AccountAuthType.Password
+				: AccountAuthType.Oauth,
+		provider,
 		providerAccountId,
 		syncedServices: account.syncedServices,
 		grantedScopes: [],

@@ -13,10 +13,25 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { text } from "node:stream/consumers";
 import { after, before, describe, it } from "node:test";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { AccountService } from "@remit/domain-enums";
-import { connectProvider } from "@remit/mail-oauth-service";
+import {
+	AccountAuthType,
+	AccountService,
+	ConnectionState,
+} from "@remit/domain-enums";
+import { noopLogger } from "@remit/logger";
+import {
+	connectProvider,
+	createAccessTokenService,
+	type ProviderList,
+} from "@remit/mail-oauth-service";
+import {
+	encryptRefreshToken,
+	resolveConnectionCredentials,
+} from "@remit/mailbox-service";
 import { microsoftPlugin } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
@@ -37,6 +52,8 @@ let client: RemitClient;
 let cleanup: () => void;
 let tokenEndpoint: Server;
 let codesRedeemed = 0;
+let refreshed: (string | null)[] = [];
+let providers: ProviderList;
 
 const jwt = (claims: Record<string, unknown>): string =>
 	[
@@ -47,8 +64,10 @@ const jwt = (claims: Record<string, unknown>): string =>
 
 /** Microsoft's token endpoint, close enough for the one call the callback makes. */
 const startTokenEndpoint = async (): Promise<string> => {
-	tokenEndpoint = createServer((_request, response) => {
-		codesRedeemed += 1;
+	tokenEndpoint = createServer(async (request, response) => {
+		const form = new URLSearchParams(await text(request));
+		if (form.has("code")) codesRedeemed += 1;
+		else refreshed.push(form.get("refresh_token"));
 		response.writeHead(200, { "Content-Type": "application/json" });
 		response.end(
 			JSON.stringify({
@@ -157,6 +176,18 @@ before(async () => {
 	process.env.AWS_REGION = "eu-west-1";
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
+	providers = async () => [
+		connectProvider(
+			microsoftPlugin,
+			{
+				clientId: "callback-test-client-id",
+				clientSecret: CLIENT_SECRET,
+				redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
+				services: Object.values(AccountService),
+			},
+			{ tokenEndpoint: tokenEndpointUrl },
+		),
+	];
 	({ client, cleanup } = await createCalendarSqliteClient());
 	handler = telemetryHandler(
 		client,
@@ -168,18 +199,7 @@ before(async () => {
 				contentSigningSecret: "a-signing-secret-of-at-least-32-characters",
 			},
 			corsAllowedOrigins: [WEB_ORIGIN],
-			providers: async () => [
-				connectProvider(
-					microsoftPlugin,
-					{
-						clientId: "callback-test-client-id",
-						clientSecret: CLIENT_SECRET,
-						redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
-						services: Object.values(AccountService),
-					},
-					{ tokenEndpoint: tokenEndpointUrl },
-				),
-			],
+			providers,
 		}),
 	);
 });
@@ -246,6 +266,71 @@ describe("the Microsoft OAuth callback", () => {
 			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
 		);
 	});
+});
+
+describe("a Microsoft account from before the calendar went", () => {
+	const signedInBefore = async (
+		sub: string,
+		service: keyof typeof AccountService,
+	) => {
+		const { accountConfigId } = await ensureAccountConfig(
+			client.accountConfig,
+			deriveAccountConfigId(sub),
+		);
+		return client.account.create({
+			accountConfigId,
+			email: "Matthijs@example.com",
+			username: "Matthijs@example.com",
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
+			syncedServices: [AccountService[service]],
+			grantedScopes: ["https://graph.microsoft.com/Calendars.Read"],
+			oauthRefreshTokenHash: await encryptRefreshToken(
+				"token-from-before",
+				client.secrets,
+			),
+			imapHost: "outlook.office365.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			isActive: true,
+			connectionState: ConnectionState.Authenticated,
+		});
+	};
+
+	it("gets its mail token from the refresh token it has", async () => {
+		const account = await signedInBefore(randomUUID(), "Mail");
+		refreshed = [];
+
+		const resolution = await resolveConnectionCredentials(account, {
+			secrets: client.secrets,
+			tokenService: createAccessTokenService(providers, noopLogger),
+			accounts: client.account,
+		});
+
+		assert.equal(resolution.status, "resolved");
+		assert.deepEqual(refreshed, ["token-from-before"]);
+	});
+
+	for (const service of ["Mail", "Calendar"] as const) {
+		it(`signs in again for its mail when it had ${service}`, async () => {
+			const sub = randomUUID();
+			const { accountId } = await signedInBefore(sub, service);
+			const browser = openBrowser();
+
+			const { state } = await browser.start(sub, "matthijs@example.com");
+			const response = await browser.finish(state);
+
+			assert.equal(
+				headerOf(response, "location"),
+				`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(accountId)}`,
+			);
+			const [account, ...others] = await accountsOf(sub);
+			assert.equal(others.length, 0);
+			assert.equal(account?.accountId, accountId);
+			assert.deepEqual(account?.syncedServices, [AccountService.Mail]);
+		});
+	}
 });
 
 describe("the browser that finishes a sign-in", () => {

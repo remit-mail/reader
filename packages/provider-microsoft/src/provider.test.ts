@@ -9,14 +9,13 @@ import { microsoftPlugin } from "./index.js";
 
 const IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All";
 const SMTP = "https://outlook.office.com/SMTP.Send";
-const CALENDAR = "https://graph.microsoft.com/Calendars.Read";
 const SESSION = "offline_access openid email";
 
 const client: SignInClient = {
 	clientId: "client-id",
 	clientSecret: "client-secret",
 	redirectUri: "https://mail.example.com/callback",
-	services: [AccountService.Mail, AccountService.Calendar],
+	services: [AccountService.Mail],
 };
 const { signIn } = microsoftPlugin.connect(client);
 
@@ -44,11 +43,11 @@ beforeEach(() => {
 afterEach(() => mock.restoreAll());
 
 describe("Microsoft's sign-in page", () => {
-	test("is asked for every service at once", () => {
+	test("is asked for the mail", () => {
 		const url = new URL(
 			signIn.authorizationUrl({
 				state: "signed-state",
-				services: [AccountService.Calendar, AccountService.Mail],
+				services: [AccountService.Mail],
 				email: "person@example.com",
 			}),
 		);
@@ -60,7 +59,7 @@ describe("Microsoft's sign-in page", () => {
 		assert.deepEqual(Object.fromEntries(url.searchParams), {
 			client_id: "client-id",
 			response_type: "code",
-			scope: `${IMAP} ${SMTP} ${CALENDAR} ${SESSION}`,
+			scope: `${IMAP} ${SMTP} ${SESSION}`,
 			redirect_uri: client.redirectUri,
 			state: "signed-state",
 			login_hint: "person@example.com",
@@ -78,20 +77,16 @@ describe("Microsoft's sign-in page", () => {
 });
 
 describe("redeeming a code at Microsoft", () => {
-	test("takes one token per service, each with the newest refresh token", async () => {
+	test("tells who signed in, and what they gave", async () => {
 		answers = [
 			issued({
 				refresh_token: "first",
 				id_token: idToken({ preferred_username: "person@example.com" }),
-				scope: `${IMAP} ${SMTP}`,
+				scope: `${IMAP} ${SMTP} openid`,
 			}),
-			issued({ refresh_token: "second", scope: "Calendars.Read openid" }),
 		];
 
-		const grant = await signIn.redeem("code", [
-			AccountService.Calendar,
-			AccountService.Mail,
-		]);
+		const grant = await signIn.redeem("code", client.services);
 
 		assert.deepEqual(
 			sent.map(({ form }) => form),
@@ -104,42 +99,14 @@ describe("redeeming a code at Microsoft", () => {
 					client_secret: "client-secret",
 					scope: `${IMAP} ${SMTP} ${SESSION}`,
 				},
-				{
-					grant_type: "refresh_token",
-					refresh_token: "first",
-					client_id: "client-id",
-					client_secret: "client-secret",
-					scope: `${CALENDAR} ${SESSION}`,
-				},
 			],
 		);
 		assert.deepEqual(grant, {
 			providerAccountId: "",
 			email: "person@example.com",
-			refreshToken: "second",
-			grantedScopes: [IMAP, SMTP, CALENDAR],
+			refreshToken: "first",
+			grantedScopes: [IMAP, SMTP],
 		});
-	});
-
-	test("tells what the person gave when a service is missing from the consent", async () => {
-		answers = [
-			issued({
-				refresh_token: "first",
-				id_token: idToken({ email: "person@example.com" }),
-				scope: `${IMAP} ${SMTP}`,
-			}),
-			Response.json(
-				{ error: "invalid_grant", error_codes: [65001] },
-				{ status: 400 },
-			),
-		];
-
-		const grant = await signIn.redeem("code", client.services);
-
-		assert.equal(grant.refreshToken, "first");
-		assert.deepEqual(signIn.servicesGranted(grant.grantedScopes), [
-			AccountService.Mail,
-		]);
 	});
 
 	for (const [name, claims, email] of [
@@ -160,7 +127,7 @@ describe("redeeming a code at Microsoft", () => {
 });
 
 describe("refreshing a token at Microsoft", () => {
-	test("asks for the scopes of that one service", async () => {
+	test("asks for the same permissions", async () => {
 		answers = [issued({ refresh_token: "newer", scope: `${IMAP} ${SMTP}` })];
 
 		const { expiresAt: _soon, ...token } = await signIn.refresh(
@@ -217,9 +184,11 @@ describe("Microsoft without a client", () => {
 	const provider = microsoftPlugin.connect(undefined);
 
 	test("still knows its permissions, addresses and mail servers", () => {
-		assert.deepEqual(provider.signIn.servicesGranted([IMAP, SMTP]), [
+		const { servicesGranted } = provider.signIn;
+		assert.deepEqual(servicesGranted([IMAP.toLowerCase(), SMTP]), [
 			AccountService.Mail,
 		]);
+		assert.deepEqual(servicesGranted([IMAP]), []);
 		assert.ok(
 			provider.signIn.sameMailbox("Person@Example.com", "person@example.com"),
 		);

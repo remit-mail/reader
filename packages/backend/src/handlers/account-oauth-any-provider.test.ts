@@ -21,6 +21,7 @@ import {
 } from "@remit/domain-enums";
 import { noopLogger } from "@remit/logger";
 import {
+	type AccountProvider,
 	createAccessTokenService,
 	type ListedProvider,
 	RefreshTokenError,
@@ -93,6 +94,7 @@ const example: ListedProvider = {
 			},
 			savesSentCopy: false,
 		},
+		calendar: {} as AccountProvider["calendar"],
 	},
 };
 const withoutClient: ListedProvider = {

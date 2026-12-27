@@ -138,6 +138,11 @@ const MICROSOFT_SIGN_IN = {
 	oauth_refresh_token_hash: "refresh-token-ciphertext",
 };
 
+const MIGRATED_SIGN_IN = {
+	auth_type: "oauth",
+	synced_services: '["Mail"]',
+};
+
 const RULES = '[{"field":"From","value":"support@npmjs.com"}]';
 
 /**
@@ -333,13 +338,20 @@ describe("a v0.9.22 remit.db migrated in place", () => {
 	);
 	migrateSqliteFiles(sameFile(path), ROOT, quiet);
 
-	test("keeps a Microsoft account signed in, in the form it had", () => {
+	test("keeps a Microsoft account signed in, in the form of any other provider", () => {
 		assert.deepEqual(
 			rows(
 				path,
 				`SELECT ${Object.keys(MICROSOFT_SIGN_IN).join(", ")}, provider, provider_account_id FROM account`,
 			),
-			[{ ...MICROSOFT_SIGN_IN, provider: "", provider_account_id: "" }],
+			[
+				{
+					...MICROSOFT_SIGN_IN,
+					...MIGRATED_SIGN_IN,
+					provider: "microsoft",
+					provider_account_id: "",
+				},
+			],
 		);
 	});
 
@@ -502,6 +514,10 @@ describe("a v0.9.22 remit.db with a mailbox that was removed", () => {
 
 		migrateSqliteFiles(sameFile(path), ROOT, quiet);
 
+		before[0] = before[0].map((account) => ({
+			...(account as object),
+			...MIGRATED_SIGN_IN,
+		}));
 		assert.deepEqual([rows(path, living), rows(path, kept)], before);
 		assert.equal(rows(path, "SELECT * FROM account_setting").length, 4);
 		assert.deepEqual(

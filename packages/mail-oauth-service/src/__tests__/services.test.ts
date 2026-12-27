@@ -19,15 +19,19 @@ const provider = {
 		servicesGranted: (scopes) => BOTH.filter((one) => scopes.includes(one)),
 	},
 	mail: {},
+	calendar: {},
 } as AccountProvider;
 
 test("a person can sign in for what the client and the provider both have", () => {
 	assert.deepEqual(offeredServices({ provider, client }), BOTH);
 	assert.deepEqual(offeredServices({ provider }), []);
-	const withoutMail = { ...provider, mail: undefined };
-	assert.deepEqual(offeredServices({ provider: withoutMail, client }), [
-		"Calendar",
-	]);
+	for (const [part, left] of [
+		["mail", "Calendar"],
+		["calendar", "Mail"],
+	]) {
+		const without = { ...provider, [part]: undefined };
+		assert.deepEqual(offeredServices({ provider: without, client }), [left]);
+	}
 });
 
 test("mail that was given and turned off still belongs to the sign-in", () => {

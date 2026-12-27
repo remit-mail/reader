@@ -6,7 +6,6 @@ import type {
 import type { AccountItem } from "@remit/data-ports";
 import {
 	linkedProviderOf,
-	signInFieldsFor,
 	signInProviderOf,
 } from "@remit/data-ports/account-sign-in";
 import type {
@@ -15,6 +14,7 @@ import type {
 } from "@remit/data-ports/classification-resolver";
 import { AccountOvertakenError } from "@remit/data-ports/errors";
 import {
+	AccountAuthType,
 	AccountService,
 	AccountSignInState,
 	ConnectionState,
@@ -23,6 +23,7 @@ import {
 import { logger } from "@remit/logger";
 import {
 	type AccountProvider,
+	hasService,
 	isMailServerOf,
 	type ListedProvider,
 	offeredServices,
@@ -102,13 +103,19 @@ export const toAccountSignIn = (
 	};
 };
 
-/** What is on through the sign-in. An app password brings its mail by itself. */
-export const servicesOfSignIn = (account: AccountItem): AccountServiceName[] =>
-	signInProviderOf(account)
-		? account.syncedServices
-		: account.syncedServices.filter(
-				(service) => service !== AccountService.Mail,
-			);
+/**
+ * What is on through the sign-in, as far as the provider has it. An app password
+ * brings its mail by itself.
+ */
+export const servicesOfSignIn = (
+	account: AccountItem,
+	provider: AccountProvider,
+): AccountServiceName[] =>
+	account.syncedServices.filter(
+		(service) =>
+			hasService(provider, service) &&
+			(service !== AccountService.Mail || signInProviderOf(account)),
+	);
 
 /** Whether a sign-in with this provider can go on the account. */
 export const takesSignInOf = (
@@ -324,7 +331,8 @@ const storeSignIn = async (
 			accountConfigId,
 			email,
 			username: email,
-			...signInFieldsFor(provider.key),
+			authType: AccountAuthType.Oauth,
+			provider: provider.key,
 			...signIn,
 			syncedServices: services,
 			...(mailServers ?? NO_MAIL_SERVERS),
@@ -342,7 +350,8 @@ const storeSignIn = async (
 			existing,
 			{
 				...signIn,
-				...signInFieldsFor(provider.key),
+				authType: AccountAuthType.Oauth,
+				provider: provider.key,
 				...mailLoginOf(provider, email),
 				syncedServices,
 				connectionState: ConnectionState.NotAuthenticated,
@@ -368,7 +377,7 @@ const storeSignIn = async (
 			...mailServers,
 			// An account from before the provider had mail servers here.
 			...(mailServers && !existing.imapHost && { smtpEnabled: true }),
-			syncedServices,
+			syncedServices: services,
 			connectionState: ConnectionState.NotAuthenticated,
 		},
 		["lastError"],
@@ -401,7 +410,7 @@ const connectOnce = async (
 	);
 	if (target.kind !== "Account") return target;
 	const { account: existing } = target;
-	const kept = existing ? servicesOfSignIn(existing) : [];
+	const kept = existing ? servicesOfSignIn(existing, provider) : [];
 	const services = orderServices([...given, ...kept]);
 
 	// The start puts what the account has on in the state when it knows the

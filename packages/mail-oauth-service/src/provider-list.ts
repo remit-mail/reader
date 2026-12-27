@@ -27,16 +27,21 @@ export interface ListedProvider {
 	client?: SignInClient;
 }
 
-/**
- * What a person can sign in for here. Nothing without a client, and no mail at a
- * provider without mail servers.
- */
+/** Whether the package of a provider can do this. */
+export const hasService = (
+	provider: AccountProvider,
+	service: AccountServiceName,
+): boolean =>
+	(service === AccountService.Mail ? provider.mail : provider.calendar) !==
+	undefined;
+
+/** What a person can sign in for here. Nothing without a client. */
 export const offeredServices = ({
 	provider,
 	client,
 }: ListedProvider): AccountServiceName[] =>
-	orderServices(client?.services ?? []).filter(
-		(service) => service !== AccountService.Mail || provider.mail,
+	orderServices(client?.services ?? []).filter((service) =>
+		hasService(provider, service),
 	);
 
 /** For a call to the provider that can't do without the client. */

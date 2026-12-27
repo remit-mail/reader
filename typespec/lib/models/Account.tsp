@@ -157,7 +157,7 @@ model Account {
   @visibility(Lifecycle.Read)
   authType: AccountAuthType = AccountAuthType.Password;
 
-  @doc("Key of the provider this account signed in with. Empty when it never did, and on an `oauthMicrosoft` account.")
+  @doc("Key of the provider this account signed in with. Empty when it never did.")
   @visibility(Lifecycle.Read)
   provider: String64 = "";
 

@@ -915,7 +915,8 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 
 describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	const oauthAccount = {
-		authType: AccountAuthType.OauthMicrosoft,
+		authType: AccountAuthType.Oauth,
+		provider: "microsoft",
 		passwordHash: undefined,
 		oauthRefreshTokenHash: storedSecret("refresh-token"),
 	};

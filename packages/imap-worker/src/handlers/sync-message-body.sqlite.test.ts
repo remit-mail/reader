@@ -736,7 +736,7 @@ describe("the next mail of a sender the person reported", () => {
 		[
 			"a Microsoft sign-in",
 			"outlook.office365.com",
-			{ authType: AccountAuthType.OauthMicrosoft },
+			{ authType: AccountAuthType.Oauth, provider: "microsoft" },
 		],
 		["another mail server", "imap.example.com", {}],
 	] as const) {

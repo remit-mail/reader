@@ -135,10 +135,14 @@ interface TableRule {
  * 0019). `mailbox.uid_next` is 1 on every folder, so that each is read once
  * (mail read_every_folder_once). The row of a removed mailbox is cleared and its
  * settings are deleted (app clear_removed_mailboxes), so only the other rows are
- * compared.
+ * compared. A Microsoft account gets the form of any other provider (app
+ * microsoft_account_as_any_provider).
  */
 const TABLE_RULES: Readonly<Record<string, TableRule>> = {
-	account: { where: "deleted_at IS NULL" },
+	account: {
+		except: ["auth_type", "synced_services"],
+		where: "deleted_at IS NULL",
+	},
 	account_setting: {
 		where:
 			"NOT EXISTS (SELECT 1 FROM account removed WHERE removed.account_config_id = account_setting.account_config_id AND removed.deleted_at IS NOT NULL AND instr(account_setting.name, '#' || removed.account_id) > 0)",

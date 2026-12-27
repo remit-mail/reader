@@ -49,13 +49,12 @@ before(async () => {
 after(() => cleanup());
 
 describe("a Microsoft OAuth start on an instance with no Microsoft app", () => {
-	it("answers 501 not_configured, a refusal the wizard can show", async () => {
+	it("answers 404", async () => {
 		const response = await startRequest(async () => [
 			connectProvider(microsoftPlugin),
 		]);
 
-		assert.equal(response.statusCode, 501);
-		assert.equal(JSON.parse(response.body).code, "not_configured");
+		assert.equal(response.statusCode, 404);
 	});
 });
 

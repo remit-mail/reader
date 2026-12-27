@@ -728,7 +728,8 @@ describe("a mail that an older version left on queued", () => {
 describe("a person who signs in again in the middle of a send", () => {
 	const signIn = (refreshToken: string) =>
 		w.repos.account.update(w.account.accountId, {
-			authType: AccountAuthType.OauthMicrosoft,
+			authType: AccountAuthType.Oauth,
+			provider: "microsoft",
 			connectionState: ConnectionState.NotAuthenticated,
 			oauthRefreshTokenHash: JSON.stringify(
 				serializeEncryptedPayload(sealed(refreshToken)),
