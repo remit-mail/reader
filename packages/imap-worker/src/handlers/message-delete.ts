@@ -29,6 +29,7 @@ import {
 	MailboxCursorPausedError,
 	mailFinderFor,
 	OtherMailMarkedError,
+	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -47,6 +48,7 @@ import {
 	type PausedPlacement,
 	probePausedPlacement,
 } from "./message-move.js";
+import { gatherRows, ownUidOf } from "./second-row.js";
 
 interface Folders {
 	source: MailboxItem;
@@ -133,7 +135,7 @@ export const handleMessageDelete = async (
 	// is gone can't say whether it was rebuilt first. One queued by
 	// the release before this mark existed carries no UIDVALIDITY, and its mark
 	// reads as Empty Trash's.
-	const { uid } = message;
+	let { uid } = message;
 	const isRenumbered =
 		event.uidValidity !== undefined &&
 		(source.kind === "gone" ||
@@ -318,7 +320,9 @@ export const handleMessageDelete = async (
 	const claimMail = async (
 		connection: IImapConnection,
 	): Promise<MessageItem[] | "NotOurs" | "NotOneMail" | "Needed"> => {
-		const rows = await messageService.listAllInOrLeaving(mailboxId, uid);
+		const rows = (
+			await messageService.listAllInOrLeaving(mailboxId, uid)
+		).filter((row) => uidMailboxIdOf(row) === mailboxId);
 		const own = rows.find((row) => row.messageId === messageId);
 		if (!own || !awaitsOwnErase(own)) return "NotOurs";
 		// The person chose only their own row. Every other row needs the same proof
@@ -651,6 +655,14 @@ export const handleMessageDelete = async (
 						mailbox,
 					);
 					const box = await connection.openBox(mailboxPath, false, true);
+					if (operation === "move_to_trash") {
+						uid = await ownUidOf(
+							{ ctx, account, mailbox, connection },
+							message,
+							"Move",
+						);
+						outstanding = { ...outstanding, uid };
+					}
 
 					if (
 						operation !== "move_to_trash" &&
@@ -772,7 +784,13 @@ export const handleMessageDelete = async (
 						// copy is still to be made from, is given back as not deleted.
 						const others: MessageItem[] = [];
 						if (isConfirmedMail) {
-							const claim = await claimMail(connection);
+							const { neededUids } = await gatherRows(
+								{ ctx, account, mailbox, connection },
+								messageId,
+							);
+							const claim = neededUids.has(uid)
+								? "Needed"
+								: await claimMail(connection);
 							if (claim === "NotOurs") {
 								log.info(
 									{ accountId, messageId, mailboxId, uid },
