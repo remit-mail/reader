@@ -83,6 +83,7 @@ export { type DateFacet, sentDateRange } from "./date-facet.js";
 export {
 	departedOf,
 	MIN_CUT_OFF,
+	stillUnlistedOf,
 	unlistedRowsOf,
 } from "./departed-rows.js";
 export {
@@ -228,11 +229,6 @@ export {
 	type MailboxCursorGuardDeps,
 	MailboxCursorPausedError,
 } from "./mailbox-cursor.js";
-export {
-	type CursorRebuildMatchResult,
-	type CursorRebuildSnapshot,
-	matchCursorRebuild,
-} from "./mailbox-cursor-rebuild.js";
 export { folderInFlight } from "./mailbox-intent.js";
 export {
 	type CreateMailboxInput,
