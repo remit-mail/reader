@@ -20,14 +20,11 @@ import type { PlacementMovePushEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { requestSearch } from "./departed-message.js";
 import { keepFolder } from "./keep-folder.js";
 import {
 	buildThreadMessageMoveUpdate,
-	emitMailboxResync,
 	emitMoveResync,
 } from "./message-move.js";
-import { searchDepartedMail } from "./search-departed-mail.js";
 import { ownUidOf } from "./second-row.js";
 
 interface MoveOutcome {
@@ -52,8 +49,7 @@ interface MoveOutcome {
  *   creates it and retries.
  * - `departed` — confirmed absent from BOTH source and destination.
  * - `unproven` — gone from the source, and nothing proves whether the
- *   destination holds it. As with `departed`, the caller gives the row back and
- *   has every folder asked.
+ *   destination holds it. As with `departed`, the caller gives the row back.
  * - Any other case throws (propagates for SQS retry, or as
  *   `MailboxCursorPausedError` for the caller's cursor-pause handling) —
  *   including an UNCONFIRMED move (no COPYUID, or an explicit "not
@@ -139,8 +135,8 @@ const findAtDestination = async (
  * - A NEWER local action superseding this marker (drop without pushing) —
  *   see the `message.mailboxId !== marker.destinationMailboxId` check below.
  * - A mail that another program took supersedes the marker entirely: the row
- *   goes back to its source as given up, the marker is dropped, and a push
- *   without a marker looks for the mail ({@link searchDepartedMail}).
+ *   goes back to its source as given up, the marker is dropped, and the rounds of
+ *   both folders settle where it is.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): both the source and
  * destination mailbox are checked for a non-`normal` `cursorState` before
@@ -178,14 +174,17 @@ export const handlePlacementMovePush = async (
 		return;
 	}
 
-	// An event about a folder has nothing to do with the marker of one of its mails.
-	const marker = event.departedFrom
-		? undefined
-		: await markerService.find(messageId);
+	const marker = await markerService.find(messageId);
 	if (!marker) {
-		await searchDepartedMail(event, ctx, account, receiveCount);
+		log.info({ messageId, accountId }, "No pending placement move");
 		return;
 	}
+	const resync = (): Promise<void> =>
+		emitMoveResync(emit, {
+			accountId,
+			sourceMailboxId: marker.sourceMailboxId,
+			destinationMailboxId: marker.destinationMailboxId,
+		});
 
 	// The folders before the row, as in MESSAGE_MOVE: a row read after a normal
 	// folder never carries a UID from before a cursor rebuild.
@@ -205,8 +204,10 @@ export const handlePlacementMovePush = async (
 	// changed the message's location away from what this marker still
 	// promises — that later intent wins locally. Drop the now-stale marker
 	// without touching IMAP. An earlier attempt that gave the row back and stopped
-	// before it dropped the marker looks the same, and still owes the search.
+	// before it dropped the marker looks the same, and still owes the rounds.
 	if (message.mailboxId !== marker.destinationMailboxId) {
+		await tellChangeUndone(ctx.client, account);
+		await resync();
 		await markerService.delete(messageId);
 		log.info(
 			{
@@ -217,7 +218,6 @@ export const handlePlacementMovePush = async (
 			},
 			"Placement move superseded by a newer local action; marker dropped without pushing",
 		);
-		await searchDepartedMail(event, ctx, account, receiveCount);
 		return;
 	}
 
@@ -254,16 +254,12 @@ export const handlePlacementMovePush = async (
 	await markerService.updateState(messageId, "processing");
 
 	/**
-	 * A folder of this move is gone, so the row goes back to where it stood. When
-	 * that is the folder that is gone, a sync finds the row by its mail, as in
-	 * MESSAGE_MOVE. When the destination is gone, an earlier attempt can have moved
-	 * the mail. The sync of the source finds that out by the UID, and a row without
-	 * one is searched for.
+	 * The row goes back to its source before the marker goes: the marker is what says
+	 * the move still owed the server a push. The row names no abandoned mutation,
+	 * because the user asked for none. `failed` says that the move may have arrived,
+	 * so the row keeps its labels when a round of the destination finds the mail there.
 	 */
-	const settleFolderGone = async (
-		gone: "source" | "destination",
-	): Promise<void> => {
-		const isToBeSearched = gone === "destination" && uid === 0;
+	const giveBack = async (): Promise<void> => {
 		await keepFolder(mailboxService, accountId, marker.sourceMailboxId);
 		await restoreSourcePlacement(
 			{ messageService },
@@ -271,15 +267,18 @@ export const handlePlacementMovePush = async (
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid,
-				// The search for all mail of a folder that is gone takes this one in.
-				syncStatus: isToBeSearched
-					? MessageSyncStatus.failed
-					: MessageSyncStatus.synced,
+				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation: MessageMutation.none,
 				expected: placementRead,
 			},
 		);
+		await tellChangeUndone(ctx.client, account);
+		await resync();
 		await markerService.delete(messageId);
+	};
+
+	if (source.kind === "gone" || destination.kind === "gone") {
+		await giveBack();
 		log.error(
 			{
 				alert: "placement_move_mailbox_unreachable",
@@ -288,25 +287,8 @@ export const handlePlacementMovePush = async (
 				sourceMailboxId: marker.sourceMailboxId,
 				destinationMailboxId: marker.destinationMailboxId,
 			},
-			`Placement move not pushed: its ${gone} folder is gone; the row was handed back to its source`,
+			`Placement move not pushed: its ${source.kind === "gone" ? "source" : "destination"} folder is gone; the row was handed back to its source`,
 		);
-		if (isToBeSearched) await requestSearch(emit, account, messageId);
-		else await tellChangeUndone(ctx.client, account);
-		await emitMailboxResync(emit, {
-			accountId,
-			mailboxId:
-				gone === "source"
-					? marker.destinationMailboxId
-					: marker.sourceMailboxId,
-		});
-	};
-
-	if (source.kind === "gone") {
-		await settleFolderGone("source");
-		return;
-	}
-	if (destination.kind === "gone") {
-		await settleFolderGone("destination");
 		return;
 	}
 	const sourceMailbox = source.mailbox;
@@ -336,13 +318,6 @@ export const handlePlacementMovePush = async (
 		account,
 		messageId,
 	);
-
-	const resync = (): Promise<void> =>
-		emitMoveResync(emit, {
-			accountId,
-			sourceMailboxId: marker.sourceMailboxId,
-			destinationMailboxId: marker.destinationMailboxId,
-		});
 
 	const settleMoved = async (newUid: number): Promise<void> => {
 		await messageService.updateUid(
@@ -389,28 +364,7 @@ export const handlePlacementMovePush = async (
 		await resync();
 	};
 
-	/**
-	 * The mail is not where this move left it. The row goes back before the marker
-	 * goes: the marker is what says the move still owed the server a push. The row
-	 * names no abandoned mutation, because the user asked for none.
-	 */
-	const giveBack = async (): Promise<void> => {
-		await keepFolder(mailboxService, accountId, marker.sourceMailboxId);
-		await restoreSourcePlacement(
-			{ messageService },
-			{
-				messageId,
-				sourceMailboxId: marker.sourceMailboxId,
-				uid,
-				syncStatus: MessageSyncStatus.failed,
-				abandonedMutation: MessageMutation.none,
-			},
-		);
-		await markerService.delete(messageId);
-		await resync();
-	};
-
-	/** Settles a mail that has left its source; a job of its own asks the other folders. */
+	/** Settles a mail that has left its source. */
 	const settleDeparted = async (outcome: MoveOutcome): Promise<void> => {
 		if (outcome.kind === "moved") {
 			await settleMoved(outcome.newUid as number);
@@ -425,9 +379,8 @@ export const handlePlacementMovePush = async (
 		await giveBack();
 		log.info(
 			{ messageId, accountId, uid },
-			"Placement move given up: the message left its source; every folder is asked for it next",
+			"Placement move given up: the message left its source",
 		);
-		await requestSearch(emit, account, messageId);
 	};
 
 	await withOAuthLifecycle(

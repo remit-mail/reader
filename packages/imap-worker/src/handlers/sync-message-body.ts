@@ -19,7 +19,7 @@ import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { requestSearch } from "./departed-message.js";
+import { emitMailboxResync } from "./message-move.js";
 
 /**
  * The ordered message ids to sync, plus a uid lookup when the event carried the
@@ -347,13 +347,9 @@ export const syncMessageBody = async (
 					);
 				}
 
-				// One search is for all mail that left the folder. It sends a new body job
-				// for a mail that it finds.
-				const [departed] = departedMessageIds;
-				if (departed) {
-					await requestSearch(emitFrom(ctx), account, departed, {
-						departedFrom: mailboxId,
-					});
+				// A round of the folder says what the server lists there now.
+				if (departedMessageIds.length > 0) {
+					await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 				}
 
 				// Acked only when no mail in the batch had a fault, refused mails

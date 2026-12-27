@@ -4,13 +4,12 @@ import {
 	ConnectionState,
 	MailboxCursorState,
 	MailboxSpecialUse,
-	MessageCategory,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { REFUSED_SYNC_STATUS } from "@remit/mailbox-service";
-import type { MessageMoveEvent, PlacementMovePushEvent } from "../events.js";
+import type { MessageMoveEvent } from "../events.js";
 import {
 	mail,
 	openStore,
@@ -18,7 +17,6 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleMessageMove } from "./message-move.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -91,18 +89,6 @@ const pauseSource = (a: Arranged) =>
 		cursorState: MailboxCursorState.rebuilding,
 	});
 
-/** Runs the search that the handler asked for last. */
-const search = (w: World, receiveCount = 1) =>
-	handlePlacementMovePush(
-		w
-			.queued()
-			.findLast(
-				({ type }) => type === "PLACEMENT_MOVE_PUSH",
-			) as unknown as PlacementMovePushEvent,
-		w.ctx(),
-		receiveCount,
-	);
-
 /** One round notices the new UIDVALIDITY, and the next renumbers the rows. */
 const rebuildSource = async (a: Arranged): Promise<void> => {
 	a.w.imap.setUidValidity("INBOX", 2);
@@ -134,7 +120,7 @@ describe("a message move", () => {
 		assert.deepEqual(await a.w.threadRows(a.messageId), [
 			{ mailboxId: a.archiveId, uid: archiveUid, isDeleted: false },
 		]);
-		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
+		assert.deepEqual(resyncs(a.w), [a.archiveId, a.inboxId]);
 	});
 
 	it("refuses a job without version 3 and hands the row back as not moved, also while the account must sign in again", async () => {
@@ -223,7 +209,7 @@ describe("a message move", () => {
 		assert.equal(row?.uid, a.uid);
 		assert.notEqual(row?.status, MessageStatus.moving);
 		assert.equal(row?.abandonedMutation, MessageMutation.move);
-		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
+		assert.deepEqual(resyncs(a.w), [a.archiveId, a.inboxId]);
 	});
 
 	it("gives the row back at the ceiling when neither folder holds the mail", async () => {
@@ -236,7 +222,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
-		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
+		assert.deepEqual(resyncs(a.w), [a.archiveId, a.inboxId]);
 	});
 
 	it("creates a destination the server does not have and redelivers", async () => {
@@ -280,7 +266,7 @@ describe("a message move", () => {
 		assert.equal(row?.uid, a.uid);
 		assert.equal(row?.status, MessageStatus.active);
 		assert.equal(logged(a.w, "metric", "message_move_dropped_on_pause"), 1);
-		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
+		assert.deepEqual(resyncs(a.w), [a.archiveId, a.inboxId]);
 	});
 
 	// The redelivery half of #1203: the source answers "no" because it was
@@ -299,7 +285,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.move);
 		assert.equal(
 			logged(a.w, "alert", "message_move_paused_placement_unproven"),
@@ -331,7 +317,7 @@ describe("a message move", () => {
 
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
-		assert.equal(row?.syncStatus, MessageSyncStatus.synced);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(logged(a.w, "metric", "message_move_dropped_on_pause"), 1);
 	});
 
@@ -346,7 +332,7 @@ describe("a message move", () => {
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
 		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 	});
 
 	it("asks no folder about a redelivered paused move of a mail with nothing to search by", async () => {
@@ -358,7 +344,7 @@ describe("a message move", () => {
 		assert.deepEqual(a.w.imap.log, []);
 		const row = await a.w.row(a.messageId);
 		assert.equal(row?.mailboxId, a.inboxId);
-		assert.equal(row?.syncStatus, REFUSED_SYNC_STATUS);
+		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 	});
 
 	// Nothing says whether the server rewrote the mail on arrival or another
@@ -389,7 +375,7 @@ describe("a message move", () => {
 		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
 		assert.equal(row?.abandonedMutation, MessageMutation.move);
 		assert.equal(logged(a.w, "alert", "message_move_unproven"), 1);
-		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
+		assert.deepEqual(resyncs(a.w), [a.archiveId, a.inboxId]);
 
 		await a.w.sync(a.archiveId);
 
@@ -491,48 +477,9 @@ describe("a message move", () => {
 		a.w.imap.empty("INBOX");
 
 		await run(a);
-		await search(a.w);
+		await a.w.syncQueued();
 
 		assert.equal(await a.w.row(a.messageId), undefined);
-	});
-
-	it("keeps a row without a UID, and its category, when the mail moves to a folder already asked", async () => {
-		const a = await arrange();
-		await a.w.client.message.update(a.messageId, {
-			category: MessageCategory.newsletter,
-		});
-		await a.w.client.message.renumberUids(a.inboxId, [
-			{ messageId: a.messageId, uid: a.uid, newUid: 0 },
-		]);
-		a.w.imap.empty("INBOX");
-		a.w.imap.addFolder("Projects");
-		const passing = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
-		a.w.imap.justBefore.set("EXAMINE Projects", () => {
-			a.w.imap.expunge("Projects", passing);
-			a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
-		});
-
-		await run(a);
-		await search(a.w);
-
-		const row = await a.w.row(a.messageId);
-		assert.equal(row?.status, MessageStatus.active);
-		assert.equal(row?.abandonedMutation, MessageMutation.move);
-		assert.equal(row?.category, MessageCategory.newsletter);
-	});
-
-	it("keeps a row without a UID when a folder could not be asked", async () => {
-		const a = await arrange();
-		await a.w.client.message.renumberUids(a.inboxId, [
-			{ messageId: a.messageId, uid: a.uid, newUid: 0 },
-		]);
-		a.w.imap.empty("INBOX");
-
-		await run(a);
-		a.w.imap.failNext.SEARCH = new Error("Connection reset");
-		await assert.rejects(search(a.w), /Connection reset/);
-
-		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.active);
 	});
 
 	it("leaves a later move to its own event", async () => {

@@ -483,7 +483,10 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 			1,
 		);
 
-		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
+		assert.deepEqual(await placementOf(a), {
+			...backIn(a, a.inbox),
+			syncStatus: MessageSyncStatus.failed,
+		});
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
@@ -534,7 +537,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 
 		assert.deepEqual(await placementOf(a), {
 			...backIn(a, a.inbox),
-			syncStatus: MessageSyncStatus.synced,
+			syncStatus: MessageSyncStatus.failed,
 		});
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),

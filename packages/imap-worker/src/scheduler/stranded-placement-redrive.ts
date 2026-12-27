@@ -237,7 +237,7 @@ const giveBackLostUndos = async (
 				mailboxId,
 				uid: 0,
 				status: MessageStatus.active,
-				syncStatus: MessageSyncStatus.abandoned,
+				syncStatus: MessageSyncStatus.failed,
 				abandonedMutation: MessageMutation.move,
 				listedAt: { mailboxId, uid: 0 },
 			},

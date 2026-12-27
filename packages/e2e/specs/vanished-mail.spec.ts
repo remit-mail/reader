@@ -87,7 +87,7 @@ test.describe("Moving a mail that has just left its folder", () => {
 			(subjects) => subjects.includes(NEXT),
 			{ timeoutMs: 30_000, what: `"${NEXT}" to reach "${FOLDER}"` },
 		);
-		// The same row, so what Remit knew about the mail is still there.
+		await expectSameFolders(api, run);
 		expect(await api.messageIdForSubject(archiveId, GONE)).toBe(id);
 		expect(await listServerSubjects(run.imapUser, "Archive")).toEqual([GONE]);
 		await context.close();

@@ -21,10 +21,9 @@ export type MessageSettlementFields = Pick<
  *
  * Three pairs are the gate, and all are written only when the row is put back in its
  * folder (docs/architecture/imap-mutations.md R3): `active` + `pending` when the change
- * was refused, `active` + `failed` while no search has answered yet, and `abandoned`
- * when a search ended in doubt. A transient attempt writes `failed` too, on a row that
- * is still `moving` or `deleting`, and that says nothing. On `active` + `synced`,
- * `delete` marks a mail that a cut-off erase may have taken, and that is no give-up.
+ * was refused, `active` + `failed` when it may have arrived, and `abandoned` from
+ * earlier versions. A transient attempt writes `failed` too, on a row that is still
+ * `moving` or `deleting`, and that says nothing.
  * Every settle overwrites the gate, and the settle in `updateUid` clears
  * `abandonedMutation` alongside it.
  *
