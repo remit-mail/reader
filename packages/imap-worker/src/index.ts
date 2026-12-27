@@ -26,7 +26,8 @@ const isPausedBodySync = async (event: WorkerEvent): Promise<boolean> =>
 	event.type === "SYNC_MESSAGE_BODY" &&
 	!(await isBodySyncEnabled(bodySyncParameterName, log));
 
-const contextFor = async (
+/** What a job from this queue runs with. */
+export const contextFor = async (
 	queue: string,
 	ctx: ProcessContext,
 ): Promise<ProcessContext> =>
