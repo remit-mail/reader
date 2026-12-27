@@ -2020,8 +2020,8 @@ updater_check() {
 # A one-shot container rather than an exec into the running one: the run this is
 # recovering is most often the one whose updater died, and a recovery command
 # that needs the wedged container alive is no recovery. `--no-deps`, because
-# `compose run` otherwise starts the service's dependencies, and this command changes nothing on the operator's behalf beyond
-# the update it is finishing.
+# `compose run` otherwise starts the service's dependencies, and this command
+# changes nothing on the operator's behalf beyond the update it is finishing.
 #
 # REMIT_QUIET rides along because the container's stdout is this shell's, the
 # same way the check's does.
@@ -4003,9 +4003,8 @@ config_json_parses() {
 # the deployment it describes, and this way it lands owned by whoever ran the
 # command instead of root-owned inside a volume.
 #
-# --no-deps is load-bearing: `compose
-# run` would otherwise start the service's dependencies, and volume-init chowns
-# the data volumes as root — writes, from a command that only reads.
+# --no-deps is load-bearing: `compose run` would otherwise start the service's
+# dependencies, and volume-init chowns the data volumes as root — writes, from a command that only reads.
 #
 # Written beside the target and renamed, so an export that dies half way through
 # leaves nothing that looks like a configuration file.

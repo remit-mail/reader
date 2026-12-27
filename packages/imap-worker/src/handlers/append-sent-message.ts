@@ -165,8 +165,8 @@ export const handleAppendSentMessage = async (
 	//
 	// Files first, row second, the same order outbox-queue.ts discards a draft
 	// in. Nothing but this row points at those objects: a row that outlives its
-	// files is hidden, while files that outlive
-	// their row name a message nothing can reach and are vouched for forever.
+	// files is hidden, while files that outlive their row name a message nothing
+	// can reach and are vouched for forever.
 	const dropOutboxRow = async (): Promise<void> => {
 		await outboxAttachmentService.discardAll(
 			account.accountConfigId,

@@ -18,16 +18,4 @@ export interface IEnvelopeRepository {
 	deleteManyEnvelopes(envelopeIds: string[]): Promise<void>;
 	getMessageData(messageId: string): Promise<MessageData>;
 	listBodyParts(messageId: string): Promise<BodyPartItem[]>;
-	/**
-	 * Up to `limit` messages now in the folder that are queued to have their
-	 * structure read again from the mail server.
-	 */
-	listQueuedStructureRefetches(
-		mailboxId: string,
-		limit: number,
-	): Promise<Array<{ messageId: string; uid: number }>>;
-	/** The folders, of every account, that queue names a message in. */
-	listStructureRefetchMailboxIds(): Promise<string[]>;
-	/** Take messages off that queue, once each. */
-	clearStructureRefetches(messageIds: string[]): Promise<void>;
 }

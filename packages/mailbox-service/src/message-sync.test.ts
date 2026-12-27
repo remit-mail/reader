@@ -89,7 +89,6 @@ const syncService = (on = connection) =>
 		store.mailbox,
 		store.mailboxSpecialUse,
 		store.message,
-		store.envelope,
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
@@ -743,27 +742,6 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		);
 	});
 
-	it("keeps a structure repair queued for a message that moved meanwhile", async () => {
-		const { uid, message } = await arrive(inbox);
-		await settle(receipts);
-		store.queueStructureRefetch(message.messageId);
-		afterFetch(async () => {
-			await userMovesToReceipts(message.messageId);
-			await settleMove(
-				message.messageId,
-				await serverMove(inbox, uid, receipts),
-			);
-		});
-
-		await sync(inbox);
-		assert.deepEqual(await store.envelope.listStructureRefetchMailboxIds(), [
-			receipts.mailboxId,
-		]);
-
-		await sync(receipts);
-		assert.deepEqual(await store.envelope.listStructureRefetchMailboxIds(), []);
-	});
-
 	describe("in a folder recreated meanwhile", () => {
 		const recreateInbox = async (messageId: string, uid: number) => {
 			await userMovesToReceipts(messageId);
@@ -787,23 +765,6 @@ describe("a sighting that is out of date by the time it is applied", () => {
 			await assert.rejects(sync(inbox), /was recreated while a sync round ran/);
 
 			await assertNothingSaved(before);
-		});
-
-		it("saves nothing when the structure repair is what finds it", async () => {
-			const { uid, messageId } = await changedInInbox();
-			imap.deliver("INBOX", eml({ "Message-ID": "<new@example.com>" }));
-			const before = await stored(inbox);
-			store.queueStructureRefetch(messageId);
-			logMark = imap.log.length;
-			afterFetch(() => recreateInbox(messageId, uid));
-
-			await assert.rejects(sync(inbox), /was recreated while a sync round ran/);
-
-			await assertNothingSaved(before);
-			assert.equal(sent("FETCH", "CHANGEDSINCE"), 0);
-			assert.deepEqual(await store.envelope.listStructureRefetchMailboxIds(), [
-				receipts.mailboxId,
-			]);
 		});
 	});
 });

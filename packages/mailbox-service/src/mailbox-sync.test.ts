@@ -67,7 +67,6 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 	).syncMailboxes(
 		{ accountId: account.accountId },
 		connection,
-		new Set(),
 		async () => {},
 		async () => {},
 		async () => {},

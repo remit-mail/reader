@@ -134,7 +134,7 @@ export const validateMailboxOperation = (
 	if (path.toUpperCase() !== "INBOX") return;
 	// A RENAME of INBOX moves its mail to the new name and leaves an empty INBOX
 	// behind — a bulk move wearing a rename's clothes, which strands the
-	// account's inbox appointment and voids the row's UID cursor (D5). The API
+	// account's inbox appointment and voids the row's UID cursor. The API
 	// refuses it; this is the backstop for anything that reaches the worker
 	// another way.
 	throw new Error(
@@ -169,7 +169,7 @@ export class MailboxManagementService {
 
 	/**
 	 * Settle a create: `pending` with **no** recorded rename target, which is the
-	 * state a create in flight is (D3, D10).
+	 * state a create in flight is.
 	 *
 	 * The absence check is what the whole `wherePendingPath` predicate exists
 	 * for. A create whose acknowledgement was lost, redelivered against a row a
@@ -314,7 +314,7 @@ export class MailboxManagementService {
 
 			// Two writes where there was one, and the settle is deliberately the
 			// second: counters are ordinary metadata and stay off the transition,
-			// whose whole point is that its write-set is the state (D3). A crash in
+			// whose whole point is that its write-set is the state. A crash in
 			// between leaves the row `pending` with fresh counters, and the row not
 			// yet settled is what keeps the queue message unacked — the redelivery
 			// re-issues CREATE, the server answers ALREADYEXISTS, and #339's
@@ -338,7 +338,7 @@ export class MailboxManagementService {
 
 	/**
 	 * The folder's row while it still carries the intent an event was enqueued
-	 * for (D10). Anything else resolves the job with no IMAP call — never a throw,
+	 * for. Anything else resolves the job with no IMAP call — never a throw,
 	 * which would hold back every later job in the account's FIFO group (#339).
 	 */
 	private standingRow = async (
@@ -371,7 +371,7 @@ export class MailboxManagementService {
 	 * Sync a RENAME operation to IMAP and settle the rows that recorded it (T5).
 	 * Called by worker after dequeuing MAILBOX_RENAME event.
 	 *
-	 * Guarded on the intent, not on the event (D10): the row must still be
+	 * Guarded on the intent, not on the event: the row must still be
 	 * `pending` with this event's target recorded, and by the request this event is
 	 * of, or the rename resolves with no RENAME at all. That is what stops a
 	 * redelivered MAILBOX_RENAME re-issuing a RENAME from a path that has already
@@ -517,7 +517,7 @@ export class MailboxManagementService {
 		// carries no path, so this is not the server echoing a name back and it
 		// cannot detect a server that stored a different one; adopting it is still
 		// right, because it fixes the prefix and delimiter drift the requested
-		// string carries (D2).
+		// string carries.
 		return typeof result?.newPath === "string" && result.newPath.length > 0
 			? result.newPath
 			: newPath;
@@ -527,7 +527,7 @@ export class MailboxManagementService {
 	 * T6: the rename did not land, so every row that recorded it goes to
 	 * `failed`, keeping its target so the client can name what the rename was
 	 * aiming at and offer a retry. Nothing is restored — `fullPath` was never
-	 * written, which is the whole point of recording the target instead (D2).
+	 * written, which is the whole point of recording the target instead.
 	 */
 	failRename = async (
 		accountId: string,
@@ -659,7 +659,7 @@ export class MailboxManagementService {
 
 	/**
 	 * Take the mail that the person agreed to out of the folder, and then the folder
-	 * off the server when it is empty (D13).
+	 * off the server when it is empty.
 	 *
 	 * DELETE takes a path, and whatever the folder there holds. So the last read
 	 * before it settles both which folder that is and that it holds no mail.
@@ -722,7 +722,7 @@ export class MailboxManagementService {
 
 	/**
 	 * Erase or move all mail up to `lastUid`, and the mail that Remit had moved into
-	 * the folder since it read that UID. Then its rows go (D13).
+	 * the folder since it read that UID. Then its rows go.
 	 *
 	 * @returns Why nothing was taken, when the folder has to stay
 	 */
@@ -804,7 +804,7 @@ export class MailboxManagementService {
 
 	/**
 	 * Whether this is the delete the folder waits for, and not one from before it
-	 * (D10). Read directly before mail leaves the folder, because the row can
+	 *. Read directly before mail leaves the folder, because the row can
 	 * change while the delete runs.
 	 */
 	private isAwaitedDelete = async (
@@ -862,7 +862,7 @@ export class MailboxManagementService {
 	 * Whether the server's own listing holds no folder at the path. This is the
 	 * only evidence that removes a folder's local mail without a confirmed DELETE,
 	 * so a listing that cannot be read throws. A `\Noselect` entry is the name a
-	 * deleted folder with children leaves behind (D9), not the folder.
+	 * deleted folder with children leaves behind, not the folder.
 	 */
 	private isGoneUpstream = async (
 		connection: IImapConnection,
@@ -880,7 +880,7 @@ export class MailboxManagementService {
 	};
 
 	/**
-	 * T8: the confirmed delete takes the folder's local mail with it (D8).
+	 * The confirmed delete takes the folder's local mail with it.
 	 * Removing the row alone leaves every `message` and `thread_message` row
 	 * keyed to a dead mailboxId — out of every reader.
 	 *

@@ -754,5 +754,5 @@ including for that case, so a script parses one shape whatever happened. The
 checker's own logs go to stderr; stdout carries only the verdict.
 
 Metrics, webhook alerts, the on-box log and metric UIs, and draining a
-dead-letter queue are in [observability.md](observability.md). One-off data
-repairs are in [maintenance.md](maintenance.md).
+dead-letter queue are in [observability.md](observability.md). Checking
+mail from before an upgrade again is in [maintenance.md](maintenance.md).

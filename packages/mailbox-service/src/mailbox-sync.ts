@@ -151,7 +151,6 @@ export class MailboxSyncService {
 	 *
 	 * @param account - Account info including accountId
 	 * @param connection - Active IMAP connection
-	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
 	 *   before each new folder is stored, because its clean-up may be over by then.
 	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
@@ -166,7 +165,6 @@ export class MailboxSyncService {
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
-		repairMailboxIds: ReadonlySet<string>,
 		stopWhenRemoved: () => Promise<void>,
 		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 		afterRename: (renamed: RenamedFolder) => Promise<void>,
@@ -207,7 +205,7 @@ export class MailboxSyncService {
 		const existingByPath = new Map(
 			existingMailboxes.map((m) => [m.fullPath, m]),
 		);
-		// The paths a rename is on its way to (D14). Under D2 `fullPath` stays the
+		// The paths a rename is on its way to. `fullPath` stays the
 		// path the server held when the intent was recorded, so between the server
 		// executing RENAME and the settle, LIST returns a path no row is keyed to
 		// — and the insert branch below has no state guard at all. Without this it
@@ -297,7 +295,6 @@ export class MailboxSyncService {
 						existing,
 						mailboxInfo,
 						connection,
-						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
 						if (leftSinceList(error, existing.fullPath)) {
 							return { updated: false, unsynced: false };
@@ -357,7 +354,7 @@ export class MailboxSyncService {
 			// delete has landed on the server and the worker has not written back,
 			// so hard-deleting the row removes it under the client holding its id —
 			// the "Mailbox not found: <old id>" of #333 — and removes it without the
-			// folder's mail, which is the worker's job (D8). Leave both to the flow
+			// folder's mail, which is the worker's job. Leave both to the flow
 			// that owns them.
 			if (isFolderMutationInFlight(existing)) continue;
 			// A server can leave a folder out of its list for a moment.
@@ -421,9 +418,9 @@ export class MailboxSyncService {
 	 *
 	 * A rename whose folder is gone from its old path and stands at the new one has
 	 * happened, whatever its row says: the row follows, so its mail and all that
-	 * is bound to it stay (D14). A waiting delete whose folder is gone has happened
-	 * too, and takes the folder's rows along (D8). Any other change that no job is
-	 * left for ends here as failed (D7). A delete that failed is over: the folder is
+	 * is bound to it stay. A waiting delete whose folder is gone has happened
+	 * too, and takes the folder's rows along. Any other change that no job is
+	 * left for ends here as failed. A delete that failed is over: the folder is
 	 * one like any other again, also when it is gone later. So does a delete of a
 	 * folder that mail is still on its way into or out of: our own delete leaves
 	 * such a folder alone, so another program took it.
@@ -471,7 +468,7 @@ export class MailboxSyncService {
 			);
 			// A subfolder that the server still lists at its old path did not move.
 			const branch = recorded.filter((moved) => !listed.has(moved.fullPath));
-			// Two paths prove no identity (D10), so message sync compares every mail with
+			// Two paths prove no identity, so message sync compares every mail with
 			// its row before the numbers count again.
 			for (const { mailboxId, uidValidity } of branch) {
 				await this.mailboxService.markCursorInvalid(
@@ -507,7 +504,7 @@ export class MailboxSyncService {
 				syncStatus === MailboxSyncStatus.pending && pendingPath !== undefined;
 			if (!isDelete && !isRename) continue;
 			if (updatedAt >= changesEndedBefore) continue;
-			// A name that is still listed and can't be opened is a deleted folder (D9).
+			// A name that is still listed and can't be opened is a deleted folder.
 			const isDeleted =
 				isDelete &&
 				!folders.has(fullPath) &&
@@ -662,7 +659,7 @@ export class MailboxSyncService {
 			specialUse: parsed.specialUse.length > 0 ? parsed.specialUse : undefined,
 			// A folder the server just told us about is confirmed. The column
 			// defaults to this, so the row is right either way; the field is total
-			// now (D1) and the insert says what it means.
+			// now and the insert says what it means.
 			syncStatus: MailboxSyncStatus.synced,
 			statusRefused: false,
 			// parentMailboxId would need to be resolved from parentPath
@@ -712,7 +709,6 @@ export class MailboxSyncService {
 		existing: MailboxItem,
 		mailboxInfo: FlatMailboxInfo,
 		connection: IImapConnection,
-		needsRepair: boolean,
 	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		const askedAt = Date.now();
@@ -761,8 +757,7 @@ export class MailboxSyncService {
 			existing.unseenCount !== status.unseen ||
 			existing.statusRefused ||
 			specialUseChanged;
-		const unsynced =
-			hasChanges || needsRepair || isBehindServer(existing, status);
+		const unsynced = hasChanges || isBehindServer(existing, status);
 
 		if (!unsynced) {
 			await this.mailboxService.stampUnchanged(existing, askedAt);

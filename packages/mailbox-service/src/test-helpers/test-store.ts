@@ -91,19 +91,6 @@ export const openStore = async (
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		),
-		/** What the forwarded-message repair leaves for a message it has to read again. */
-		queueStructureRefetch: (messageId: string): void => {
-			const mail = openSqlite({
-				filename: opened?.mail ?? filename,
-				mode: "open",
-			});
-			mail.sqlite
-				.prepare(
-					"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",
-				)
-				.run(messageId);
-			mail.close();
-		},
 		/** Runs one migration of the mail database on the rows that are stored now. */
 		runMailMigration: (name: string): void => {
 			const mail = openSqlite({
@@ -325,7 +312,6 @@ export const syncFolder = async (
 		store.mailbox,
 		store.mailboxSpecialUse,
 		store.message,
-		store.envelope,
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),

@@ -29,10 +29,7 @@ import { folderExists, isFolderHere } from "./still-there.js";
 
 type DB = RepositoryDb;
 
-type AccountReader = Pick<
-	IAccountRepository,
-	"get" | "listAllByAccountConfig" | "listAll"
->;
+type AccountReader = Pick<IAccountRepository, "get" | "listAllByAccountConfig">;
 
 type AppointmentReader = Pick<IAccountSettingRepository, "get" | "getMany">;
 
