@@ -1932,6 +1932,10 @@ namespace RemitApi {
       @query(#{ explode: true })
       @continuationToken
       continuationToken?: string,
+
+      @doc("Only mail with this status. Give it once for each status, and give the same ones for every page. A mail whose status changes while you read can be missing from a list of one status, so ask for both the old and the new one in one list when it may not be missed.")
+      @query(#{ explode: true })
+      status?: OutboxMessageStatus[],
     ): OutboxMessageListResponse | ValidationError | UnauthorizedError;
   }
 
