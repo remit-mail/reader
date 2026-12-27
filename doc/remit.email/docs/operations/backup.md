@@ -29,7 +29,7 @@ A `backup` service comes with every install and is off by default. To turn it on
 3. Run `remit restart`.
 4. Run `remit logs backup`. The first backup starts right away, and `backup: done` says that it arrived.
 
-A backup that is turned on this way comes back after `remit down` and `remit restart`.
+A backup that is turned on this way comes back after `remit down` and `remit restart`. To turn it off, take `backup` out of `COMPOSE_PROFILES`, then run `remit down` and `remit restart`. A restart alone keeps it running.
 
 Each night it snapshots each distinct app and mail database file with `VACUUM INTO`, encrypts it with `age`, and ships it to an S3-compatible bucket via `rclone`. It removes its own backups after 30 days, or after the number of days in `BACKUP_RETENTION_DAYS`.
 
@@ -52,7 +52,7 @@ On a new server, put your saved `.env` in the install directory first. Then run 
 3. Put the file back, owned by uid 1000, and remove the two files that the old database left beside it. Run this in the directory that holds `remit.db`:
 
    ```bash
-   docker run --rm -v remit_sqlite_data:/data/sqlite -v "$PWD:/restore:ro" alpine:3.23 sh -ec '
+   docker run --rm --security-opt label=disable -v remit_sqlite_data:/data/sqlite -v "$PWD:/restore:ro" alpine:3.23 sh -ec '
      cp /restore/remit.db /data/sqlite/remit.db
      chown 1000:1000 /data/sqlite/remit.db
      rm -f /data/sqlite/remit.db-wal /data/sqlite/remit.db-shm'
