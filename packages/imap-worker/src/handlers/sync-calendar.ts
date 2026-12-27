@@ -222,13 +222,10 @@ const syncOneCalendar = async (
 			calendar,
 		);
 		const isDone = outcome === "Done";
+		// Once more after a full read, for what changed or was left alone meanwhile.
 		if (isDone && (followsFullRead || syncCursor !== "")) return;
+		followsFullRead ||= isDone;
 		calendar = await findEnabled();
-		if (!isDone) continue;
-		// Once more after a full read, for what changed meanwhile. Without a cursor
-		// that read left an event alone, which only another full one gets right.
-		if (!calendar?.syncCursor) return;
-		followsFullRead = true;
 	}
 };
 

@@ -42,7 +42,7 @@ export interface CalendarRead {
 	log: Logger;
 	/** When this read was asked for or started, whichever is later. */
 	now: number;
-	/** After a full read in the same job, whose error then stays on the calendar. */
+	/** After a full read in the same job. Its error stays, unless this one is full too. */
 	followsFullRead: boolean;
 }
 

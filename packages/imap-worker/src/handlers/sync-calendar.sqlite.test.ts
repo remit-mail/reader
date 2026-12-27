@@ -430,6 +430,20 @@ describe("a read of a connected calendar", () => {
 		assert.deepEqual(readsInFull(), [true, false]);
 	});
 
+	it("reads the whole calendar once more when a person wrote in it meanwhile", async () => {
+		changeMeanwhile();
+		const { beforeDone } = provider;
+		provider.beforeDone = async () => {
+			await beforeDone();
+			await changeInRemit("mine", planning("mine", "SUMMARY:Mine"));
+		};
+
+		await run(job());
+
+		assert.deepEqual(await summaries(), ["Changed", "Made", "Mine"]);
+		assert.deepEqual(readsInFull(), [true, true]);
+	});
+
 	it("goes on from the cursor when it was cut off after it read the whole calendar", async () => {
 		changeMeanwhile();
 		const { beforeDone } = provider;
@@ -612,6 +626,7 @@ describe("a read of a whole calendar in pages", () => {
 		).filter((name) => idOf(name) > idOf(names[199] ?? ""));
 		await changeInRemit(sent, planning(sent, `SUMMARY:${sent}`));
 		watchPages(t, async () => {
+			provider.put(sent, planning(sent, `SUMMARY:${sent}`));
 			await settle(sent);
 			await changeInRemit(made, planning(made, `SUMMARY:${made}`));
 		});
@@ -653,7 +668,7 @@ describe("a read of a whole calendar in pages", () => {
 			);
 
 			await run(job());
-			assert.equal((await row()).syncCursor, "");
+			assert.deepEqual(readsInFull().slice(-2), [true, true]);
 			for (const name of [gone, daily]) {
 				if (await changeOf(name)) await settle(name);
 			}
@@ -753,7 +768,7 @@ describe("a read of a whole calendar in pages", () => {
 			});
 
 			await run(job());
-			assert.equal((await row()).syncCursor, "");
+			assert.deepEqual(readsInFull().slice(-2), [true, true]);
 			if (await changeOf(name)) await settle(name);
 			await run(job());
 
