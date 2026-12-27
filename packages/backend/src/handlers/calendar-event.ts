@@ -1052,11 +1052,11 @@ const refuseStale = <T>(): CalendarOutcome<T> =>
  *
  * The outbox rows are the pending records of the messages that follow it: an
  * invitation to every guest of an event the reader organizes, a cancellation to
- * a guest the edit removed, a reply to the organizer when the reader answers as
- * a guest. The outbox lives in another database and is not written in the
- * calendar's commit. A later edit made while an earlier message is still queued
- * does not wait for it, and each message carries the SEQUENCE of the bytes it
- * was built from, so a recipient keeps the newest.
+ * a guest who is on none of the saved events any more, a reply to the organizer
+ * when the reader answers as a guest. The outbox lives in another database and
+ * is not written in the calendar's commit. A later edit made while an earlier
+ * message is still queued does not wait for it, and each message carries the
+ * SEQUENCE of the bytes it was built from, so a recipient keeps the newest.
  *
  * An edit that changes nothing mails nobody again. It only queues what an
  * earlier try stored and never sent.
