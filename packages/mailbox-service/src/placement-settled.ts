@@ -66,6 +66,19 @@ export const isBeingErased = (
 	awaitsOwnErase(message) && message.syncStatus === MessageSyncStatus.synced;
 
 /**
+ * Whether an erase of this mail began and nobody knows how it ended. A job claimed
+ * the row (`isBeingErased`), or found the mail gone from the folder after that and
+ * put the row back in the list. The person said yes to the erase, so a search that
+ * finds the mail nowhere removes the row, also one with labels. A row that follows
+ * its mail, or that a new move or delete takes, is no longer one of these.
+ */
+export const mayBeErased = (
+	message: Pick<MessageItem, "syncStatus" | "abandonedMutation">,
+): boolean =>
+	message.syncStatus === MessageSyncStatus.synced &&
+	message.abandonedMutation === MessageMutation.delete;
+
+/**
  * Whether the row's `uid` belongs to a folder other than the one `mailboxId`
  * names — the state that makes the pair a lie rather than merely incomplete.
  *
