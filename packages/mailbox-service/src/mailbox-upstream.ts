@@ -81,24 +81,17 @@ export const upstreamFailureReason = (error: unknown): string => {
  * skipped by message sync with no route out.
  */
 /**
- * The folder a rename was to move is confirmed gone: the server refused the
- * RENAME as non-existent, and its own listing holds neither the path being left
- * nor the path being aimed at.
- *
- * It is a distinct kind because it is the only answer that may remove a folder
- * and its mail. Re-reading the server's response code at the call site would
- * make every unclassifiable `NONEXISTENT` — a listing that could not be read, a
- * path the comparison normalized wrongly — destroy the user's mail; here the
- * decision is made once, where the evidence is.
+ * The folder a rename was to move is gone: the server refused the RENAME as
+ * non-existent, and its own listing holds neither the path being left nor the path
+ * being aimed at. Trying again can't help, so the rename fails. The folder's row and
+ * its mail are left to the next folder sync. The person reads the message.
  */
 export class FolderGoneUpstreamError extends Error {
 	name = "FolderGoneUpstreamError";
 	readonly cause: unknown;
 
-	constructor(mailboxId: string, oldPath: string, cause: unknown) {
-		super(
-			`Folder ${mailboxId} is gone from the mail server: neither "${oldPath}" nor its rename target is listed`,
-		);
+	constructor(cause: unknown) {
+		super("The mail server no longer has a folder with this name");
 		this.cause = cause;
 	}
 }

@@ -454,38 +454,6 @@ describe("a folder change that does not succeed at once", () => {
 		assert.equal(row?.pendingPath, "Projects/Clients");
 	});
 
-	it("removes the children too when the source is gone and the first removal stopped half-way", async (t) => {
-		const w = await store.world();
-		const work = await w.folder("Work");
-		const child = await w.folder("Work/Clients");
-		await w.client.mailboxQueue.renameMailbox(
-			work.mailboxId,
-			"Projects",
-			w.account.accountId,
-		);
-		const event = lastEvent(w, "MAILBOX_RENAME");
-		w.imap.removeFolder("Work");
-		w.imap.removeFolder("Work/Clients");
-		const remove = w.client.mailbox.deleteMailboxWithMail.bind(
-			w.client.mailbox,
-		);
-		const removal = t.mock.method(
-			w.client.mailbox,
-			"deleteMailboxWithMail",
-			async (...args: Parameters<typeof remove>) => {
-				if (args[1] === child.mailboxId) throw new Error("disk I/O error");
-				return remove(...args);
-			},
-		);
-		await assert.rejects(run(w, event, 3), /did not finish/);
-		removal.mock.restore();
-
-		await run(w, event, 1);
-
-		assert.equal(await mailbox(w, work.mailboxId), undefined);
-		assert.equal(await mailbox(w, child.mailboxId), undefined);
-	});
-
 	it("moves the rest of the mail out on the next delivery when the connection drops", async () => {
 		const w = await store.world();
 		await w.folder("Archive");
@@ -581,16 +549,38 @@ describe("renaming a folder", () => {
 		assert.equal(settledChild?.syncStatus, MailboxSyncStatus.synced);
 	});
 
-	it("removes the folder, its children and their mail when the source is gone on the server", async () => {
+	it("fails at once and keeps the mail when another program took the folder, also when asked again", async () => {
 		const { w, work, child, message, event } = await arrange();
 		w.imap.removeFolder("Work");
 		w.imap.removeFolder("Work/Clients");
+		const assertFailed = async (target: string) => {
+			for (const [{ mailboxId }, fullPath, pendingPath] of [
+				[work, "Work", target],
+				[child, "Work/Clients", `${target}/Clients`],
+			] as const) {
+				const row = await mailbox(w, mailboxId);
+				assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+				assert.equal(row?.fullPath, fullPath);
+				assert.equal(row?.pendingPath, pendingPath);
+				assert.match(row?.syncFailureReason ?? "", /no longer has a folder/);
+			}
+			const row = await w.row(message.messageId);
+			assert.deepEqual(
+				[row?.mailboxId, row?.status],
+				[child.mailboxId, "active"],
+			);
+		};
 
-		await run(w, event);
+		await run(w, event, 1);
+		await assertFailed("Projects");
 
-		assert.equal(await mailbox(w, work.mailboxId), undefined);
-		assert.equal(await mailbox(w, child.mailboxId), undefined);
-		assert.equal(await w.row(message.messageId), undefined);
+		await w.client.mailboxQueue.renameMailbox(
+			work.mailboxId,
+			"Jobs",
+			w.account.accountId,
+		);
+		await run(w, lastEvent(w, "MAILBOX_RENAME"), 1);
+		await assertFailed("Jobs");
 	});
 
 	it("keeps the confirmed path and acks a refused rename", async () => {
