@@ -3,6 +3,7 @@ import { describe, it, type TestContext } from "node:test";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
+	listedMail,
 	openStore,
 	seedAccount,
 	seedMailbox,
@@ -304,11 +305,11 @@ describe("POST /messages/move", () => {
 			]),
 		);
 		assert.deepEqual(await store.message.get(messageId), trashed);
-		const moved = await store.message.get(archived.messageId);
+		const moved = await listedMail(store, archived.messageId);
 		assert.equal(moved.mailboxId, inbox.mailboxId);
 		assert.deepEqual(
-			queue.sent.map(({ body }) => [body.messageId, body.sourceMailboxId]),
-			[[archived.messageId, archive.mailboxId]],
+			queue.sent.map(({ body }) => body.messageId),
+			[archived.messageId],
 		);
 	});
 

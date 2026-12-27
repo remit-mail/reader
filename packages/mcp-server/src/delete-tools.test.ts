@@ -54,7 +54,7 @@ beforeEach(async () => {
 				async () => 3,
 			);
 		}
-		if (last?.type === "MESSAGE_MOVE") {
+		if (last?.type === "MOVE_MAIL") {
 			await processEvent(
 				last as unknown as WorkerEvent,
 				mine.ctx(),
