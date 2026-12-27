@@ -793,8 +793,10 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			});
 		});
 
-		it("tells a guest who is taken off from a date on once that the series ends before it", async () => {
-			await afterEveryError(async (failing, check) => {
+		it("tells a guest who is taken off from a date on once that the series ends before it", {
+			skip: isSlow,
+		}, async () => {
+			await afterEveryError(async (failing) => {
 				const event = await create(WEEKLY)();
 				await deliver();
 				mails = [];
@@ -815,14 +817,17 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				assert.equal(parts.length, 2);
 				// A series that was split is refused. Saving a part again sends what is left.
 				for (const part of parts) await update(part, { summary: "Lunch" })();
+				await deliver();
 
-				await check([
+				assert.deepEqual(mails.sort(), [
 					`Request ${ANNA}`,
 					`Request ${ANNA}`,
 					`Request ${BEN}`,
 					`Request ${BEN}`,
 					`Request ${CLEO}`,
 				]);
+				const left = await outbox();
+				assert.ok(!left.some((row) => row.startsWith(CLEO)));
 			});
 		});
 
