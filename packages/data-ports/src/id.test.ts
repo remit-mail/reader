@@ -10,6 +10,7 @@ import {
 	deriveCalendarObjectId,
 	deriveCalendarSuggestionId,
 	deriveCopyMessageId,
+	deriveCopyMessageIds,
 	deriveEnvelopeId,
 	deriveJunkRescueId,
 	deriveKeyedDraftId,
@@ -278,6 +279,13 @@ describe("derived ids are stored primary keys: a changed value orphans every row
 			deriveCopyMessageId(MESSAGE, MAILBOX),
 			"43cwqvpfh4o1fcbmaciabmqo3",
 		);
+	});
+
+	it("deriveCopyMessageIds starts with that key and pins the next one", () => {
+		const ids = deriveCopyMessageIds(MESSAGE, MAILBOX);
+		assert.equal(ids[0], deriveCopyMessageId(MESSAGE, MAILBOX));
+		assert.equal(ids[1], "7blltgbws1n63k2bmg953o0s0");
+		assert.equal(new Set(ids).size, 10);
 	});
 
 	it("deriveThreadId pins the thread primary key, keyed on the account config, lowercased root header included", () => {

@@ -168,8 +168,8 @@ export const awaitsMoveBetween = (
 
 /**
  * Which of these messages the server still has to make a copy of, so that an
- * erase would lose the copy. The id of a copy derives from its source and its
- * folder, so the row of the copy says which message it is made from.
+ * erase would lose the copy. The id of a copy is one of `deriveCopyMessageIds` of its
+ * source and its folder, so the row of the copy says which message it is made from.
  *
  * An erase marks its message first and asks this after. `copyMessage` stores the
  * copy first and looks at the mark after. So one of the two sees the other.

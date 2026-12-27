@@ -898,6 +898,20 @@ describe("a uid-0 copy whose event is gone", () => {
 		assert.equal((await a.w.row(copyId))?.uid, landedUid);
 	});
 
+	it("makes a second copy whose first one moved on", async () => {
+		const a = await arrange();
+		const firstId = await strandCopy(a);
+		await a.w.client.message.updateUid(firstId, 7, a.inbox.mailboxId);
+		const secondId = await strandCopy(a);
+		assert.notEqual(secondId, firstId);
+
+		await redriveCopy(a);
+
+		const second = await a.w.row(secondId);
+		assert.equal(second?.status, MessageStatus.active);
+		assert.deepEqual(a.w.imap.uids(a.notifications.fullPath), [second?.uid]);
+	});
+
 	it("removes a copy whose source was deleted", async () => {
 		const a = await arrange();
 		const copyId = await strandCopy(a);
