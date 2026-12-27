@@ -461,7 +461,7 @@ export class MailboxManagementService {
 				),
 			)
 			.catch((error: unknown) => {
-				throw new FolderRenameSettleError(mailboxId, confirmed, error);
+				throw new FolderRenameSettleError(mailboxId, error);
 			});
 
 		if (!settled.some((row) => row.mailboxId === mailboxId)) return undefined;

@@ -122,9 +122,9 @@ export class FolderRenameSettleError extends Error {
 	name = "FolderRenameSettleError";
 	readonly cause: unknown;
 
-	constructor(mailboxId: string, confirmedPath: string, cause: unknown) {
+	constructor(mailboxId: string, cause: unknown) {
 		super(
-			`Folder ${mailboxId} was renamed to "${confirmedPath}" but the local settle did not finish`,
+			`Folder ${mailboxId} was renamed but the local settle did not finish`,
 		);
 		this.cause = cause;
 	}
