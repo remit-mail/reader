@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
 	type CreateMessageInput,
 	type IdentityCandidate,
@@ -61,6 +60,7 @@ import {
 	bodyPartParameterId as deriveBodyPartParameterId,
 	envelopeAddressId as deriveEnvelopeAddressId,
 	envelopeId as deriveEnvelopeId,
+	messageFlagId as deriveMessageFlagId,
 	messageReferenceId as deriveMessageReferenceId,
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
@@ -1904,7 +1904,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				messageFlagTable,
 				[
 					{
-						messageFlagId: randomUUID(),
+						messageFlagId: deriveMessageFlagId(messageId, flagName),
 						messageId,
 						flagName,
 						setAt: now,
