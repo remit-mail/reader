@@ -244,6 +244,7 @@ export class RescanService {
 				accountConfigId,
 				parsed,
 				stored?.checksumSha256 === computeChecksum(raw) ? stored : undefined,
+				deps.spam.providers,
 			);
 		const consulted = await consultClassifier(
 			deps.classifier,

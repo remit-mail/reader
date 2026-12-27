@@ -13,8 +13,8 @@ import {
 	CalendarColor,
 	ConnectionState,
 } from "@remit/domain-enums";
-import { googleProvider } from "@remit/provider-google";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import type { AccountProvider } from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import type { APIGatewayProxyEvent } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -26,7 +26,7 @@ import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 const CLIENT = {
 	clientId: "client",
 	clientSecret: "secret",
-	redirectUri: "https://mail.example.com/api/accounts/oauth/google/callback",
+	redirectUri: "https://mail.example.com/api/accounts/oauth/example/callback",
 	services: [AccountService.Calendar],
 };
 
@@ -36,18 +36,18 @@ let handler: ReturnType<typeof telemetryHandler>;
 let jobs: RecordingQueue;
 let calendar: CalendarCollectionItem;
 
-/** A call as Google makes it, without a login. */
+/** A call as the provider makes it, without a login. */
 const report = async (
 	text: string | undefined,
-	{ state = "exists", provider = "google" } = {},
+	{ began = false, provider = "example" } = {},
 ) => {
 	const { statusCode, body } = await handler(
 		{
 			httpMethod: "POST",
 			path: `/calendar-notifications/${provider}`,
 			headers: {
-				"X-Goog-Resource-State": state,
-				...(text !== undefined && { "X-Goog-Channel-Token": text }),
+				...(began && { "X-Began": "yes" }),
+				...(text !== undefined && { "X-Signed-Text": text }),
 			},
 			queryStringParameters: null,
 			body: null,
@@ -60,9 +60,13 @@ const report = async (
 
 before(async () => {
 	_resetForTest();
+	const calendar = {
+		readNotification: (headers) =>
+			headers.has("x-began") ? null : (headers.get("x-signed-text") ?? ""),
+	} as AccountProvider["calendar"];
 	const providers = async () => [
-		googleProvider({ client: CLIENT }),
-		microsoftProvider({}),
+		{ provider: madeUpProvider({ calendar }), client: CLIENT },
+		{ provider: madeUpProvider({ key: "mail-only" }) },
 	];
 	({ client, cleanup } = await createCalendarSqliteClient(providers));
 	jobs = recordingQueue();
@@ -100,7 +104,7 @@ beforeEach(async () => {
 		isActive: true,
 		connectionState: ConnectionState.Authenticated,
 		authType: "oauth",
-		provider: "google",
+		provider: "example",
 		providerAccountId: accountConfigId,
 		oauthRefreshTokenHash: "token",
 		syncedServices: [AccountService.Calendar],
@@ -171,13 +175,13 @@ describe("a report of a change", () => {
 	it("starts nothing when it only says that the reports began", async () => {
 		const text = signReport(calendar, CLIENT);
 
-		assert.equal((await report(text, { state: "sync" })).statusCode, 204);
+		assert.equal((await report(text, { began: true })).statusCode, 204);
 		assert.deepEqual(jobs.sent, []);
 	});
 
 	it("isn't there for a provider that reports none", async () => {
 		const text = signReport(calendar, CLIENT);
-		for (const provider of ["microsoft", "example"]) {
+		for (const provider of ["mail-only", "unknown"]) {
 			assert.equal((await report(text, { provider })).statusCode, 404);
 		}
 	});

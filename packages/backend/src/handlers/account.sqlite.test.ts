@@ -11,7 +11,6 @@ import {
 } from "node:test";
 import type {
 	AccountResponse,
-	AccountService as AccountServiceName,
 	ConfigDescriptionResponse,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
@@ -39,7 +38,11 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import type { ListedProvider } from "@remit/mail-oauth-service";
+import {
+	connectProvider,
+	type ListedProvider,
+} from "@remit/mail-oauth-service";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -47,10 +50,6 @@ import {
 import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import { outsideClassificationName } from "@remit/mailbox-service/classifier";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
-import {
-	MICROSOFT_SERVICE_SCOPES,
-	microsoftProvider,
-} from "@remit/provider-microsoft";
 import {
 	createSecretsService,
 	deserializeEncryptedPayload,
@@ -136,21 +135,13 @@ let sends: RecordingQueue;
 let outboxMessages: SqliteRepositories["outboxMessage"];
 let syncs: RecordingQueue;
 
-const seedAccount = (
-	authType: AccountItem["authType"],
-	grantedServices: AccountServiceName[] = authType ===
-	AccountAuthType.OauthMicrosoft
-		? [AccountService.Mail]
-		: [],
-) =>
+const seedAccount = (authType: AccountItem["authType"]) =>
 	accounts.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		username: `${authType}@example.com`,
 		email: `${authType}@example.com`,
 		authType,
-		grantedScopes: grantedServices.flatMap(
-			(service) => MICROSOFT_SERVICE_SCOPES[service],
-		),
+		provider: authType === AccountAuthType.Oauth ? "asks" : "",
 		imapHost: "imap.example.com",
 		imapPort: 993,
 		imapTls: true,
@@ -198,7 +189,7 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		calendarStore: repos.calendarStore,
 		secrets,
-		providers: async () => [microsoftProvider({}), ASKS],
+		providers: async () => [{ provider: madeUpProvider() }, ASKS],
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		mailTransports: { imap: nodeTransport, smtp: directSmtpSocket },
 		outboxQueue: new OutboxQueueService({
@@ -244,7 +235,7 @@ describe("the services an account syncs", () => {
 	});
 
 	it("writes a selection the account can serve and reads it back", async () => {
-		const account = await seedAccount(AccountAuthType.OauthMicrosoft);
+		const account = await seedAccount(AccountAuthType.Oauth);
 
 		const response = await patchServices(account.accountId, [
 			AccountService.Mail,
@@ -260,34 +251,8 @@ describe("the services an account syncs", () => {
 		]);
 	});
 
-	it("keeps Microsoft's old name in the API, whatever form the row has", async () => {
-		const old = await seedAccount(AccountAuthType.OauthMicrosoft);
-		const renewed = await seedAccount(AccountAuthType.Oauth, [
-			AccountService.Mail,
-		]);
-		await accounts.update(renewed.accountId, { provider: "microsoft" });
-
-		const config = bodyOf<{ accounts: AccountResponse[] }>(
-			await respond(() => getConfig(context(), caller())),
-		);
-		const patched = bodyOf<AccountResponse>(
-			await patchServices(renewed.accountId, [AccountService.Mail]),
-		);
-
-		assert.deepEqual(
-			new Map(
-				config.accounts.map(({ accountId, authType }) => [accountId, authType]),
-			),
-			new Map([
-				[old.accountId, AccountAuthType.OauthMicrosoft],
-				[renewed.accountId, AccountAuthType.OauthMicrosoft],
-			]),
-		);
-		assert.equal(patched.authType, AccountAuthType.OauthMicrosoft);
-	});
-
 	it("refuses an empty selection and points at deleting the account", async () => {
-		const account = await seedAccount(AccountAuthType.OauthMicrosoft);
+		const account = await seedAccount(AccountAuthType.Oauth);
 
 		const response = await patchServices(account.accountId, []);
 
@@ -314,38 +279,6 @@ describe("the services an account syncs", () => {
 			bodyOf<{ message: string }>(response).message,
 			/password account syncs mail only/,
 		);
-		assert.deepEqual(await readServices(account.accountId), [
-			AccountService.Mail,
-		]);
-	});
-
-	it("accepts calendar once the granted scopes cover it", async () => {
-		const account = await seedAccount(AccountAuthType.OauthMicrosoft, [
-			AccountService.Mail,
-			AccountService.Calendar,
-		]);
-
-		const response = await patchServices(account.accountId, [
-			AccountService.Calendar,
-		]);
-
-		assert.equal(response.statusCode, 200);
-		assert.deepEqual(await readServices(account.accountId), [
-			AccountService.Calendar,
-		]);
-	});
-
-	it("refuses calendar the Microsoft consent never covered and names the consent route", async () => {
-		const account = await seedAccount(AccountAuthType.OauthMicrosoft);
-
-		const response = await patchServices(account.accountId, [
-			AccountService.Calendar,
-		]);
-
-		assert.equal(response.statusCode, 400);
-		const { message } = bodyOf<{ message: string }>(response);
-		assert.match(message, /granted scopes lack Calendar/);
-		assert.match(message, /POST \/accounts\/oauth\/microsoft\/start/);
 		assert.deepEqual(await readServices(account.accountId), [
 			AccountService.Mail,
 		]);
@@ -885,48 +818,44 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		);
 	});
 
-	for (const form of [
-		{ authType: AccountAuthType.OauthMicrosoft },
-		{ authType: AccountAuthType.Oauth, provider: "example" },
-	]) {
-		it(`refuses another server for an account with ${JSON.stringify(form)}, with a password too`, async () => {
-			const account = await seed({
-				...form,
-				passwordHash: undefined,
-				oauthRefreshTokenHash: "stored",
-			});
-
-			for (const other of [
-				{ imapHost: "imap.example.net", password: "secret" },
-				{ smtpHost: "smtp.example.net", smtpPassword: "secret" },
-			]) {
-				const response = await patch(account.accountId, other);
-				assert.equal(response.statusCode, 400);
-				assert.match(
-					bodyOf<{ message: string }>(response).message,
-					/signs in with its provider/,
-				);
-			}
-			assert.deepEqual(await accounts.get(account.accountId), account);
-			assert.equal((await patch(account.accountId, appForm)).statusCode, 200);
+	const form = { authType: AccountAuthType.Oauth, provider: "example" };
+	it(`refuses another server for an account with a sign-in, with a password too`, async () => {
+		const account = await seed({
+			...form,
+			passwordHash: undefined,
+			oauthRefreshTokenHash: "stored",
 		});
 
-		it(`removes the separate login of an account with ${JSON.stringify(form)} without asking`, async () => {
-			const account = await seed({
-				...form,
-				...separateLogin,
-				passwordHash: undefined,
-				oauthRefreshTokenHash: "stored",
-			});
+		for (const other of [
+			{ imapHost: "imap.example.net", password: "secret" },
+			{ smtpHost: "smtp.example.net", smtpPassword: "secret" },
+		]) {
+			const response = await patch(account.accountId, other);
+			assert.equal(response.statusCode, 400);
+			assert.match(
+				bodyOf<{ message: string }>(response).message,
+				/signs in with its provider/,
+			);
+		}
+		assert.deepEqual(await accounts.get(account.accountId), account);
+		assert.equal((await patch(account.accountId, appForm)).statusCode, 200);
+	});
 
-			const saved = await patch(account.accountId, { smtpUsername: "" });
-
-			assert.equal(saved.statusCode, 200);
-			const stored = await accounts.get(account.accountId);
-			assert.equal(stored.smtpUsername, "");
-			assert.equal(stored.oauthRefreshTokenHash, "stored");
+	it(`removes the separate login of an account with a sign-in without asking`, async () => {
+		const account = await seed({
+			...form,
+			...separateLogin,
+			passwordHash: undefined,
+			oauthRefreshTokenHash: "stored",
 		});
-	}
+
+		const saved = await patch(account.accountId, { smtpUsername: "" });
+
+		assert.equal(saved.statusCode, 200);
+		const stored = await accounts.get(account.accountId);
+		assert.equal(stored.smtpUsername, "");
+		assert.equal(stored.oauthRefreshTokenHash, "stored");
+	});
 
 	it("shows that an account needs its password until it has one, and then sends its waiting mail", async () => {
 		const account = await seed({
@@ -1112,7 +1041,7 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 	it("stores no answer when the account changes at the same time", async (t) => {
 		const accountId = await seed(AccountAuthType.Oauth);
 		await setService(SERVICE);
-		changeOnceRead(t, { provider: "microsoft" });
+		changeOnceRead(t, { provider: "example" });
 
 		const response = await patch(accountId, {
 			outsideClassification: "Allowed",

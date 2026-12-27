@@ -8,6 +8,10 @@
 		".": {
 			"types": "./src/index.ts",
 			"default": "./src/index.ts"
+		},
+		"./test-helpers/made-up-provider": {
+			"types": "./src/test-helpers/made-up-provider.ts",
+			"default": "./src/test-helpers/made-up-provider.ts"
 		}
 	},
 	"packManifest": {
@@ -27,7 +31,7 @@
 		"prepack": "node ../../npm-scripts/pack-dist.mjs prepack",
 		"postpack": "node ../../npm-scripts/pack-dist.mjs postpack",
 		"test:typecheck": "tsgo --noEmit",
-		"test:run": "node $NODE_TEST_FLAGS --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/**/*.test.tsx' --test-coverage-lines=96 --test 'src/**/*.test.ts'",
+		"test:run": "node $NODE_TEST_FLAGS --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/test-helpers/**' --test-coverage-lines=96 --test 'src/**/*.test.ts'",
 		"test": "npm run test:typecheck && npm run test:run"
 	},
 	"dependencies": {

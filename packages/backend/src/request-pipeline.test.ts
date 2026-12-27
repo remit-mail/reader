@@ -48,24 +48,6 @@ describe("a path the spec does not route", () => {
 	});
 });
 
-describe("a path that a provider's own path also matches", () => {
-	// `/accounts/oauth/{provider}` also matches Microsoft's own paths.
-	it("leaves Microsoft's sign-in with its own handler", () => {
-		for (const [method, step, operationId] of [
-			["POST", "start", "MicrosoftOAuthOperations_microsoftOAuthStart"],
-			["GET", "callback", "MicrosoftOAuthOperations_microsoftOAuthCallback"],
-		]) {
-			const matched = api.matchOperation({
-				method,
-				path: `/accounts/oauth/microsoft/${step}`,
-				headers: {},
-			});
-
-			assert.equal(matched?.operationId, operationId);
-		}
-	});
-});
-
 describe("a request the spec refuses before any handler runs", () => {
 	it("answers 400 with a code and the fields it refused", async () => {
 		const response = await send(

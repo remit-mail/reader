@@ -46,6 +46,7 @@ describe("classifyParsedMessage", () => {
 			"acc-1",
 			parsed,
 			undefined,
+			async () => [],
 		);
 
 		assert.equal(classification.category, "newsletter");
@@ -71,6 +72,7 @@ describe("classifyParsedMessage", () => {
 			"acc-1",
 			parsed,
 			undefined,
+			async () => [],
 		);
 
 		assert.equal(classification.category, "uncategorized");

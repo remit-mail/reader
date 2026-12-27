@@ -49,9 +49,9 @@ Point the code under test at these addresses:
 | `https://www.googleapis.com/calendar/v3` | `<origin>/calendar/v3` |
 | `imap.gmail.com:993`, `smtp.gmail.com:465` | what `mailServers()` answers, without TLS |
 
-A server of remit's takes all three from `GOOGLE_STAND_IN_ORIGIN=<origin>`, together
-with the client that this server knows without other settings. It offers the
-calendar and no mail.
+A server of remit's takes them as JSON from `GOOGLE_OAUTH_OVERRIDES`, with the names
+in `GoogleOverrides`. Without other settings this server knows the client
+`fake-google.apps.googleusercontent.com` with the secret `fake-google-secret`.
 
 The sign-in page answers at once with a redirect, so a browser passes through it
 as well. The person agrees to everything unless `nextSignIn` says otherwise.

@@ -10,10 +10,7 @@ import {
 	changedServers,
 	smtpLoginOf,
 } from "@remit/data-ports";
-import {
-	shownAuthType,
-	signInProviderOf,
-} from "@remit/data-ports/account-sign-in";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import {
 	AccountPasswordRequiredError,
 	BadRequestError,
@@ -247,7 +244,7 @@ export const toAccountResponse = (
 	displayName: overrides.displayName,
 	username: account.username,
 	email: account.email,
-	authType: shownAuthType(account),
+	authType: account.authType,
 	syncedServices: account.syncedServices,
 	grantedScopes: account.grantedScopes,
 	imapHost: account.imapHost,

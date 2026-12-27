@@ -19,7 +19,7 @@ import {
 	ConnectionState,
 } from "@remit/domain-enums";
 import { createJsonLogger } from "@remit/logger";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
 import {
 	type CalendarSignIn,
@@ -51,11 +51,10 @@ let client: RemitClient;
 let cleanup: () => void;
 
 before(async () => {
-	const { provider } = microsoftProvider({});
 	const calendar = {} as CalendarSignIn["calendar"];
 	({ client, cleanup } = await createCalendarSqliteClient(async () => [
-		{ provider },
-		{ provider: { ...provider, key: "example", calendar } },
+		{ provider: madeUpProvider({ key: "mail-only" }) },
+		{ provider: madeUpProvider({ calendar }) },
 	]));
 });
 after(() => cleanup());
@@ -165,7 +164,7 @@ describe("requestCalendarRefresh", () => {
 		const unread = await connect({});
 		await connect({}, { syncedServices: [AccountService.Mail] });
 		await connect({}, { oauthRefreshTokenHash: undefined });
-		await connect({}, { provider: "microsoft" });
+		await connect({}, { provider: "mail-only" });
 
 		const held =
 			await client.calendarCollection.listByAccountConfig(accountConfigId);
