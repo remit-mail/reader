@@ -132,7 +132,6 @@ const listChanges = async (
 			calendarId,
 			summary,
 			start: toOffsetIso(Date.parse(startAt), calendar.timezone),
-			updatedAt: change.updatedAt,
 			change: toChangeResponse(change),
 		});
 	}

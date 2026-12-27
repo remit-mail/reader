@@ -111,10 +111,6 @@ model OpenCalendarChange {
   @doc("When the changed date starts, as an ISO 8601 date-time with zone offset. For a whole series its next date, or its last one when it is over.")
   start: String64;
 
-  @doc("When the change last moved on, in Unix milliseconds. For one that was put back that is when it happened.")
-  @unixTime("milliseconds")
-  updatedAt: int64;
-
   change: CalendarEventChange;
 }
 
@@ -125,7 +121,7 @@ model OpenCalendarChangeList {
 
 @doc("A calendar change that is lost when its mail account goes, or the sign-in of that account, or everything of the user.")
 model AccountOpenChange {
-  ...OmitProperties<OpenCalendarChange, "start" | "updatedAt">;
+  ...OmitProperties<OpenCalendarChange, "start">;
 
   @doc("When the changed part starts, as an ISO 8601 date-time with zone offset. For a whole series its first date. It is empty, and so is `summary`, for an event that the provider doesn't have and that is deleted again.")
   start: String64;

@@ -1469,7 +1469,6 @@ describe("a change that is put back", () => {
 			const change = item?.change as Answer;
 			assert.notEqual(change.state, "Pending");
 			assert.match(String(change.reason), reason);
-			assert.equal(item?.updatedAt, (await openChange(id)).updatedAt);
 			const [written, mailed] = [await writes(), await mails()];
 			await send();
 			assert.deepEqual([await writes(), await mails()], [written, mailed]);
