@@ -5,6 +5,7 @@ import {
 	type MailPlace,
 	type MessageDescription,
 	type MessageItem,
+	type MoveReason,
 	NOT_CHECKED,
 	type PlacementPredicate,
 	type RemovedMail,
@@ -2114,7 +2115,22 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return this.places().where(inList(messageTable.messageId, messageIds));
 	}
 
-	async listIn(messageId: string, from: string, to: string): Promise<boolean> {
+	async listWaitingMoves(mailboxIds: readonly string[]): Promise<MailPlace[]> {
+		return this.places().where(
+			and(
+				inList(messageTable.mailboxId, mailboxIds),
+				ne(threadMessageTable.mailboxId, messageTable.mailboxId),
+				eq(threadMessageTable.isDeleted, false),
+			),
+		);
+	}
+
+	async listIn(
+		messageId: string,
+		from: string,
+		to: string,
+		reason: MoveReason = {},
+	): Promise<boolean> {
 		const isListedThere = and(
 			eq(threadMessageTable.messageId, messageId),
 			eq(threadMessageTable.mailboxId, from),
@@ -2123,7 +2139,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		) as SQL;
 		return this.relist(
 			messageId,
-			{ abandonedMutation: "none", originalMailboxId: from },
+			{
+				movedByRemit: false,
+				...reason,
+				abandonedMutation: "none",
+				originalMailboxId: from,
+			},
 			{ mailboxId: to },
 			isListedThere,
 		);
@@ -2136,7 +2157,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	): Promise<boolean> {
 		return this.relist(
 			messageId,
-			{ abandonedMutation: notMade },
+			{ movedByRemit: false, abandonedMutation: notMade },
 			{
 				mailboxId: sql`(select ${messageTable.mailboxId} from ${messageTable} where ${messageTable.messageId} = ${messageId})`,
 				isDeleted: false,
@@ -2151,7 +2172,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	/** Writes a mail and its listing in one commit, only while the listing is `as` read. */
 	private async relist(
 		messageId: string,
-		mail: { abandonedMutation: "none" | "move" | "delete" } & {
+		mail: MoveReason & {
+			abandonedMutation: "none" | "move" | "delete";
 			originalMailboxId?: string;
 		},
 		listing: { mailboxId: string | SQL; isDeleted?: boolean },

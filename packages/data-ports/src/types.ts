@@ -765,6 +765,12 @@ export type PlacementPredicate = {
 	stayingMailboxIds?: readonly string[];
 };
 
+/** Why Remit moves a mail by itself. A person's own move has none. */
+export type MoveReason = Pick<
+	UpdateMessageInput,
+	"movedByRemit" | "filterMove" | "placementVerdict" | "placementDecidedAt"
+>;
+
 /**
  * What a winning transition writes. `originalMailboxId` and `originalUid` take
  * `null` to clear, which is how a settle spells a dropped pre-move pair. Why

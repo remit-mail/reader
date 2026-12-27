@@ -97,7 +97,7 @@ const moveOn = async (
 
 const moveOne = async (
 	{ client }: ProcessContext,
-	{ accountId }: AccountItem,
+	{ accountId, accountConfigId }: AccountItem,
 	place: MailPlace,
 	scope: BorrowedConnection,
 ): Promise<Outcome> => {
@@ -136,6 +136,10 @@ const moveOne = async (
 			mailboxId: listedIn,
 			uid: newUid,
 		});
+		await client.address.reconcileJunkOnlyForMessage(
+			messageId,
+			await client.mailboxSpecialUse.resolveJunkRolesForConfig(accountConfigId),
+		);
 		return "Moved";
 	}
 	await connection.openBox(source.mailbox.fullPath, true, true);

@@ -3,6 +3,8 @@ import {
 	type FifoQueueProducer,
 	type IMailboxRepository,
 	type IMessageRepository,
+	type MailPlace,
+	type MoveReason,
 	QUEUE_BATCH_LIMIT,
 } from "@remit/data-ports";
 import type {
@@ -22,38 +24,55 @@ const eventOf = (accountId: string) => ({
 	timestamp: Date.now(),
 });
 
+/** Where mails go, from where, and why when Remit decided it. */
+export interface Move {
+	to: string;
+	/** A mail that this folder doesn't list any more is left alone. */
+	from?: string;
+	reason?: MoveReason;
+}
+
 /**
  * Lists mails in another folder and has the server follow. The only way that Remit
- * moves a mail: for a person, to Trash, by a filter, and an undo.
- *
- * With `from`, a mail that this folder doesn't list any more is left alone. Resolves
- * with the ids of the mails that `to` lists now.
+ * moves a mail: for a person, to Trash, by a filter, and an undo. Resolves with the
+ * ids of the mails that `to` lists now.
  */
 export const moveMails = async (
-	{ message, queue }: ChangeMailDeps,
+	deps: ChangeMailDeps,
 	accountId: string,
 	messageIds: readonly string[],
-	to: string,
-	from?: string,
+	{ to, from, reason }: Move,
 ): Promise<string[]> => {
 	const moved: string[] = [];
-	const jobs: string[] = [];
-	for (const place of await message.placesOf(messageIds)) {
+	const waiting: MailPlace[] = [];
+	for (const place of await deps.message.placesOf(messageIds)) {
 		const { messageId, listedIn } = place;
 		if (listedIn === to) {
 			// An earlier call can have stopped before it sent the job. Two do no harm.
 			if (place.mailboxId === to) moved.push(messageId);
-			else jobs.push(messageId);
+			else waiting.push(place);
 			continue;
 		}
 		if (from !== undefined && listedIn !== from) continue;
-		if (await message.listIn(messageId, listedIn, to)) jobs.push(messageId);
+		if (await deps.message.listIn(messageId, listedIn, to, reason)) {
+			waiting.push({ ...place, listedIn: to });
+		}
 	}
-	for (let at = 0; at < jobs.length; at += QUEUE_BATCH_LIMIT) {
-		const batch = jobs.slice(at, at + QUEUE_BATCH_LIMIT);
+	return [...moved, ...(await sendMoves(deps, accountId, waiting))];
+};
+
+/** Lists a mail back whose job the queue refused, and resolves with the ids of the others. */
+const sendMoves = async (
+	{ message, queue }: ChangeMailDeps,
+	accountId: string,
+	places: readonly MailPlace[],
+): Promise<string[]> => {
+	const sent: string[] = [];
+	for (let at = 0; at < places.length; at += QUEUE_BATCH_LIMIT) {
+		const batch = places.slice(at, at + QUEUE_BATCH_LIMIT);
 		const { refused } = await queue
 			.sendBatch(
-				batch.map((messageId) => {
+				batch.map(({ messageId }) => {
 					const body: MoveMailEvent = {
 						...eventOf(accountId),
 						type: "MOVE_MAIL",
@@ -63,12 +82,28 @@ export const moveMails = async (
 				}),
 			)
 			.catch(() => ({ refused: new Set(batch.keys()) }));
-		for (const [index, messageId] of batch.entries()) {
-			if (refused.has(index)) await message.listBack(messageId, to, "none");
-			else moved.push(messageId);
+		for (const [index, { messageId, listedIn }] of batch.entries()) {
+			if (refused.has(index)) {
+				await message.listBack(messageId, listedIn, "none");
+			} else {
+				sent.push(messageId);
+			}
 		}
 	}
-	return moved;
+	return sent;
+};
+
+/**
+ * Sends the jobs of all moves out of these folders again. A job over many mails that
+ * was cut off and runs again no longer finds the mails that it listed elsewhere.
+ */
+export const sendWaitingMoves = async (
+	deps: ChangeMailDeps,
+	accountId: string,
+	mailboxIds: readonly string[],
+): Promise<void> => {
+	const waiting = await deps.message.listWaitingMoves(mailboxIds);
+	await sendMoves(deps, accountId, waiting);
 };
 
 /**

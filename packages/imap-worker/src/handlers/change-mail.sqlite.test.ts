@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
-import { eraseMails, moveMails } from "@remit/mailbox-service";
+import {
+	eraseMails,
+	moveMails,
+	sendWaitingMoves,
+} from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type {
 	EraseMailEvent,
@@ -86,7 +90,10 @@ const setup = async (): Promise<Setup> => {
 		projects,
 		trash,
 		move: (m, to, from) =>
-			moveMails(deps, accountId, [m.messageId], to.mailboxId, from?.mailboxId),
+			moveMails(deps, accountId, [m.messageId], {
+				to: to.mailboxId,
+				from: from?.mailboxId,
+			}),
 		erase: (folder, ...ms) =>
 			eraseMails(
 				deps,
@@ -433,6 +440,65 @@ describe("one way to erase mail", () => {
 		await s.settle();
 		assert.equal(s.w.imap.uids("Trash").length, 2);
 		assert.equal(await s.notMade(m), "delete");
+	});
+});
+
+describe("a move that Remit decides", () => {
+	const file = (s: Setup, m: SeededMessage, to: MailboxItem) => {
+		const { message, mailbox } = s.w.client;
+		return moveMails(
+			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
+				typeof moveMails
+			>[0],
+			s.w.account.accountId,
+			[m.messageId],
+			{
+				to: to.mailboxId,
+				from: s.inbox.mailboxId,
+				reason: { movedByRemit: true, placementDecidedAt: 7 },
+			},
+		);
+	};
+
+	it("stores its reason, which goes when the move was not made", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await file(s, m, s.projects);
+		const row = await s.w.row(m.messageId);
+		assert.equal(row?.movedByRemit, true);
+		assert.equal(row?.placementDecidedAt, 7);
+		const [job] = s.jobs();
+		s.w.imap.failNext.MOVE = imapError("NOPERM", "not allowed");
+		await s.run(job as Job, 3);
+		assert.equal((await s.w.row(m.messageId))?.movedByRemit, false);
+		assert.equal(await s.notMade(m), "move");
+	});
+
+	it("loses to a folder that the person chose meanwhile", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await s.move(m, s.archive);
+		assert.deepEqual(await file(s, m, s.projects), []);
+		await s.settle();
+		assert.equal(await s.place(m), "Archive/1 listed in Archive");
+		assert.equal((await s.w.row(m.messageId))?.movedByRemit, false);
+	});
+
+	it("sends the jobs again after a stop before they were sent", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await file(s, m, s.projects);
+		s.jobs();
+		const { message, mailbox } = s.w.client;
+		await sendWaitingMoves(
+			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
+				typeof sendWaitingMoves
+			>[0],
+			s.w.account.accountId,
+			[s.inbox.mailboxId],
+		);
+		await s.settle();
+		assert.equal(await s.place(m), "Projects/1 listed in Projects");
 	});
 });
 

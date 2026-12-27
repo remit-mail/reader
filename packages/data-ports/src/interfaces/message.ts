@@ -8,6 +8,7 @@ import type {
 	MailWithoutText,
 	MessageDescription,
 	MessageItem,
+	MoveReason,
 	PlacementPredicate,
 	PlacementTransitionInput,
 	ResultList,
@@ -221,7 +222,14 @@ export interface IMessageRepository {
 	 * mail where the row says. Only while `from` lists it, no erase of it was confirmed
 	 * and neither folder is being deleted. Resolves `false` when nothing was written.
 	 */
-	listIn(messageId: string, from: string, to: string): Promise<boolean>;
+	listIn(
+		messageId: string,
+		from: string,
+		to: string,
+		reason?: MoveReason,
+	): Promise<boolean>;
+	/** The mails that the server has in these folders and another folder lists. */
+	listWaitingMoves(mailboxIds: readonly string[]): Promise<MailPlace[]>;
 	/** The server moved a mail. Its listing stays as the person wants it by now. */
 	saveMoved(
 		messageId: string,

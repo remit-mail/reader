@@ -276,6 +276,7 @@ export type {
 	MessageReferenceInput,
 	MessageReferenceItem,
 	MessageSpamVerdict,
+	MoveReason,
 	ObserveSenderSignerStandingInput,
 	OrganizeJobRequestItem,
 	OutboxAttachmentItem,

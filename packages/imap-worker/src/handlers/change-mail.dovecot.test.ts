@@ -290,7 +290,7 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 		if (chosen.length === 0) return;
 		const { messageId } = pick(chosen);
 		const to = chance(0.4) ? "Trash" : pick(FOLDERS);
-		await moveMails(deps, accountId, [messageId], idOf(to));
+		await moveMails(deps, accountId, [messageId], { to: idOf(to) });
 		counts.moved += 1;
 	};
 
@@ -315,7 +315,7 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 			);
 			// It was there when the phone took it, so what was confirmed before no longer
 			// counts.
-			if (moved && moved.uidMap?.has(uid)) mayBeGone.delete(subject);
+			if (moved?.uidMap?.has(uid)) mayBeGone.delete(subject);
 		} finally {
 			lock.release();
 		}
