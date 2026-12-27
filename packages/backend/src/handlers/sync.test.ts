@@ -133,6 +133,7 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 				new Set(),
 				async () => {},
 				async () => {},
+				async () => {},
 				0,
 			);
 		const inboxUnseen = async () => {

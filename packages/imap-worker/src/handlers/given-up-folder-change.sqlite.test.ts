@@ -244,6 +244,41 @@ describe("a folder sync finishes a rename that already happened on the server", 
 		});
 	}
 
+	it("moves the folder name at its role, also when the rest of the sync fails", async () => {
+		const w = await world();
+		const { accountConfigId, accountId } = w.account;
+		const { mailboxId } = await w.folder("Work");
+		await writeFolderRoleAppointment(
+			w.client.accountSetting,
+			accountConfigId,
+			w.account,
+			"Archive",
+			mailboxId,
+			"Work",
+		);
+		await ask.rename(w, mailboxId);
+		w.imap.renameFolder("Work", "Projects");
+		const { connection } = w.imap;
+		w.imap.connection = () => {
+			const open = connection.call(w.imap);
+			const { readMailboxStatus } = open;
+			open.readMailboxStatus = async (path) => {
+				if (path === "INBOX") throw new Error("Connection reset");
+				return readMailboxStatus(path);
+			};
+			return open;
+		};
+
+		await assert.rejects(sync(w), /Connection reset/);
+
+		const appointments = await loadFolderAppointmentsForAccount(
+			w.client.accountSetting,
+			accountConfigId,
+			accountId,
+		);
+		assert.equal(appointments.get("Archive")?.lastKnownPath, "Projects");
+	});
+
 	it("does not when the server still has the folder at its old path", async () => {
 		const w = await world();
 		const { mailboxId } = await w.folder("Work");
