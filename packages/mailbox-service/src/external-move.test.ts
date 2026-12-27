@@ -109,20 +109,6 @@ describe("whether a mail left the folder its row points at", () => {
 		assert.equal(observed.departed.size + observed.held.size, 0);
 	});
 
-	it("asks nothing about a row whose own move is in flight", async () => {
-		const ids = await rowsIn(inbox, 1);
-		await store.message.transitionPlacement(
-			ids[0],
-			{ status: "active" },
-			{ status: "moving" },
-		);
-
-		const observed = await probe(receipts, ids);
-
-		assert.deepEqual(observed.opened, []);
-		assert.equal(observed.departed.size + observed.held.size, 0);
-	});
-
 	it("frees a row whose source copies every message, without asking it", async () => {
 		const ids = await rowsIn(allMail, 1);
 

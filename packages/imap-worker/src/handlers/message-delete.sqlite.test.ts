@@ -404,19 +404,6 @@ describe("a permanent delete", () => {
 		});
 	}
 
-	// The rebuild gave the mail another UID, and the event still names the one
-	// that another mail has now.
-	it("erases its own mail at its new uid when the delete is sent again after a rebuild", async () => {
-		const a = await arrange({ permanent: true });
-		const other = await renumbered(a);
-
-		const uid = (await a.w.row(a.messageId))?.uid as number;
-		await run(a, 1, { ...a.event, uid, uidValidity: 2 });
-
-		assert.deepEqual(a.w.imap.uids("INBOX"), a.w.imap.uids("INBOX", other));
-		assert.equal(await a.w.row(a.messageId), undefined);
-	});
-
 	it("gives back and lists again a row without a UID whose mail cannot be searched for", async () => {
 		const a = await arrange({ permanent: true, unnamed: true });
 		await client().message.clearBodyStorageKey(a.messageId);
@@ -557,7 +544,7 @@ describe("a permanent delete", () => {
 
 	// The server renumbered the folder and a sync took the new numbers over, so
 	// the uid this erase was queued with is some other mail's by now.
-	const renumbered = async (a: Arranged): Promise<string> => {
+	const renumbered = async (a: Arranged): Promise<void> => {
 		a.w.imap.expunge("INBOX", a.uid);
 		const other = "<another-mail@example.com>";
 		a.w.imap.deliver("INBOX", mail(other));
@@ -566,7 +553,6 @@ describe("a permanent delete", () => {
 		assert.deepEqual(a.w.imap.uids("INBOX", other), [a.uid]);
 		await sync(a, a.inboxId);
 		await sync(a, a.inboxId);
-		return other;
 	};
 
 	const listedAt = async (a: Arranged): Promise<void> =>

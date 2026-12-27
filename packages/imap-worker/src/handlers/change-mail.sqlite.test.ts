@@ -15,6 +15,7 @@ import type {
 	MailboxManagementEvent,
 	MoveMailEvent,
 } from "../events.js";
+import { endLostChangesOf, LOST_AFTER_MILLIS } from "../lost-changes.js";
 import {
 	mail,
 	openStore,
@@ -551,6 +552,34 @@ describe("a change whose job was lost", () => {
 		assert.equal(await s.place(m), "Trash/1 listed in Trash");
 		assert.equal(await s.notMade(m), "delete");
 		assert.deepEqual(s.jobs(), []);
+	});
+
+	it("is found by the scheduler after an hour, also in a folder that is gone", async () => {
+		const s = await setup();
+		const erased = await s.w.message(s.trash);
+		const moved = await s.w.message(s.projects);
+		await s.erase(s.trash, erased);
+		await s.move(moved, s.archive);
+		await s.w.client.mailbox.deleteOnceEmpty(s.projects);
+		s.jobs();
+		const check = (now: number) =>
+			endLostChangesOf(
+				{ client: s.w.client, queue: s.w.queue.fifo },
+				s.w.account,
+				now,
+			);
+
+		await check(Date.now());
+		assert.equal(await s.place(erased), "Trash/1 listed in nothing");
+		assert.equal(await s.w.undoneAt(), undefined);
+
+		await check(Date.now() + LOST_AFTER_MILLIS);
+		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
+		assert.ok(await s.w.undoneAt());
+		assert.deepEqual(
+			s.jobs().map((job) => job.type === "MOVE_MAIL" && job.messageId),
+			[moved.messageId],
+		);
 	});
 
 	it("does not wait any more once it was taken back or answered", async () => {
