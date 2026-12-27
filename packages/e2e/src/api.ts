@@ -394,7 +394,7 @@ export const signIn = async (
 };
 
 /**
- * Exchange the session cookie for the RS256 bearer token the gateway verifies.
+ * Exchange the session cookie for the RS256 bearer token the backend verifies.
  * This is the same two-step the browser client performs.
  */
 export const fetchBearerToken = async (cookie: string): Promise<string> => {

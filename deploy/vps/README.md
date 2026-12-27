@@ -196,7 +196,7 @@ until it is set.
 `export REMIT_DIR=$PWD`.
 
 The two secrets the stack cannot run without are `BETTER_AUTH_SECRET` (signs the
-identity JWTs) and `FAKE_KMS_DATAKEY` (encrypts stored IMAP credentials).
+session cookies) and `FAKE_KMS_DATAKEY` (encrypts stored IMAP credentials).
 Generate each with `openssl rand -hex 32`. `migrate` is a one-shot that runs
 before every app service and applies the schema; confirm it succeeds before
 signing in at the address you set as `PUBLIC_ORIGIN`.
@@ -206,7 +206,7 @@ signing in at the address you set as `PUBLIC_ORIGIN`.
 | Service | Image | Role |
 |---|---|---|
 | `caddy` | `caddy:2-alpine` | The edge: reverse proxy and TLS termination. Publishes the only host ports, 80 and 443 (443 is bound in every mode but serves traffic only in the TLS modes). See [TLS](#tls). |
-| `apisix` | `ghcr.io/remit-mail/reader/apisix` | Edge JWT gate, with the generated route table baked in. |
+| `apisix` | `ghcr.io/remit-mail/reader/apisix` | Gateway in front of the backend, with the generated route table baked in. |
 | `web` | `ghcr.io/remit-mail/reader/web` | Static server for the built web client. |
 | `backend` | `ghcr.io/remit-mail/reader/backend` | The API. Also the image the `migrate` and `volume-init` one-shots run. |
 | `imap-worker`, `smtp-worker`, `account-worker` | `ghcr.io/remit-mail/reader/*` | Queue pollers: sync mail, push flag and folder changes back, and send outgoing mail. |
