@@ -284,6 +284,41 @@ describe("the services an account syncs", () => {
 		]);
 	});
 
+	it("creates an account with a limit on how old its mail is, before its first sync", async (t) => {
+		const months: (number | undefined)[] = [];
+		t.mock.method(syncs.fifo, "send", async () => {
+			const { accounts: shown } = bodyOf<ConfigDescriptionResponse>(
+				await respond(() => getConfig(context(), caller())),
+			);
+			months.push(...shown.map(({ syncMonths }) => syncMonths));
+		});
+		const create = (imapHost: string, extra: object) =>
+			respond(() =>
+				createAccount(
+					context(
+						{},
+						{
+							email: "person@example.com",
+							password: "hunter2",
+							imapHost,
+							imapPort: 993,
+							imapTls: true,
+							imapStartTls: false,
+							...extra,
+						},
+					),
+					caller(),
+				),
+			);
+
+		const limited = await create("one.example.com", { syncMonths: 3 });
+		const unlimited = await create("two.example.com", {});
+
+		assert.equal(bodyOf<AccountResponse>(limited).syncMonths, 3);
+		assert.equal(bodyOf<AccountResponse>(unlimited).syncMonths, 0);
+		assert.equal(months[0], 3);
+	});
+
 	it("refuses to create a password account that syncs calendar", async () => {
 		const response = await respond(() =>
 			createAccount(

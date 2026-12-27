@@ -1,0 +1,435 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { handlers } from "@remit/backend/handlers";
+import {
+	filterRuleFromClauses,
+	type IMailboxRepository,
+	type MailboxItem,
+} from "@remit/data-ports";
+import { deriveAddressId } from "@remit/data-ports/id";
+import {
+	FilterClauseField,
+	FilterMatchOperator,
+	FilterScope,
+	MailboxSpecialUse,
+} from "@remit/domain-enums";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
+import type { ProcessContext } from "../context.js";
+import type { SyncMailboxesEvent } from "../events.js";
+import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import { handleEmptyTrash } from "./empty-trash.js";
+import { processMailboxManagement } from "./mailbox-management.js";
+import { syncMailboxes } from "./sync-mailboxes.js";
+import { syncMessageBody } from "./sync-message-body.js";
+import { syncMessages } from "./sync-messages.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const YEAR_MS = 365 * DAY_MS;
+
+let store: Awaited<ReturnType<typeof openStore>>;
+
+before(async () => {
+	store = await openStore();
+});
+
+after(() => store.close());
+
+/** Batches of a few mails, so a handful of mails takes several jobs. */
+const smallBatches = (w: World, client = w.client): ProcessContext => {
+	const ctx = w.ctx({ client });
+	return {
+		...ctx,
+		config: { ...ctx.config, bodyBatchSize: 2, headerBatchSize: 3 },
+	};
+};
+
+/** Runs the next job that waits, of the lists before the texts as the worker does. */
+const runJob = async (w: World, ctx = smallBatches(w)): Promise<boolean> => {
+	const types = ["SYNC_MAILBOXES", "SYNC_MESSAGES", "SYNC_MESSAGE_BODY"];
+	const at = types
+		.map((type) => w.queue.sent.findIndex(({ body }) => body.type === type))
+		.find((index) => index !== -1);
+	if (at === undefined) return false;
+	const [{ body }] = w.queue.sent.splice(at, 1);
+	if (body.type === "SYNC_MAILBOXES") await syncMailboxes(body as never, ctx);
+	if (body.type === "SYNC_MESSAGES") await syncMessages(body as never, ctx);
+	if (body.type === "SYNC_MESSAGE_BODY") {
+		await syncMessageBody(body as never, ctx, 1);
+	}
+	return true;
+};
+
+const runJobs = async (w: World): Promise<number> => {
+	let ran = 0;
+	while (await runJob(w)) {
+		ran += 1;
+		assert.ok(ran < 200, "the jobs keep asking for each other");
+	}
+	return ran;
+};
+
+const accountSync = (w: World) => {
+	const event: SyncMailboxesEvent = {
+		type: "SYNC_MAILBOXES",
+		eventId: "account-sync",
+		timestamp: Date.now(),
+		accountId: w.account.accountId,
+		explicitRequest: true,
+	};
+	return syncMailboxes(event, smallBatches(w));
+};
+
+/** What the settings page does. */
+const choose = async (w: World, syncMonths: number): Promise<void> => {
+	const { accountId, accountConfigId } = w.account;
+	const answer = await handlers.AccountDetailOperations_updateAccount(
+		{
+			request: { params: { accountId }, requestBody: { syncMonths } },
+		} as never,
+		{ client: w.client, identity: { accountConfigId } } as never,
+	);
+	assert.equal((answer as { syncMonths: number }).syncMonths, syncMonths);
+};
+
+let sent = 0;
+const deliver = (w: World, path: string, ageMs: number, subject = "test") => {
+	sent += 1;
+	return w.imap.deliver(path, mail(`<limit-${sent}@example.com>`, subject), {
+		internalDate: new Date(Date.now() - ageMs),
+	});
+};
+
+/** The older mails first, as a server that got them one by one numbers them. */
+const deliverMails = (
+	w: World,
+	path: string,
+	older: number,
+	newer: number,
+) => ({
+	older: Array.from({ length: older }, () => deliver(w, path, YEAR_MS)),
+	newer: Array.from({ length: newer }, () => deliver(w, path, 5 * DAY_MS)),
+});
+
+const rowsIn = async (w: World, { mailboxId }: MailboxItem) =>
+	(await w.client.message.listAllByMailbox(mailboxId)).toSorted(
+		(a, b) => a.uid - b.uid,
+	);
+
+const uidsIn = async (w: World, folder: MailboxItem) =>
+	(await rowsIn(w, folder)).map(({ uid }) => uid);
+
+const uidsWithText = async (w: World, folder: MailboxItem) =>
+	(await rowsIn(w, folder))
+		.filter(({ bodyStorageKey }) => bodyStorageKey)
+		.map(({ uid }) => uid);
+
+const folderNow = (w: World, { mailboxId }: MailboxItem) =>
+	w.client.mailbox.get(w.account.accountId, mailboxId);
+
+const READS = [
+	"NAMESPACE",
+	"LIST",
+	"STATUS",
+	"EXAMINE",
+	"SEARCH",
+	"FETCH",
+	"BODY",
+];
+
+const assertOnlyRead = ({ imap }: World) =>
+	assert.deepEqual(
+		imap.log.filter((line) => !READS.includes(line.split(" ")[0] ?? "")),
+		[],
+	);
+
+const fileInto = async (
+	w: World,
+	subject: string,
+	{ mailboxId }: MailboxItem,
+) => {
+	const { accountConfigId } = w.account;
+	const { labelId } = await w.client.label.create({
+		accountConfigId,
+		name: subject,
+		color: "blue",
+	} as never);
+	await w.client.filter.create({
+		accountConfigId,
+		name: "files it",
+		rule: filterRuleFromClauses({
+			matchOperator: FilterMatchOperator.And,
+			literalClauses: [{ field: FilterClauseField.Subject, value: subject }],
+		}),
+		scope: FilterScope.Standing,
+		actionMailboxId: mailboxId,
+		actionLabelId: labelId,
+	});
+	return labelId;
+};
+
+for (const condstore of [true, false]) {
+	describe(`a choice during a first read, on a server ${condstore ? "with" : "without"} a change counter`, () => {
+		it("stops older mail and older texts, and all mail brings them back", async () => {
+			const w = await store.world();
+			w.imap.condstore = condstore;
+			const inbox = await w.folder("INBOX");
+			const archive = await w.folder("Archive");
+			const mails = deliverMails(w, "INBOX", 8, 4);
+			const archived = deliverMails(w, "Archive", 8, 1);
+			await accountSync(w);
+			// Two batches of the inbox: its newer mails and two of its older ones.
+			await runJob(w);
+			while ((await rowsIn(w, inbox)).length < 6) await runJob(w);
+			const listed = await uidsIn(w, inbox);
+			assert.deepEqual(listed, [...mails.older.slice(-2), ...mails.newer]);
+			const alsoListed = await uidsIn(w, archive);
+			assert.ok(alsoListed.length < 9);
+			assert.deepEqual(await uidsWithText(w, inbox), []);
+
+			await choose(w, 3);
+			await runJobs(w);
+
+			assert.deepEqual(await uidsIn(w, inbox), listed);
+			assert.deepEqual(await uidsWithText(w, inbox), mails.newer);
+			assert.deepEqual(await uidsIn(w, archive), alsoListed);
+			assert.deepEqual(await uidsWithText(w, archive), archived.newer);
+			assert.equal((await folderNow(w, inbox)).messageCount, 12);
+			await accountSync(w);
+			assert.equal(await runJobs(w), 0, "a folder is read for ever");
+
+			await choose(w, 0);
+			await runJobs(w);
+
+			for (const [folder, { older, newer }] of [
+				[inbox, mails],
+				[archive, archived],
+			] as const) {
+				assert.deepEqual(await uidsIn(w, folder), [...older, ...newer]);
+				assert.deepEqual(await uidsWithText(w, folder), [...older, ...newer]);
+			}
+			await accountSync(w);
+			assert.equal(await runJobs(w), 0);
+			assertOnlyRead(w);
+		});
+	});
+}
+
+describe("an account with a limit from the start", () => {
+	it("never fetches an older mail, also when somebody marks it elsewhere", async () => {
+		const w = await store.world();
+		await choose(w, 3);
+		w.queue.sent.length = 0;
+		const inbox = await w.folder("INBOX");
+		const { older, newer } = deliverMails(w, "INBOX", 4, 2);
+		await accountSync(w);
+		await runJobs(w);
+		w.imap.store("INBOX", [...older, ...newer], ["\\Flagged"]);
+		await accountSync(w);
+		await runJobs(w);
+		// It has the highest number of all, and is as old.
+		const movedIn = deliver(w, "INBOX", YEAR_MS);
+		const arrived = deliver(w, "INBOX", 0);
+		await accountSync(w);
+		await runJobs(w);
+
+		assert.deepEqual(await uidsIn(w, inbox), [...newer, arrived]);
+		const fetched = w.imap.log.filter((line) => /^(FETCH|BODY) /.test(line));
+		for (const uid of older) {
+			assert.ok(!fetched.some((line) => line.split(/[ ,]/).includes(`${uid}`)));
+		}
+		assert.ok(
+			!w.imap.commands("BODY").some((line) => line.includes(`${movedIn}`)),
+		);
+		assertOnlyRead(w);
+	});
+
+	it("shows how many of the mails in Remit are unread", async () => {
+		const w = await store.world();
+		await choose(w, 3);
+		const inbox = await w.folder("INBOX");
+		const { newer } = deliverMails(w, "INBOX", 4, 3);
+		await runJobs(w);
+		assert.equal((await folderNow(w, inbox)).unseenCount, 3);
+
+		w.imap.store("INBOX", newer.slice(0, 1), ["\\Seen"]);
+		await accountSync(w);
+		await runJobs(w);
+		const { unseenCount, messageCount } = await folderNow(w, inbox);
+		assert.deepEqual([unseenCount, messageCount], [2, 7]);
+	});
+});
+
+describe("a choice while a batch runs", () => {
+	it("isn't undone by the position of that batch", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await choose(w, 3);
+		const { older, newer } = deliverMails(w, "INBOX", 5, 2);
+		await accountSync(w);
+		let isChosen = false;
+		const mailbox: IMailboxRepository = Object.create(w.client.mailbox, {
+			savePosition: {
+				value: async (
+					...write: Parameters<IMailboxRepository["savePosition"]>
+				) => {
+					if (!isChosen) {
+						isChosen = true;
+						await choose(w, 0);
+					}
+					return w.client.mailbox.savePosition(...write);
+				},
+			},
+		});
+		await runJob(w, smallBatches(w, { ...w.client, mailbox }));
+		while (!isChosen) {
+			await runJob(w, smallBatches(w, { ...w.client, mailbox }));
+		}
+		await runJobs(w);
+
+		assert.deepEqual(await uidsIn(w, inbox), [...older, ...newer]);
+	});
+});
+
+describe("mail that a longer limit brings in", () => {
+	it("gets its text and labels, and stays where it is and unread", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const receipts = await w.folder("Receipts");
+		const labelId = await fileInto(w, "Invoice", receipts);
+		await choose(w, 3);
+		// A rule only looks at mail that is newer than the rule.
+		t.mock.timers.tick(DAY_MS);
+		const old = deliver(w, "INBOX", 0, "Invoice");
+		t.mock.timers.tick(YEAR_MS);
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), []);
+
+		await choose(w, 24);
+		const arrived = deliver(w, "INBOX", -1000, "Invoice");
+		await runJobs(w);
+
+		assert.deepEqual(await uidsWithText(w, inbox), [old]);
+		const [row] = await rowsIn(w, inbox);
+		assert.ok(row);
+		const labels = await w.client.messageLabel.listByMessageId(row.messageId);
+		assert.deepEqual(
+			labels.map((label) => label.labelId),
+			[labelId],
+		);
+		assert.deepEqual(row.spamVerdict, { state: "NotChecked" });
+		// The rule still files a mail that is new, and only that one counts for its sender.
+		assert.deepEqual(await uidsIn(w, receipts), [arrived]);
+		const { accountConfigId } = w.account;
+		const [sender] = await w.client.address.getAddress(accountConfigId, [
+			deriveAddressId(accountConfigId, "friend@example.com"),
+		]);
+		assert.equal(sender?.inboundCount, 1);
+		assertOnlyRead(w);
+	});
+});
+
+describe("older mail that Remit already has", () => {
+	/** Remit has the last two of four older mails. */
+	const arrange = async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const archive = await w.folder("Archive");
+		const { older, newer } = deliverMails(w, "INBOX", 4, 1);
+		await accountSync(w);
+		await runJob(w);
+		while ((await rowsIn(w, inbox)).length === 0) await runJob(w);
+		await choose(w, 3);
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), [...older.slice(-2), ...newer]);
+		return { w, inbox, archive, older, newer };
+	};
+	const idsOf = async (w: World, folder: MailboxItem) =>
+		(await rowsIn(w, folder)).map(({ messageId }) => messageId);
+
+	it("keeps its row when the server numbers the folder again", async () => {
+		const { w, inbox } = await arrange();
+		const before = await idsOf(w, inbox);
+		// Everything gets another number.
+		w.imap.expunge("INBOX", 1);
+		w.imap.renumber("INBOX", 777);
+		await accountSync(w);
+		await runJobs(w);
+		await accountSync(w);
+		await runJobs(w);
+
+		assert.deepEqual(await idsOf(w, inbox), before);
+		assert.deepEqual(await uidsIn(w, inbox), [2, 3, 4]);
+		assertOnlyRead(w);
+	});
+
+	it("takes its row along when another program moves it", async () => {
+		const { w, inbox, archive, older } = await arrange();
+		const [moved] = await rowsIn(w, inbox);
+		assert.ok(moved);
+		const { raw, internalDate } = w.imap
+			.folder("INBOX")
+			.messages.get(moved.uid) as { raw: Buffer; internalDate: Date };
+		w.imap.expunge("INBOX", moved.uid);
+		w.imap.deliver("Archive", raw, { internalDate });
+		for (let round = 0; round < 3; round++) {
+			await accountSync(w);
+			await runJobs(w);
+		}
+
+		assert.deepEqual(await idsOf(w, archive), [moved.messageId]);
+		assert.ok(!(await uidsIn(w, inbox)).includes(older[2] ?? 0));
+	});
+});
+
+describe("older mail that Remit doesn't show", () => {
+	const arrange = async (path: string, specialUse?: "Trash") => {
+		const w = await store.world();
+		await choose(w, 3);
+		await w.folder("INBOX");
+		const folder = await w.folder(path, { specialUse });
+		const mails = deliverMails(w, path, 2, 1);
+		await runJobs(w);
+		w.queue.sent.length = 0;
+		w.imap.log.length = 0;
+		return { w, folder, mails };
+	};
+
+	for (const request of [{ permanent: true }, { moveMailTo: "Trash" }]) {
+		it(`keeps its folder from being deleted with ${JSON.stringify(request)}`, async () => {
+			const { w, folder, mails } = await arrange("Work");
+			await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+			await w.client.mailboxQueue.deleteMailbox(
+				folder.mailboxId,
+				w.account.accountId,
+				request,
+			);
+			const job = w.queued().at(-1) as unknown as MailboxManagementEvent;
+			await processMailboxManagement(job, w.ctx(), 1, async () => 3);
+
+			const { syncStatus, syncFailureReason } = await folderNow(w, folder);
+			assert.equal(syncStatus, "failed");
+			assert.match(
+				syncFailureReason,
+				/2 older messages that Remit doesn’t show/,
+			);
+			assert.deepEqual(w.imap.uids("Work"), [...mails.older, ...mails.newer]);
+			assert.equal((await rowsIn(w, folder)).length, 1);
+		});
+	}
+
+	it("stays in Trash on the server when Trash is emptied", async () => {
+		const { w, folder, mails } = await arrange(
+			"Trash",
+			MailboxSpecialUse.Trash,
+		);
+		await w.client.messageMove.emptyTrash(
+			w.account.accountConfigId,
+			w.account.accountId,
+		);
+		await handleEmptyTrash(w.queued().at(-1) as never, w.ctx());
+
+		assert.deepEqual(w.imap.uids("Trash"), mails.older);
+		assert.deepEqual(await rowsIn(w, folder), []);
+	});
+});

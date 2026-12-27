@@ -94,6 +94,48 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.deepEqual(await stamps(notAsked), [10, 20]);
 	});
 
+	for (const [from, position] of [
+		["NewestDown", { lastSyncUid: 41, highestModseq: "0" }],
+		["News", { lastSyncUid: 7, highestModseq: "99" }],
+	] as const) {
+		test(`readAgain from ${from} stands, whatever a running round saves`, async () => {
+			const accountId = await savedAccount(db);
+			const seen = mailboxCreated(
+				await repo.create({
+					...makeMailboxInput(accountId),
+					uidNext: 41,
+					lastSyncUid: 7,
+					highWaterMarkUid: 40,
+					highestModseq: "99",
+					lastMessageSyncAt: 10,
+				}),
+			);
+			const neverRead = mailboxCreated(
+				await repo.create(makeMailboxInput(accountId, "Never read")),
+			);
+
+			await repo.readAgain(accountId, from);
+			assert.equal(
+				await repo.savePosition(seen, { lastSyncUid: 3, uidNext: 41 }),
+				false,
+			);
+
+			const { uidNext, lastSyncUid, highWaterMarkUid, highestModseq } =
+				await repo.get(accountId, seen.mailboxId);
+			assert.deepEqual(
+				{ uidNext, lastSyncUid, highWaterMarkUid, highestModseq },
+				{ uidNext: 1, highWaterMarkUid: 40, ...position },
+			);
+			const fresh = await repo.get(accountId, neverRead.mailboxId);
+			assert.equal(fresh.lastSyncUid, 0);
+			assert.equal(await repo.savePosition(fresh, { lastSyncUid: 5 }), true);
+			assert.equal(
+				(await repo.get(accountId, neverRead.mailboxId)).lastSyncUid,
+				5,
+			);
+		});
+	}
+
 	test("stampCounted leaves a folder that waits for its delete the time of that delete", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
 		const accountId = await savedAccount(db);
