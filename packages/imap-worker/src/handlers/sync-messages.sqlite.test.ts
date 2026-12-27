@@ -51,6 +51,7 @@ describe("which SYNC_MESSAGES events reach the server", () => {
 		await w.client.mailboxQueue.deleteMailbox(
 			old.mailboxId,
 			w.account.accountId,
+			{ permanent: true },
 		);
 
 		assert.equal(await sync(w, old.mailboxId), 0);
@@ -101,6 +102,7 @@ describe("a folder deleted while its sync is in flight", () => {
 					await w.client.mailboxQueue.deleteMailbox(
 						old.mailboxId,
 						w.account.accountId,
+						{ permanent: true },
 					);
 					w.imap.removeFolder("Old");
 				}

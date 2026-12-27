@@ -171,7 +171,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			});
 		}
 
-		test("a folder takes the traces of the mail erased with it, not of mail that left or was still arriving", async () => {
+		test("a folder that goes leaves the traces of the mail that still stood in it", async () => {
 			await savedAccount(stores.app.db, "account");
 			const created = await repos.mailbox.create({
 				accountId: "account",
@@ -192,7 +192,6 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			});
 			assert.equal(created.outcome, "Created");
 			const { mailboxId } = created.mailbox;
-			const erased = await mailIn(mailboxId, 1);
 			const left = await mailIn(mailboxId, 2);
 			// Its UID is still one of the folder it is moving out of.
 			const arriving = await mailIn(mailboxId, 3, undefined, {
@@ -201,11 +200,10 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				originalUid: 3,
 			});
 
-			await repos.mailbox.deleteMailboxWithMail("account", mailboxId, [1, 3]);
+			await repos.mailbox.deleteMailboxWithMail("account", mailboxId);
 
-			assert.deepEqual(await repos.message.get([erased, left, arriving]), []);
+			assert.deepEqual(await repos.message.get([left, arriving]), []);
 			const kept = { labels: 1, invitations: [Accepted] };
-			assert.deepEqual(await leftOf(erased), NOTHING);
 			assert.deepEqual(await leftOf(left), kept);
 			assert.deepEqual(await leftOf(arriving), kept);
 		});

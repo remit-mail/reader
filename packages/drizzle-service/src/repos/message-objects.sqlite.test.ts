@@ -236,7 +236,7 @@ describe("message objects follow the last row that references them", () => {
 		failDeletesAfter = 1;
 
 		await assert.rejects(
-			repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId, []),
+			repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId),
 			/storage went away/,
 		);
 		failDeletesAfter = Number.POSITIVE_INFINITY;
@@ -293,7 +293,7 @@ describe("message objects follow the last row that references them", () => {
 		}
 		deleteCalls = [];
 
-		await repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId, []);
+		await repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId);
 
 		assert.equal(deleteCalls.length, 3);
 		await gone(rows);

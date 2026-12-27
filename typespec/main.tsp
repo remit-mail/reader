@@ -479,9 +479,9 @@ namespace RemitApi {
       | UnauthorizedError;
 
     @doc("""
-      Delete a folder, and with `permanent` erase the mail in it for good. The folder stays in the list, marked as being deleted, until the mail server confirms it. Without `permanent` the folder is deleted only while the mail server holds no mail in it. Otherwise it stays, marked as failed, and says how much mail it holds.
+      Delete a folder, and with `permanent` erase the mail in it for good. The folder stays in the list, marked as being deleted, until the mail server confirms it. Only mail that remit had read by then goes. When the folder holds newer mail, it stays with only that mail, as an ordinary folder. Without `permanent` the folder is deleted only while the mail server holds no mail in it. Otherwise it stays, marked as failed, and says how much mail it holds.
 
-      Refused (400) for INBOX, for a folder with folders inside it, and for a folder that a filter uses or that has a role, such as Sent or Trash. The message says which. Refused (409) while the folder is still being changed.
+      Refused (400) for INBOX, for a folder with folders inside it, and for a folder that a filter uses or that has a role, such as Sent or Trash. The message says which. Refused (409) while the folder is still being changed, and when it holds more messages than `confirmation` says.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
@@ -498,7 +498,7 @@ namespace RemitApi {
       @harmlessWhen(false)
       permanent?: boolean = false,
 
-      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in itself.")
+      @doc("The number of messages in the folder, as the user saw it in the question. When the folder holds more by now, the answer is 409 and nothing is deleted: ask the user again with the new number. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in itself.")
       @extension("x-remit-token-required", true)
       @minValue(0)
       @query(#{ explode: true })

@@ -26,6 +26,7 @@ import type {
 	ImapNamespaces,
 	MailboxStatusRead,
 	MailCredentials,
+	UidSet,
 } from "./types.js";
 import {
 	ExpungeRefusedError,
@@ -1312,7 +1313,7 @@ export class ImapFlowConnection {
 		};
 	};
 
-	moveAllMessages = async (destination: string): Promise<boolean> => {
+	moveOut = async (uids: UidSet, destination: string): Promise<boolean> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1324,8 +1325,11 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
+		const uidSet = uids.join(",");
 		if (client.capabilities.has("MOVE")) {
-			const moved = await client.messageMove("1:*", destination, { uid: true });
+			const moved = await client.messageMove(uidSet, destination, {
+				uid: true,
+			});
 			// As in `queryStatus`: a refusal and a lost socket give the same answer.
 			if (!moved && !client.usable) {
 				throw new MailConnectionError(
@@ -1337,18 +1341,19 @@ export class ImapFlowConnection {
 		}
 
 		// Not `messageMove`, which copies and erases too: its `false` does not tell
-		// a refused copy from a refused erase. And not an open end, which would
-		// erase mail that arrived after the copy.
-		const last = (await this.search(["ALL"])).at(-1);
-		if (last === undefined) return true;
-		const range = `1:${last}`;
-		const copied = await client.messageCopy(range, destination, { uid: true });
+		// a refused copy from a refused erase.
+		const held = await this.search([["UID", uidSet]]);
+		if (held.length === 0) return true;
+		if (await this.erasesOthers(client, held)) {
+			throw new OtherMailMarkedError(currentMailbox);
+		}
+		const copied = await client.messageCopy(uidSet, destination, { uid: true });
 		if (!copied && client.usable) return false;
 		const brokenOff = (cause?: unknown) =>
 			new MoveBrokenOffError(currentMailbox, destination, cause);
 		if (!copied) throw brokenOff();
 		const erased = await client
-			.messageDelete(range, { uid: true })
+			.messageDelete(uidSet, { uid: true })
 			.catch((error: unknown) => {
 				throw brokenOff(error);
 			});
@@ -1410,10 +1415,10 @@ export class ImapFlowConnection {
 	 * Uses ImapFlow's messageDelete which wraps STORE +FLAGS.SILENT \Deleted
 	 * followed by UID EXPUNGE, or by EXPUNGE without UIDPLUS.
 	 *
-	 * @param uids - Array of message UIDs to delete
+	 * @param uids - UIDs of the messages to delete
 	 * @returns The UIDs that were deleted, and which of them were not marked before
 	 */
-	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
+	deleteMessages = async (uids: UidSet): Promise<ErasedMail> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1430,18 +1435,19 @@ export class ImapFlowConnection {
 		}
 
 		await this.refreshBox(client);
-		const held = await this.search([["UID", uids.join(",")]]);
+		const uidSet = uids.join(",");
+		const held = await this.search([["UID", uidSet]]);
 		if (held.length === 0) return { erased: [], unmarked: [] };
 		if (await this.erasesOthers(client, held)) {
 			throw new OtherMailMarkedError(currentMailbox);
 		}
-		const unmarked = await this.search(["UNDELETED", ["UID", held.join(",")]]);
+		const unmarked = await this.search(["UNDELETED", ["UID", uidSet]]);
 
 		// What the server still holds decides, not the answer: imapflow answers
 		// `false` for a refusal and for a lost connection alike, and Dovecot
 		// answers OK to an erase the folder's rights do not allow.
-		await client.messageDelete(held.join(","), { uid: true });
-		const left = await this.search([["UID", held.join(",")]]);
+		await client.messageDelete(uidSet, { uid: true });
+		const left = await this.search([["UID", uidSet]]);
 		if (left.length > 0) throw new ExpungeRefusedError(currentMailbox);
 		return { erased: held, unmarked };
 	};

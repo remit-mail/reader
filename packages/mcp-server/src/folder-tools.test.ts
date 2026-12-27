@@ -363,32 +363,33 @@ describe("delete_folder", () => {
 		assert.equal(mine.imap.messages("Trash").length, 2);
 	});
 
-	it("force moves mail Remit never indexed to Trash, then deletes the folder", async () => {
+	it("force leaves mail that Remit has not read, and says that the folder stays", async () => {
 		await mine.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
 		await mine.message(receipts);
-		mine.imap.deliver("Receipts", eml({ "Message-ID": "<unindexed-1@x>" }));
-		mine.imap.deliver("Receipts", eml({ "Message-ID": "<unindexed-2@x>" }));
+		mine.imap.deliver("Receipts", eml({ "Message-ID": "<late@x>" }));
 
-		const deleted = await callTool("delete_folder", {
+		const answer = await callTool("delete_folder", {
 			accountId: account.accountId,
 			mailboxId: receipts.mailboxId,
 			force: true,
 		});
 
-		assert.notEqual(deleted.isError, true, deleted.content[0]?.text);
-		assert.deepEqual(JSON.parse(deleted.content[0].text), { deleted: true });
-		assert.equal(mine.imap.hasFolder("Receipts"), false);
-		const trashed = mine.imap
-			.messages("Trash")
-			.map((message) => message.messageIdHeader);
-		assert.equal(trashed.length, 3);
-		assert.ok(trashed.includes("<unindexed-1@x>"));
-		assert.ok(trashed.includes("<unindexed-2@x>"));
+		assert.notEqual(answer.isError, true, answer.content[0]?.text);
+		const { deleted, syncStatus } = JSON.parse(answer.content[0].text);
+		assert.deepEqual(
+			{ deleted, syncStatus },
+			{ deleted: false, syncStatus: "synced" },
+		);
+		assert.equal(mine.imap.messages("Trash").length, 1);
+		assert.deepEqual(
+			mine.imap.messages("Receipts").map((held) => held.messageIdHeader),
+			["<late@x>"],
+		);
 	});
 
 	it("fails the force delete and keeps the folder when the server refuses the move", async () => {
 		await mine.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
-		mine.imap.deliver("Receipts", eml({ "Message-ID": "<unindexed@x>" }));
+		await mine.message(receipts);
 		mine.imap.failNext.MOVE = imapError("NOPERM", "Permission denied");
 
 		assert.match(
@@ -407,7 +408,7 @@ describe("delete_folder", () => {
 	it("marks the folder failed and keeps it when the server has no Trash to move into", async () => {
 		await mine.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
 		mine.imap.removeFolder("Trash");
-		mine.imap.deliver("Receipts", eml({ "Message-ID": "<unindexed@x>" }));
+		await mine.message(receipts);
 
 		assert.match(
 			await refusalOf("delete_folder", {

@@ -142,6 +142,13 @@ const deleteOutcome = (watched: Watched): CallToolResult => {
 			return toolError(
 				`The mail server refused to delete “${folder.fullPath}”: ${folder.syncFailureReason || "no reason given"}. Call delete_folder again to retry.`,
 			);
+		case MailboxSyncStatus.synced:
+			return asJson({
+				...folderState(folder),
+				deleted: false,
+				message:
+					"New mail arrived in this folder while it was deleted, so it stays with only that mail. The mail from before is in Trash.",
+			});
 		default:
 			return toolError(
 				`The delete of “${folder.fullPath}” was dropped before the mail server confirmed it. Call list_mailboxes to see what is there now.`,
@@ -203,9 +210,9 @@ const awaitMovedOut = async (
 	}
 };
 
-// Force never loses mail: the delete moves everything the server holds in
-// the folder to Trash and deletes the folder only once the server reports it
-// empty. Moves already in flight settle first (imap-mutations R2: wait).
+// Force never loses mail: the delete moves the mail that Remit has read in the
+// folder to Trash and deletes the folder only once the server reports it empty.
+// Moves already in flight settle first (imap-mutations R2: wait).
 const trashPathFor = async (
 	deps: McpDeps,
 	folder: MailboxItem,
@@ -246,8 +253,8 @@ export const folderDeleteRefusal = async (
 };
 
 // Records the delete for the mail server, which refuses it while the folder
-// still holds mail there. With force, the server moves the folder's mail to
-// Trash before the delete.
+// still holds mail there. With force, the folder's mail goes to Trash first, and
+// a folder that gets new mail meanwhile stays.
 export const deleteFolderOnServer = async (
 	deps: McpDeps,
 	accountConfigId: string,
@@ -266,8 +273,7 @@ export const deleteFolderOnServer = async (
 	const deleted = await deleteFolder(deps.client, accountConfigId, {
 		accountId: folder.accountId,
 		mailboxId: folder.mailboxId,
-		requireEmpty: true,
-		moveMailTo: trashed?.value ?? null,
+		moveMailTo: trashed?.value,
 	});
 	if (!deleted.ok) return refused(deleted.refusal);
 	return undefined;
@@ -360,7 +366,7 @@ export const registerFolderTools = (
 		"delete_folder",
 		{
 			description:
-				"Delete an empty folder on the mail server and in Remit, and wait until the server confirms it. Refuses a folder that still holds messages unless force is true, a folder with subfolders (delete those first), system folders, Remit's label folders and folders a filter or folder role uses. With force, the folder's mail first moves to Trash, and the folder is deleted once the server confirms the moves. Calling again with the same arguments resumes the wait.",
+				"Delete an empty folder on the mail server and in Remit, and wait until the server confirms it. Refuses a folder that still holds messages unless force is true, a folder with subfolders (delete those first), system folders, Remit's label folders and folders a filter or folder role uses. With force, the folder's mail first moves to Trash, and then the folder is deleted. When new mail arrives there meanwhile, the folder stays with only that mail, and the answer says deleted: false. Calling again with the same arguments resumes the wait.",
 			inputSchema: {
 				accountId: z.string().min(1).describe("Account from list_mailboxes"),
 				mailboxId: z.string().min(1).describe("Folder from list_mailboxes"),

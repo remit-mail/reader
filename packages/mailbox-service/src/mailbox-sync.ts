@@ -519,11 +519,7 @@ export class MailboxSyncService {
 					!(await this.isOnServer(connection, fullPath))) &&
 				!(await hasMailOnTheWay(this.messageService, accountId, mailboxId));
 			if (isDeleted) {
-				await this.mailboxService.deleteMailboxWithMail(
-					accountId,
-					mailboxId,
-					[],
-				);
+				await this.mailboxService.deleteMailboxWithMail(accountId, mailboxId);
 			} else {
 				await this.mailboxService.transition(accountId, mailboxId, {
 					from: [syncStatus],
