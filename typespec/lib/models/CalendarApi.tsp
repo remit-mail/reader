@@ -304,10 +304,10 @@ model CalendarEventDeleteResponse {
   `+02:00` becomes an 08:00 meeting in November.
   """)
 model CreateCalendarEventInput {
-  @doc("The calendar to put the event in")
+  @doc("The calendar to put the event in. When you save again with the same `eventId` and give another calendar, the event moves there. A calendar that you can only read is refused, and the event stays as it was.")
   calendarId: UUID;
 
-  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. The event stays in its calendar, also when you give another `calendarId`. Left out, the event gets an id from the server. An event that was deleted since is made again. In a connected calendar you get a 409 while that delete, or a change that waits for the person, is still open.")
+  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. When you give another `calendarId`, the event moves to that calendar, and gets another `calendarObjectId`. The move alone mails no guest. An event doesn't move into or out of a connected calendar: it is changed where it is. The answer says in `calendarId` where the event is now. Left out, the event gets an id from the server. An event that was deleted since is made again. In a connected calendar you get a 409 while that delete, or a change that waits for the person, is still open.")
   @minLength(32)
   @maxLength(32)
   @pattern("^[0-9a-f]+$")

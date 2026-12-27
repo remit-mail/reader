@@ -253,7 +253,15 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		const read = (event: CalendarObjectItem) =>
 			ask(getEvent as never, addressed(event));
 
-		const events = () => client.calendarObject.listByCalendar(calendarId);
+		const events = async (): Promise<CalendarObjectItem[]> => {
+			const held = await client.calendarCollection.listByAccountConfig(
+				caller.identity.accountConfigId,
+			);
+			const lists = await Promise.all(
+				held.map((one) => client.calendarObject.listByCalendar(one.calendarId)),
+			);
+			return lists.flat();
+		};
 		const outbox = async (): Promise<string[]> => {
 			const { items } = await client.outboxMessage.listByAccount(accountId);
 			return items.map((row) => `${row.toAddresses[0]} ${row.status}`).sort();
@@ -504,22 +512,186 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			});
 		});
 
-		it("keeps the event where it is when the second try is for another calendar", async () => {
+		const another = async (
+			more: Record<string, unknown> = {},
+		): Promise<string> => {
 			const other = await client.calendarCollection.createExclusive({
 				accountConfigId: caller.identity.accountConfigId,
 				urlSegment: "work",
 				displayName: "Work",
 				source: "UserCreated",
+				...more,
 			});
 			assert.ok(other);
-			const eventId = anEventId();
+			return other.calendarId;
+		};
 
-			await create({ eventId })();
-			const again = await create({ eventId, calendarId: other.calendarId })();
+		it("moves the event when the second try is for another calendar, and invites every guest once", async () => {
+			const other = await another();
+			await afterEveryError(async (failing, check) => {
+				const eventId = anEventId();
+
+				await failing(create({ eventId }));
+				const again = await create({ eventId, calendarId: other })();
+
+				const [event, ...others] = await events();
+				assert.deepEqual(others, []);
+				assert.equal(event.calendarId, other);
+				assert.equal(again.calendarId, other);
+				assert.equal(again.calendarObjectId, event.calendarObjectId);
+				await check([`Request ${ANNA}`, `Request ${BEN}`, `Request ${CLEO}`]);
+			});
+		});
+
+		it("mails nobody about a move alone, whatever goes wrong", async () => {
+			const other = await another();
+			for (const at of ["save", "saved"] as const) {
+				const eventId = anEventId();
+				const first = await create({ eventId, ...WEEKLY })();
+				await deliver();
+				mails = [];
+				await recordCalendarReply(client.calendarStore, {
+					accountConfigId: caller.identity.accountConfigId,
+					selfAddresses: [OWN],
+					icalData: answerOf(ANNA, first.icalUid, "20260909T100000Z"),
+				});
+				const before = await read(first);
+				assert.match(before.icalData, /PARTSTAT=ACCEPTED/);
+				const move = create({ eventId, ...WEEKLY, calendarId: other });
+
+				await stopAt(at, 1, move);
+				onStep = async () => {};
+				const again = await move();
+				await deliver();
+
+				assert.deepEqual(mails, [], at);
+				assert.deepEqual(await outbox(), [], at);
+				const [event, ...others] = await events();
+				assert.deepEqual(others, [], at);
+				assert.equal(event.calendarId, other, at);
+				assert.equal(event.icalData, before.icalData, at);
+				assert.equal((await read(first)).statusCode, 404, at);
+				await remove(again)();
+			}
+		});
+
+		it("mails every guest once about a move with another text and a guest less", async () => {
+			const other = await another();
+			await afterEveryError(async (failing, check) => {
+				const eventId = anEventId();
+				const first = await create({ eventId })();
+				await deliver();
+				mails = [];
+				const move = create({
+					eventId,
+					calendarId: other,
+					summary: "Dinner",
+					attendees: people(ANNA, BEN),
+				});
+
+				await failing(move);
+				await move();
+
+				const [event, ...others] = await events();
+				assert.deepEqual(others, []);
+				assert.deepEqual(
+					[event.calendarId, event.summary, event.icalUid],
+					[other, "Dinner", first.icalUid],
+				);
+				await check([`Cancel ${CLEO}`, `Request ${ANNA}`, `Request ${BEN}`]);
+			});
+		});
+
+		it("still knows the mails from before a move", async () => {
+			const other = await another();
+			const eventId = anEventId();
+			await savedWithoutReaching(2, create({ eventId }));
+			const move = create({ eventId, calendarId: other });
+			await stopAt("saved", 1, move);
+			onStep = async () => {};
+
+			const [moved] = await events();
+			assert.equal(moved.calendarId, other);
+			assert.deepEqual(
+				(await read(moved)).sends.map(({ email }) => email),
+				[BEN],
+			);
+			mails = [];
+			await remove(moved)();
 			await deliver();
 
-			assert.equal(again.calendarId, calendarId);
-			assert.equal(mails.length, 3);
+			assert.deepEqual(mails.sort(), CANCELLED);
+			assert.deepEqual(await outbox(), []);
+		});
+
+		it("cancels nothing when a moved event is deleted where it was", async () => {
+			const other = await another();
+			const eventId = anEventId();
+			const first = await create({ eventId })();
+			await deliver();
+			await stopAt("save", 1, update(first, { attendees: [] }));
+			onStep = async () => {};
+			const moved = await create({ eventId, calendarId: other })();
+			mails = [];
+
+			assert.equal((await remove(first)()).statusCode, 404);
+			await deliver();
+			assert.deepEqual(mails, []);
+			assert.equal((await events()).length, 1);
+
+			await remove(moved)();
+			await deliver();
+			assert.deepEqual(mails.sort(), CANCELLED);
+			assert.deepEqual(await outbox(), []);
+		});
+
+		it("leaves the event as it was when the other calendar can't take it", async () => {
+			const eventId = anEventId();
+			const first = await create({ eventId })();
+			await deliver();
+			mails = [];
+			const before = await events();
+
+			for (const [urlSegment, more] of [
+				["feed", { source: "Subscribed" }],
+				["chores", { componentSet: "VtodoOnly" }],
+			] as const) {
+				const refused = await create({
+					eventId,
+					calendarId: await another({ urlSegment, ...more }),
+					summary: "Dinner",
+				})();
+				assert.equal(refused.statusCode, 400);
+			}
+			await deliver();
+
+			assert.equal(before[0].calendarObjectId, first.calendarObjectId);
+			assert.deepEqual(await events(), before);
+			assert.deepEqual(mails, []);
+		});
+
+		it("makes one event and one invitation when two tries for two calendars run at once", async () => {
+			const other = await another();
+			for (const at of ["store", "save", "saved", "queue"] as const) {
+				const eventId = anEventId();
+				await overlapping(
+					at,
+					create({ eventId }),
+					create({ eventId, calendarId: other }),
+				);
+
+				const [event, ...others] = await events();
+				assert.deepEqual(others, [], at);
+				assert.deepEqual(
+					mails.sort(),
+					[`Request ${ANNA}`, `Request ${BEN}`, `Request ${CLEO}`],
+					at,
+				);
+				assert.deepEqual(await outbox(), [], at);
+				await remove(event)();
+				await deliver();
+				mails = [];
+			}
 		});
 
 		it("makes an event again that was deleted since, and invites its guests", async () => {

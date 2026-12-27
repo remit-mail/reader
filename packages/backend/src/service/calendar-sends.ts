@@ -86,16 +86,22 @@ const messagesOf = (
 		}),
 	);
 
-/** The mails about an event that are in the outbox. */
+/**
+ * The mails about an event that are in the outbox. An event that moved had
+ * another `calendarObjectId` in each calendar, and its mails stay under the one
+ * it had, so this takes all of them.
+ */
 export const mailsAbout = async (
 	deps: EventMailDeps,
 	accountConfigId: string,
-	calendarObjectId: string,
+	calendarObjectIds: readonly string[],
 ): Promise<EventMail[]> => {
-	const parts = await deps.outboxSchedulingPart.listByCalendarObject(
-		accountConfigId,
-		calendarObjectId,
+	const lists = await Promise.all(
+		calendarObjectIds.map((id) =>
+			deps.outboxSchedulingPart.listByCalendarObject(accountConfigId, id),
+		),
 	);
+	const parts = lists.flat().sort((a, b) => a.createdAt - b.createdAt);
 	if (parts.length === 0) return [];
 	const rows = await deps.outboxMessage.get(
 		accountConfigId,
@@ -119,9 +125,9 @@ export const sendOf = ({ part, row }: EventMail): CalendarSchedulingSend => ({
 const unsentAbout = async (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
-	calendarObjectId: string,
+	calendarObjectIds: readonly string[],
 ): Promise<EventMail[]> => {
-	const mails = await mailsAbout(deps, accountConfigId, calendarObjectId);
+	const mails = await mailsAbout(deps, accountConfigId, calendarObjectIds);
 	return mails.filter(
 		({ row }) =>
 			row.status === OutboxMessageStatus.failed && !mayHaveArrived(row),
@@ -133,7 +139,7 @@ const isReply = ({ method }: Part): boolean =>
 
 /**
  * Whether a guest who gets `next` has no use for `earlier`, which is about the
- * same `calendarObjectId`. A cancellation stays when `next` is about a newer
+ * same event or an older one under its id. A cancellation stays when `next` is about a newer
  * event under that id, because the guest still has the older one. An answer
  * stays when `next` answers for another date.
  */
@@ -147,12 +153,14 @@ const isOvertaken = async (earlier: Part, next: Part): Promise<boolean> =>
 const overtakenBy = async (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
+	eventIds: readonly string[],
 	next: readonly Part[],
 ): Promise<string[]> => {
 	const overtaken: string[] = [];
 	for (const id of new Set(next.map((part) => part.calendarObjectId))) {
 		const about = next.filter((part) => part.calendarObjectId === id);
-		for (const { part, row } of await unsentAbout(deps, accountConfigId, id)) {
+		const ids = eventIds.includes(id) ? eventIds : [id];
+		for (const { part, row } of await unsentAbout(deps, accountConfigId, ids)) {
 			const answers = await Promise.all(
 				about.map((one) => isOvertaken(part, one)),
 			);
@@ -181,21 +189,25 @@ const send = async (
  * `isAsRead` tells whether the event is still as it was read. When it isn't,
  * nothing is stored. After `save` failed the messages go only when it is.
  * Otherwise the event may be saved after all, and the same edit again sends them.
+ * So `save` does nothing that can fail once the event is saved.
+ *
+ * `eventIds` are the ids the event has had, as `mailsAbout` takes them.
  */
-export const saveAndSend = <T>(
+export const saveAndSend = (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
+	eventIds: readonly string[],
 	sends: Sends,
-	save: () => Promise<T>,
+	save: () => Promise<unknown>,
 	isAsRead: () => Promise<boolean>,
-): Promise<{ saved: T; sends: CalendarSchedulingSend[] }> =>
+): Promise<CalendarSchedulingSend[]> =>
 	deps.outbox.inCalendarTurn(accountConfigId, async () => {
 		if (!(await isAsRead())) throw new CalendarOvertakenError();
 		const messages = await messagesOf(deps, accountConfigId, sends);
 		const parts = messages.map(({ part }) => part);
-		const overtaken = await overtakenBy(deps, accountConfigId, parts);
+		const overtaken = await overtakenBy(deps, accountConfigId, eventIds, parts);
 		const rows = await deps.outbox.storeScheduled(messages);
-		const saved = await save().catch(async (error: unknown) => {
+		await save().catch(async (error: unknown) => {
 			if (
 				error instanceof CalendarOvertakenError ||
 				(await isAsRead().catch(() => false))
@@ -208,13 +220,10 @@ export const saveAndSend = <T>(
 			throw error;
 		});
 		await deps.outbox.dropScheduled(accountConfigId, overtaken);
-		return {
-			saved,
-			sends: await send(
-				deps,
-				rows.map((row, index) => ({ row, part: parts[index] })),
-			),
-		};
+		return send(
+			deps,
+			rows.map((row, index) => ({ row, part: parts[index] })),
+		);
 	});
 
 /**
@@ -224,17 +233,13 @@ export const saveAndSend = <T>(
 export const sendUnsent = (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
-	calendarObjectId: string,
+	eventIds: readonly string[],
 	isOwed: (part: Part) => boolean | Promise<boolean>,
 ): Promise<CalendarSchedulingSend[]> =>
 	deps.outbox.inCalendarTurn(accountConfigId, async () => {
 		const owed = new Map<string, EventMail>();
 		const overtaken: string[] = [];
-		for (const mail of await unsentAbout(
-			deps,
-			accountConfigId,
-			calendarObjectId,
-		)) {
+		for (const mail of await unsentAbout(deps, accountConfigId, eventIds)) {
 			const { part } = mail;
 			if (!(await isOwed(part))) continue;
 			const subject = await messageSubjectOf(part.icalData);
