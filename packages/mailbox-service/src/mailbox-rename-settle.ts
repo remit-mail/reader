@@ -149,7 +149,6 @@ export const settleRename = async (
 				intent: "rename",
 				from: syncStatus,
 				to,
-				fullPath,
 				outcome: written ? "settled" : "superseded",
 			},
 			"Settled renamed folder",

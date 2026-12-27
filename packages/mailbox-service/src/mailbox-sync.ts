@@ -267,7 +267,6 @@ export class MailboxSyncService {
 						this.log.info(
 							{
 								mailboxId: existing.mailboxId,
-								fullPath: existing.fullPath,
 								reason: "non-selectable",
 							},
 							"Deleted mailbox",
@@ -374,7 +373,6 @@ export class MailboxSyncService {
 			this.log.info(
 				{
 					mailboxId: existing.mailboxId,
-					fullPath: existing.fullPath,
 					reason: "not-on-server",
 				},
 				"Deleted mailbox",
@@ -698,16 +696,12 @@ export class MailboxSyncService {
 			this.log.info(
 				{
 					mailboxId: mailbox.mailboxId,
-					fullPath: mailboxInfo.fullPath,
 					specialUse: parsed.specialUse,
 				},
 				"Created mailbox",
 			);
 		} else {
-			this.log.info(
-				{ mailboxId: mailbox.mailboxId, fullPath: mailboxInfo.fullPath },
-				"Created mailbox",
-			);
+			this.log.info({ mailboxId: mailbox.mailboxId }, "Created mailbox");
 		}
 
 		return mailbox;
