@@ -57,8 +57,9 @@ export interface ImapWorkerConfig {
 	readonly folderChangeOutlivesMs: number;
 	/**
 	 * Whether every folder is asked for mail that left its folder without Remit.
-	 * Only that search removes a row because its mail wasn't found. While it is off
-	 * such a row stays as it is, and a sync round finds it once the search is on.
+	 * Apart from the row of a copy that never landed, only that search removes a row
+	 * because its mail wasn't found. While it is off such a row stays as it is, and a
+	 * sync round finds it once the search is on.
 	 */
 	readonly isDepartedMailSearched: boolean;
 	readonly workerVersion: string;
