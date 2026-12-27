@@ -973,7 +973,7 @@ export type CalendarTaskItem = z.infer<typeof CalendarTaskSchema>;
 /**
  * A whole task resource, every projected column supplied with the `icalData`
  * it was projected from. `calendarTaskId` derives from calendarId +
- * resourceName, so this is an upsert.
+ * resourceName.
  */
 export type PutCalendarTaskInput = Omit<
 	CalendarTaskItem,

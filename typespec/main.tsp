@@ -1305,6 +1305,7 @@ namespace RemitApi {
       | CalendarTaskResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 
@@ -1323,7 +1324,7 @@ namespace RemitApi {
       calendarId?: UUID,
     ): CalendarTaskResponse | NotFoundError | UnauthorizedError;
 
-    @doc("Change a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is saved (412).")
+    @doc("Change a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is saved (412). When other changes of the task land at the same moment, nothing is saved either (409), and you can send the same change again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Change a task. A field you leave out stays as it is.")
@@ -1347,10 +1348,11 @@ namespace RemitApi {
       | CalendarTaskResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | PreconditionFailedError
       | UnauthorizedError;
 
-    @doc("Delete a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is deleted (412).")
+    @doc("Delete a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is deleted (412). When other changes of the task land at the same moment, nothing is deleted either (409), and you can send the same delete again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Delete a task.")
@@ -1371,6 +1373,7 @@ namespace RemitApi {
     ):
       | CalendarNoContent
       | NotFoundError
+      | ConflictError
       | PreconditionFailedError
       | UnauthorizedError;
   }
