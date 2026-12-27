@@ -399,7 +399,10 @@ const decide = async (
 				!isRemake &&
 				attempt.version !== "" &&
 				attempt.icalData !== "";
-			if (isUntouched && !isOvertaken) {
+			// Only the person's own delete takes an event away.
+			const isTakenBack =
+				kind === CalendarChangeKind.Put && attempt.icalData === "";
+			if (isUntouched && !isOvertaken && !isTakenBack) {
 				const again = { ...attempt, sentAgain: true };
 				return { change, step: { kind: "Send", attempt: again } };
 			}
