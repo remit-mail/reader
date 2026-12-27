@@ -32,7 +32,12 @@ import {
 	smtpFromStack,
 } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
-import { waitForOutboxStatus, waitForSettledOutboxRow } from "../src/outbox.js";
+import {
+	openNotSentMessage,
+	outboxRow,
+	waitForOutboxStatus,
+	waitForSettledOutboxRow,
+} from "../src/outbox.js";
 import { expectNoFatalOverlay } from "../src/overlay.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
@@ -63,7 +68,7 @@ const CORRECTED_RECIPIENT = "corrected@remit.test";
 
 const BODY = "Refused at the door, and the user has to be told so.";
 
-/** Three of the send watch's two-second polls, so a watch still running shows. */
+/** Longer than the five seconds after which the app reads the Outbox again. */
 const QUIET_WINDOW_MS = 6_000;
 
 test.describe("A send the outgoing server refuses (#925)", () => {
@@ -140,7 +145,7 @@ test.describe("A send the outgoing server refuses (#925)", () => {
 			"failed",
 		);
 		const reason = refused.lastError ?? "";
-		expect(reason).not.toBe("");
+		expect(reason).toMatch(/^The mail server refused this message: 550 /);
 
 		// The claim the refusal makes: nobody got this. Read after the row has
 		// settled, so the submission is over rather than still in flight, and given
@@ -152,21 +157,15 @@ test.describe("A send the outgoing server refuses (#925)", () => {
 		// Nor did it quietly go out down the lane the account does not use.
 		expect(await countAcceptedMessages(subject)).toBe(0);
 
-		// A send that failed is not a broken app: the watch above the composer has
-		// its answer and is done with it.
+		// A send that failed is not a broken app, and the app says it where the user
+		// is, with the server's own words one press away.
 		await expectNoFatalOverlay(page);
-
-		// What the user is left with, in the Outbox, in the app's own words.
-		await page.goto("/mail/outbox");
-		await expect(page.getByText(subject)).toBeVisible({ timeout: 30_000 });
-		await expect(page.getByText("Failed", { exact: true })).toBeVisible();
-		await expect(page.getByText(reason)).toBeVisible();
+		await openNotSentMessage(page, { subject, reason });
 
 		// The row is still the user's to act on. This is the whole of defect class
 		// F: a row that can be seen and not moved is a row that has to be deleted
 		// and retyped.
-		const retry = page.getByRole("button", { name: "Retry sending" });
-		await expect(retry).toHaveCount(1);
+		const sendAgain = page.getByRole("button", { name: "Send again" });
 
 		// What changes here is the account's outgoing server rather than the
 		// message — the same PATCH the settings panel makes when someone corrects
@@ -177,7 +176,7 @@ test.describe("A send the outgoing server refuses (#925)", () => {
 			password: imap.password,
 		});
 
-		await retry.click();
+		await sendAgain.click();
 
 		// Sent, filed and dropped: the row the Outbox held is gone, which is the
 		// same settled state a first-time send ends on.
@@ -265,12 +264,12 @@ test.describe("Correcting the recipient of a refused message (#933)", () => {
 
 		await waitForSettledOutboxRow(api, outboxMessageId, "failed");
 
-		// Back into the composer through the row's own control, because the 409
+		// Back into the composer through the message's own control, because the 409
 		// this pins was raised by what the composer does on the way out, not by
 		// anything the user could see on the way in.
 		await page.goto("/mail/outbox");
-		await expect(page.getByText(subject)).toBeVisible({ timeout: 30_000 });
-		await page.getByRole("button", { name: "Edit as draft" }).first().click();
+		await outboxRow(page, subject).click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Edit as draft" }).click();
 
 		const reopened = page.getByTestId("compose-body");
 		await expect(reopened).toBeVisible({ timeout: 30_000 });

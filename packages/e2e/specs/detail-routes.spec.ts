@@ -20,6 +20,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { ApiClient } from "../src/api.js";
 import { waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
+import { outboxRow } from "../src/outbox.js";
 import {
 	COMPOSE_URL,
 	FLAGGED_THREAD_URL,
@@ -40,9 +41,6 @@ const inboxRow = (page: Page, subject: string): Locator =>
 	page.locator("[data-message-row]").filter({ hasText: subject });
 
 const conversation = (page: Page): Locator => page.getByRole("article").first();
-
-const outboxRow = (page: Page, subject: string): Locator =>
-	page.locator("[data-list-row]").filter({ hasText: subject });
 
 /** A row in the Starred pane, which renders buttons rather than the anchors. */
 const starredRow = (page: Page, subject: string): Locator =>
@@ -357,8 +355,8 @@ test.describe("An outbox message lives in the address (#713)", () => {
 		await seedOutboxMessage(api, run.accountId);
 
 		await page.goto("/mail/outbox");
-		await outboxRow(page, subject).hover({ timeout: 30_000 });
-		await page.getByRole("button", { name: "Edit as draft" }).first().click();
+		await outboxRow(page, subject).click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Edit as draft" }).click();
 
 		// The message it opened on is the one that was edited, so the subject is
 		// what says the surface arrived rather than a placeholder any composer has.
@@ -383,8 +381,8 @@ test.describe("An outbox message lives in the address (#713)", () => {
 		const outboxMessageId = await seedOutboxMessage(api, run.accountId);
 
 		await page.goto("/mail/outbox");
-		await outboxRow(page, subject).hover({ timeout: 30_000 });
-		await page.getByRole("button", { name: "Edit as draft" }).first().click();
+		await outboxRow(page, subject).click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Edit as draft" }).click();
 
 		const subjectField = page.locator("[data-subject-field]");
 		await expect(subjectField).toHaveValue(subject, { timeout: 30_000 });
@@ -394,7 +392,7 @@ test.describe("An outbox message lives in the address (#713)", () => {
 		);
 
 		await page.goBack();
-		await expect(page).toHaveURL(OUTBOX_URL);
+		await expect(page).toHaveURL(OUTBOX_MESSAGE_URL);
 		await expect(subjectField).toHaveCount(0);
 
 		await page.goForward();

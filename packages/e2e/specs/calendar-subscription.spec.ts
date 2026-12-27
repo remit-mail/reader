@@ -220,7 +220,7 @@ test.describe("Subscribing to a calendar feed", () => {
 			"The calendar was not added.",
 		);
 		await expect(form.getByRole("alert")).toContainText(
-			"Remit couldn't read a calendar at this address.",
+			"There is no calendar at this address, or Remit isn't allowed to read it.",
 		);
 		expect(
 			(await api.listCalendars()).some(

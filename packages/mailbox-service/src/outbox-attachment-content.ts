@@ -23,7 +23,7 @@ export class OutboxAttachmentUnavailableError extends Error {
 
 	constructor(
 		{ outboxAttachmentId, filename }: AttachmentName,
-		readonly detail: string,
+		detail: string,
 		options?: { cause: unknown },
 	) {
 		super(
@@ -36,11 +36,6 @@ export class OutboxAttachmentUnavailableError extends Error {
 
 	get filename(): string {
 		return this.#filename;
-	}
-
-	/** The message as the sender reads it. */
-	get answer(): string {
-		return `"${this.#filename}" could not be read: ${this.detail}`;
 	}
 }
 

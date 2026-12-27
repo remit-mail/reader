@@ -1,13 +1,14 @@
 /**
- * The outbox row a send is carried by, read as the client's watch reads it.
+ * The outbox row a send is carried by, and what the app shows of it.
  */
+import { expect, type Locator, type Page } from "@playwright/test";
 import { type ApiClient, type OutboxRow, waitFor } from "./api.js";
 
 /**
  * Poll one outbox row until the API answers with this HTTP status.
  *
- * A send ends with the row deleted, so 404 is the settled state and the answer
- * the client's own watch has to survive; 200 is the row still in the process.
+ * A send ends with the row deleted, so 404 is the settled state; 200 is the row
+ * still in the process.
  * The status is what is waited on rather than the body, because the row a send
  * has finished with no longer has one.
  */
@@ -50,3 +51,30 @@ export const waitForSettledOutboxRow = (
 		(row) => row.status === status,
 		{ timeoutMs, what: `the outbox row to settle ${status}` },
 	);
+
+/** A message in the Outbox list. */
+export const outboxRow = (page: Page, subject: string): Locator =>
+	page.locator("[data-list-row]").filter({ hasText: subject });
+
+/** The reason in the opened message. Its row has the same words in one line. */
+export const outboxReason = (page: Page, reason: string): Locator =>
+	page.getByRole("paragraph").filter({ hasText: reason });
+
+/**
+ * From the notice that a message wasn't sent, which shows on any screen, to that
+ * message in the Outbox.
+ */
+export const openNotSentMessage = async (
+	page: Page,
+	{ subject, reason }: { subject: string; reason: string },
+): Promise<void> => {
+	await expect(page.getByText("Message not sent", { exact: true })).toBeVisible(
+		{ timeout: 30_000 },
+	);
+	await page.getByRole("button", { name: "Open message" }).click();
+	await expect(
+		page.getByRole("heading", { name: subject, exact: true }),
+	).toBeVisible({ timeout: 30_000 });
+	await expect(outboxReason(page, reason)).toBeVisible();
+	await expect(outboxRow(page, subject)).toContainText(`Not sent${reason}`);
+};
