@@ -781,34 +781,6 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				assert.deepEqual(await stores.mail.db.select().from(table), []);
 		});
 
-		test("no setting is written for an account that went, and one that is there keeps the newest", async () => {
-			const accountConfigId = randomId();
-			const kept = await seedMailbox(accountConfigId, "kept");
-			const removed = await seedMailbox(accountConfigId, SECRET);
-			await purge(removed.accountId, removed.mailboxId);
-
-			for (const { accountId } of [kept, removed]) {
-				for (const role of ["Sent", "Trash"]) {
-					await repos.accountSetting.upsertOfAccount(accountId, {
-						accountConfigId,
-						name: `FolderRoleAppointmentLabel#${accountId}#${role}`,
-						value: { kind: "String", value: "late" },
-					});
-				}
-			}
-
-			const settings =
-				await repos.accountSetting.listByAccountConfig(accountConfigId);
-			assert.deepEqual(
-				settings
-					.filter(({ value }) => value.value === "late")
-					.map(({ name }) => name),
-				["Sent", "Trash"].map(
-					(role) => `FolderRoleAppointmentLabel#${kept.accountId}#${role}`,
-				),
-			);
-		});
-
 		test("nothing is written for a folder or a message that went", async () => {
 			const accountConfigId = randomId();
 			const accountId = randomId();

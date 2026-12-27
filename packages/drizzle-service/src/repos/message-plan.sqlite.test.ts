@@ -129,19 +129,23 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("listByUids searches the folder by UID", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.message.listByUids("folder", [1, 2, 3]),
-			),
-		);
+	for (const [name, read] of [
+		["listByUids", () => repos.message.listByUids("folder", [1, 2, 3])],
+		["listUids", () => repos.message.listUids("folder", 0, 10)],
+		[
+			"listActivePlacements",
+			() => repos.message.listActivePlacements("folder", [1, 2, 3], "Settled"),
+		],
+	] as const) {
+		test(`${name} searches the folder by UID`, async () => {
+			const plan = queryPlan(sqlite, await selectsIssuedDuring(read));
 
-		assertPlanSearches(
-			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
-			"message_by_mailbox_id",
-		);
-	});
+			assertPlanSearches(
+				plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+				"message_by_mailbox_id",
+			);
+		});
+	}
 
 	test("listRowsToRebuild reads the folder's rows and the pending ones, never all mail", async () => {
 		const plan = queryPlan(

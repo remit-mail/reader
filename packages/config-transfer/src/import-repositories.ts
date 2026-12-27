@@ -1,4 +1,5 @@
 import type {
+	AccountAsRead,
 	AccountConfigItem,
 	CreateAccountConfigInput,
 	IAccountRepository,
@@ -33,7 +34,7 @@ export interface ConfigImportRepositories {
 	>;
 	accountSetting: Pick<
 		IAccountSettingRepository,
-		"listByAccountConfig" | "upsert"
+		"listByAccountConfig" | "upsert" | "upsertOfAccount"
 	>;
 	mailbox: Pick<IMailboxRepository, "listAllByAccount">;
 	label: Pick<ILabelRepository, "listByAccountConfig" | "upsertByName">;
@@ -64,7 +65,7 @@ export interface ConfigImportRepositories {
  */
 export type AppointFolderRole = (
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	role: string,
 	mailboxId: string,
 	lastKnownPath: string,

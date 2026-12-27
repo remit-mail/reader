@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+	AccountAsRead,
 	AccountSettingItem,
 	AccountSettingValue,
 	ClaimDailyCountInput,
@@ -118,7 +119,7 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 	}
 
 	async upsertOfAccount(
-		accountId: string,
+		account: AccountAsRead,
 		{ accountConfigId, name, value }: UpsertAccountSettingInput,
 	): Promise<void> {
 		const now = Date.now();
@@ -135,7 +136,7 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 					updatedAt: now,
 				},
 			],
-			accountExists(this.db, accountId),
+			accountExists(this.db, account),
 		).onConflictDoUpdate({
 			target: accountSettingTable.accountSettingId,
 			set: { value: value as never, updatedAt: now },
@@ -147,6 +148,24 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 		await this.db
 			.delete(accountSettingTable)
 			.where(eq(accountSettingTable.accountSettingId, accountSettingId));
+	}
+
+	async deleteOfAccount(
+		account: AccountAsRead,
+		accountConfigId: string,
+		name: string,
+	): Promise<void> {
+		await this.db
+			.delete(accountSettingTable)
+			.where(
+				and(
+					eq(
+						accountSettingTable.accountSettingId,
+						deriveId(accountConfigId, name),
+					),
+					accountExists(this.db, account),
+				),
+			);
 	}
 
 	async claimDailyCount(input: ClaimDailyCountInput): Promise<DailyCountClaim> {

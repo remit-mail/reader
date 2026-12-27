@@ -29,7 +29,7 @@ export const MAILBOXES_DLQ = "remit-mailboxes-dlq.fifo";
 
 export const BODY_QUEUE = "remit-body";
 
-/** Where MESSAGE_DELETE is delivered, one FIFO group per account. */
+/** Where the sync of one folder is delivered, one FIFO group per account. */
 export const MESSAGES_QUEUE = "remit-messages.fifo";
 
 const unescapeXml = (value: string): string =>
@@ -157,7 +157,7 @@ export const leaveFolderOpen = async (
  * Restated here for the same reason the append envelope above is, and kept
  * honest the same way: an envelope the worker cannot recognise abandons the
  * delete and shows up as an alert, and one it cannot handle exhausts its budget
- * into {@link MESSAGES_DLQ}.
+ * into `remit-mailboxes-dlq.fifo`.
  *
  * `uid` is the SOURCE folder's uid, which is what the API records at the moment
  * it enqueues — the whole point of a redelivery being dangerous is that the uid
@@ -176,7 +176,7 @@ export const enqueueMessageDelete = async (
 ): Promise<void> => {
 	const eventId = randomUUID();
 	await sqs("SendMessage", {
-		QueueName: MESSAGES_QUEUE,
+		QueueName: MAILBOXES_QUEUE,
 		MessageGroupId: envelope.accountId,
 		MessageDeduplicationId: eventId,
 		MessageBody: JSON.stringify({

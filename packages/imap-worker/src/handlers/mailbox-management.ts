@@ -243,7 +243,7 @@ const renameChange = (
 		await refreshFolderAppointmentLabels(
 			ctx.client.accountSetting,
 			account.accountConfigId,
-			accountId,
+			account,
 			{ mailboxId, oldPath: renamed.oldPath, newPath: renamed.newPath },
 			renamed.delimiter,
 		).catch((error: unknown) => {

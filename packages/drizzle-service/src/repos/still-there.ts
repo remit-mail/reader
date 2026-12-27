@@ -1,3 +1,4 @@
+import type { AccountAsRead } from "@remit/data-ports";
 import { and, eq, exists, isNull, type SQL } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import {
@@ -13,12 +14,21 @@ import { calendarTable } from "../schema.js";
  * them, and nothing would find a row that is written for them after that. So the
  * insert of such a row looks at what it belongs to in the same statement.
  */
-export const accountExists = (db: RepositoryDb, accountId: string): SQL =>
+export const accountExists = (
+	db: RepositoryDb,
+	{ accountId, createdAt }: AccountAsRead,
+): SQL =>
 	exists(
 		db
 			.select({ accountId: accountTable.accountId })
 			.from(accountTable)
-			.where(eq(accountTable.accountId, accountId)),
+			.where(
+				and(
+					eq(accountTable.accountId, accountId),
+					eq(accountTable.createdAt, createdAt),
+					isNull(accountTable.deletedAt),
+				),
+			),
 	);
 
 /** The row of a Remit account that nobody has asked to remove. */
