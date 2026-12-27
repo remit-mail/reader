@@ -261,7 +261,12 @@ const search = async (
 		}
 		await addDeparted(some);
 	}
-	if (rows.size === 0) return true;
+	if (rows.size === 0) {
+		if (isMoreLeft) {
+			await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
+		}
+		return true;
+	}
 
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0, handedOver: 0 };
 	const keep = (row: RowPlacement) =>
