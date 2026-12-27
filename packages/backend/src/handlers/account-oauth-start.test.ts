@@ -58,7 +58,7 @@ describe("a Microsoft OAuth start on an instance with no Microsoft app", () => {
 	});
 });
 
-describe("a Microsoft OAuth start for a service the operator doesn't offer", () => {
+describe("a Microsoft OAuth start for a service that Microsoft doesn't bring", () => {
 	it("answers 400 service_not_offered", async () => {
 		const response = await startRequest(
 			async () => [
@@ -66,7 +66,7 @@ describe("a Microsoft OAuth start for a service the operator doesn't offer", () 
 					clientId: "client-id",
 					clientSecret: "client-secret",
 					redirectUri: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
-					services: [AccountService.Calendar],
+					services: Object.values(AccountService),
 				}),
 			],
 			{ services: [AccountService.Mail, AccountService.Calendar] },
@@ -75,6 +75,6 @@ describe("a Microsoft OAuth start for a service the operator doesn't offer", () 
 		assert.equal(response.statusCode, 400, response.body);
 		const { code, message } = JSON.parse(response.body);
 		assert.equal(code, "service_not_offered");
-		assert.match(message, /does not offer Mail through Microsoft/);
+		assert.match(message, /does not offer Calendar through Microsoft/);
 	});
 });
