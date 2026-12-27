@@ -268,26 +268,21 @@ const readWindow = async (
 			collection,
 			[...listed, ...live],
 		);
-		const byId = new Map<
-			string,
-			{ icalUid: string; read: ReadableObject | null }
-		>();
 		for (const object of drawn) {
 			const { calendarObjectId, icalUid } = object;
 			if (liveIds.has(calendarObjectId)) continue;
-			const eventWork = new CalendarWork(undefined, work);
 			const own = rowsOf.get(calendarObjectId) ?? [];
-			byId.set(calendarObjectId, {
-				icalUid,
-				read: await readObject(collection, object, self, eventWork, own.length),
-			});
-		}
-		for (const row of rows) {
-			const listed = byId.get(row.calendarObjectId);
-			if (!listed) continue;
-			const { icalUid, read } = listed;
-			if (read) instances.push(instanceOf(collection, read, row));
-			else leftOut.push({ ...row, icalUid });
+			const read = await readObject(
+				collection,
+				object,
+				self,
+				new CalendarWork(undefined, work),
+				own.length,
+			);
+			for (const row of own) {
+				if (read) instances.push(instanceOf(collection, read, row));
+				else leftOut.push({ ...row, icalUid });
+			}
 		}
 
 		for (const object of drawn) {

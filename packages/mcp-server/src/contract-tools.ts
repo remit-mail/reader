@@ -79,6 +79,11 @@ const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"reset_person_factors",
 ];
 
+/** The fields of an answer that only the app has a use for. */
+const APP_ONLY: Partial<Record<string, readonly string[]>> = {
+	list_calendar_free_busy: ["events"],
+};
+
 const operationOf = ({ binding }: Tool): Record<string, unknown> => {
 	const path: Record<string, unknown> = {
 		...OpenAPISpec.paths?.[binding.path],
@@ -124,6 +129,17 @@ const inputOf = ({ inputSchema }: Tool) => {
 			}
 		})
 		.meta({ ...inputSchema });
+};
+
+/** An answer without the fields that an assistant has no use for. */
+const withoutAppOnly = ({ name }: Tool, answer: unknown): unknown => {
+	const appOnly = APP_ONLY[name];
+	if (!appOnly) return answer;
+	return Object.fromEntries(
+		Object.entries(Object(answer)).filter(
+			([field]) => !appOnly.includes(field),
+		),
+	);
 };
 
 const requestOf = ({ binding }: Tool, given: Record<string, unknown>) => {
@@ -178,7 +194,7 @@ export const registerContractTools = (
 					...requestOf(tool, args),
 					throwOnError: true,
 				});
-				return asJson(data ?? null);
+				return asJson(withoutAppOnly(tool, data ?? null));
 			},
 		);
 	}
