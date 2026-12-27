@@ -14,6 +14,7 @@ import {
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
+import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { MessageCopyEvent } from "../events.js";
@@ -97,8 +98,10 @@ export const handleMessageCopy = async (
 	const [copyRow] = await messageService.get([newMessageId]);
 
 	// The copy row is already gone — a reconciliation path settled it. Nothing
-	// left to bind a UID to; ack.
+	// left to bind a UID to; ack. An attempt that gave the copy up can have stopped
+	// before it told the app.
 	if (!copyRow) {
+		if (receiveCount > 1) await tellChangeUndone(ctx.client, account);
 		log.warn(
 			{ accountId, sourceMessageId, newMessageId },
 			"Skipping MESSAGE_COPY: copy row no longer exists",
@@ -120,12 +123,14 @@ export const handleMessageCopy = async (
 		uid: copyRow.uid,
 	};
 	const finishGivingUp = async (): Promise<boolean> => {
-		await showCopyNotMade(ctx.client, account, sourceMessageId);
-		return messageService.deleteIfPlacement(
+		await showCopyNotMade(messageService, sourceMessageId);
+		const isRemoved = await messageService.deleteIfPlacement(
 			newMessageId,
 			{ ...copyPlacement, status: MessageStatus.deleted },
 			"MayReturn",
 		);
+		await tellChangeUndone(ctx.client, account);
+		return isRemoved;
 	};
 	if (copyRow.status !== MessageStatus.moving) {
 		// The attempt before this one can have stopped halfway through giving up.
@@ -343,9 +348,8 @@ export const handleMessageCopy = async (
 			// did, a redelivery is what an earlier one may have done and lost with
 			// its connection. Where neither says the server may have been asked, the
 			// row records something the server was never told about and reconciling
-			// it away is exact. Otherwise this row may be the only record real mail
-			// will ever have, and deleting it would let the next destination sync
-			// repoint the SOURCE row out of the folder the server still holds it in.
+			// it away is exact. Otherwise the copy may be there, and the person would
+			// hear that it was not made.
 			// The pause is on the source and says nothing about the destination,
 			// which is probed on the unguarded handle anyway, so the destination is
 			// asked before anything is deleted and silence settles broken.

@@ -4,6 +4,7 @@ namespace RemitImap;
   Which mutation a message's placement gave up on. Read it only on an `active`
   row whose `syncStatus` is `abandoned`, or `failed` while no search has an
   answer yet — outside that it is `none` and says nothing,
+  except for `copy`, which counts on every `active` row,
   the way `originalUid` says nothing once a placement has settled
   (`docs/architecture/imap-mutations.md` R3).
   
@@ -26,6 +27,6 @@ enum MessageMutation {
   @doc("A delete the user asked for. The row is back on the folder the server holds it in, and a retry repeats the delete against it.")
   delete: "delete",
 
-  @doc("A copy the user asked for. Its row is `deleted` rather than handed back — the copy never existed on the server — so no listing carries it and no surface reads this value.")
+  @doc("A copy the user asked for. It stands on the original, which never left its folder, so it counts on an `active` row whatever `syncStatus` says. The destination is not recorded, so a retry asks for one again. Asking for any copy of the mail again clears it.")
   copy: "copy",
 }

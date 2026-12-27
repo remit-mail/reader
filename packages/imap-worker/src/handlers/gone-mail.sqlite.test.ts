@@ -39,6 +39,7 @@ import {
 	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
+import { showCopyNotMade } from "./copy-not-made.js";
 import { requestSearch } from "./departed-message.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
@@ -443,6 +444,30 @@ describe("a mail that left its folder without Remit", () => {
 		await drain();
 
 		assert.ok(await w.row(archived.messageId));
+	});
+
+	// Nobody moved or deleted that mail, so it isn't theirs to clear.
+	it("keeps its row in such an account also when a copy of it was not made", async () => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("[Gmail]/Sent Mail");
+		const other = await w.message(inbox);
+		const archived = await w.message(inbox);
+		await w.client.message.transitionPlacement(
+			archived.messageId,
+			{},
+			{ syncStatus: MessageSyncStatus.failed },
+		);
+		await showCopyNotMade(w.client.message, archived.messageId);
+		w.imap.expunge("INBOX", other.uid);
+		w.imap.expunge("INBOX", archived.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.equal(
+			(await w.row(archived.messageId))?.abandonedMutation,
+			MessageMutation.copy,
+		);
 	});
 
 	it("is judged by its own date, when All Mail doesn't reach back to an older one", async () => {
