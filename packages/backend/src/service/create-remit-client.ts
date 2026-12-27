@@ -52,6 +52,8 @@ import {
 	type ImapTransport,
 	MailboxQueueService,
 	MessageMoveService,
+	type MoveMails,
+	moveMails,
 	OutboxAttachmentService,
 	OutboxQueueService,
 	PlacementMoveService,
@@ -195,6 +197,7 @@ export interface SyncQueueServices {
 	flagPushQueue: FlagPushService;
 	mailboxQueue: MailboxQueueService;
 	messageMove: MessageMoveService;
+	moveMails: MoveMails;
 	trash: TrashService;
 	// Report-spam / not-spam (block-and-move, unified from the old separate
 	// Block + Mark spam actions). Composed over `messageMove` and the same
@@ -463,6 +466,11 @@ export const composeSyncServices = (
 			logger,
 		}),
 		messageMove,
+		moveMails: (...move) =>
+			moveMails(
+				{ message: core.message, mailbox: core.mailbox, queue: queues.sync },
+				...move,
+			),
 		trash: new TrashService(placement),
 		spamReport: new SpamReportService({
 			messageService: core.message,

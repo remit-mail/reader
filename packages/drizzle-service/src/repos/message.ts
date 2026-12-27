@@ -1906,6 +1906,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return this.db
 			.select({
 				messageId: messageTable.messageId,
+				threadId: threadMessageTable.threadId,
 				mailboxId: messageTable.mailboxId,
 				uid: messageTable.uid,
 				listedIn: threadMessageTable.mailboxId,

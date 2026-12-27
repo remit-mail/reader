@@ -517,6 +517,7 @@ export interface SightedMailWrite {
  */
 export interface MailPlace {
 	messageId: string;
+	threadId: string;
 	/** The folder and the number that the mail server has it at. */
 	mailboxId: string;
 	uid: number;

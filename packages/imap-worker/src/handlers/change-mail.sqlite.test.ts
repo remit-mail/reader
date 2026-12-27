@@ -315,7 +315,7 @@ describe("one way to move a mail", () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
 		s.w.refuseSends(new Error("no queue"));
-		assert.deepEqual(await s.move(m, s.archive), []);
+		await assert.rejects(s.move(m, s.archive), /no queue/);
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
 		assert.equal(await s.notMade(m), "none");
 	});

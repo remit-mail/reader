@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
-import {
-	type FifoQueueProducer,
-	type IMailboxRepository,
-	type IMessageRepository,
-	type MailPlace,
-	type MoveReason,
-	QUEUE_BATCH_LIMIT,
+import type {
+	FifoQueueProducer,
+	IMailboxRepository,
+	IMessageRepository,
+	MailPlace,
+	MoveReason,
 } from "@remit/data-ports";
 import type {
 	EraseMailEvent,
 	MoveMailEvent,
 } from "@remit/data-ports/mutation-events";
+import { inGroups } from "./side-by-side.js";
 
 export interface ChangeMailDeps {
 	message: IMessageRepository;
@@ -26,6 +26,7 @@ const eventOf = (accountId: string) => ({
 
 export interface MovedMail {
 	messageId: string;
+	threadId: string;
 	/** The folder that listed it before. */
 	from: string;
 }
@@ -38,10 +39,18 @@ export interface Move {
 	reason?: MoveReason;
 }
 
+export type MoveMails = (
+	accountId: string,
+	messageIds: readonly string[],
+	move: Move,
+) => Promise<MovedMail[]>;
+
 /**
  * Lists mails in another folder and has the server follow. The only way that Remit
  * moves a mail: for a person, to Trash, by a filter, and an undo. Resolves with the
  * mails that `to` lists now, and the folder that listed each of them before.
+ *
+ * It throws when the queue refuses a job. The same call again finishes the rest.
  */
 export const moveMails = async (
 	deps: ChangeMailDeps,
@@ -49,59 +58,57 @@ export const moveMails = async (
 	messageIds: readonly string[],
 	{ to, from, reason }: Move,
 ): Promise<MovedMail[]> => {
-	const moved: MovedMail[] = [];
-	const waiting: MailPlace[] = [];
-	const before = new Map<string, string>();
-	for (const place of await deps.message.placesOf(messageIds)) {
-		const { messageId, listedIn } = place;
-		before.set(messageId, listedIn === to ? place.mailboxId : listedIn);
-		if (listedIn === to) {
-			// An earlier call can have stopped before it sent the job. Two do no harm.
-			if (place.mailboxId === to) moved.push({ messageId, from: to });
-			else waiting.push(place);
-			continue;
-		}
-		if (from !== undefined && listedIn !== from) continue;
-		if (await deps.message.listIn(messageId, listedIn, to, reason)) {
-			waiting.push({ ...place, listedIn: to });
-		}
-	}
-	for (const messageId of await sendMoves(deps, accountId, waiting)) {
-		moved.push({ messageId, from: before.get(messageId) ?? to });
-	}
-	return moved;
+	const list = async (place: MailPlace): Promise<MovedMail[]> => {
+		const { messageId, threadId, mailboxId, listedIn } = place;
+		// An earlier call can have stopped before it sent the job. Two do no harm.
+		if (listedIn === to) return [{ messageId, threadId, from: mailboxId }];
+		if (from !== undefined && listedIn !== from) return [];
+		const isListed = await deps.message.listIn(messageId, listedIn, to, reason);
+		return isListed ? [{ messageId, threadId, from: listedIn }] : [];
+	};
+	return inGroups(await deps.message.placesOf(messageIds), async (group) => {
+		const moved = (await Promise.all(group.map(list))).flat();
+		await sendMoves(
+			deps,
+			accountId,
+			moved
+				.filter((mail) => mail.from !== to)
+				.map(({ messageId }) => ({ messageId, listedIn: to })),
+		);
+		return moved;
+	});
 };
 
-/** Lists a mail back whose job the queue refused, and resolves with the ids of the others. */
+/** Sends the jobs of at most ten mails. One that the queue refuses is listed back. */
 const sendMoves = async (
 	{ message, queue }: ChangeMailDeps,
 	accountId: string,
-	places: readonly MailPlace[],
-): Promise<string[]> => {
-	const sent: string[] = [];
-	for (let at = 0; at < places.length; at += QUEUE_BATCH_LIMIT) {
-		const batch = places.slice(at, at + QUEUE_BATCH_LIMIT);
-		const { refused } = await queue
-			.sendBatch(
-				batch.map(({ messageId }) => {
-					const body: MoveMailEvent = {
-						...eventOf(accountId),
-						type: "MOVE_MAIL",
-						messageId,
-					};
-					return { body, groupId: accountId, deduplicationId: body.eventId };
-				}),
-			)
-			.catch(() => ({ refused: new Set(batch.keys()) }));
-		for (const [index, { messageId, listedIn }] of batch.entries()) {
-			if (refused.has(index)) {
-				await message.listBack(messageId, listedIn, "none");
-			} else {
-				sent.push(messageId);
-			}
+	mails: readonly Pick<MailPlace, "messageId" | "listedIn">[],
+): Promise<void> => {
+	if (mails.length === 0) return;
+	const listBack = async (refused: typeof mails): Promise<void> => {
+		for (const { messageId, listedIn } of refused) {
+			await message.listBack(messageId, listedIn, "none");
 		}
-	}
-	return sent;
+	};
+	const { refused } = await queue
+		.sendBatch(
+			mails.map(({ messageId }) => {
+				const body: MoveMailEvent = {
+					...eventOf(accountId),
+					type: "MOVE_MAIL",
+					messageId,
+				};
+				return { body, groupId: accountId, deduplicationId: body.eventId };
+			}),
+		)
+		.catch(async (fault: unknown) => {
+			await listBack(mails);
+			throw fault;
+		});
+	if (refused.size === 0) return;
+	await listBack(mails.filter((_, index) => refused.has(index)));
+	throw new Error(`The queue refused the move of ${refused.size} mails`);
 };
 
 /**
@@ -120,10 +127,12 @@ export const endLostChanges = async (
 	for (const { messageId, listedIn } of erases) {
 		await deps.message.listBack(messageId, listedIn, "delete");
 	}
-	await sendMoves(
-		deps,
-		accountId,
+	await inGroups(
 		waiting.filter(({ isHidden }) => !isHidden),
+		async (group) => {
+			await sendMoves(deps, accountId, group);
+			return [];
+		},
 	);
 	return erases.length;
 };

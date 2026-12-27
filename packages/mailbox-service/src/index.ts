@@ -58,6 +58,7 @@ export {
 	eraseMails,
 	type Move,
 	type MovedMail,
+	type MoveMails,
 	moveMails,
 } from "./change-mail.js";
 export {
