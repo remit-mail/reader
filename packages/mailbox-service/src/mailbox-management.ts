@@ -641,6 +641,20 @@ export class MailboxManagementService {
 			rename,
 			root.hierarchyDelimiter,
 		);
+		// As a delete does: the next folder sync takes these folders as any other that
+		// another program removed.
+		for (const row of carrying) {
+			if (
+				await hasMailOnTheWay(this.messageService, accountId, row.mailboxId)
+			) {
+				return this.failRename(
+					accountId,
+					mailboxId,
+					rename,
+					"The mail server no longer has this folder, and mail is still on its way into or out of it",
+				);
+			}
+		}
 		// A removal that throws part-way abandons the rest into a redelivery, and
 		// that is safe rather than merely tolerable: `deleteMailboxWithMail` is
 		// idempotent — it returns without touching anything when the row is gone,
@@ -749,18 +763,19 @@ export class MailboxManagementService {
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
 		// could repair it. Asked before the server counts, so mail that arrives in
-		// between is in the count.
+		// between is in the count. It also holds for a folder that is already gone: the
+		// next folder sync takes that one as any other that another program removed.
 		const isWaiting = await hasMailOnTheWay(
 			this.messageService,
 			standing.accountId,
 			standing.mailboxId,
 		);
-		let found = await this.findFolder(connection, standing, folder);
-		if (found.outcome === "Present" && isWaiting) {
+		if (isWaiting) {
 			return kept(
 				"Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment",
 			);
 		}
+		let found = await this.findFolder(connection, standing, folder);
 		let listed: FolderMail = { count: 0, forGood: [] };
 		let leavesForGood = false;
 		if (found.outcome === "Present" && found.messages > 0) {

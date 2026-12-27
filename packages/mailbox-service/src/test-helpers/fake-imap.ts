@@ -475,16 +475,16 @@ export class FakeImapConnection implements IImapConnection {
 			rest.length === 2 &&
 			Array.isArray(since) &&
 			Array.isArray(before) &&
-			since[0] === "UID" &&
+			since[0] === "SEQ" &&
 			before[0] === "BEFORE"
 		) {
-			const highest = Math.max(0, ...folder.messages.keys());
-			return all.filter((uid) => {
+			const inOrder = all.toSorted((a, b) => a - b);
+			return inOrder.filter((uid, at) => {
 				const day = folder.messages.get(uid)?.internalDate;
 				return (
 					day !== undefined &&
 					day < before[1] &&
-					inUidSet(String(since[1]), uid, highest)
+					inUidSet(String(since[1]), at + 1, inOrder.length)
 				);
 			});
 		}
@@ -652,7 +652,7 @@ export class FakeImapConnection implements IImapConnection {
 		uid: number,
 		flagName: string,
 		operation: "add" | "remove",
-	): Promise<void> => {
+	): Promise<{ isMarkedDeleted: boolean }> => {
 		const { selected } = this;
 		this.server.run(
 			"STORE",
@@ -663,13 +663,18 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const folder = this.writable();
 		const stored = folder.messages.get(uid);
+		const isChecked = flagName === "\\Seen" || flagName === "\\Flagged";
 		if (!stored) {
-			if (flagName !== "\\Seen" && flagName !== "\\Flagged") return;
+			if (!isChecked) return { isMarkedDeleted: false };
 			throw new MailLeftFolderError(`${selected}`, uid);
 		}
-		if (operation === "add") stored.flags.add(flagName);
-		else stored.flags.delete(flagName);
-		stored.modseq = this.server.bumpModseq(folder);
+		// As on Dovecot, a STORE that changes nothing leaves the mod-sequences alone.
+		if (stored.flags.has(flagName) !== (operation === "add")) {
+			if (operation === "add") stored.flags.add(flagName);
+			else stored.flags.delete(flagName);
+			stored.modseq = this.server.bumpModseq(folder);
+		}
+		return { isMarkedDeleted: isChecked && stored.flags.has("\\Deleted") };
 	};
 
 	createMailbox = async (

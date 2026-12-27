@@ -21,6 +21,8 @@ export interface FlagPushEvent {
 	accountConfigId: string;
 	messageId: string;
 	flagName: string;
+	/** Sync has followed all that was on the server before this time. Only a sync round knows it. */
+	followedUntil?: number;
 }
 
 export interface FlagPushLogger {
@@ -108,7 +110,10 @@ export class FlagPushService {
 	 * is quick can already undo a refused change, and a local write after that
 	 * would show the change for good.
 	 */
-	wake = async (marker: MessageFlagPushItem): Promise<void> => {
+	wake = async (
+		marker: MessageFlagPushItem,
+		followedUntil?: number,
+	): Promise<void> => {
 		const { accountId, accountConfigId, messageId, flagName } = marker;
 		const params = { accountId, accountConfigId, messageId, flagName };
 		const event: FlagPushEvent = {
@@ -116,6 +121,7 @@ export class FlagPushService {
 			eventId: randomUUID(),
 			timestamp: Date.now(),
 			...params,
+			followedUntil,
 		};
 
 		// The marker persisted in `flip` is the durable record — the queue,

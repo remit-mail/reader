@@ -277,11 +277,14 @@ describe("writeFolderRoleAppointment", () => {
 			upserts,
 			deletes,
 			accountSetting: {
-				upsert: async (input: unknown) => {
+				upsertOfAccount: async (_account: unknown, input: unknown) => {
 					upserts.push(input);
-					return input as never;
 				},
-				delete: async (accountConfigId: string, name: string) => {
+				deleteOfAccount: async (
+					_account: unknown,
+					accountConfigId: string,
+					name: string,
+				) => {
 					deletes.push([accountConfigId, name]);
 				},
 			},
@@ -293,7 +296,7 @@ describe("writeFolderRoleAppointment", () => {
 		await writeFolderRoleAppointment(
 			accountSetting,
 			"cfg-1",
-			"acc-1",
+			{ accountId: "acc-1", createdAt: 1 },
 			CanonicalMailboxRole.Archive,
 			"mb-archive",
 			"INBOX/Archief",
@@ -318,7 +321,7 @@ describe("writeFolderRoleAppointment", () => {
 		await writeFolderRoleAppointment(
 			accountSetting,
 			"cfg-1",
-			"acc-1",
+			{ accountId: "acc-1", createdAt: 1 },
 			CanonicalMailboxRole.Archive,
 			"mb-archive",
 		);
@@ -336,7 +339,7 @@ describe("writeFolderRoleAppointment", () => {
 		await writeFolderRoleAppointment(
 			accountSetting,
 			"cfg-1",
-			"acc-1",
+			{ accountId: "acc-1", createdAt: 1 },
 			CanonicalMailboxRole.Archive,
 			null,
 		);

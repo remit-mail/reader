@@ -64,14 +64,22 @@ const WAITED_STACKS = [
 		from: ROOT,
 		files: ["docker-compose.localhost-dev-sqlite.yml"],
 	},
+	{
+		name: "a self-hosted server (remit restart)",
+		env: e2eEnv,
+		envFile: ".env",
+		from: DEPLOY,
+		files: ["docker-compose.sqlite.yml"],
+	},
 ];
 
-// Where those three live. A fourth `--wait` added anywhere fails the inventory
+// Where those live. Another `--wait` added anywhere fails the inventory
 // test below rather than quietly going uncovered.
 const WAIT_CALLERS = [
 	"npm-scripts/e2e-up.sh",
 	"npm-scripts/e2e-dev-up.sh",
 	"package.json",
+	"deploy/vps/remit",
 ];
 
 // Resolved in a sandbox holding the compose files and one env file, because

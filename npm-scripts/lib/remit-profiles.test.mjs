@@ -526,6 +526,47 @@ describe("remit restart applies .env to a running profile without --hard", () =>
 	});
 });
 
+// The gateway keeps the backend's address, so a backend that stopped and started
+// on its own leaves the app on a 502 (reader#2069).
+describe("remit restart after the backend was stopped", () => {
+	it("ends with an app that answers", () => {
+		const box = sandbox();
+		assert.equal(box.run(["restart"]).status, 0);
+		rmSync(join(box.fake, "up-backend"));
+
+		const result = box.run(["restart"]);
+
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /is live/);
+	});
+
+	it("leaves the gateway alone when the backend kept running", () => {
+		const box = sandbox();
+		assert.equal(box.run(["restart"]).status, 0);
+		const started = join(box.fake, "started-apisix");
+		const before = readFileSync(started, "utf8");
+
+		assert.equal(box.run(["restart"]).status, 0);
+
+		assert.equal(readFileSync(started, "utf8"), before);
+	});
+});
+
+describe("remit restart while the app doesn't answer", () => {
+	const box = sandbox({ scenario: { gateway: "fail" } });
+	const result = box.run(["restart"]);
+
+	it("fails and says so", () => {
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, /the app does not answer/);
+		assert.doesNotMatch(result.stdout, /is live/);
+	});
+
+	it("still brings the optional services back", () => {
+		assert.equal(box.isUp("dozzle"), true);
+	});
+});
+
 describe("remit restart --hard starts no profile that was not running", () => {
 	const box = sandbox({ profileRunning: false });
 	const result = box.run(["restart", "--hard"]);

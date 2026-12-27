@@ -1,5 +1,6 @@
 import type { FolderAppointment } from "@remit/api-openapi-types";
 import type {
+	AccountAsRead,
 	AccountSettingItem,
 	IAccountSettingRepository,
 	IMailboxRepository,
@@ -130,33 +131,39 @@ export const loadFolderAppointmentsForAccount = async (
  * never be shown against the current one.
  */
 export const writeFolderRoleAppointment = async (
-	accountSetting: Pick<IAccountSettingRepository, "upsert" | "delete">,
+	accountSetting: Pick<
+		IAccountSettingRepository,
+		"upsertOfAccount" | "deleteOfAccount"
+	>,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	role: CanonicalMailboxRoleValue,
 	mailboxId: string | null,
 	lastKnownPath?: string,
 ): Promise<void> => {
-	const name = composeFolderRoleAppointmentName(accountId, role);
-	const labelName = composeFolderRoleAppointmentLabelName(accountId, role);
+	const name = composeFolderRoleAppointmentName(account.accountId, role);
+	const labelName = composeFolderRoleAppointmentLabelName(
+		account.accountId,
+		role,
+	);
 
 	if (mailboxId === null) {
-		await accountSetting.delete(accountConfigId, name);
-		await accountSetting.delete(accountConfigId, labelName);
+		await accountSetting.deleteOfAccount(account, accountConfigId, name);
+		await accountSetting.deleteOfAccount(account, accountConfigId, labelName);
 		return;
 	}
 
-	await accountSetting.upsert({
+	await accountSetting.upsertOfAccount(account, {
 		accountConfigId,
 		name,
 		value: { kind: "String", value: mailboxId },
 	});
 
 	if (lastKnownPath === undefined) {
-		await accountSetting.delete(accountConfigId, labelName);
+		await accountSetting.deleteOfAccount(account, accountConfigId, labelName);
 		return;
 	}
-	await accountSetting.upsert({
+	await accountSetting.upsertOfAccount(account, {
 		accountConfigId,
 		name: labelName,
 		value: { kind: "String", value: lastKnownPath },

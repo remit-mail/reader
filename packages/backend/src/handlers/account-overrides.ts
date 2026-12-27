@@ -1,5 +1,6 @@
 import type { MutedFlag } from "@remit/api-openapi-types";
 import type {
+	AccountAsRead,
 	AccountSettingItem,
 	IAccountSettingRepository,
 } from "@remit/data-ports";
@@ -136,12 +137,15 @@ export const loadAccountOverrides = async (
 export const upsertAccountDisplayName = (
 	accountSetting: IAccountSettingRepository,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	displayName: string,
 ): Promise<unknown> =>
-	accountSetting.upsert({
+	accountSetting.upsertOfAccount(account, {
 		accountConfigId,
-		name: composeSettingName(ACCOUNT_OVERRIDE_NAMES.displayName, accountId),
+		name: composeSettingName(
+			ACCOUNT_OVERRIDE_NAMES.displayName,
+			account.accountId,
+		),
 		value: { kind: "String", value: displayName },
 	});
 
@@ -154,17 +158,17 @@ export const upsertAccountDisplayName = (
 export const writeAccountComposeLanguages = (
 	accountSetting: IAccountSettingRepository,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	languages: string[],
 ): Promise<unknown> => {
 	const name = composeSettingName(
 		ACCOUNT_OVERRIDE_NAMES.composeLanguages,
-		accountId,
+		account.accountId,
 	);
 	if (languages.length === 0) {
-		return accountSetting.delete(accountConfigId, name);
+		return accountSetting.deleteOfAccount(account, accountConfigId, name);
 	}
-	return accountSetting.upsert({
+	return accountSetting.upsertOfAccount(account, {
 		accountConfigId,
 		name,
 		value: { kind: "StringList", value: languages },
@@ -179,14 +183,17 @@ export const writeAccountComposeLanguages = (
 export const writeAccountMuted = (
 	accountSetting: IAccountSettingRepository,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 	muted: MutedFlag | null,
 ): Promise<unknown> => {
-	const name = composeSettingName(ACCOUNT_OVERRIDE_NAMES.muted, accountId);
+	const name = composeSettingName(
+		ACCOUNT_OVERRIDE_NAMES.muted,
+		account.accountId,
+	);
 	if (muted === null) {
-		return accountSetting.delete(accountConfigId, name);
+		return accountSetting.deleteOfAccount(account, accountConfigId, name);
 	}
-	return accountSetting.upsert({
+	return accountSetting.upsertOfAccount(account, {
 		accountConfigId,
 		name,
 		value: { kind: "MutedFlag", value: muted },
@@ -271,8 +278,9 @@ export const loadMailboxOverrides = async (
  * `writeFolderRoleAppointment` (RFC 032 exclusive-folder-appointment, #976).
  */
 export const applyMailboxOverrideChanges = async (
-	accountSetting: Pick<IAccountSettingRepository, "upsert" | "delete">,
+	accountSetting: Pick<IAccountSettingRepository, "upsertOfAccount" | "delete">,
 	accountConfigId: string,
+	account: AccountAsRead,
 	mailboxId: string,
 	changes: {
 		displayNameOverride?: string | null;
@@ -289,7 +297,7 @@ export const applyMailboxOverrideChanges = async (
 		writes.push(
 			changes.displayNameOverride === null
 				? accountSetting.delete(accountConfigId, name)
-				: accountSetting.upsert({
+				: accountSetting.upsertOfAccount(account, {
 						accountConfigId,
 						name,
 						value: { kind: "String", value: changes.displayNameOverride },
@@ -302,7 +310,7 @@ export const applyMailboxOverrideChanges = async (
 		writes.push(
 			changes.muted === null
 				? accountSetting.delete(accountConfigId, name)
-				: accountSetting.upsert({
+				: accountSetting.upsertOfAccount(account, {
 						accountConfigId,
 						name,
 						value: { kind: "MutedFlag", value: changes.muted },

@@ -8,6 +8,7 @@ import type {
 	CreateMailboxInput,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
+	IMessageRepository,
 	MailboxItem,
 } from "@remit/data-ports";
 import {
@@ -29,6 +30,7 @@ import {
 	settleRename,
 } from "./mailbox-rename-settle.js";
 import { CUT_OFF, isFolderUnlistedUpstream } from "./mailbox-upstream.js";
+import { hasMailOnTheWay } from "./placement-settled.js";
 import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
@@ -112,12 +114,18 @@ export interface MailboxSyncLogger {
 	error(obj: Record<string, unknown>, msg: string): void;
 }
 
+type MailOnTheWay = Pick<
+	IMessageRepository,
+	"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
+>;
+
 /**
  * Service for synchronizing mailbox metadata between IMAP and the data backend.
  */
 export class MailboxSyncService {
 	private mailboxService: IMailboxRepository;
 	private specialUseService: IMailboxSpecialUseRepository;
+	private messageService: MailOnTheWay;
 	private log: MailboxSyncLogger;
 
 	// Required, with no no-op default: the lines below are the only record that a
@@ -126,10 +134,12 @@ export class MailboxSyncService {
 	constructor(
 		mailboxService: IMailboxRepository,
 		specialUseService: IMailboxSpecialUseRepository,
+		messageService: MailOnTheWay,
 		logger: MailboxSyncLogger,
 	) {
 		this.mailboxService = mailboxService;
 		this.specialUseService = specialUseService;
+		this.messageService = messageService;
 		this.log = logger;
 	}
 
@@ -141,6 +151,9 @@ export class MailboxSyncService {
 	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
 	 *   before each new folder is stored, because its clean-up may be over by then.
+	 * @param beforeRemoval - Runs before the row of a folder goes that the server no
+	 *   longer has, or only keeps for its subfolders. While the row is there, it
+	 *   leads to the mail that waits in it.
 	 * @param changesEndedBefore - No job is left for a rename or a delete that was
 	 *   recorded before this moment
 	 */
@@ -149,6 +162,7 @@ export class MailboxSyncService {
 		connection: IImapConnection,
 		repairMailboxIds: ReadonlySet<string>,
 		stopWhenRemoved: () => Promise<void>,
+		beforeRemoval: (mailbox: MailboxItem) => Promise<void>,
 		changesEndedBefore: number,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
@@ -238,6 +252,7 @@ export class MailboxSyncService {
 					// documented. The state check goes before the delete, through the
 					// same predicate the rest of the sweep asks.
 					if (existing && !isFolderMutationInFlight(existing)) {
+						await beforeRemoval(existing);
 						// Remove special-use entries alongside the non-selectable row.
 						await this.specialUseService.deleteByMailboxId(existing.mailboxId);
 						await this.mailboxService.delete(
@@ -349,6 +364,7 @@ export class MailboxSyncService {
 			) {
 				continue;
 			}
+			await beforeRemoval(existing);
 			await this.mailboxService.delete(account.accountId, existing.mailboxId);
 			this.log.info(
 				{
@@ -403,9 +419,12 @@ export class MailboxSyncService {
 	 *
 	 * A rename whose folder is gone from its old path and stands at the new one has
 	 * happened, whatever its row says: the row follows, so its mail and all that
-	 * is bound to it stay (D14). A delete whose folder is gone has happened too, and
-	 * takes the folder's rows along (D8). Any other change that no job is left for
-	 * ends here as failed (D7).
+	 * is bound to it stay (D14). A waiting delete whose folder is gone has happened
+	 * too, and takes the folder's rows along (D8). Any other change that no job is
+	 * left for ends here as failed (D7). A delete that failed is over: the folder is
+	 * one like any other again, also when it is gone later. So does a delete of a
+	 * folder that mail is still on its way into or out of: our own delete leaves
+	 * such a folder alone, so another program took it.
 	 */
 	private settleRecordedChanges = async (
 		accountId: string,
@@ -439,13 +458,24 @@ export class MailboxSyncService {
 			) {
 				continue;
 			}
-			const branch = await rowsOfRename(
+			const recorded = await rowsOfRename(
 				this.mailboxService,
 				accountId,
 				{ oldPath: fullPath, newPath: pendingPath },
 				hierarchyDelimiter,
 				[MailboxSyncStatus.pending, MailboxSyncStatus.failed],
 			);
+			// A subfolder that the server still lists at its old path did not move.
+			const branch = recorded.filter((moved) => !listed.has(moved.fullPath));
+			// Two paths prove no identity (D10), so message sync compares every mail with
+			// its row before the numbers count again.
+			for (const { mailboxId, uidValidity } of branch) {
+				await this.mailboxService.markCursorInvalid(
+					accountId,
+					mailboxId,
+					uidValidity,
+				);
+			}
 			const settled = await settleRename(
 				this.mailboxService,
 				this.log,
@@ -468,29 +498,25 @@ export class MailboxSyncService {
 		for (const row of stored) {
 			const { mailboxId, fullPath, pendingPath, syncStatus, updatedAt } = row;
 			if (done.has(mailboxId)) continue;
-			const isFailedDelete =
-				syncStatus === MailboxSyncStatus.failed &&
-				pendingPath === undefined &&
-				row.uidValidity !== 0;
-			const isGivenUp =
-				updatedAt < changesEndedBefore &&
-				(syncStatus === MailboxSyncStatus.deleting ||
-					(syncStatus === MailboxSyncStatus.pending &&
-						pendingPath !== undefined));
-			if (!isFailedDelete && !isGivenUp) continue;
+			const isDelete = syncStatus === MailboxSyncStatus.deleting;
+			const isRename =
+				syncStatus === MailboxSyncStatus.pending && pendingPath !== undefined;
+			if (!isDelete && !isRename) continue;
+			if (updatedAt >= changesEndedBefore) continue;
 			// A name that is still listed and can't be opened is a deleted folder (D9).
 			const isDeleted =
-				pendingPath === undefined &&
+				isDelete &&
 				!folders.has(fullPath) &&
 				(listed.has(fullPath) ||
-					!(await this.isOnServer(connection, fullPath)));
+					!(await this.isOnServer(connection, fullPath))) &&
+				!(await hasMailOnTheWay(this.messageService, accountId, mailboxId));
 			if (isDeleted) {
 				await this.mailboxService.deleteMailboxWithMail(
 					accountId,
 					mailboxId,
 					[],
 				);
-			} else if (isGivenUp) {
+			} else {
 				await this.mailboxService.transition(accountId, mailboxId, {
 					from: [syncStatus],
 					wherePendingPath: pendingPath ?? null,
@@ -498,15 +524,13 @@ export class MailboxSyncService {
 					to: MailboxSyncStatus.failed,
 					set: { syncFailureReason: CUT_OFF },
 				});
-			} else {
-				continue;
 			}
 			done.add(mailboxId);
 			this.log.info(
 				{
 					accountId,
 					mailboxId,
-					intent: pendingPath === undefined ? "delete" : "rename",
+					intent: isDelete ? "delete" : "rename",
 					from: syncStatus,
 					outcome: isDeleted ? "settled" : "refused",
 				},

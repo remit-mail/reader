@@ -125,11 +125,13 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			new MailboxSyncService(
 				store.mailbox,
 				store.mailboxSpecialUse,
+				store.message,
 				silentLog,
 			).syncMailboxes(
 				{ accountId },
 				imap.connection(),
 				new Set(),
+				async () => {},
 				async () => {},
 				0,
 			);

@@ -937,6 +937,34 @@ describe("deleting a folder", () => {
 			});
 		}
 
+		for (const change of ["delete", "rename"] as const) {
+			it(`leaves a folder that is already gone to the folder sync, on a ${change}`, async () => {
+				const { w, old, inInbox, press, pressDelete } = await folders();
+				await press["a move in"]();
+				const move = w.queued().at(-1);
+				w.imap.removeFolder("Old");
+				if (change === "delete") {
+					await pressDelete(erases);
+					await run(w, lastEvent(w, "MAILBOX_DELETE"));
+				} else {
+					await w.client.mailboxQueue.renameMailbox(
+						old.mailboxId,
+						"New",
+						w.account.accountId,
+					);
+					await run(w, lastEvent(w, "MAILBOX_RENAME"));
+				}
+
+				const failed = await mailbox(w, old.mailboxId);
+				assert.equal(failed?.syncStatus, MailboxSyncStatus.failed);
+
+				await w.client.mailbox.delete(w.account.accountId, old.mailboxId);
+				await processEvent(move as never, w.ctx(), 1, async () => 3);
+				const row = await w.row(inInbox.messageId);
+				assert.deepEqual([row?.uid, row?.status], [inInbox.uid, "active"]);
+			});
+		}
+
 		for (const elsewhere of [
 			"a move between other folders",
 			"a copy between other folders",

@@ -306,7 +306,7 @@ jobs:
       - name: Collect stack logs
         if: failure()
         env:
-          E2E_LOGS_TAIL: "400"
+          E2E_LOGS_TAIL: "20000"
         run: npm run e2e:dev:logs >e2e-dev-stack.log 2>&1
 
       - name: Upload diagnostics

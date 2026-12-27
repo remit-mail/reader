@@ -1,5 +1,6 @@
 import { readConfigDocument } from "@remit/config-format/read";
 import {
+	type AccountAsRead,
 	type ConfigImportItem,
 	type ConfigImportUnresolvedRefItem,
 	type CreateMailboxResult,
@@ -28,7 +29,7 @@ export interface ConfigBinderRepositories {
 		IConfigImportRepository,
 		"listByAccountConfig" | "replaceRef"
 	>;
-	accountSetting: Pick<IAccountSettingRepository, "upsert">;
+	accountSetting: Pick<IAccountSettingRepository, "upsertOfAccount">;
 	filter: Pick<
 		IFilterRepository,
 		"listByAccountConfig" | "settleAwaitedFolder" | "update"
@@ -89,9 +90,10 @@ type RefState =
 export const bindImportedFolders = async (
 	deps: ConfigBinderDeps,
 	accountConfigId: string,
-	accountId: string,
+	account: AccountAsRead,
 ): Promise<BindResult> => {
 	const { repositories } = deps;
+	const { accountId } = account;
 	const result: BindResult = {
 		bound: 0,
 		dropped: 0,
@@ -186,7 +188,14 @@ export const bindImportedFolders = async (
 				result.dropped++;
 				continue;
 			}
-			await bindSetting(deps, accountConfigId, ref, state.mailboxId, document);
+			await bindSetting(
+				deps,
+				accountConfigId,
+				account,
+				ref,
+				state.mailboxId,
+				document,
+			);
 			await replaceRef(null);
 			result.bound++;
 		}
@@ -301,6 +310,7 @@ const refStateOf = (
 const bindSetting = async (
 	deps: ConfigBinderDeps,
 	accountConfigId: string,
+	account: AccountAsRead,
 	ref: ConfigImportUnresolvedRefItem,
 	mailboxId: string,
 	document: BoundDocument,
@@ -309,7 +319,7 @@ const bindSetting = async (
 	if (ref.kind === ConfigImportRefKind.FolderRole) {
 		await deps.appointFolderRole(
 			accountConfigId,
-			ref.accountId,
+			account,
 			ref.target,
 			mailboxId,
 			ref.folderPath,
@@ -331,7 +341,7 @@ const bindSetting = async (
 	if (!override) return;
 
 	if (override.displayName !== "") {
-		await repositories.accountSetting.upsert({
+		await repositories.accountSetting.upsertOfAccount(account, {
 			accountConfigId,
 			name: composeSettingName(
 				AccountSettingName.MailboxDisplayName,
@@ -341,7 +351,7 @@ const bindSetting = async (
 		});
 	}
 	if (override.muted !== null) {
-		await repositories.accountSetting.upsert({
+		await repositories.accountSetting.upsertOfAccount(account, {
 			accountConfigId,
 			name: composeSettingName(AccountSettingName.MailboxMuted, mailboxId),
 			value: { kind: "MutedFlag", value: override.muted },

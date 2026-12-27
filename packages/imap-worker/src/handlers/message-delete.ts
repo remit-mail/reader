@@ -129,14 +129,15 @@ export const handleMessageDelete = async (
 	// Empty Trash marks its rows `deleting` too, so a permanent delete asks for
 	// its own mark, at the folder and uid it was asked for: a newer delete of the
 	// same message has its own event. A cursor rebuild since gave the row another
-	// uid, and the checks below then give the mail back at that one. One queued by
+	// uid, and the checks below then give the mail back at that one. A folder that
+	// is gone can't say whether it was rebuilt first. One queued by
 	// the release before this mark existed carries no UIDVALIDITY, and its mark
 	// reads as Empty Trash's.
 	const { uid } = message;
 	const isRenumbered =
 		event.uidValidity !== undefined &&
-		source.kind === "present" &&
-		(isCursorRebuildNeeded(source.mailbox.cursorState) ||
+		(source.kind === "gone" ||
+			isCursorRebuildNeeded(source.mailbox.cursorState) ||
 			source.mailbox.uidValidity !== event.uidValidity);
 	const ownErase = {
 		status: MessageStatus.deleting,
@@ -534,6 +535,25 @@ export const handleMessageDelete = async (
 		await emitSettleResync();
 	};
 
+	// As in MESSAGE_MOVE: the row goes back to where it stood, and a sync finds it by
+	// its mail. A folder that is gone is also the server's answer to an erase that
+	// began, because its uid names no mail any more.
+	if (source.kind === "gone") {
+		eraseAnswered();
+		await handBackDelete(
+			MessageSyncStatus.abandoned,
+			{ metric: "message_delete_source_gone" },
+			"source mailbox no longer exists (deleted)",
+		);
+		if (destinationMailboxId) {
+			await emitMailboxResync(emit, {
+				accountId,
+				mailboxId: destinationMailboxId,
+			});
+		}
+		return;
+	}
+
 	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
 		await abandonDelete(
 			"Refused to delete: event was minted under an unknown contract",
@@ -556,18 +576,6 @@ export const handleMessageDelete = async (
 		account,
 		log,
 		async (credentials) => {
-			// The folder can be deleted between enqueue and this sync, leaving a
-			// queued event pointing at a gone row. The lookup then throws
-			// NotFoundError forever, and on the account's per-group FIFO that head
-			// message stalls the whole pipeline (issues #287, #289, #290). A deleted
-			// mailbox makes the delete moot: ack with a WARN.
-			if (source.kind === "gone") {
-				log.warn(
-					{ accountId, messageId, mailboxId },
-					"Skipping MESSAGE_DELETE: mailbox no longer exists (deleted)",
-				);
-				return;
-			}
 			const mailbox = source.mailbox;
 
 			const destination =

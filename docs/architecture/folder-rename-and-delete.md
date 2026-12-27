@@ -77,7 +77,9 @@ The messages go through `deleteMessageSubtree`, which deletes a message plus its
 
 The removal is ordered, batched and resumable rather than one transaction: on SQLite one transaction holds the process's only write slot for its whole duration. The row stays `deleting` and visible until the final commit, so a redelivery re-enters the handler, D10's guard sees the intent still standing, and the cleanup resumes where it stopped.
 
-A delete can be cut off after the folder went from the server, with some of its mail already removed here. The next folder sync finishes it, whether the row still says `deleting` or `failed`: the server has no selectable folder at the path, so the rest of the mail and the row go the same ordered way. When the folder is still on the server, the delete turns `failed` and the person can ask again (D7).
+A delete can be cut off after the folder went from the server, with some of its mail already removed here. The next folder sync finishes it while the row says `deleting` and no mail is on its way (D13): the server has no selectable folder at the path, so the rest of the mail and the row go the same ordered way. When the folder is still on the server, the delete turns `failed` and the person can ask again (D7).
+
+A delete that is `failed` is over, and says nothing about a folder that is gone later. So the sweep treats it as any other folder that is gone: only the folder's row goes, and the sync of the folder that has the mail now takes over the rows of that mail.
 
 ### D9. A surviving folder name is a successful delete
 
@@ -143,13 +145,17 @@ The delete records `deleting` first and looks after that, once. So nothing may s
 
 A copy row can stay behind when the same copy is asked twice at the same moment and both requests are refused, by the delete or by the queue. The second one claimed the row, so the first may not take it back, and the second can't know whether the first was sent. Both callers hear that the copy failed, and the folder waits for that row. The re-drive of stranded placements **reconciles** it. A copy that is already in the list is sent after all. One that the delete refused never got into the list, so its row is removed. Then the folder can go. No mail is lost.
 
-When another program has already deleted the folder on the server, there is nothing left to keep, and the delete settles as before.
+When another program has already deleted the folder on the server and no mail is on its way, there is nothing left to keep, and the delete settles as before.
+
+**With mail on its way, a folder that is gone was taken by another program,** because a delete of ours leaves such a folder alone. So neither a delete nor a rename takes its mail along then: the change ends as `failed`, by its own job or by the folder sync, and the folder sync treats the folder as any other that is gone. It first gives back the mail that was on its way out. A mail on its way in is left to its own move, which finds no folder and gives it back.
 
 ### D14. The sweep does not insert a row for a path a recorded rename already claims
 
 Between the server executing RENAME and the settle write, LIST returns the new path and no row is keyed to it. Without a guard the sweep would insert a second row with a fresh `mailboxId` and initial-sync the folder's mail into it. The sweep indexes its local rows a second time by `pendingPath` and skips the insert when a row claims the server's path, leaving it to the settle.
 
-When that settle never came, the sweep does it. The old path is gone, by the LIST and by a STATUS of its own, and a selectable folder stands at the target: then the rename happened, and the rows that recorded it take their new paths as in D15. This goes for `pending-rename` and for `failed-rename`, because a change that was given up may have happened too. The folder keeps its row, so its mail stays in the list, and filters and role appointments go on pointing at it. It runs before the sweep looks for folders that are gone, because removing the row would take all of that along.
+When that settle never came, the sweep does it. The old path is gone, by the LIST and by a STATUS of its own, and a selectable folder stands at the target: then the rename happened, and the rows that recorded it take their new paths as in D15. This goes for `pending-rename` and for `failed-rename`, because a change that was given up may have happened too. A subfolder that the server still lists at its old path did not move, so its row stays there. The folder keeps its row, so its mail stays in the list, and filters and role appointments go on pointing at it. It runs before the sweep looks for folders that are gone, because removing the row would take all of that along.
+
+Two paths prove no identity (D10). So the sweep marks the cursor of these rows as invalid before it settles them, and the next message sync compares every mail with its row, as it does after a new `UIDVALIDITY`. Until then the folder says nothing about mail that is seen in another folder.
 
 ### D15. The intent is atomic; the settle is not
 
@@ -192,7 +198,7 @@ So the delete is refused with **400**, and the error names what is bound and lin
 | T5 | `pending-rename` \| `failed-rename` | `synced` | Rename confirmed, by its own job or by the sweep (D14); per row (D15). From `failed-rename` only by the sweep. |
 | T6 | `pending-rename` | `failed-rename` | Rename failed for good or no job is left for it (D7); `fullPath` untouched, `pendingPath` kept so the UI can name the target. |
 | T7 | `synced` \| `failed-*` | `deleting` | Delete intent. |
-| T8 | `deleting` \| `failed-delete` | (no row) | Delete confirmed, by its own job or by the sweep (D8); the folder's local mail goes with it (D8). |
+| T8 | `deleting` | (no row) | Delete confirmed, by its own job or by the sweep (D8); the folder's local mail goes with it (D8). |
 | T9 | `deleting` | `failed-delete` | Delete failed for good or no job is left for it (D7); nothing to unwind, `fullPath` untouched. |
 | T10 | `failed-rename` | `synced` | User dismisses; `pendingPath` cleared. |
 | T11 | `failed-delete` | `synced` | User dismisses. |

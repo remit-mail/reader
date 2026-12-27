@@ -96,19 +96,19 @@ export const recordGivenUpChange = (
  */
 export const moveAppointmentLabels = (
 	accountSetting: IAccountSettingRepository,
-	{ accountConfigId, accountId }: AccountItem,
+	account: AccountItem,
 	renamed: RenamedFolder,
 	log: Logger,
 ): Promise<void> =>
 	refreshFolderAppointmentLabels(
 		accountSetting,
-		accountConfigId,
-		accountId,
+		account.accountConfigId,
+		account,
 		renamed,
 		renamed.delimiter,
 	).catch((error: unknown) => {
 		log.error(
-			{ accountId, ...renamed, error },
+			{ accountId: account.accountId, ...renamed, error },
 			"Renamed folder settled, but its role-appointment labels did not move",
 		);
 	});

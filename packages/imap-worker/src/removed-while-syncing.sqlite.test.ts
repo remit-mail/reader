@@ -396,7 +396,7 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 		assert.deepEqual(await removedAfterFirstFile(removeAndCleanUp), []);
 	});
 
-	it("keeps its files when it was imported again meanwhile", async () => {
+	it("keeps its files and rows when it was imported again meanwhile", async () => {
 		const late = await removedAfterFirstFile(async (w) => {
 			await removeAndCleanUp(w);
 			await importAgain(w);
@@ -408,6 +408,10 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 			);
 		});
 
-		assert.deepEqual(late.filter(isFile), []);
+		// The text to search by is the same mail's, and is saved before the job looks.
+		assert.deepEqual(
+			late.filter((one) => !one.startsWith("message_search_text ")),
+			[],
+		);
 	});
 });

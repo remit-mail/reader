@@ -6,12 +6,17 @@ import {
 } from "@remit/backend/folder-role-appointments";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
-import type { MailboxDeleteEvent, MailboxRenameEvent } from "../events.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
+import type {
+	MailboxDeleteEvent,
+	MailboxRenameEvent,
+	MessageMoveEvent,
+} from "../events.js";
+import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import {
 	processMailboxManagement,
 	recordGivenUpChange,
 } from "./mailbox-management.js";
+import { handleMessageMove } from "./message-move.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 
 /** Without INBOX a sync takes the server for one that is failing. */
@@ -188,7 +193,7 @@ describe("a folder sync finishes a rename that already happened on the server", 
 			await writeFolderRoleAppointment(
 				w.client.accountSetting,
 				accountConfigId,
-				accountId,
+				w.account,
 				"Archive",
 				work.mailboxId,
 				"Work",
@@ -258,6 +263,42 @@ describe("a folder sync finishes a rename that already happened on the server", 
 		assert.notEqual((await folder(w, mailboxId))?.fullPath, "Projects");
 	});
 
+	it("compares every mail with its row", async () => {
+		const w = await world();
+		const work = await w.folder("Work", { uidValidity: 5 });
+		await w.message(work);
+		await recordGivenUpChange(w.client, await ask.rename(w, work.mailboxId));
+		w.imap.removeFolder("Work");
+		w.imap.addFolder("Projects", { uidValidity: 5 });
+		w.imap.deliver("Projects", mail("<plan@example.com>", "Plan"));
+
+		await sync(w);
+		for (let round = 0; round < 2; round++) await w.sync(work.mailboxId);
+
+		const rows = await w.client.message.listAllByMailbox(work.mailboxId);
+		const [numbered, ...others] = rows.filter(({ uid }) => uid > 0);
+		assert.deepEqual(others, []);
+		const [listed] = await w.client.threadMessage.findAllByMessageId(
+			w.account.accountConfigId,
+			numbered.messageId,
+		);
+		assert.equal(listed.subject, "Plan");
+	});
+
+	it("leaves a subfolder where it is when the server still lists it there", async () => {
+		const w = await world();
+		const work = await w.folder("Work");
+		const child = await w.folder("Work/Clients");
+		await ask.rename(w, work.mailboxId);
+		w.imap.removeFolder("Work");
+		w.imap.addFolder("Projects");
+
+		await sync(w);
+
+		assert.equal((await folder(w, work.mailboxId))?.fullPath, "Projects");
+		assert.equal((await folder(w, child.mailboxId))?.fullPath, "Work/Clients");
+	});
+
 	it("leaves the name to the folder that already has it", async () => {
 		const w = await world();
 		const work = await w.folder("Work");
@@ -324,6 +365,87 @@ describe("a folder sync finishes a delete that already happened on the server", 
 		assert.deepEqual(
 			(await w.threadRows(listed.messageId)).map(({ mailboxId }) => mailboxId),
 			[archive.mailboxId],
+		);
+	});
+
+	it("treats a folder as any other once its delete has failed", async () => {
+		const w = await world();
+		const work = await w.folder("Work");
+		const { messageId } = await w.message(work);
+		await w.client.message.update(messageId, { category: "newsletter" });
+		await recordGivenUpChange(w.client, await ask.delete(w, work.mailboxId));
+		w.imap.renameFolder("Work", "Projects");
+
+		await sync(w);
+		const projects = (await folders(w)).find(
+			({ fullPath }) => fullPath === "Projects",
+		);
+		assert.ok(projects);
+		await w.sync(projects.mailboxId);
+
+		const row = await w.row(messageId);
+		assert.deepEqual(
+			[row?.mailboxId, row?.category],
+			[projects.mailboxId, "newsletter"],
+		);
+	});
+
+	it("gives back the mail that was on its way out, as for any other folder", async () => {
+		const w = await world();
+		const { accountConfigId, accountId } = w.account;
+		const archive = await w.folder("Archive");
+		const work = await w.folder("Work");
+		const { messageId } = await w.message(work);
+		await w.client.message.update(messageId, { category: "newsletter" });
+		await w.client.messageMove.moveMessage(
+			accountConfigId,
+			messageId,
+			archive.mailboxId,
+			accountId,
+			work.mailboxId,
+		);
+		await ask.delete(w, work.mailboxId);
+		w.imap.renameFolder("Work", "Projects");
+
+		await sync(w);
+		const projects = (await folders(w)).find(
+			({ fullPath }) => fullPath === "Projects",
+		);
+		assert.ok(projects);
+		await w.sync(projects.mailboxId);
+
+		const row = await w.row(messageId);
+		assert.deepEqual(
+			[row?.mailboxId, row?.status, row?.category],
+			[projects.mailboxId, "active", "newsletter"],
+		);
+	});
+
+	it("leaves the mail that was on its way in to its move, which gives it back", async () => {
+		const w = await world();
+		const { accountConfigId, accountId } = w.account;
+		const archive = await w.folder("Archive");
+		const work = await w.folder("Work");
+		const { messageId, uid } = await w.message(archive);
+		await w.client.messageMove.moveMessage(
+			accountConfigId,
+			messageId,
+			work.mailboxId,
+			accountId,
+			archive.mailboxId,
+		);
+		const move = w.queued().at(-1) as unknown as MessageMoveEvent;
+		await ask.delete(w, work.mailboxId);
+		w.imap.removeFolder("Work");
+
+		await sync(w);
+		await handleMessageMove(move, w.ctx(), 1);
+
+		assert.equal(await folder(w, work.mailboxId), undefined);
+		const row = await w.row(messageId);
+		assert.deepEqual(
+			[row?.mailboxId, row?.uid, row?.status],
+			[archive.mailboxId, uid, "active"],
 		);
 	});
 });
