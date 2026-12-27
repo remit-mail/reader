@@ -2541,6 +2541,42 @@ prune_host_files() {
 	done
 }
 
+# Every release leaves about 400 MB of images, so what is older than the version
+# this one can go back to goes. Never by force: Docker and Podman both refuse an
+# image that a container is made from, unless it has a second tag, which is why
+# the images in use are left out here as well. HELPER_IMAGE starts the container
+# that replaces the updater next.
+#
+# A second Remit has the same images, and the ones it needs to go back have no
+# container. It keeps its volumes through a `remit down`, so while there are any,
+# every image stays. So does a tag that no release has, because it can be a
+# person's own build.
+prune_images() {
+	# Installing the same version again doesn't say which one came before it.
+	[ "$RUN_FROM" != "$RUN_TARGET" ] || return 0
+	_pi_volumes=$(capped_run "$PROBE_RUN_TIMEOUT" docker volume ls -q) || return 0
+	if printf '%s\n' "$_pi_volumes" | grep '_message_storage$' |
+		grep -qvxF "$(compose_project)_message_storage"; then
+		return 0
+	fi
+	_pi_used=$(capped_run "$PROBE_RUN_TIMEOUT" docker ps -a --format '{{.Image}}') || return 0
+	_pi_all=$(capped_run "$PROBE_RUN_TIMEOUT" docker image ls --format '{{.Repository}}:{{.Tag}}') || return 0
+	_pi_repos=$(release_images)
+	_pi_old=""
+	for _pi in $_pi_all; do
+		_pi_tag=${_pi##*:}
+		case "$_pi_tag" in "$RUN_FROM" | "$RUN_TARGET") continue ;; esac
+		[ "$_pi_tag" = latest ] || version_valid "$_pi_tag" || continue
+		printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}" || continue
+		if printf '%s\n' "$HELPER_IMAGE" "$_pi_used" | grep -qxF "$_pi"; then continue; fi
+		_pi_old="$_pi_old $_pi"
+	done
+	[ -n "$_pi_old" ] || return 0
+	# shellcheck disable=SC2086 # a list of images, split on purpose
+	capped_run "$HELPER_RUN_TIMEOUT" docker image rm $_pi_old >/dev/null ||
+		printf '%s: not every image of an older version could be removed; the next successful update will try again.\n' "$PROG" >&2
+}
+
 # --- running schema version (reader#242) ------------------------------------
 #
 # The instance's schema version is how many migrations have been applied, read
@@ -3061,11 +3097,12 @@ commit_run() {
 	terminate succeeded "$_verdict" "remit logs backend"
 	# Housekeeping, and last of the work: the verdict is durable before a single
 	# byte is deleted. This run's snapshot and the previous release's images are
-	# retained until the next successful update; every earlier run's snapshot
-	# goes. Before the self-replace, not after — the prune drives a helper
-	# container this one starts, and replace_updater recreates the container this
-	# wrapper is running in.
+	# retained until the next successful update; every earlier run's snapshot and
+	# every older image goes. Before the self-replace, not after — the prune drives
+	# a helper container this one starts, and replace_updater recreates the
+	# container this wrapper is running in.
 	prune_snapshots "$RUN_ID"
+	prune_images
 	replace_updater succeeded "$_verdict"
 }
 
