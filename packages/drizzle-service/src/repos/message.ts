@@ -439,7 +439,14 @@ export const strandedPlacementCondition = (
 		or(
 			and(
 				eq(messageTable.status, "moving"),
-				inList(messageTable.originalMailboxId, mailboxIds),
+				or(
+					inList(messageTable.originalMailboxId, mailboxIds),
+					// Without its source folder, only the destination says whose move it is.
+					and(
+						inList(messageTable.mailboxId, mailboxIds),
+						sql`not exists (select 1 from ${mailboxTable} where ${mailboxTable.mailboxId} = ${messageTable.originalMailboxId})`,
+					),
+				),
 				isNotNull(messageTable.originalUid),
 			),
 			and(
