@@ -66,11 +66,13 @@ const savedValue = <N extends (typeof CLASSIFICATION_SETTING_NAMES)[number]>(
 	return row ? parseAccountSettingValue(name, row.value).value : undefined;
 };
 
-/** A key saved before keys carried a base URL is for the one in use. */
+/** A key saved before keys carried a base URL counts only for a saved one: never send it to the preset's own. */
 const isKeyFor = (
 	{ ciphertext }: Partial<SavedClassificationApiKey>,
+	savedBaseUrl: string | undefined,
 	baseUrl: string,
-): boolean => (ciphertext?.baseUrl ?? baseUrl) === baseUrl;
+): boolean =>
+	ciphertext === undefined || (ciphertext.baseUrl ?? savedBaseUrl) === baseUrl;
 
 export const savedClassificationApiKey = (
 	rows: readonly ClassificationSettingRow[],
@@ -95,9 +97,11 @@ export const resolveClassificationWith = <
 		return { state: "UnknownPreset", presetId };
 	}
 	const preset = CLASSIFICATION_PRESETS[presetId];
-	const baseUrl =
-		savedValue(rows, AccountSettingName.ClassificationBaseUrl) ??
-		preset.defaultBaseUrl;
+	const savedBaseUrl = savedValue(
+		rows,
+		AccountSettingName.ClassificationBaseUrl,
+	);
+	const baseUrl = savedBaseUrl ?? preset.defaultBaseUrl;
 	if (baseUrl === undefined) {
 		return {
 			state: "Unrunnable",
@@ -106,7 +110,9 @@ export const resolveClassificationWith = <
 		};
 	}
 	const apiKey =
-		savedApiKey && isKeyFor(savedApiKey, baseUrl) ? savedApiKey : undefined;
+		savedApiKey && isKeyFor(savedApiKey, savedBaseUrl, baseUrl)
+			? savedApiKey
+			: undefined;
 	if (preset.needsKey && apiKey === undefined) {
 		return {
 			state: "Unrunnable",

@@ -134,6 +134,13 @@ describe("resolveClassification", () => {
 		}
 	});
 
+	it("does not send a key without a base URL to the preset's own", () => {
+		assert.deepEqual(
+			resolveClassification([preset(ClassificationPresetId.Jev), apiKey()]),
+			JEV_WITHOUT_KEY,
+		);
+	});
+
 	it("cannot run a preset with no base URL from anywhere", () => {
 		assert.deepEqual(
 			resolveClassification([

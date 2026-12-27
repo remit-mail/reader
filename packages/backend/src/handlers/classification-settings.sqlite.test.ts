@@ -279,20 +279,26 @@ describe("a saved classification provider", () => {
 		assert.equal((await configured()).baseUrl, "https://own.example");
 	});
 
-	it("saved by an earlier version keeps working until its base URL changes", async () => {
-		await saveJev();
+	it("saved by an earlier version keeps working until its saved base URL changes", async () => {
+		await patch({
+			classificationPresetId: ClassificationPresetId.Jev,
+			classificationBaseUrl: "https://own.example",
+			classificationApiKey: JEV_KEY,
+		});
 		await storeKeyAsEarlierVersion();
 
 		const other = await patch({ classificationModel: "jev-2" });
 
 		assert.equal(other.statusCode, 200, other.body);
-		assert.equal((await configured()).baseUrl, "https://api.typesafe.ai");
+		assert.equal((await configured()).baseUrl, "https://own.example");
 
-		const moved = await patch({ classificationBaseUrl: "https://own.example" });
+		const moved = await patch({
+			classificationBaseUrl: "https://moved.example",
+		});
 
 		assert.equal(moved.statusCode, 400);
 		assert.match(moved.body, /classification_api_key_required/);
-		assert.equal((await configured()).baseUrl, "https://api.typesafe.ai");
+		assert.equal((await configured()).baseUrl, "https://own.example");
 	});
 
 	it("is cleared with every classification setting, so classification is off", async () => {
