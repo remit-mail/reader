@@ -161,8 +161,9 @@ export const handleEmptyTrash = async (
 	/**
 	 * The row, held against a move, or nothing when this sweep may not erase its
 	 * mail. The press marked what stood in Trash. Any other row came after it and
-	 * is marked here, unless the user confirmed only what was marked. A mail with
-	 * a permanent delete of its own is that delete's to erase.
+	 * is marked here, unless the user confirmed only what was marked. One whose copy
+	 * was given up since the press stays, because the user counted on the copy. A mail
+	 * with a permanent delete of its own is that delete's to erase.
 	 */
 	const hold = async (
 		message: MessageItem,
@@ -170,7 +171,8 @@ export const handleEmptyTrash = async (
 		if (awaitsOwnErase(message) && !isBeingErased(message)) return undefined;
 		if (
 			message.status === MessageStatus.active &&
-			event.schemaVersion === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
+			(event.schemaVersion === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION ||
+				message.abandonedMutation === MessageMutation.copy)
 		) {
 			return undefined;
 		}

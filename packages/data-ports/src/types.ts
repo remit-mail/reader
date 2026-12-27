@@ -756,7 +756,12 @@ export type PlacementPredicate = {
 export type PlacementTransitionInput = {
 	status?: MessageItem["status"];
 	syncStatus?: MessageItem["syncStatus"];
-	abandonedMutation?: MessageItem["abandonedMutation"];
+	/**
+	 * `Nothing`: no change of the person was given up here, which is `none`, except
+	 * that a row that says `copy` goes on saying it. Only a new request of the person
+	 * writes `none` over that.
+	 */
+	abandonedMutation?: MessageItem["abandonedMutation"] | "Nothing";
 	mailboxId?: string;
 	uid?: number;
 	originalMailboxId?: string | null;

@@ -510,6 +510,26 @@ describe("a copy that was not made", () => {
 		);
 	});
 
+	it("still shows when a move of the original goes back without a refusal", async () => {
+		const a = await arrange();
+		const archive = await a.w.folder("Archive");
+		await a.w.client.messageMove.moveMessage(
+			a.w.account.accountConfigId,
+			a.sourceMessageId,
+			archive.mailboxId,
+			a.w.account.accountId,
+			a.inboxId,
+		);
+		const move = next<MessageMoveEvent>(a);
+		a.w.imap.setUidValidity("INBOX", 2);
+
+		await run(a);
+		await handleMessageMove(move, a.w.ctx(), 1);
+
+		await assertNotMade(a);
+		assert.equal((await a.w.row(a.sourceMessageId))?.mailboxId, a.inboxId);
+	});
+
 	it("keeps the original in its folder when a permanent delete of it waits", async () => {
 		const a = await arrange();
 		await a.w.client.messageMove.deleteMessages(

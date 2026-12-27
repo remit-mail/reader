@@ -28,6 +28,7 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import type { ConnectionStateValue } from "../with-oauth-lifecycle.js";
+import { showCopyNotMade } from "./copy-not-made.js";
 import { FLAG_PUSH_TIME_LIMIT_MS, handleFlagPush } from "./flag-push.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
@@ -970,6 +971,19 @@ describe("a flag change that waited", () => {
 });
 
 describe("a placement move push", () => {
+	it("keeps saying that a copy of the mail was not made", async () => {
+		const a = await arrange();
+		await showCopyNotMade(a.w.client.message, a.message.messageId);
+
+		await pushMove(a, await moveToJunk(a));
+
+		await assertMovedOnce(a);
+		assert.equal(
+			(await a.w.row(a.message.messageId))?.abandonedMutation,
+			MessageMutation.copy,
+		);
+	});
+
 	it("moves the message on the server, settles the row and clears the marker", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);

@@ -386,7 +386,7 @@ export class PlacementMoveService {
 				mailboxId: destinationMailboxId,
 				status: MessageStatus.moving,
 				syncStatus: MessageSyncStatus.pending,
-				abandonedMutation: MessageMutation.none,
+				abandonedMutation: "Nothing",
 				originalMailboxId: sourceMailboxId,
 				originalUid: message.uid,
 				listedAt: { mailboxId: destinationMailboxId, uid: message.uid },
