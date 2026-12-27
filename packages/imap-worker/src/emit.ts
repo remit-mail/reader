@@ -43,6 +43,8 @@ const SYNC_MESSAGES_PENDING_TTL_SECONDS = 300;
 const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 	switch (type) {
 		case "SYNC_MAILBOXES":
+		case "MOVE_MAIL":
+		case "ERASE_MAIL":
 			return fifo(queues.mailboxes);
 		case "SYNC_MESSAGES":
 			return fifo(queues.messages);

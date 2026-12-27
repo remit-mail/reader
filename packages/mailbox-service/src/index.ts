@@ -52,6 +52,7 @@ export {
 	type ResolveExhaustedBodySyncResult,
 	resolveExhaustedBodySyncFailures,
 } from "./body-sync-terminal.js";
+export { type ChangeMailDeps, eraseMails, moveMails } from "./change-mail.js";
 export {
 	CLASSIFICATION_LABEL_NAMES,
 	type ClassificationLabelDeps,

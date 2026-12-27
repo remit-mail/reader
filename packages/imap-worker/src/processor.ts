@@ -4,11 +4,13 @@ import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
 import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js";
 import { handleEmptyTrash } from "./handlers/empty-trash.js";
+import { handleEraseMail } from "./handlers/erase-mail.js";
 import { handleFlagPush } from "./handlers/flag-push.js";
 import { processMailboxManagement } from "./handlers/mailbox-management.js";
 import { handleMessageCopy } from "./handlers/message-copy.js";
 import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
+import { handleMoveMail } from "./handlers/move-mail.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
 import { sendCalendarChange } from "./handlers/send-calendar-change.js";
 import { syncCalendar } from "./handlers/sync-calendar.js";
@@ -69,6 +71,10 @@ const handleEvent = async (
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
 			return processMailboxManagement(event, ctx, receiveCount, deliveryLimit);
+		case "MOVE_MAIL":
+			return handleMoveMail(event, ctx, receiveCount);
+		case "ERASE_MAIL":
+			return handleEraseMail(event, ctx, receiveCount);
 		case "MESSAGE_DELETE":
 			return handleMessageDelete(event, ctx, receiveCount);
 		case "MESSAGE_MOVE":

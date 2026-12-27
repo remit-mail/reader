@@ -175,6 +175,12 @@ export type SightingVerdict =
 	| { kind: "NewMail" }
 	| { kind: "NotYet" };
 
+/** A server can show a mail in its new folder just before the old one lets go of it. */
+const isOnItsWayTo = (
+	{ mailboxId, listedIn }: IdentityCandidate,
+	folder: SightingFolder,
+): boolean => mailboxId !== listedIn && listedIn === folder.mailboxId;
+
 export const resolveSighting = (
 	mail: SightedMail,
 	rows: readonly IdentityCandidate[],
@@ -210,7 +216,9 @@ export const resolveSighting = (
 	);
 	if (
 		candidates.some(
-			(row) => isPlacementUnsettled(row) && !departed.includes(row),
+			(row) =>
+				(isPlacementUnsettled(row) || isOnItsWayTo(row, folder)) &&
+				!departed.includes(row),
 		)
 	) {
 		return { kind: "NotYet" };

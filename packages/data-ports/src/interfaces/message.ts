@@ -3,6 +3,7 @@ import type {
 	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
+	MailPlace,
 	MailWithoutFolder,
 	MailWithoutText,
 	MessageDescription,
@@ -213,6 +214,37 @@ export interface IMessageRepository {
 			Pick<ClassifierStatsItem["corrections"], "spamReportedNotJunk">
 	>;
 	describe(messageId: string): Promise<MessageDescription>;
+	/** Where the server has these mails, and where they are listed. */
+	placesOf(messageIds: readonly string[]): Promise<MailPlace[]>;
+	/**
+	 * List a mail in another folder. That is all a move writes: the server still has the
+	 * mail where the row says. Only while `from` lists it, no erase of it was confirmed
+	 * and neither folder is being deleted. Resolves `false` when nothing was written.
+	 */
+	listIn(messageId: string, from: string, to: string): Promise<boolean>;
+	/** The server moved a mail. Its listing stays as the person wants it by now. */
+	saveMoved(
+		messageId: string,
+		from: Pick<MailPlace, "mailboxId" | "uid">,
+		to: Pick<MailPlace, "mailboxId" | "uid">,
+	): Promise<boolean>;
+	/**
+	 * List a mail where the server has it, while `listedIn` still lists it. `notMade`
+	 * says which change the person hears was not made.
+	 */
+	listBack(
+		messageId: string,
+		listedIn: string,
+		notMade: "none" | "move" | "delete",
+	): Promise<boolean>;
+	/**
+	 * Take confirmed mails off the list, so that the next erase of this folder takes
+	 * them. Only those that the folder lists and the server has there. Resolves with
+	 * their ids. A mail that the server shows elsewhere later is listed again.
+	 */
+	hide(mailboxId: string, messageIds: readonly string[]): Promise<string[]>;
+	/** The mails of this folder whose erase was confirmed, see {@link hide}. */
+	listHidden(mailboxId: string): Promise<MailPlace[]>;
 	updateUid(
 		messageId: string,
 		newUid: number,

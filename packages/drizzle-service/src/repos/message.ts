@@ -2,6 +2,7 @@ import {
 	type CreateMessageInput,
 	type IdentityCandidate,
 	type IMessageRepository,
+	type MailPlace,
 	type MessageDescription,
 	type MessageItem,
 	NOT_CHECKED,
@@ -1384,7 +1385,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	}
 
 	async hasPlacementOnTheWay(mailboxId: string): Promise<boolean> {
-		const rows = await this.db
+		const old = await this.db
 			.select({ messageId: messageTable.messageId })
 			.from(messageTable)
 			.where(
@@ -1394,6 +1395,18 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						isLeaving(mailboxId),
 						and(eq(messageTable.mailboxId, mailboxId), not(ownsItsUid)),
 					),
+				),
+			)
+			.limit(1);
+		if (old.length > 0) return true;
+		const rows = await this.places()
+			.where(
+				and(
+					or(
+						eq(messageTable.mailboxId, mailboxId),
+						eq(threadMessageTable.mailboxId, mailboxId),
+					),
+					ne(messageTable.mailboxId, threadMessageTable.mailboxId),
 				),
 			)
 			.limit(1);
@@ -1576,6 +1589,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				message: messageTable,
 				facts: mailFacts,
 				folder: mailboxTable.syncStatus,
+				listedIn: threadMessageTable.mailboxId,
 			})
 			.from(found)
 			.crossJoin(messageTable)
@@ -1614,11 +1628,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const byId = new Map(
-			rows.map(({ message, facts, folder }) => [
+			rows.map(({ message, facts, folder, listedIn }) => [
 				message.messageId,
 				{
 					...toMessageItem(message),
 					...toMailFacts(facts),
+					listedIn: listedIn ?? undefined,
 					folderIsGone: folder === null || folder === MailboxSyncStatus.gone,
 				},
 			]),
@@ -1949,8 +1964,16 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				this.db
 					.select({ messageId: messageTable.messageId })
 					.from(messageTable)
+					.innerJoin(
+						threadMessageTable,
+						and(
+							eq(threadMessageTable.messageId, messageTable.messageId),
+							eq(threadMessageTable.mailboxId, messageTable.mailboxId),
+						),
+					)
 					.where(
 						and(
+							notInArray(messageTable.abandonedMutation, ["move", "delete"]),
 							eq(messageTable.messageId, messageId),
 							...placementTerms(claim.from),
 							eq(messageTable.status, "active"),
@@ -2068,6 +2091,185 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		}
 		const [placed] = await this.batch([row, ...writes]);
 		return placed.length > 0;
+	}
+
+	private places() {
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uid: messageTable.uid,
+				listedIn: threadMessageTable.mailboxId,
+				isHidden: threadMessageTable.isDeleted,
+			})
+			.from(messageTable)
+			.innerJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.$dynamic();
+	}
+
+	async placesOf(messageIds: readonly string[]): Promise<MailPlace[]> {
+		return this.places().where(inList(messageTable.messageId, messageIds));
+	}
+
+	async listIn(messageId: string, from: string, to: string): Promise<boolean> {
+		const isListedThere = and(
+			eq(threadMessageTable.messageId, messageId),
+			eq(threadMessageTable.mailboxId, from),
+			eq(threadMessageTable.isDeleted, false),
+			sql`NOT EXISTS (SELECT 1 FROM ${mailboxTable} WHERE ${inArray(mailboxTable.mailboxId, [from, to])} AND ${mailboxTable.syncStatus} = ${MailboxSyncStatus.deleting})`,
+		) as SQL;
+		return this.relist(
+			messageId,
+			{ abandonedMutation: "none", originalMailboxId: from },
+			{ mailboxId: to },
+			isListedThere,
+		);
+	}
+
+	async listBack(
+		messageId: string,
+		listedIn: string,
+		notMade: "none" | "move" | "delete",
+	): Promise<boolean> {
+		return this.relist(
+			messageId,
+			{ abandonedMutation: notMade },
+			{
+				mailboxId: sql`(select ${messageTable.mailboxId} from ${messageTable} where ${messageTable.messageId} = ${messageId})`,
+				isDeleted: false,
+			},
+			and(
+				eq(threadMessageTable.messageId, messageId),
+				eq(threadMessageTable.mailboxId, listedIn),
+			) as SQL,
+		);
+	}
+
+	/** Writes a mail and its listing in one commit, only while the listing is `as` read. */
+	private async relist(
+		messageId: string,
+		mail: { abandonedMutation: "none" | "move" | "delete" } & {
+			originalMailboxId?: string;
+		},
+		listing: { mailboxId: string | SQL; isDeleted?: boolean },
+		as: SQL,
+	): Promise<boolean> {
+		const updatedAt = Date.now();
+		const [, listed] = await this.batch([
+			this.db
+				.update(messageTable)
+				.set({ ...mail, updatedAt })
+				.where(
+					and(
+						eq(messageTable.messageId, messageId),
+						exists(
+							this.db
+								.select({ one: sql`1` })
+								.from(threadMessageTable)
+								.where(as),
+						),
+					),
+				),
+			this.db
+				.update(threadMessageTable)
+				.set({ ...listing, updatedAt })
+				.where(as)
+				.returning({ threadMessageId: threadMessageTable.threadMessageId }),
+		] as const);
+		await this.search.sync(listed.map((row) => row.threadMessageId));
+		return listed.length > 0;
+	}
+
+	async saveMoved(
+		messageId: string,
+		from: Pick<MailPlace, "mailboxId" | "uid">,
+		to: Pick<MailPlace, "mailboxId" | "uid">,
+	): Promise<boolean> {
+		const moved = await this.db
+			.update(messageTable)
+			.set({ mailboxId: to.mailboxId, uid: to.uid, updatedAt: Date.now() })
+			.where(
+				and(
+					eq(messageTable.messageId, messageId),
+					eq(messageTable.mailboxId, from.mailboxId),
+					eq(messageTable.uid, from.uid),
+				),
+			)
+			.returning({ messageId: messageTable.messageId });
+		return moved.length > 0;
+	}
+
+	async hide(
+		mailboxId: string,
+		messageIds: readonly string[],
+	): Promise<string[]> {
+		const hidden: { messageId: string; threadMessageId: string }[] = [];
+		for (const batch of chunk(messageIds, MAIL_ERASE_BATCH_SIZE)) {
+			const rows = await this.db
+				.update(threadMessageTable)
+				.set({ isDeleted: true, updatedAt: Date.now() })
+				.where(
+					and(
+						inList(threadMessageTable.messageId, batch),
+						eq(threadMessageTable.mailboxId, mailboxId),
+						inArray(
+							threadMessageTable.messageId,
+							this.db
+								.select({ messageId: messageTable.messageId })
+								.from(messageTable)
+								.where(
+									and(
+										inList(messageTable.messageId, batch),
+										eq(messageTable.mailboxId, mailboxId),
+									),
+								),
+						),
+					),
+				)
+				.returning({
+					messageId: threadMessageTable.messageId,
+					threadMessageId: threadMessageTable.threadMessageId,
+				});
+			hidden.push(...rows);
+		}
+		await this.search.sync(hidden.map((row) => row.threadMessageId));
+		return hidden.map(({ messageId }) => messageId);
+	}
+
+	/** A number that another row has too, and that the person sees or wants, is left out. */
+	async listHidden(mailboxId: string): Promise<MailPlace[]> {
+		const other = alias(messageTable, "other");
+		const otherListing = alias(threadMessageTable, "other_listing");
+		return this.places().where(
+			and(
+				eq(messageTable.mailboxId, mailboxId),
+				gt(messageTable.uid, 0),
+				eq(threadMessageTable.mailboxId, mailboxId),
+				eq(threadMessageTable.isDeleted, true),
+				notExists(
+					this.db
+						.select({ one: sql`1` })
+						.from(other)
+						.innerJoin(
+							otherListing,
+							eq(otherListing.messageId, other.messageId),
+						)
+						.where(
+							and(
+								eq(other.mailboxId, mailboxId),
+								eq(other.uid, messageTable.uid),
+								or(
+									eq(otherListing.isDeleted, false),
+									ne(otherListing.mailboxId, mailboxId),
+								),
+							),
+						),
+				),
+			),
+		);
 	}
 
 	async updateUid(

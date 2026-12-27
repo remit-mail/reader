@@ -148,6 +148,8 @@ export type IdentityCandidate = Pick<
 	> & {
 		/** The mail's own Date. Without one, `sentDate` is when the server got the mail. */
 		dateRaw?: string;
+		/** The folder that lists the mail, see {@link MailPlace}. */
+		listedIn?: string;
 		/** The folder of this row was removed or renamed elsewhere, so the row stands nowhere. */
 		folderIsGone: boolean;
 	};
@@ -507,6 +509,21 @@ export interface SightedMailWrite {
 	references: MessageReferenceInput[];
 	addresses: Omit<CreateEnvelopeAddressInput, "messageId">[];
 	bodyParts: BodyPartUpsertInput[];
+}
+
+/**
+ * Where the mail server has a mail, and where the person sees it. The two differ while
+ * a move waits, and nothing else says so.
+ */
+export interface MailPlace {
+	messageId: string;
+	/** The folder and the number that the mail server has it at. */
+	mailboxId: string;
+	uid: number;
+	/** The folder that lists it. */
+	listedIn: string;
+	/** The person confirmed that it is erased from the folder that lists it. */
+	isHidden: boolean;
 }
 
 /** The flags that a sync read from the server, as changes to what is stored. */
