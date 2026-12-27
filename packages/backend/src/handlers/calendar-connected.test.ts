@@ -489,6 +489,28 @@ describe("a new event that is saved again with its own id", () => {
 		);
 	});
 
+	it("stays in remit's own calendar when the second try is for a connected one", async () => {
+		const own = await client.calendarCollection.createExclusive({
+			accountConfigId: caller.identity.accountConfigId,
+			urlSegment: "work",
+			displayName: "Work",
+			source: "UserCreated",
+		});
+		assert.ok(own);
+		const { calendarObjectId } = await made({ calendarId: own.calendarId });
+
+		for (const summary of ["Planning", "Retro"]) {
+			const again = await made({ summary });
+			assert.equal(again.calendarId, own.calendarId);
+			assert.deepEqual(
+				(await storedIn(own)).map((one) => [one.calendarObjectId, one.summary]),
+				[[calendarObjectId, summary]],
+			);
+		}
+		assert.deepEqual(await storedIn(calendar), []);
+		assert.deepEqual(jobs, []);
+	});
+
 	it("is there once when two tries for two calendars run at once", async () => {
 		const other = await connect({ remoteCalendarId: "other@example.com" });
 		overtakeWith(async () => {

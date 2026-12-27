@@ -716,15 +716,18 @@ export interface ScheduledWrite<T> {
 /**
  * Saves an edit and queues the messages it owes. In a connected calendar the
  * provider tells the guests, so remit mails nobody.
+ *
+ * An `object` of another calendar moves: the same commit takes it out there, and
+ * the place it goes to has to be empty.
  */
 const saveEdit = async (
 	deps: CalendarEventDeps,
 	collection: CalendarCollectionItem,
 	object: CalendarObjectItem | null,
-	writes: EventWrite[],
+	edits: EventWrite[],
 	part: EditedPart,
 	sends: SchedulingSends<Organizer> | null,
-	/** The other places that must be as they were read. */
+	/** The other places that a new event must not be in. */
 	elsewhere: readonly ReadPlace[] = [],
 ): Promise<
 	CalendarOutcome<{
@@ -732,6 +735,19 @@ const saveEdit = async (
 		sends: CalendarSchedulingSend[];
 	}>
 > => {
+	const { accountConfigId, calendarId } = collection;
+	const from =
+		object && object.calendarId !== calendarId ? placeOf(object) : null;
+	const writes = from
+		? [
+				...edits,
+				deleteCalendarObjectWrite({
+					accountConfigId,
+					calendarId: from.calendarId,
+					calendarObjectId: from.calendarObjectId,
+				}),
+			]
+		: edits;
 	if (isConnected(collection)) {
 		const [write, ...others] = writes;
 		if (!write || others.length > 0) {
@@ -743,17 +759,19 @@ const saveEdit = async (
 			object,
 			write,
 			part,
-			elsewhere.map((place) =>
-				requireAsRead(collection.accountConfigId, place),
-			),
+			elsewhere.map((place) => requireAsRead(accountConfigId, place)),
 		);
 		if (!stored.ok) return stored;
 		const written = await readWritten(deps, writes);
 		return { ok: true, value: { written, sends: [] } };
 	}
-	const { accountConfigId, calendarId } = collection;
 	const places = [
-		{ calendarId, calendarObjectId: resourceIdOf(writes[0]), object },
+		{
+			calendarId,
+			calendarObjectId: resourceIdOf(writes[0]),
+			object: from ? null : object,
+		},
+		...(from ? [from] : []),
 		...elsewhere,
 	];
 	const commit = () => commitEdit(deps, accountConfigId, places, writes);
@@ -1063,12 +1081,6 @@ const settleAnsweredSuggestions = async (
 	);
 };
 
-const removalOf = (
-	{ accountConfigId }: CalendarCollectionItem,
-	{ calendarId, calendarObjectId }: CalendarObjectItem,
-): DeleteCalendarObjectWrite =>
-	deleteCalendarObjectWrite({ accountConfigId, calendarId, calendarObjectId });
-
 /** Moves an event with the bytes it has, so its guests are owed nothing. */
 const moveUnchanged = async (
 	deps: CalendarEventDeps,
@@ -1083,11 +1095,10 @@ const moveUnchanged = async (
 	const saved = await saveEdit(
 		deps,
 		target,
-		null,
-		[...prepared.value, removalOf(target, object)],
+		object,
+		prepared.value,
 		{ kind: CalendarChangeKind.Put, recurrenceId: "" },
 		null,
-		[placeOf(object)],
 	);
 	if (!saved.ok) return saved;
 	return { ok: true, value: saved.value.written[0] };
@@ -1237,8 +1248,8 @@ export const updateCalendarEventFor = async (
 	const saved = await saveEdit(
 		deps,
 		target,
-		moves ? null : object,
-		moves ? [...prepared.value, removalOf(target, object)] : prepared.value,
+		object,
+		prepared.value,
 		part,
 		await planUpdateSends(
 			planned.value,
@@ -1250,7 +1261,6 @@ export const updateCalendarEventFor = async (
 			request.scope,
 			part.recurrenceId,
 		),
-		moves ? [placeOf(object)] : [],
 	);
 	if (!saved.ok) return saved;
 	const { written, sends } = saved.value;
