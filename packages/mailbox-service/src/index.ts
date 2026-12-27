@@ -241,7 +241,6 @@ export {
 	validateMailboxPath,
 } from "./mailbox-management.js";
 export {
-	EVERY_MAILBOX_STATE,
 	isFolderMutationInFlight,
 	isMailboxMutationInFlight,
 } from "./mailbox-presence.js";
@@ -257,6 +256,7 @@ export {
 } from "./mailbox-queue.js";
 export type { RenamedFolder } from "./mailbox-rename-settle.js";
 export {
+	isReadToTheEnd,
 	MailboxSyncService,
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";

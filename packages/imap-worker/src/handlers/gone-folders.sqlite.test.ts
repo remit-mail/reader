@@ -181,7 +181,7 @@ describe("a folder that another mail program deleted", () => {
 		assert.equal(a.searches().length, 1);
 	});
 
-	it("keeps the labels of a mail that another folder listed before", async () => {
+	it("keeps the hidden row of a labelled mail that another folder listed before", async () => {
 		const a = await arrange();
 		const { w, projects, archive, message } = a;
 		w.imap.deliver("Archive", mail(message.messageIdHeader));

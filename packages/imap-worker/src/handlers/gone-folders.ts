@@ -2,8 +2,8 @@ import type { RemitClient } from "@remit/backend/client";
 import type { AccountItem, MailboxItem, RowPlacement } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
-	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
+	isReadToTheEnd,
 } from "@remit/mailbox-service";
 import type { EmitEvent } from "../emit.js";
 import { requestSearch } from "./departed-message.js";
@@ -40,21 +40,13 @@ export const endGoneFolderSearch = (
 	mailboxLock.releaseLock(accountId, mailboxId, SEARCH_PENDING, mailboxId);
 
 /**
- * Whether all that this folder held was read. A folder that the server refuses, or
- * that a change of ours is still on, has nothing that a sync could read now.
+ * Whether a sync has nothing to read in this folder first. It can't read one that the
+ * server refuses, or that a change of ours is still on.
  */
-const isReadInFull = ({
-	statusRefused,
-	syncStatus,
-	cursorState,
-	lastMessageSyncAt,
-	initialSyncCompletedAt = 0,
-}: MailboxItem): boolean =>
-	statusRefused ||
-	isFolderMutationInFlight({ syncStatus }) ||
-	(!isCursorRebuildNeeded(cursorState) &&
-		initialSyncCompletedAt > 0 &&
-		initialSyncCompletedAt >= lastMessageSyncAt);
+const needsNoSyncFirst = (folder: MailboxItem): boolean =>
+	folder.statusRefused ||
+	isFolderMutationInFlight(folder) ||
+	isReadToTheEnd(folder);
 
 /**
  * Asks for the one search for the mail of a folder that is gone. `gone` are the
@@ -77,7 +69,7 @@ export const searchGoneFolders = async (
 ): Promise<void> => {
 	const { accountId } = account;
 	for (const folder of gone) await client.mailbox.deleteOnceEmpty(folder);
-	if (!folders.every(isReadInFull)) return;
+	if (!folders.every(needsNoSyncFirst)) return;
 	for (const { mailboxId } of gone) {
 		const mail = await mailToSearchIn(client, mailboxId);
 		if (!mail) continue;
