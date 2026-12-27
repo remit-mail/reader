@@ -45,6 +45,7 @@ export const batchSyncedMessages = (
 export const syncMessages = async (
 	event: SyncMessagesEvent,
 	ctx: ProcessContext,
+	receiveCount = 1,
 ): Promise<void> => {
 	const { log, pool } = ctx;
 	log.info(
@@ -229,13 +230,15 @@ export const syncMessages = async (
 							);
 							return;
 						}
-						// Record the terminal error phase before crashing (let-it-crash:
-						// record state, then rethrow so the event is retried/DLQ'd).
-						const message = err instanceof Error ? err.message : String(err);
-						await accountService.update(event.accountId, {
-							syncPhase: SyncPhase.error,
-							lastError: message,
-						});
+						// Rethrown, so the queue tries again. That often works, so the status
+						// says `error` only from the second failure on.
+						if (receiveCount > 1) {
+							const message = err instanceof Error ? err.message : String(err);
+							await accountService.update(event.accountId, {
+								syncPhase: SyncPhase.error,
+								lastError: message,
+							});
+						}
 						throw err;
 					}
 				},
