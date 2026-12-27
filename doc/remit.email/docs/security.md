@@ -1,6 +1,6 @@
 ---
 title: Security
-description: What protects your mail today, what leaves the box, and what is still planned.
+description: What protects your mail, and what leaves the box.
 ---
 
 # Security
@@ -29,9 +29,9 @@ The logs hold the same line: a message body, a subject or a sender never gets a 
 
 An update installs only with consent: a click in the app or a command at a shell. The manifest is the only discovery channel. The updater refuses a version at or below the running one, and refuses a manifest naming images outside its own registry. A failed update rolls itself back. Details in [updating in depth](../operations/updating/).
 
-## Planned
+## Data at rest
 
-Per-user data encryption is on the [roadmap](../roadmap/): today your key encrypts the credentials at rest, the box itself protects the stored mail, and the direction is per-user keys over that mail as well. Until then, disk encryption on the host is the honest answer for data at rest.
+Your key encrypts the stored mailbox credentials. It does not encrypt the stored mail: the box itself protects that. To encrypt the mail at rest, use disk encryption on the host.
 
 ## Reporting
 

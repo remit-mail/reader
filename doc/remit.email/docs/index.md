@@ -35,7 +35,6 @@ A 2 vCPU / 4 GB box is enough. [Install](getting-started/install/) walks through
 - [The command line](getting-started/command-line/): read, write and tidy your mail in a terminal.
 - [Architecture](architecture/overview/): how the pieces fit, and the rules that keep IMAP the source of truth.
 - [Operations](operations/deployment/): running it, backing it up, updating it.
-- [Security](security/): the model as it stands, and what is still planned.
-- [Roadmap](roadmap/): where this is going.
+- [Security](security/): what is protected, and what leaves the box.
 
 Reader is MIT licensed, and the open core of a larger system. The repository holds everything needed to run it on a single machine.
