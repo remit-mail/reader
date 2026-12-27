@@ -20,6 +20,16 @@ export const CLASSIFICATION_PRESETS: Record<
 	ClassificationPresetIdValue,
 	ClassificationPreset
 > = {
+	[ClassificationPresetId.OpenRouter]: {
+		presetId: ClassificationPresetId.OpenRouter,
+		label: "OpenRouter",
+		group: ClassificationPresetGroup.Hosted,
+		adapterShape: ClassificationAdapterShape.DecisionApi,
+		defaultBaseUrl: "https://openrouter.ai/api",
+		defaultModel: "typesafe/jev-1.14",
+		needsKey: true,
+		price: { state: "Priced", currency: "USD", perMillionInputTokens: 0.042 },
+	},
 	[ClassificationPresetId.Jev]: {
 		presetId: ClassificationPresetId.Jev,
 		label: "TypeSafe Jev",

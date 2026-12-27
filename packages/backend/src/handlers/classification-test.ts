@@ -55,6 +55,9 @@ const FAILURE_HELP: Record<ClassificationFailureKind, FailureHelp> = {
 		field: Field.ApiKey,
 		fix: "Replace the key, save, test again",
 	},
+	[FailureKind.NoCredit]: {
+		fix: "Add credit at the provider, then test again",
+	},
 	[FailureKind.ModelNotFound]: {
 		field: Field.Model,
 		fix: "Check the model name, or empty it for the default",
