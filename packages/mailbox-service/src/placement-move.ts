@@ -9,7 +9,11 @@ import type {
 	QueueProducer,
 } from "@remit/data-ports";
 import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
-import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
+import {
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 import type { PlacementUpdate } from "./place-message.js";
 import {
 	awaitsMoveBetween,
@@ -94,7 +98,7 @@ const DEFAULT_MOVE_SETTLE_POLL_MS = 250;
 /**
  * Local-first mover for a classification-driven placement move (issue #1271,
  * epic #1281). Distinct from {@link MessageMoveService} (user-initiated
- * moves/deletes/copies), which is untouched by this fix — the epic's UID
+ * moves/deletes), which is untouched by this fix — the epic's UID
  * staleness invariant (1) only applies to the NEW reconciler this class
  * feeds; generalizing it to every move type is out of scope here.
  *
@@ -382,7 +386,7 @@ export class PlacementMoveService {
 				mailboxId: destinationMailboxId,
 				status: MessageStatus.moving,
 				syncStatus: MessageSyncStatus.pending,
-				abandonedMutation: "NoneButCopy",
+				abandonedMutation: MessageMutation.none,
 				originalMailboxId: sourceMailboxId,
 				originalUid: message.uid,
 				listedAt: { mailboxId: destinationMailboxId, uid: message.uid },

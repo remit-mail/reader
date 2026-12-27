@@ -6,7 +6,6 @@ import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js
 import { handleEmptyTrash } from "./handlers/empty-trash.js";
 import { handleFlagPush } from "./handlers/flag-push.js";
 import { processMailboxManagement } from "./handlers/mailbox-management.js";
-import { handleMessageCopy } from "./handlers/message-copy.js";
 import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
@@ -77,8 +76,6 @@ const handleEvent = async (
 			return handlePlacementMovePush(event, ctx, receiveCount);
 		case "FLAG_PUSH":
 			return handleFlagPush(event, ctx, receiveCount);
-		case "MESSAGE_COPY":
-			return handleMessageCopy(event, ctx, receiveCount);
 		case "EMPTY_TRASH":
 			return handleEmptyTrash(event, ctx);
 		case "APPEND_SENT_MESSAGE":

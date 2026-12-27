@@ -6,14 +6,12 @@ import type {
 } from "@remit/data-ports/calendar-events";
 import type {
 	EmptyTrashEvent,
-	MessageCopyEventV3 as MessageCopyEvent,
 	MessageDeleteEventV3 as MessageDeleteEvent,
 	MessageMoveEventV3 as MessageMoveEvent,
 } from "@remit/data-ports/mutation-events";
 
 export type {
 	EmptyTrashEvent,
-	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
 	PushCalendarChangeEvent,
@@ -186,8 +184,7 @@ export type WorkerEvent =
 export type MessageManagementEvent =
 	| MessageDeleteEvent
 	| MessageMoveEvent
-	| EmptyTrashEvent
-	| MessageCopyEvent;
+	| EmptyTrashEvent;
 
 export type ImapEvent =
 	| SyncMailboxesEvent

@@ -300,7 +300,6 @@ describe("saving a sighted mail", () => {
 		await place("bare", { mailboxId: "folder", uid: 0 });
 		await place("bare too", { mailboxId: "folder", uid: 0 });
 		await place("bare last", { mailboxId: "folder", uid: 0 });
-		await place("copy", { mailboxId: "folder", uid: 0, status: "moving" });
 
 		for (const limit of [1, 2, 100]) {
 			const listed: string[] = [];

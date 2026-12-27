@@ -26,7 +26,6 @@ import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { ProcessContext } from "../context.js";
 import type {
 	EmptyTrashEvent,
-	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
 } from "../events.js";
@@ -42,7 +41,6 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleEmptyTrash } from "./empty-trash.js";
-import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
@@ -119,20 +117,6 @@ const moveOut = async (
 	return lastQueued(a);
 };
 
-const copyOut = async (
-	a: Arranged,
-	message = a.message,
-): Promise<MessageCopyEvent> => {
-	const { accountConfigId, accountId } = a.w.account;
-	await a.w.client.messageMove.copyMessage(
-		accountConfigId,
-		message.messageId,
-		a.inbox.mailboxId,
-		accountId,
-	);
-	return lastQueued(a);
-};
-
 /** A context whose connection runs `meanwhile` once, right before the EXPUNGE. */
 const interrupted = async (a: Arranged, meanwhile: Meanwhile) => {
 	const scope = a.w.scope();
@@ -175,9 +159,6 @@ const deliver = async (
 	const stamped = { ...event, eventId: "redriven", timestamp: Date.now() };
 	if (event.type === "MESSAGE_DELETE") {
 		await handleMessageDelete(stamped as MessageDeleteEvent, a.w.ctx(), 1);
-	}
-	if (event.type === "MESSAGE_COPY") {
-		await handleMessageCopy(stamped as MessageCopyEvent, a.w.ctx(), 1);
 	}
 };
 
@@ -329,28 +310,6 @@ describe("a mark given back while another job erases", () => {
 		});
 	}
 
-	// The mark was given back and set again, so it is not the one the sweep read.
-	it("erases no mail that was copied between two marks", async () => {
-		const a = await arrange();
-		const event = await press(a);
-		const { message } = a.w.client;
-		let copy: MessageCopyEvent | undefined;
-		beforeNext(message, "claimForErase", async () => {
-			await handleEmptyTrash(
-				{ ...event, trashUidValidity: 99 },
-				a.w.ctx({ pool: a.w.connectVia(a.w.scope) }),
-			);
-			copy = await copyOut(a);
-			await eraseOne(a);
-		});
-
-		await handleEmptyTrash(event, a.w.ctx());
-
-		assert.ok(copy);
-		await handleMessageCopy(copy, a.w.ctx(), 1);
-		assert.equal(arrivals(a), 1);
-	});
-
 	it("still erases a mail that was categorized in the middle of the sweep", async () => {
 		const a = await arrange();
 		const event = await press(a);
@@ -423,18 +382,6 @@ describe("a permanent delete of a mail with a second row", () => {
 		await handleMessageDelete(event, a.w.ctx(), 1);
 
 		assert.equal(inTrash(a), true);
-	});
-
-	it("keeps it while a copy of the other row still has to be made", async () => {
-		const a = await arrange();
-		const twin = await addTwin(a);
-		const copy = await copyOut(a, twin);
-
-		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
-		await handleMessageCopy(copy, a.w.ctx(), 1);
-
-		assert.equal(inTrash(a), true);
-		assert.equal(arrivals(a), 1);
 	});
 
 	it("erases it when both rows are in the folder, and leaves neither row", async () => {
@@ -783,21 +730,6 @@ describe("a mail whose second row has another number", () => {
 				}
 			});
 
-			it(`arrives where that row is copied to, before or after ${name} (${numbered})`, async () => {
-				for (const isCopyFirst of [true, false]) {
-					const a = await arrange();
-					const copy = await copyOut(a, await addStray(a, number));
-					const event = await request(a);
-
-					if (isCopyFirst) await handleMessageCopy(copy, a.w.ctx(), 1);
-					await run(event, a.w.ctx());
-					if (!isCopyFirst) await handleMessageCopy(copy, a.w.ctx(), 1);
-
-					assert.equal(arrivals(a), 1);
-					assert.equal(arrivals(a, a.other), 0);
-				}
-			});
-
 			it(`is erased by ${name} when nothing needs it (${numbered})`, async () => {
 				const a = await arrange();
 				const twin = await addStray(a, number);
@@ -876,32 +808,6 @@ describe("a mail whose second row has another number", () => {
 			});
 		}
 	}
-
-	it("is copied once when the first try loses its connection", async () => {
-		for (const isLanded of [true, false]) {
-			const a = await arrange();
-			const copy = await copyOut(
-				a,
-				await addStray(a, (arranged) => arranged.other.uid),
-			);
-			const connection = a.w.imap.connection();
-			const { copyMessages } = connection;
-			connection.copyMessages = async (...asked) => {
-				if (isLanded) await copyMessages(...asked);
-				throw new Error("connection lost");
-			};
-			const pool = a.w.connectVia(() => ({
-				getConnection: async () => connection,
-				disconnect: async () => {},
-			}));
-
-			await assert.rejects(handleMessageCopy(copy, a.w.ctx({ pool }), 1));
-			await handleMessageCopy(copy, a.w.ctx(), 2);
-
-			assert.equal(arrivals(a), 1);
-			assert.equal(arrivals(a, a.other), 0);
-		}
-	});
 
 	it("lists the other mail again", async () => {
 		const a = await arrange();

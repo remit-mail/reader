@@ -417,7 +417,6 @@ export const handlePlacementMovePush = async (
 							connection: sourceConnection,
 						},
 						message,
-						"Move",
 					);
 
 					// No other row of the mail has a UID that the server confirms, so there is

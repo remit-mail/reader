@@ -10,7 +10,7 @@ import {
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	provisionDefaultCalendar,
 } from "@remit/calendar-service";
-import { storeEvent } from "@remit/calendar-service/memory-store";
+import { storeEvent } from "@remit/calendar-service/store-event";
 import {
 	type AccountItem,
 	type AddressFlags,

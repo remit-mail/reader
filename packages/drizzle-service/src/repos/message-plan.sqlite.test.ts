@@ -90,34 +90,6 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("listStructureRefetchMailboxIds walks the repair queue, not the messages", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.envelope.listStructureRefetchMailboxIds(),
-			),
-		);
-
-		assert.deepEqual(
-			plan.filter((detail) => /^SCAN message\b/.test(detail)),
-			[],
-		);
-	});
-
-	test("listQueuedStructureRefetches walks the repair queue, not the folder", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.envelope.listQueuedStructureRefetches("folder", 50),
-			),
-		);
-
-		assert.deepEqual(
-			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
-			["SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)"],
-		);
-	});
-
 	test("listStrandedPlacements reads only the rows with a placement pending", async () => {
 		const mailboxIds = Array.from({ length: 25 }, (_, i) => `folder-${i}`);
 		const plan = queryPlan(
@@ -130,22 +102,6 @@ describe("message lookups without sqlite_stat1", () => {
 		assertPlanSearches(
 			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
 			"message_by_pending_placement",
-		);
-	});
-
-	test("listWaitingCopies reads only the rows without a UID", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.message.listWaitingCopies("account"),
-			),
-		);
-
-		assert.deepEqual(
-			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
-			[
-				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
-			],
 		);
 	});
 

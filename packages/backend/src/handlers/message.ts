@@ -9,7 +9,7 @@ import type {
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
-import { BadRequestError, ForbiddenError } from "@remit/data-ports/errors";
+import { BadRequestError } from "@remit/data-ports/errors";
 import { attachmentParts } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
@@ -22,7 +22,6 @@ import {
 	moveMessagesTo,
 	ownedMessages,
 	ownedMessagesByAccount,
-	settledFolder,
 	withinOneAccount,
 } from "@remit/mailbox-service";
 import {
@@ -497,55 +496,6 @@ export const MessageBulkOperations = {
 				moved,
 				groups.flatMap((group) => group.delayedMessageIds),
 			),
-		};
-	},
-
-	MessageBulkOperations_copyMessages: async (
-		context,
-		ctx: HandlerContext<"sync">,
-	) => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const { messageIds, destinationMailboxId } = context.request
-			.requestBody as {
-			messageIds: string[];
-			destinationMailboxId: string;
-		};
-
-		if (messageIds.length === 0) {
-			return { successCount: 0, failureCount: 0 };
-		}
-
-		const client = ctx.client;
-		const accountId = unwrap(
-			await ownedMessages(client, messageIds, accountConfigId, "act"),
-		);
-
-		// Destination must belong to the same (caller-owned) account, and must be
-		// a folder the mail server has settled: the row records the destination
-		// before the move confirms, so binding to a folder that may never exist
-		// leaves the message pointing at nothing (D12, first row).
-		const destination = await client.mailbox.get(
-			accountId,
-			destinationMailboxId,
-		);
-		if (destination.accountId !== accountId) {
-			throw new ForbiddenError(
-				`Destination mailbox ${destinationMailboxId} not in account`,
-			);
-		}
-		unwrap(settledFolder(destination));
-
-		// MessageMoveService handles: Message copies + ThreadMessage creation + SQS events
-		await client.messageMove.copyMessages(
-			accountConfigId,
-			messageIds,
-			destinationMailboxId,
-			accountId,
-		);
-
-		return {
-			successCount: messageIds.length,
-			failureCount: 0,
 		};
 	},
 

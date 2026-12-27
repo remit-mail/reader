@@ -212,7 +212,7 @@ signing in at the address you set as `PUBLIC_ORIGIN`.
 | `imap-worker`, `smtp-worker`, `account-worker` | `ghcr.io/remit-mail/reader/*` | Queue pollers: sync mail, push flag and folder changes back, and send outgoing mail. |
 | `scheduler` | `ghcr.io/remit-mail/reader/imap-worker` (command override) | The periodic mailbox-sync tick: enqueues a sync for every account whose last one is older than `MAILBOX_SYNC_OFFLINE_INTERVAL_SECONDS`. This is what fetches mail when no browser is open. See [Mail sync cadence](#mail-sync-cadence). |
 | `queue` | `ghcr.io/remit-mail/reader/queue-sidecar` | The SQS-compatible queue seam: a SQLite-backed sidecar speaking the SQS wire protocol, persisting enqueued work to its own volume. |
-| `migrate` | `ghcr.io/remit-mail/reader/backend` (command override) | One-shot: applies the SQLite migrations, repairs `thread_message.category`, and installs the FTS5 search index before any app service starts. See [maintenance.md](maintenance.md). |
+| `migrate` | `ghcr.io/remit-mail/reader/backend` (command override) | One-shot: applies the SQLite migrations and builds the FTS5 search index before any app service starts. |
 | `volume-init` | `ghcr.io/remit-mail/reader/backend` (entrypoint override) | One-shot: fixes ownership of the data volumes so the non-root app user can write them. |
 | `doctor` | `ghcr.io/remit-mail/reader/doctor` | Reads the metrics on an interval, computes one verdict, and posts a settled change of it to a webhook. Mounts no docker socket and publishes no port. See [observability.md](observability.md). |
 | `mcp` | `ghcr.io/remit-mail/reader/mcp-server` | On in a new install (`profiles: ["mcp"]`). The MCP connector for claude.ai, Claude Code, any other MCP client and the remit command line. It answers on the app's own address, or on one of its own (`MCP_PUBLIC_ORIGIN`). Turned on with `remit mcp enable`, off with `remit mcp disable`. See [the MCP connector docs](../../doc/remit.email/docs/operations/mcp.md). |
@@ -672,8 +672,8 @@ release:
 | `name` | no | An exception class name, on the same backend paths. |
 
 `service` is one of `backend`, `imap-worker`, `smtp-worker`, `account-worker`,
-`queue-sidecar`, or, from the one-shot commands that run
-out of the backend image, `backend-migrate` and `backend-backfill-list-id`.
+`queue-sidecar`, or `backend-migrate`, from the one-shot that runs out of the
+backend image.
 
 Everything else on a line is a field the call site added, at the top level,
 never nested: `accountId`, `mailboxId`, `messageId`, `queue`, `requestId`,
@@ -755,5 +755,5 @@ including for that case, so a script parses one shape whatever happened. The
 checker's own logs go to stderr; stdout carries only the verdict.
 
 Metrics, webhook alerts, the on-box log and metric UIs, and draining a
-dead-letter queue are in [observability.md](observability.md). One-off data
-repairs are in [maintenance.md](maintenance.md).
+dead-letter queue are in [observability.md](observability.md). Checking
+mail from before an upgrade again is in [maintenance.md](maintenance.md).

@@ -55,7 +55,6 @@ const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 			return standard(queues.mailboxManagement);
 		case "MESSAGE_DELETE":
 		case "MESSAGE_MOVE":
-		case "MESSAGE_COPY":
 		case "EMPTY_TRASH":
 		case "APPEND_SENT_MESSAGE":
 		// Rides messageMgmtQueue (issue #1271) rather than a dedicated queue — its
