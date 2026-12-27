@@ -66,7 +66,6 @@ const throughLambda = async (request: Sent): Promise<Answer> => {
 		config: request.config ?? testApiConfig(),
 		localIdentity: { kind: "anonymous" },
 		client: async () => client,
-		peopleDirectory: async () => null,
 		connectedApps: async () => null,
 	});
 	const result: APIGatewayProxyResult = await viaLambda(

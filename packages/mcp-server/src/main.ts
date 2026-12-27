@@ -2,7 +2,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { serve } from "@hono/node-server";
 import {
 	createAuth,
-	createPeopleDirectory,
 	openIdentityStore,
 	resolveAuthConfig,
 	signPersonToken,
@@ -35,17 +34,10 @@ const config = resolveMcpServerConfig();
 const client = await getClient();
 const apiConfig = configFromEnv(process.env);
 const identityStore = await openIdentityStore(config.databases.app);
-const authConfig = resolveAuthConfig();
-const remitAuth = await createAuth(authConfig, identityStore);
-const peopleDirectory = await createPeopleDirectory({
-	auth: remitAuth,
-	store: identityStore,
-	baseURL: authConfig.baseURL,
-});
+const remitAuth = await createAuth(resolveAuthConfig(), identityStore);
 const operatorHost = {
 	config: apiConfig,
 	client: async () => client,
-	peopleDirectory: async () => peopleDirectory,
 };
 const serveLocalApi = createLocalApi(
 	apiConfig,

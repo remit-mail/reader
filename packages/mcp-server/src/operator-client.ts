@@ -2,7 +2,6 @@ import {
 	type Client,
 	createClient,
 } from "@remit/api-http-client/client/index.js";
-import type { PeopleDirectory } from "@remit/auth-service/people";
 import type { RemitClient } from "@remit/backend/create-remit-client";
 import { handlers, publicHandlers } from "@remit/backend/handlers";
 import type { ApiConfig } from "@remit/backend/serve";
@@ -14,7 +13,6 @@ const api = serveApi({ handlers, publicHandlers });
 export interface OperatorApiHost {
 	config: ApiConfig;
 	client: () => Promise<RemitClient>;
-	peopleDirectory: () => Promise<PeopleDirectory | null>;
 }
 
 export const createOperatorClient = (
@@ -36,6 +34,7 @@ export const createOperatorClient = (
 						email: `${userId}@subject.invalid`,
 					}),
 					operator: async () => true,
+					peopleDirectory: async () => null,
 					connectedApps: async () => null,
 				},
 				"mcp-operator",
