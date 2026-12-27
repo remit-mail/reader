@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import type { ConnectedApps } from "@remit/auth-service/connected-apps";
+import { after, describe, it } from "node:test";
+import {
+	type ConnectedApps,
+	createConnectedApps,
+} from "@remit/auth-service/connected-apps";
+import {
+	mcp_oauth_client,
+	mcp_oauth_consent,
+} from "@remit/drizzle-service/schema-sets/mcp";
+import {
+	applyMigrationSet,
+	createShippedSqliteDb,
+} from "@remit/drizzle-service/test-sqlite";
 import { testApiConfig } from "../config/test-config.js";
 import { serveApi } from "../serve.js";
 import type { RemitClient } from "../service/data-client.js";
@@ -8,14 +19,8 @@ import { ConnectedAppOperations } from "./connected-apps.js";
 
 const api = serveApi({ handlers: ConnectedAppOperations, publicHandlers: {} });
 
-const APP = {
-	clientId: "client-1",
-	name: "Assistant",
-	permissions: [{ scope: "mail:read", description: "Read your mail" }],
-	connectedAt: 1000,
-};
-
 const call = (
+	person: string,
 	method: string,
 	path: string,
 	connectedApps: ConnectedApps | null,
@@ -27,9 +32,9 @@ const call = (
 			client: async () => ({}) as RemitClient,
 			identity: async () => ({
 				kind: "user",
-				accountConfigId: "config-1",
-				sub: "person-1",
-				email: "person@remit.test",
+				accountConfigId: `config-${person}`,
+				sub: person,
+				email: `${person}@remit.test`,
 			}),
 			operator: async () => false,
 			peopleDirectory: async () => null,
@@ -39,30 +44,82 @@ const call = (
 	);
 
 describe("the connected apps of the signed-in person", () => {
+	const handle = createShippedSqliteDb();
+	applyMigrationSet(handle, "mcp");
+	after(() => handle.close());
+
 	it("lists and disconnects the caller's own", async () => {
-		const asked: string[][] = [];
-		const connectedApps: ConnectedApps = {
-			list: async (userId) => {
-				asked.push(["list", userId]);
-				return [APP];
+		const { db } = handle;
+		await db.insert(mcp_oauth_client).values({
+			id: "assistant",
+			clientId: "assistant",
+			name: "Assistant",
+			redirectUris: [],
+		});
+		await db.insert(mcp_oauth_consent).values([
+			{
+				id: "ann",
+				userId: "ann",
+				clientId: "assistant",
+				scopes: ["mail:read"],
+				createdAt: new Date(1000),
 			},
-			disconnect: async (userId, clientId) => {
-				asked.push(["disconnect", userId, clientId]);
+			{
+				id: "bob",
+				userId: "bob",
+				clientId: "assistant",
+				scopes: ["mail:send"],
+				createdAt: new Date(2000),
 			},
-		};
-		const listed = await call("GET", "", connectedApps);
-		assert.equal(listed.status, 200);
-		assert.deepEqual(await listed.json(), { items: [APP] });
-		const disconnected = await call("DELETE", "/client-1", connectedApps);
-		assert.equal(disconnected.status, 204);
-		assert.deepEqual(asked, [
-			["list", "person-1"],
-			["disconnect", "person-1", "client-1"],
 		]);
+		const connectedApps = createConnectedApps(db);
+		const listOf = async (person: string) => {
+			const listed = await call(person, "GET", "", connectedApps);
+			assert.equal(listed.status, 200);
+			return listed.json();
+		};
+		const app = { clientId: "assistant", name: "Assistant" };
+		const ofBob = {
+			items: [
+				{
+					...app,
+					permissions: [
+						{ scope: "mail:send", description: "Compose and send mail" },
+					],
+					connectedAt: 2000,
+				},
+			],
+		};
+
+		assert.deepEqual(await listOf("ann"), {
+			items: [
+				{
+					...app,
+					permissions: [
+						{
+							scope: "mail:read",
+							description: "Read your mail, drafts and outbox",
+						},
+					],
+					connectedAt: 1000,
+				},
+			],
+		});
+		assert.deepEqual(await listOf("bob"), ofBob);
+
+		const disconnected = await call(
+			"ann",
+			"DELETE",
+			"/assistant",
+			connectedApps,
+		);
+		assert.equal(disconnected.status, 204);
+		assert.deepEqual(await listOf("ann"), { items: [] });
+		assert.deepEqual(await listOf("bob"), ofBob);
 	});
 
 	it("answers 404 on a host without the connector", async () => {
-		assert.equal((await call("GET", "", null)).status, 404);
-		assert.equal((await call("DELETE", "/client-1", null)).status, 404);
+		assert.equal((await call("ann", "GET", "", null)).status, 404);
+		assert.equal((await call("ann", "DELETE", "/assistant", null)).status, 404);
 	});
 });

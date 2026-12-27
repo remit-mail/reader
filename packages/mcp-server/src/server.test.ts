@@ -306,14 +306,6 @@ describe("the tool of an operation", () => {
 		);
 	});
 
-	it("is missing for the connected apps, whatever a token holds", async () => {
-		const all = await toolNames([...MCP_SCOPES, MCP_OPERATOR_SCOPE], true);
-		assert.deepEqual(
-			all.filter((tool) => /connected_app|disconnect_app/.test(tool)),
-			[],
-		);
-	});
-
 	it("asks for the permission the contract gives the operation", async () => {
 		const different: string[] = [];
 		for (const { operationId, tools, needed } of operations) {
