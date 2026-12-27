@@ -1,7 +1,10 @@
-import { providersFromEnv } from "@remit/backend/providers-from-env";
+import { providerPlugins } from "@remit/backend/provider-plugins";
 import { logger } from "@remit/logger";
 import { recordSmtpFailure } from "@remit/logger-lambda/metrics";
-import { createAccessTokenService } from "@remit/mail-oauth-service";
+import {
+	createAccessTokenService,
+	providersFromSettings,
+} from "@remit/mail-oauth-service";
 import { createSecretsService } from "@remit/secrets-service";
 import { createKmsDataKeyProvider } from "@remit/secrets-service/kms";
 import { directSmtpSocket } from "@remit/smtp-service";
@@ -18,7 +21,7 @@ export const getSendMessageMaxAttempts = (
 ): number => attemptBudget("SEND_MESSAGE_MAX_ATTEMPTS", 3, processEnv);
 
 export const buildLambdaSendContext = async (): Promise<SendMessageContext> => {
-	const providers = providersFromEnv(process.env);
+	const providers = providersFromSettings(providerPlugins, process.env);
 	return {
 		ports: await buildDataPortsFromEnv(),
 		secrets: createSecretsService(createKmsDataKeyProvider(env.KMS_KEY_ID)),

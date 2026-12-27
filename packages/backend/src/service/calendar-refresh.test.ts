@@ -19,7 +19,8 @@ import {
 	ConnectionState,
 } from "@remit/domain-enums";
 import { createJsonLogger } from "@remit/logger";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import { connectProvider } from "@remit/mail-oauth-service";
+import { microsoftPlugin } from "@remit/provider-microsoft";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
 import {
 	type CalendarSignIn,
@@ -51,7 +52,7 @@ let client: RemitClient;
 let cleanup: () => void;
 
 before(async () => {
-	const { provider } = microsoftProvider({});
+	const { provider } = connectProvider(microsoftPlugin);
 	const calendar = {} as CalendarSignIn["calendar"];
 	({ client, cleanup } = await createCalendarSqliteClient(async () => [
 		{ provider },

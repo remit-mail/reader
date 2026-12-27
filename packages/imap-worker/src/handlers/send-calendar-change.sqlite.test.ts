@@ -22,13 +22,14 @@ import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import { AccountService, CalendarChangeState } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
 import {
+	connectProvider,
 	type ListedProvider,
 	RefreshTokenError,
 	type RemoteWrite,
 	type RemoteWriteResult,
 } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { googleProvider } from "@remit/provider-google";
+import { googlePlugin } from "@remit/provider-google";
 import { putChange } from "../calendar-change.js";
 import type { ProcessContext } from "../context.js";
 import { processEvent } from "../processor.js";
@@ -83,8 +84,8 @@ after(() => store.close());
 const nothing = async (): Promise<undefined> => undefined;
 
 const provider = (): ListedProvider => {
-	const listed = googleProvider({
-		overrides: { calendarApi: `${google.origin}/calendar/v3` },
+	const listed = connectProvider(googlePlugin, undefined, {
+		calendarApi: `${google.origin}/calendar/v3`,
 	});
 	const { calendar } = listed.provider;
 	assert.ok(calendar);

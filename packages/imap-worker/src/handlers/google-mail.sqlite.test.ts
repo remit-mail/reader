@@ -20,10 +20,11 @@ import {
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
 import { noopLogger } from "@remit/logger";
 import {
+	connectProvider,
 	createAccessTokenService,
 	type ListedProvider,
 } from "@remit/mail-oauth-service";
-import { googleProvider } from "@remit/provider-google";
+import { googlePlugin } from "@remit/provider-google";
 import { directSmtpSocket } from "@remit/smtp-service";
 import { buildDataPortsFromEnv } from "@remit/smtp-worker/data-ports";
 import {
@@ -50,20 +51,21 @@ before(async () => {
 	google = await startFakeGoogle();
 	await google.addAccount({ email: PERSON });
 	const { imap, smtp } = await google.mailServers();
-	listed = googleProvider({
-		client: {
+	listed = connectProvider(
+		googlePlugin,
+		{
 			clientId: google.client.id,
 			clientSecret: google.client.secret,
 			redirectUri: "https://remit.example/callback",
 			services: [Mail],
 		},
-		overrides: {
+		{
 			authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 			tokenEndpoint: `${google.origin}/token`,
 			imapServer: imap,
 			smtpServer: smtp,
 		},
-	});
+	);
 	store = await openStore(providers);
 });
 

@@ -43,7 +43,11 @@ npm --prefix "$REPO_ROOT" run e2e:dev:migrate
 
 echo "e2e-dev: starting the backend and the workers"
 e2e_dev_start backend npm --prefix "$REPO_ROOT" run serve -w @remit/backend
-e2e_dev_start imap-worker npm --prefix "$REPO_ROOT" run dev -w @remit/imap-worker
+# Google calls only an https address when a calendar changed, and this stack has
+# none. This worker asks for those calls, and the stand-in sends the ones for this
+# address to the app (packages/e2e/src/google.ts).
+e2e_dev_start imap-worker env PUBLIC_ORIGIN=https://remit.test \
+	npm --prefix "$REPO_ROOT" run dev -w @remit/imap-worker
 e2e_dev_start smtp-worker npm --prefix "$REPO_ROOT" run dev -w @remit/smtp-worker
 e2e_dev_start account-worker npm --prefix "$REPO_ROOT" run dev -w @remit/account-worker
 e2e_dev_wait_for backend "http://127.0.0.1:${SERVER_PORT}/health" 90

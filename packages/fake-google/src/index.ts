@@ -64,7 +64,10 @@ const answerOf = (
 export const startFakeGoogle = async ({
 	port = 0,
 	host = "127.0.0.1",
-	client = { id: "fake-google-client", secret: "fake-google-secret" },
+	client = {
+		id: "fake-google.apps.googleusercontent.com",
+		secret: "fake-google-secret",
+	},
 }: {
 	port?: number;
 	host?: string;

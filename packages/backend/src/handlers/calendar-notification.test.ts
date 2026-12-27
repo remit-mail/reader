@@ -13,8 +13,9 @@ import {
 	CalendarColor,
 	ConnectionState,
 } from "@remit/domain-enums";
-import { googleProvider } from "@remit/provider-google";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import { connectProvider } from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
+import { microsoftPlugin } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -24,7 +25,7 @@ import { signText } from "../signed-text.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 
 const CLIENT = {
-	clientId: "client",
+	clientId: "client.apps.googleusercontent.com",
 	clientSecret: "secret",
 	redirectUri: "https://mail.example.com/api/accounts/oauth/google/callback",
 	services: [AccountService.Calendar],
@@ -61,8 +62,8 @@ const report = async (
 before(async () => {
 	_resetForTest();
 	const providers = async () => [
-		googleProvider({ client: CLIENT }),
-		microsoftProvider({}),
+		connectProvider(googlePlugin, CLIENT),
+		connectProvider(microsoftPlugin),
 	];
 	({ client, cleanup } = await createCalendarSqliteClient(providers));
 	jobs = recordingQueue();

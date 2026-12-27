@@ -17,6 +17,7 @@ import {
 } from "@remit/domain-enums";
 import { noopLogger } from "@remit/logger";
 import {
+	connectProvider,
 	createAccessTokenService,
 	type ProviderList,
 } from "@remit/mail-oauth-service";
@@ -26,7 +27,7 @@ import {
 } from "@remit/mailbox-service";
 import {
 	MICROSOFT_SERVICE_SCOPES,
-	microsoftProvider,
+	microsoftPlugin,
 } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
@@ -203,15 +204,16 @@ before(async () => {
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
 	providers = async () => [
-		microsoftProvider({
-			client: {
+		connectProvider(
+			microsoftPlugin,
+			{
 				clientId: "consent-test-client-id",
 				clientSecret: CLIENT_SECRET,
 				redirectUri: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
 				services: Object.values(AccountService),
 			},
-			overrides: { tokenEndpoint: tokenEndpointUrl },
-		}),
+			{ tokenEndpoint: tokenEndpointUrl },
+		),
 	];
 	({ client, cleanup } = await createCalendarSqliteClient());
 	handler = telemetryHandler(

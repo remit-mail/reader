@@ -51,9 +51,8 @@ export const requireClient = (
 };
 
 /**
- * Every provider a host knows. The host fills it in one file, and the core asks
- * nothing else about a provider. Reading it may wait, because a host can keep
- * the client in a database.
+ * Every provider a host knows, and the core asks nothing else about a provider.
+ * Reading it may wait, because a host can keep the client in a store of secrets.
  */
 export type ProviderList = () => Promise<readonly ListedProvider[]>;
 

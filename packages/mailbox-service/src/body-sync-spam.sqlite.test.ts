@@ -15,8 +15,8 @@ import {
 	SpamLabelPlacement,
 	SpamReasonName,
 } from "@remit/domain-enums";
-import type { ProviderList } from "@remit/mail-oauth-service";
-import { googleProvider } from "@remit/provider-google";
+import { connectProvider, type ProviderList } from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
 import { BodySyncService, TEXT_IS_LATE_AFTER_MS } from "./body-sync.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { SyncWarningService } from "./sync-warning.js";
@@ -84,7 +84,7 @@ afterEach(async () => {
 	await world.store.close();
 });
 
-const gmail: ProviderList = async () => [googleProvider({})];
+const gmail: ProviderList = async () => [connectProvider(googlePlugin)];
 
 const bodySync = (
 	thresholds: SpamThresholds,

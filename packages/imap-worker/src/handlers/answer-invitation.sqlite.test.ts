@@ -19,8 +19,9 @@ import {
 	ZoneCertainty,
 } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { connectProvider } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { googleProvider } from "@remit/provider-google";
+import { googlePlugin } from "@remit/provider-google";
 import type { ProcessContext } from "../context.js";
 import { processEvent } from "../processor.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
@@ -99,8 +100,8 @@ beforeEach(async () => {
 	await google.addAccount({ email: OWN, timeZone: AMSTERDAM });
 	accessToken = await google.accessToken(OWN);
 	w = await store.world();
-	const listed = googleProvider({
-		overrides: { calendarApi: `${google.origin}/calendar/v3` },
+	const listed = connectProvider(googlePlugin, undefined, {
+		calendarApi: `${google.origin}/calendar/v3`,
 	});
 	w.client = { ...w.client, providers: async () => [listed] };
 	const { accountConfigId, accountId } = w.account;

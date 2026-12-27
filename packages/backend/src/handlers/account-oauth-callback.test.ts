@@ -16,7 +16,8 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { AccountService } from "@remit/domain-enums";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import { connectProvider } from "@remit/mail-oauth-service";
+import { microsoftPlugin } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -168,15 +169,16 @@ before(async () => {
 			},
 			corsAllowedOrigins: [WEB_ORIGIN],
 			providers: async () => [
-				microsoftProvider({
-					client: {
+				connectProvider(
+					microsoftPlugin,
+					{
 						clientId: "callback-test-client-id",
 						clientSecret: CLIENT_SECRET,
 						redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
 						services: Object.values(AccountService),
 					},
-					overrides: { tokenEndpoint: tokenEndpointUrl },
-				}),
+					{ tokenEndpoint: tokenEndpointUrl },
+				),
 			],
 		}),
 	);

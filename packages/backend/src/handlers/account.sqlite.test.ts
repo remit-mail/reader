@@ -39,7 +39,10 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import type { ListedProvider } from "@remit/mail-oauth-service";
+import {
+	connectProvider,
+	type ListedProvider,
+} from "@remit/mail-oauth-service";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -49,7 +52,7 @@ import { outsideClassificationName } from "@remit/mailbox-service/classifier";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
 import {
 	MICROSOFT_SERVICE_SCOPES,
-	microsoftProvider,
+	microsoftPlugin,
 } from "@remit/provider-microsoft";
 import {
 	createSecretsService,
@@ -198,7 +201,7 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		calendarStore: repos.calendarStore,
 		secrets,
-		providers: async () => [microsoftProvider({}), ASKS],
+		providers: async () => [connectProvider(microsoftPlugin), ASKS],
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		mailTransports: { imap: nodeTransport, smtp: directSmtpSocket },
 		outboxQueue: new OutboxQueueService({

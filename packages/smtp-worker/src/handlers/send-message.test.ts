@@ -4,7 +4,7 @@ import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { inspect } from "node:util";
-import { providersFromEnv } from "@remit/backend/providers-from-env";
+import { providerPlugins } from "@remit/backend/provider-plugins";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -31,7 +31,10 @@ import {
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import type { MailFailureKind } from "@remit/logger";
-import { RefreshTokenError } from "@remit/mail-oauth-service";
+import {
+	providersFromSettings,
+	RefreshTokenError,
+} from "@remit/mail-oauth-service";
 import {
 	contentHashOf,
 	SENT_COPY_HEADERS,
@@ -113,7 +116,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 				return { accessToken: "access-token", expiresAt: 0, grantedScopes: [] };
 			},
 		},
-		providers: providersFromEnv({}),
+		providers: providersFromSettings(providerPlugins, {}),
 		getSocket: (request, callback) => {
 			requests.push({ host: request.host, port: request.port });
 			const connection = net.connect(smtp.port, "127.0.0.1", () =>

@@ -10,7 +10,7 @@ import {
 } from "@remit/backend/client";
 import { createRemitClient } from "@remit/backend/create-remit-client";
 import { handlers } from "@remit/backend/handlers";
-import { providersFromEnv } from "@remit/backend/providers-from-env";
+import { providerPlugins } from "@remit/backend/provider-plugins";
 import { buildSharedDeps } from "@remit/backend/shared-deps";
 import type {
 	AccountItem,
@@ -41,7 +41,10 @@ import {
 	createShippedSqliteFiles,
 } from "@remit/drizzle-service/test-sqlite";
 import type { Logger } from "@remit/logger";
-import type { ProviderList } from "@remit/mail-oauth-service";
+import {
+	type ProviderList,
+	providersFromSettings,
+} from "@remit/mail-oauth-service";
 import {
 	eml,
 	FakeImapServer,
@@ -127,7 +130,7 @@ export interface SeededMessage {
  * delivered to the server, then synced.
  */
 export const openStore = async (
-	providers: ProviderList = providersFromEnv({}),
+	providers: ProviderList = providersFromSettings(providerPlugins, {}),
 ): Promise<{
 	client: RemitClient;
 	world: (

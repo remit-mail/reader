@@ -61,7 +61,7 @@ const RESOLVES = [
 	"@remit/api-openapi-spec/mcp-tools",
 	"@remit/backend/api",
 	"@remit/backend/serve",
-	"@remit/backend/providers-from-env",
+	"@remit/backend/provider-plugins",
 	"@remit/backend/handlers",
 	"@remit/data-ports/errors",
 	"@remit/data-ports/conformance",

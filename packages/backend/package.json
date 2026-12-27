@@ -107,9 +107,9 @@
       "types": "./src/oauth-state.ts",
       "default": "./src/oauth-state.ts"
     },
-    "./providers-from-env": {
-      "types": "./src/config/providers-from-env.ts",
-      "default": "./src/config/providers-from-env.ts"
+    "./provider-plugins": {
+      "types": "./src/config/provider-plugins.ts",
+      "default": "./src/config/provider-plugins.ts"
     },
     "./account-operations": {
       "types": "./src/service/account-operations.ts",
@@ -272,9 +272,9 @@
         "types": "./dist/src/oauth-state.d.ts",
         "default": "./dist/src/oauth-state.js"
       },
-      "./providers-from-env": {
-        "types": "./dist/src/config/providers-from-env.d.ts",
-        "default": "./dist/src/config/providers-from-env.js"
+      "./provider-plugins": {
+        "types": "./dist/src/config/provider-plugins.d.ts",
+        "default": "./dist/src/config/provider-plugins.js"
       },
       "./account-operations": {
         "types": "./dist/src/service/account-operations.d.ts",
@@ -384,15 +384,13 @@
     "@remit/auth-service": "*",
     "@remit/drizzle-service": "*",
     "@remit/sqs-client": "*",
-    "@aws-sdk/client-secrets-manager": "^3.1090.0",
     "expect-env": "^1.0.1",
     "openapi-backend": "^5.18.0",
     "p-map": "^2.1.0",
     "tldts": "^7.4.9",
     "@types/aws-lambda": "^8.10.162",
     "@remit/logger": "*",
-    "@remit/api-openapi-spec": "*",
-    "zod": "^4.6.7"
+    "@remit/api-openapi-spec": "*"
   },
   "publishConfig": {
     "access": "public"

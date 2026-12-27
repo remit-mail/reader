@@ -1,9 +1,10 @@
 import {
 	type AccessToken,
+	type AccountProvider,
 	type AccountServiceName,
 	type IssuedToken,
-	type ListedProvider,
 	orderServices,
+	type ProviderPlugin,
 	parseJwtClaims,
 	redeemServices,
 	requestToken,
@@ -44,11 +45,6 @@ export interface MicrosoftOverrides {
 	smtpServer?: ServerAddress;
 }
 
-export interface MicrosoftOptions {
-	client?: SignInClient;
-	overrides?: MicrosoftOverrides;
-}
-
 // The access tokens for Outlook's IMAP and SMTP are opaque, so only the ID token
 // says who signed in.
 const emailOf = ({ idToken }: IssuedToken): string => {
@@ -57,11 +53,10 @@ const emailOf = ({ idToken }: IssuedToken): string => {
 	return typeof email === "string" ? email : "";
 };
 
-/** Microsoft for a host's provider list. */
-export const microsoftProvider = ({
-	client,
-	overrides = {},
-}: MicrosoftOptions): ListedProvider => {
+const connect = (
+	client: SignInClient | undefined,
+	overrides: MicrosoftOverrides = {},
+): AccountProvider => {
 	const issueToken = (
 		service: AccountServiceName,
 		grant: Record<string, string>,
@@ -96,60 +91,64 @@ export const microsoftProvider = ({
 	};
 
 	return {
-		client,
-		provider: {
-			key: "microsoft",
-			name: "Microsoft",
-			outsideClassificationNeedsConsent: false,
-			signIn: {
-				authorizationUrl: ({ state, services, email }) => {
-					const { clientId, redirectUri } = requireClient(client);
-					const url = new URL(AUTHORIZATION_ENDPOINT);
-					url.searchParams.set("client_id", clientId);
-					url.searchParams.set("response_type", "code");
-					url.searchParams.set("scope", microsoftScopes(services).join(" "));
-					url.searchParams.set("redirect_uri", redirectUri);
-					url.searchParams.set("state", state);
-					if (email) url.searchParams.set("login_hint", email);
-					return url.toString();
-				},
-				// A Microsoft token covers one service, so the code goes in for the
-				// first one and its refresh token for each of the others.
-				redeem: async (code, services) => {
-					const [first, ...others] = orderServices(services);
-					const issued = await issueToken(first, {
-						grant_type: "authorization_code",
-						code,
-						redirect_uri: requireClient(client).redirectUri,
-					});
-					return redeemServices(
-						refresh,
-						{
-							providerAccountId: "",
-							email: emailOf(issued),
-							refreshToken: issued.refreshToken,
-							grantedScopes: normalizeMicrosoftScopes(issued.scope),
-						},
-						others,
-					);
-				},
-				servicesGranted: microsoftServicesGranted,
-				refresh,
-				sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
+		key: "microsoft",
+		name: "Microsoft",
+		outsideClassificationNeedsConsent: false,
+		signIn: {
+			authorizationUrl: ({ state, services, email }) => {
+				const { clientId, redirectUri } = requireClient(client);
+				const url = new URL(AUTHORIZATION_ENDPOINT);
+				url.searchParams.set("client_id", clientId);
+				url.searchParams.set("response_type", "code");
+				url.searchParams.set("scope", microsoftScopes(services).join(" "));
+				url.searchParams.set("redirect_uri", redirectUri);
+				url.searchParams.set("state", state);
+				if (email) url.searchParams.set("login_hint", email);
+				return url.toString();
 			},
-			mailServer: {
-				imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
-				// Outlook.com empties Junk after 30 days as well, and the spam check goes
-				// on moving mail there.
-				spamCheckKeepsOutOf: [],
+			// A Microsoft token covers one service, so the code goes in for the
+			// first one and its refresh token for each of the others.
+			redeem: async (code, services) => {
+				const [first, ...others] = orderServices(services);
+				const issued = await issueToken(first, {
+					grant_type: "authorization_code",
+					code,
+					redirect_uri: requireClient(client).redirectUri,
+				});
+				return redeemServices(
+					refresh,
+					{
+						providerAccountId: "",
+						email: emailOf(issued),
+						refreshToken: issued.refreshToken,
+						grantedScopes: normalizeMicrosoftScopes(issued.scope),
+					},
+					others,
+				);
 			},
-			mail: {
-				imap: overrides.imapServer ?? IMAP_SERVER,
-				smtp: overrides.smtpServer ?? SMTP_SERVER,
-				// Exchange files one too, unless an admin turned that off for the
-				// mailbox. Without remit's own copy such a mail would be in no folder.
-				savesSentCopy: false,
-			},
+			servicesGranted: microsoftServicesGranted,
+			refresh,
+			sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
+		},
+		mailServer: {
+			imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
+			// Outlook.com empties Junk after 30 days as well, and the spam check goes
+			// on moving mail there.
+			spamCheckKeepsOutOf: [],
+		},
+		mail: {
+			imap: overrides.imapServer ?? IMAP_SERVER,
+			smtp: overrides.smtpServer ?? SMTP_SERVER,
+			// Exchange files one too, unless an admin turned that off for the
+			// mailbox. Without remit's own copy such a mail would be in no folder.
+			savesSentCopy: false,
 		},
 	};
+};
+
+/** Microsoft for the list of a host. */
+export const microsoftPlugin: ProviderPlugin = {
+	key: "microsoft",
+	settings: "MSOAUTH",
+	connect,
 };

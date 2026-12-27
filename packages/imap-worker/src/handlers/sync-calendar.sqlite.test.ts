@@ -33,12 +33,13 @@ import {
 } from "@remit/domain-enums";
 import { startFakeGoogle } from "@remit/fake-google";
 import {
+	connectProvider,
 	type ListedProvider,
 	RefreshTokenError,
 	type RemoteCalendar,
 } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
-import { googleProvider } from "@remit/provider-google";
+import { googlePlugin } from "@remit/provider-google";
 import type { ProcessContext } from "../context.js";
 import type { WorkerEvent } from "../events.js";
 import { processEvent } from "../processor.js";
@@ -1152,7 +1153,7 @@ describe("the list of calendars", () => {
 describe("the reports of changes at a provider", () => {
 	const DAY_MS = 86_400_000;
 	const clientAt = (origin: string) => ({
-		clientId: "client",
+		clientId: "client.apps.googleusercontent.com",
 		clientSecret: "secret",
 		redirectUri: `${origin}/api/accounts/oauth/${PROVIDER}/callback`,
 		services: [AccountService.Calendar],
@@ -1276,13 +1277,14 @@ describe("the reports of changes at a provider", () => {
 		const own = { account: email };
 		await google.addAccount({ email, timeZone: "Europe/Amsterdam" });
 		const accessToken = await google.accessToken(email);
-		const listed = googleProvider({
-			client: {
+		const listed = connectProvider(
+			googlePlugin,
+			{
 				...clientAt(""),
 				redirectUri: "https://remit.example/api/accounts/oauth/google/callback",
 			},
-			overrides: { calendarApi: `${google.origin}/calendar/v3` },
-		});
+			{ calendarApi: `${google.origin}/calendar/v3` },
+		);
 		const getAccessToken = async () => ({
 			accessToken,
 			expiresAt: 0,
@@ -1407,8 +1409,8 @@ it("brings Google's calendar in from its stand-in, and writes nothing there", as
 				}),
 			},
 		},
-		googleProvider({
-			overrides: { calendarApi: `${google.origin}/calendar/v3` },
+		connectProvider(googlePlugin, undefined, {
+			calendarApi: `${google.origin}/calendar/v3`,
 		}),
 	);
 	await w.client.account.update(w.account.accountId, { provider: "google" });

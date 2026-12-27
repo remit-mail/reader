@@ -5,7 +5,7 @@ import {
 	RefreshTokenError,
 	type SignInClient,
 } from "@remit/mail-oauth-service";
-import { microsoftProvider } from "./index.js";
+import { microsoftPlugin } from "./index.js";
 
 const IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All";
 const SMTP = "https://outlook.office.com/SMTP.Send";
@@ -18,7 +18,7 @@ const client: SignInClient = {
 	redirectUri: "https://mail.example.com/callback",
 	services: [AccountService.Mail, AccountService.Calendar],
 };
-const { signIn } = microsoftProvider({ client }).provider;
+const { signIn } = microsoftPlugin.connect(client);
 
 const idToken = (claims: Record<string, unknown>): string =>
 	`header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
@@ -214,7 +214,7 @@ describe("refreshing a token at Microsoft", () => {
 });
 
 describe("Microsoft without a client", () => {
-	const { provider } = microsoftProvider({});
+	const provider = microsoftPlugin.connect(undefined);
 
 	test("still knows its permissions, addresses and mail servers", () => {
 		assert.deepEqual(provider.signIn.servicesGranted([IMAP, SMTP]), [
@@ -241,13 +241,10 @@ describe("Microsoft without a client", () => {
 
 test("a host can put a stand-in in Microsoft's place", async () => {
 	const server = { host: "imap.test", port: 143, tls: false, startTls: false };
-	const { provider } = microsoftProvider({
-		client,
-		overrides: {
-			tokenEndpoint: "http://127.0.0.1:1234/token",
-			imapServer: server,
-			smtpServer: server,
-		},
+	const provider = microsoftPlugin.connect(client, {
+		tokenEndpoint: "http://127.0.0.1:1234/token",
+		imapServer: server,
+		smtpServer: server,
 	});
 	answers = [issued({})];
 

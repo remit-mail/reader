@@ -24,8 +24,12 @@ import {
 	PlacementConfidence,
 	SenderTrust,
 } from "@remit/domain-enums";
-import type { ListedProvider, ProviderList } from "@remit/mail-oauth-service";
-import { googleProvider } from "@remit/provider-google";
+import {
+	connectProvider,
+	type ListedProvider,
+	type ProviderList,
+} from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
 import {
 	createSecretsService,
 	serializeEncryptedPayload,
@@ -1206,7 +1210,7 @@ describe("body sync under the daily classification limit", () => {
 });
 
 describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
-	const gmail: ProviderList = async () => [googleProvider({})];
+	const gmail: ProviderList = async () => [connectProvider(googlePlugin)];
 
 	const answer = (label: keyof typeof ClassificationLabel) => {
 		world.reply = decision([[ClassificationLabel[label], 0.95]]);

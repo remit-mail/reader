@@ -27,8 +27,9 @@ import {
 	type SignInAnswer,
 	startFakeGoogle,
 } from "@remit/fake-google";
-import { googleProvider } from "@remit/provider-google";
-import { microsoftProvider } from "@remit/provider-microsoft";
+import { connectProvider } from "@remit/mail-oauth-service";
+import { googlePlugin } from "@remit/provider-google";
+import { microsoftPlugin } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -190,21 +191,22 @@ before(async () => {
 	google = await startFakeGoogle();
 	gmail = await google.mailServers();
 	const providers = [
-		googleProvider({
-			client: {
+		connectProvider(
+			googlePlugin,
+			{
 				clientId: google.client.id,
 				clientSecret: google.client.secret,
 				redirectUri: `${WEB_ORIGIN}/api${CALLBACK}`,
 				services: [Mail, Calendar],
 			},
-			overrides: {
+			{
 				authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 				tokenEndpoint: `${google.origin}/token`,
 				imapServer: gmail.imap,
 				smtpServer: gmail.smtp,
 			},
-		}),
-		microsoftProvider({}),
+		),
+		connectProvider(microsoftPlugin),
 	];
 	({ client, cleanup } = await createCalendarSqliteClient(
 		async () => providers,
