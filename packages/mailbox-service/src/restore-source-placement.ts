@@ -111,7 +111,7 @@ export const restoreSourcePlacement = async (
 			syncStatus,
 			abandonedMutation:
 				abandonedMutation === MessageMutation.none
-					? "Nothing"
+					? "NoneButCopy"
 					: abandonedMutation,
 			listedAt: { mailboxId: sourceMailboxId, uid },
 		},

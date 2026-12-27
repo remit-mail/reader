@@ -454,8 +454,16 @@ describe("a copy that was not made", () => {
 		assert.deepEqual(a.w.imap.uids("Projects"), [copy?.uid]);
 	});
 
-	it("still shows when the job is cut off before the original says so", async (t) => {
+	// The hourly repair sends the job again after its last attempt.
+	it("still shows when the last attempt is cut off, and a permanent delete waits for that", async (t) => {
 		const a = await arrange();
+		await a.w.client.messageMove.deleteMessages(
+			a.w.account.accountConfigId,
+			[a.sourceMessageId],
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+		const erase = next<MessageDeleteEvent>(a);
 		const { message } = a.w.client;
 		const transition = message.transitionPlacement.bind(message);
 		const cutOff = t.mock.method(
@@ -468,12 +476,14 @@ describe("a copy that was not made", () => {
 		);
 		a.w.imap.uidplus = false;
 		a.w.imap.ignoreNext.add("COPY");
-		await assert.rejects(run(a), /cut off/);
+		await assert.rejects(run(a, 3), /cut off/);
 		cutOff.mock.restore();
 
-		await run(a, 2);
+		await handleMessageDelete(erase, a.w.ctx(), 1);
+		await run(a);
 
 		await assertNotMade(a);
+		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
 		assert.equal(a.w.imap.commands("COPY").length, 1);
 	});
 
@@ -502,6 +512,22 @@ describe("a copy that was not made", () => {
 
 		await giveUp(a);
 		await handleMessageMove(move, a.w.ctx(), 1);
+
+		await assertNotMade(a);
+		assert.equal(
+			(await a.w.row(a.sourceMessageId))?.mailboxId,
+			archive.mailboxId,
+		);
+	});
+
+	it("shows in the folder that another program moved the original to", async () => {
+		const a = await arrange();
+		const archive = await a.w.folder("Archive");
+		a.w.imap.expunge("INBOX", a.uid);
+		a.w.imap.deliver("Archive", mail(a.messageIdHeader));
+
+		await run(a);
+		await a.w.sync(archive.mailboxId);
 
 		await assertNotMade(a);
 		assert.equal(

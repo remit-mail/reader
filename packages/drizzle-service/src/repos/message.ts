@@ -355,7 +355,7 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	return terms;
 };
 
-/** A copy that was not made is not about the move that ends or starts here. */
+/** A copy that was not made is not about where the mail is, so no move ends it. */
 const noneButCopy = sql`case when ${messageTable.abandonedMutation} = 'copy' then 'copy' else 'none' end`;
 
 /** `lacksSource` of the mailbox service: a move that does not say which folder it left. */
@@ -1907,7 +1907,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			...(next.abandonedMutation !== undefined
 				? {
 						abandonedMutation:
-							next.abandonedMutation === "Nothing"
+							next.abandonedMutation === "NoneButCopy"
 								? noneButCopy
 								: next.abandonedMutation,
 					}
@@ -2023,7 +2023,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						originalUid: null,
 						status: "active",
 						syncStatus: "synced",
-						abandonedMutation: "none",
+						abandonedMutation: noneButCopy,
 						updatedAt: now,
 					})
 					.where(

@@ -126,21 +126,22 @@ export const handleMessageCopy = async (
 		await showCopyNotMade(messageService, sourceMessageId);
 		const isRemoved = await messageService.deleteIfPlacement(
 			newMessageId,
-			{ ...copyPlacement, status: MessageStatus.deleted },
+			copyPlacement,
 			"MayReturn",
 		);
 		await tellChangeUndone(ctx.client, account);
 		return isRemoved;
 	};
 	if (copyRow.status !== MessageStatus.moving) {
-		// The attempt before this one can have stopped halfway through giving up.
-		if (receiveCount > 1 && copyRow.status === MessageStatus.deleted) {
-			await finishGivingUp();
-		}
 		log.info(
 			{ accountId, newMessageId, uid: copyRow.uid, status: copyRow.status },
 			"Skipping MESSAGE_COPY: the copy already settled against confirmed IMAP state",
 		);
+		return;
+	}
+	// An attempt before this one stopped halfway through giving up.
+	if (copyRow.abandonedMutation === MessageMutation.copy) {
+		await finishGivingUp();
 		return;
 	}
 
@@ -151,19 +152,15 @@ export const handleMessageCopy = async (
 
 	/**
 	 * The copy will not be made. Its row says so first (a transition, imap-mutations
-	 * R3), so a job that is cut off after that finds it and finishes. If an earlier COPY
-	 * did land, the next sync of the destination lists it as a mail of its own: the row
-	 * holds nothing that the original doesn't have.
+	 * R3) and stays `moving` until the original says it too, so a job that is cut off
+	 * finishes later, also when the hourly repair sends it. If an earlier COPY did land,
+	 * the next sync of the destination lists it as a mail of its own.
 	 */
 	const giveUpCopy = async (): Promise<boolean> => {
 		const givenUp = await messageService.transitionPlacement(
 			newMessageId,
 			copyPlacement,
-			{
-				status: MessageStatus.deleted,
-				syncStatus: MessageSyncStatus.abandoned,
-				abandonedMutation: MessageMutation.copy,
-			},
+			{ abandonedMutation: MessageMutation.copy },
 		);
 		return givenUp !== undefined && finishGivingUp();
 	};
