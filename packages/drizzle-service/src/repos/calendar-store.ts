@@ -33,7 +33,10 @@ import {
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
-import { accountTable } from "../schema/i4-account-config.js";
+import {
+	accountConfigTable,
+	accountTable,
+} from "../schema/i4-account-config.js";
 import {
 	calendarChangeTable,
 	calendarEventIndexTable,
@@ -49,8 +52,10 @@ import {
 	deleteCalendars,
 	deleteCalendarsOfAccount,
 	guard,
+	requireSeenChanges,
 	throwOvertaken,
 } from "./connected-calendars.js";
+import { keptConfigExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -496,6 +501,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 					accountId,
 				};
 				return [
+					this.guard(keptConfigExists(this.db, accountConfigId)),
 					this.db
 						.insert(calendarChangeTable)
 						.values({ ...change, createdAt: now, updatedAt: now })
@@ -565,6 +571,34 @@ export class DrizzleCalendarStore implements ICalendarStore {
 							updatedAt: now,
 						})
 						.where(account),
+				];
+			}
+			case "RemoveAccountConfig": {
+				const { accountConfigId, changeIds } = write;
+				const changes = eq(
+					calendarChangeTable.accountConfigId,
+					accountConfigId,
+				);
+				const mark = {
+					state: "deleting" as const,
+					deletedAt: now,
+					updatedAt: now,
+				};
+				return [
+					requireSeenChanges(this.db, changes, changeIds),
+					this.db.delete(calendarChangeTable).where(changes),
+					this.db
+						.insert(accountConfigTable)
+						.values({
+							accountConfigId,
+							userId: accountConfigId,
+							createdAt: now,
+							...mark,
+						})
+						.onConflictDoUpdate({
+							target: accountConfigTable.accountConfigId,
+							set: mark,
+						}),
 				];
 			}
 		}

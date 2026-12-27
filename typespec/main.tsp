@@ -43,15 +43,30 @@ namespace RemitApi {
 
   @route("/me")
   namespace MeOperations {
-    @doc("Request full erasure of the current user's account and all associated data.")
+    @doc("Request full erasure of the current user's account and all associated data. Calendar changes that have not reached the provider are erased with it, and nothing changes at the provider. Asking again while the erasure runs is fine.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
     @delete
-    op deleteMe(@body body: DeleteMeInput):
+    op deleteMe(
+      @doc("The `confirmation` of the `listMyOpenChanges` answer the user agreed to. It stands for exactly those calendar changes, which are erased for good. While any mail account of the user has open changes, a request without it, or with one for other changes, removes nothing and gets 409 `open_changes`. Without open changes it can be left out.")
+      @query(#{ explode: true })
+      changesConfirmation?: string,
+
+      @body body: DeleteMeInput,
+    ):
       | DeleteAccountConfigResponse
       | ValidationError
+      | OpenChangesConflict
       | UnauthorizedError;
+
+    @doc("List the calendar changes of all mail accounts of the current user that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the user deletes themselves. Ask the user with this list, then hand its `confirmation` to `deleteMe`. Changes nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @notTool("It belongs to deleting yourself, which stays on the screen.")
+    @get
+    @route("/open-changes")
+    op listMyOpenChanges(): AccountOpenChangesResponse | UnauthorizedError;
 
     @doc("List senders you often have mail with who aren't VIP yet, at most 10. The ones with the most mail and answers come first (`replyCount` + `inboundCount`), and then the ones who wrote last (`lastInboundAt`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)

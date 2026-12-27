@@ -7,10 +7,7 @@ import type {
 	AccountConfigItem,
 	AccountConfigRemoval,
 } from "@remit/data-ports";
-import {
-	ensureAccountConfig,
-	markAccountConfigDeleted,
-} from "@remit/data-ports/account-config";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { base36uuid } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource } from "@remit/domain-enums";
@@ -235,7 +232,9 @@ describe("account delete on a host that runs the finalize step from its own queu
 		// Calendars from before a calendar made the row.
 		await repositories.accountConfig.deleteMany([accountConfigId]);
 
-		await markAccountConfigDeleted(repositories.accountConfig, accountConfigId);
+		await repositories.calendarStore.commit([
+			{ kind: "RemoveAccountConfig", accountConfigId, changeIds: [] },
+		]);
 		await finalizeWith(accountConfigId);
 
 		assert.deepEqual(await heldBy(accountConfigId, "before"), NOTHING);
