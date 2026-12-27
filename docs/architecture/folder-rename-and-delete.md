@@ -1,6 +1,6 @@
 # Folder rename and delete
 
-Applies the IMAP mutation rules (`imap-mutations.md`) to folder create, rename and delete. R1 (record pending, settle on confirmation) and R2 (every dependent chooses wait or reconcile, explicitly) are not re-opened here; this document says what they mean for these operations.
+Applies the IMAP mutation rules (`imap-mutations.md`) to folder create, rename and delete. R0 (the mail server wins), R1 (record pending, settle on confirmation) and R2 (every dependent chooses wait or reconcile, explicitly) are not re-opened here; this document says what they mean for these operations.
 
 ## Decisions
 
@@ -32,7 +32,7 @@ A client that loses the compare-and-set gets **409** naming the intent already i
 
 400: deleting INBOX, renaming INBOX, renaming a folder to a path that canonicalizes to INBOX (D5), deleting a folder that has child folders, deleting a folder that durable references are bound to (D16). None become possible by retrying the same request.
 
-409: only a lost compare-and-set on the folder being mutated.
+409: a lost compare-and-set on the folder being mutated, or a delete that was confirmed for fewer mails than the folder holds by now (D13).
 
 422: a write that binds to a folder whose own mutation has not settled (D12, first row). The error body carries no machine-readable code, so the status is the only thing a client can branch on, and "something else is already changing this folder" and "the folder you are pointing at is not ready yet" need different copy.
 
@@ -93,7 +93,7 @@ The state alone does not say which rename or delete the folder waits for: a pers
 
 A job only acts for its own change. A rename runs, settles and fails only on rows whose time is not later than its event's, and a delete is recorded as `failed` only on such a row. A job or a dead letter of an earlier change therefore leaves the later one waiting, also when both ask for exactly the same thing.
 
-Only the delete the folder waits for decides about the mail. The worker reads the row directly before it moves mail out and directly before a DELETE that takes mail along, and compares the two times. When they differ, the mail stays. A folder that is empty or gone needs no such proof.
+Only the delete the folder waits for decides about the mail. The worker reads the row directly before it erases or moves mail, and compares the two times. When they differ, the mail stays. A folder that is empty or gone needs no such proof.
 
 `NONEXISTENT` on a RENAME has three readings. Either another client deleted or renamed the folder; or this rename already landed and only its settle was lost, so a redelivery re-issues RENAME from a path that no longer exists; or the server is saying something this code cannot classify. The server's own listing, read through the account's namespace prefix, tells them apart. A source still listed means the rename was refused, whatever the target shows, because another folder can hold that name. Only once the source is gone does a present target mean this rename landed, and the settle runs against it. When the listing holds neither path, another client took the folder: the rename turns `failed` at once, for the folder and its subfolders, and the person reads that the server no longer has it. Everything the listing cannot answer is a failed attempt (D7).
 
@@ -101,9 +101,9 @@ Only the delete the folder waits for decides about the mail. The worker reads th
 
 `ALREADYEXISTS` on a RENAME is read against the same listing. The target can be a folder of another client, or this rename landed before and lost its answer. A source still listed means the name is taken, and that refusal is final. Because the answer says the target is there, it never confirms that the folder is gone.
 
-A delete reads absence the same way. The folder may be gone before the worker reaches it, because another client deleted it or because this delete landed and only its settle was lost, and any of its commands can be the one that finds out: a STATUS, the move, or DELETE. Whichever it is, the folder and its mail are removed only when the server's own listing holds no selectable folder at the path. A response code other than `NONEXISTENT`, a listing that cannot be read, and the wording of an error confirm nothing, and the attempt fails (D7). A local removal that fails after the folder is gone is rethrown with the row still `deleting`, so the redelivery finishes it.
+A delete reads absence the same way. The folder may be gone before the worker reaches it, because another client deleted it or because this delete landed and only its settle was lost, and any of its commands can be the one that finds out. Whichever it is, the folder and its mail are removed only when the server's own listing holds no selectable folder at the path. A response code other than `NONEXISTENT`, a listing that cannot be read, and the wording of an error confirm nothing, and the attempt fails (D7). A local removal that fails after the folder is gone is rethrown with the row still `deleting`, so the redelivery finishes it.
 
-A path does not prove which folder it names. Between a DELETE that landed and the redelivery that finishes its settle, another client can create a new folder there, and a second DELETE would take that folder's mail. So the event carries the `UIDVALIDITY` the row held when the intent was recorded, and the worker compares the server's with it before it moves mail, and again on the last STATUS before DELETE. The row cannot serve for this: a sync that started before the intent can still write the new folder's value into it. A different value means the folder is gone: the settle runs, no DELETE is sent, and the next sweep finds the new folder. When nothing says which folder it is, because the server refuses STATUS for a folder it lists or either side has no `UIDVALIDITY`, the delete settles as `failed`, with or without `permanent`.
+A path does not prove which folder it names. Between a DELETE that landed and the redelivery that finishes its settle, another client can create a new folder there, and a second DELETE would take that folder's mail. So the event carries the `UIDVALIDITY` the row held when the intent was recorded, and the worker compares the server's with it when it opens the folder to take the mail out, and again on the last STATUS before DELETE. The row cannot serve for this: a sync that started before the intent can still write the new folder's value into it. A different value means the folder is gone: the settle runs, no DELETE is sent, and the next sweep finds the new folder. When nothing says which folder it is, because the server refuses STATUS for a folder it lists or either side has no `UIDVALIDITY`, the delete settles as `failed`, with or without `permanent`.
 
 `ImapFlow.mailboxRename` returns `undefined` when the connection is not AUTHENTICATED or SELECTED. An absent result means RENAME was never issued, and the attempt fails.
 
@@ -118,10 +118,10 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | A filter, move or role appointment binding to a folder | **Wait** — the API refuses a target that is not `synced` (422) | A dangling reference is permanent; blocking costs seconds. |
 | A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending`, which includes a create between two attempts, or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. The import binds right after the sweep, which has taken away a folder that is gone (D10). A filter that is bound to a folder that is gone later is switched off. |
 | `MESSAGE_MOVE`, `MESSAGE_COPY`, `MESSAGE_DELETE`, `EMPTY_TRASH` | **Reconcile** — resolve the path from the row at execution time instead of the event payload | A rename settling between enqueue and execution would leave a payload path that has moved. Under D2 the row's path is always server-valid. |
-| A folder delete, while a move or copy into or out of that folder still has to run | **Wait** — the worker keeps the folder, and the delete settles as `failed` with the reason | See D13. |
+| A folder delete, while a move or copy into or out of that folder still has to run | **Wait** — the worker keeps the folder and its mail, and the delete settles as `failed` with the reason | See D13. |
 | A folder delete that is recorded when a move or copy out of that folder is given up | **Reconcile** — the job of that move or copy ends the delete as `failed` with the reason, before the mail stops being on its way | See D13. |
 | A move or copy into or out of a folder whose delete is recorded | **Wait** — refused before anything is sent. The user can move the mail once the delete has failed | See D13. |
-| `FLAG_PUSH`, `PLACEMENT_MOVE_PUSH`, `APPEND_SENT_MESSAGE` | **Immune** — resolve the path from the row | `APPEND_SENT_MESSAGE` can still append into a `deleting` folder; the mail is lost with the folder, which is the user's own instruction. |
+| `FLAG_PUSH`, `PLACEMENT_MOVE_PUSH`, `APPEND_SENT_MESSAGE` | **Immune** — resolve the path from the row | `APPEND_SENT_MESSAGE` can still append into a `deleting` folder. That mail is new, so it stays, and the folder with it (D13). |
 | `account-export` | **Immune** — keys export object paths on `fullPath`, which D2 keeps confirmed | An export taken mid-rename names the folder by the path the server held when it ran. |
 | `SYNC_MESSAGES`, `SYNC_MESSAGE_BODY` | **Reconcile** | Skip an unsettled folder and resolve terminally; the next sync round is the repair. |
 | The mailbox sweep | **Reconcile** — finish a rename or delete that happened on the server, end one that no job is left for, leave every other unsettled row alone, and do not claim a path a recorded rename owns | See D7 and D14. |
@@ -132,17 +132,25 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 
 A rename-pending folder is skipped by message sync even though its `fullPath` is live on the server. That keeps `pending || deleting` as the single off-server test and costs a few seconds of sync for one folder.
 
-### D13. Delete-with-move is two operations with an ordering constraint
+### D13. A delete takes the mail that the person agreed to, and then the folder if it is empty
 
-"Move the mail elsewhere first" is a message move, then a folder delete; the API has no combined form. The delete intent may only be recorded once every moved message is confirmed on the server, because DELETE destroys whatever is still in the folder. The gate reads the mailbox row's `messageCount` rather than paging threads.
+These are two steps on the server, and mail that arrives later is in neither ([imap-mutations.md](imap-mutations.md) R0).
 
-A delete that names a folder for the mail (`moveMailTo`) moves it in the worker, right before the DELETE. A server that refuses that move settles the delete as `failed`. On a server with MOVE, a connection that drops during it is a failed attempt (D7), and the next one moves what is still there. On a server without MOVE the move is a copy and then an erase, and when it stops between the two a second attempt would copy the same mail again. A retry must not create a duplicate ([imap-mutations.md](imap-mutations.md)), so there a lost connection or a refused erase is final too: the delete settles as `failed`, the reason says that some mail can be in both folders, and the person asks again.
+**The UID says which mail the person agreed to.** A server gives a new mail in a folder a higher UID than every mail that came before it. So the event carries the highest UID that Remit had read in the folder when the delete was recorded (`highWaterMarkUid`), with the `UIDVALIDITY` of the same read. All mail up to that UID goes, also mail that Remit counts and can't list. Mail that Remit itself moved there since its last read has a higher UID. It goes too when its row is from before the delete. No column or table is added for this.
 
-D16's bindings check runs **before** the move stage, so a user is not told to edit a filter after moving thousands of messages.
+**First that mail goes, the way the person chose.** `permanent` erases it, and `moveMailTo` moves it. Both commands give the UIDs, and never the whole folder. The worker sends nothing when the folder has another `UIDVALIDITY` (D10), or when the server lists fewer mails than it says the folder holds. The rows go right after their mail. They need no claim of their own, because nothing can move or copy a mail out of a folder that is `deleting`.
 
-`messageCount` refreshes when the sweep runs STATUS on the folder, so the gate reads "the folder was empty as of the last completed sweep round". Mail can still arrive after that round, and a round that records it does not tell the user. So the caller states what the user agreed to, and no stored count stands in for it. A delete without `permanent` **waits** on the mail server: the worker runs STATUS right before DELETE, and a folder that holds mail, or whose STATUS the server refuses, stays and settles as `failed` with the reason. Only `permanent` takes the mail with the folder. The moves of a delete-with-move are queued before the delete in the same FIFO group, so that STATUS counts what they left behind. IMAP has no atomic empty-and-delete, so mail that lands between that STATUS and the DELETE is destroyed with the folder.
+**Then one STATUS decides about the folder.** It says whether this is still the same folder, and whether it holds mail. Without mail the folder is deleted. With mail it stays, and its row goes back to `synced`: it is an ordinary folder, and the next sync shows the new mail.
 
-**A folder stays while mail is on its way into or out of it.** That holds with `permanent` and with a confirmed count too: both speak about the mail that stays in the folder, not about a mail the user put somewhere else. The queue does not order this by itself, because the move of a filter rides another queue and a move can wait for its next attempt. So the worker asks the message rows right before it moves or deletes anything (`hasMailOnTheWay`). It asks them before it counts the mail on the server, so mail that arrives in between is in the count. The delete does not hold the account's line until the mail has arrived: it settles as `failed`, and the user deletes again. Mail on its way between two other folders holds nothing up.
+**A delete that agrees to no mail takes no mail.** Without `permanent` and `moveMailTo` only an empty folder goes. One that holds mail stays, and the delete settles as `failed` with the number of mails. So does the delete of a folder that Remit has never read. An app that moves the mail out by itself ends with such a delete.
+
+**A `confirmation` is compared when the delete is recorded.** It is the number of mails that the person saw. When the folder holds more by then, nobody can tell which ones the person meant. So the answer is 409, nothing is recorded, and the person is asked again. After that the number plays no part.
+
+A server that refuses the move settles the delete as `failed`. On a server with MOVE, a connection that drops during it is a failed attempt (D7), and the next one moves what is left of that mail. On a server without MOVE the move is a copy and then an erase, and when it stops between the two a second attempt would copy the same mail again. A retry must not create a duplicate ([imap-mutations.md](imap-mutations.md)), so there a lost connection or a refused erase is final too: the delete settles as `failed`, the reason says that some mail can be in both folders, and the person asks again.
+
+D16's bindings check runs before any mail goes, so a user is not told to edit a filter after moving thousands of messages.
+
+**A folder stays while mail is on its way into or out of it.** That holds with `permanent` too: it speaks about the mail that stays in the folder, not about a mail the user put somewhere else. The queue does not order this by itself, because the move of a filter rides another queue and a move can wait for its next attempt. So the worker asks the message rows before it takes any mail (`hasMailOnTheWay`). The delete does not hold the account's line until the mail has arrived: it settles as `failed`, and the user deletes again. Mail on its way between two other folders holds nothing up.
 
 The delete records `deleting` first and looks after that, once. So nothing may start later. A move is written only while neither of its folders is `deleting`, in the same statement (`stayingMailboxIds`). A copy stores its row first and looks at both folders after that, and takes the row back when one is `deleting`. So one of the two always sees the other.
 
@@ -225,6 +233,7 @@ It is a state and not a column or table of its own, because `syncStatus` already
 | T12 | `failed-create` | (no row) | The next sweep does not find the folder on the server (D7). |
 | T13 | `synced` \| `failed-*` | `gone` | The sweep does not find the folder on the server, and rows of its mail still stand in it (D17). |
 | T14 | `gone` | (no row) | A later folder sync finds that no mail stands in it or is on its way out of it (D17). |
+| T15 | `deleting` | `synced` | The mail that the person agreed to is gone, and the folder holds newer mail (D13). |
 
 Every other transition is refused. `pending → deleting` and `deleting → pending` in particular: one intent at a time.
 
