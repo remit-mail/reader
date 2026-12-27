@@ -42,7 +42,7 @@ type OpenSidebar = () => Promise<{
 const NOW = 1_700_000_000_000;
 const MUTED = { value: true, setAt: NOW };
 
-// The nine statements of a page that holds labels and folders, by the index
+// The eleven statements of a page that holds labels and folders, by the index
 // each step reads. A step that only walks a bound list or a result is left out.
 const PAGE_PLAN = [
 	"SEARCH account USING INDEX account_by_account_config_id (account_config_id=?)",
@@ -51,7 +51,9 @@ const PAGE_PLAN = [
 	"SEARCH mailbox USING INDEX mailbox_by_account_full_path (account_id=? AND full_path>?)",
 	"SEARCH mailbox USING INDEX mailbox_by_account_full_path (account_id=?)",
 	"SEARCH mailbox USING INDEX mailbox_by_account_id (account_id=?)",
+	"SEARCH mailbox USING INDEX mailbox_by_account_id (account_id=?)",
 	"SEARCH label_mailbox USING INDEX label_mailbox_by_label_id (label_id=?)",
+	"SEARCH mailbox_special_use_entry USING INDEX mailbox_special_use_entry_by_mailbox_id (mailbox_id=?)",
 	"SEARCH message_label USING INDEX message_label_by_label_id (account_config_id=? AND label_id=?)",
 	"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
 	"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
@@ -492,7 +494,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			};
 
 			const statements = await statementsFor(1);
-			assert.equal(statements.length, 9);
+			assert.equal(statements.length, 11);
 			assert.deepEqual(await statementsFor(50), statements);
 			const plan = await queryPlan(statements);
 			assert.deepEqual(

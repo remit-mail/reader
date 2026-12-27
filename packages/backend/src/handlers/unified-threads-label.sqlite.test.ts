@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import type { MailboxSpecialUseValue } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
 	AccountService,
+	CanonicalMailboxRole,
 	ConnectionState,
 	LabelColor,
 	MailboxCursorState,
+	MailboxSpecialUse,
 } from "@remit/domain-enums";
 import {
 	createSqliteRepositories,
@@ -22,6 +25,8 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import type { RemitClient } from "../service/data-client.js";
 import { writeAccountMuted } from "./account-overrides.js";
+import { writeFolderRoleAppointment } from "./folder-role-appointments.js";
+import { labelsWithUnread } from "./sidebar.js";
 import {
 	executeUnifiedThreadListing as executeUnifiedThreadListingFor,
 	type UnifiedThreadClient,
@@ -98,6 +103,7 @@ const seedAccount = async (name: string): Promise<string> => {
 const seedMailbox = async (
 	accountId: string,
 	fullPath: string,
+	specialUse?: MailboxSpecialUseValue,
 ): Promise<string> => {
 	const created = await client.mailbox.create({
 		accountId,
@@ -115,14 +121,18 @@ const seedMailbox = async (
 		highWaterMarkUid: 1,
 		lastMessageSyncAt: NOW,
 		cursorState: MailboxCursorState.normal,
+		...(specialUse ? { specialUse: [specialUse] } : {}),
 	} as Parameters<MailboxRepo["create"]>[0]);
 	if (created.outcome !== "Created") throw new Error(`${fullPath} taken`);
-	return created.mailbox.mailboxId;
+	const { mailboxId } = created.mailbox;
+	if (specialUse) await client.mailboxSpecialUse.create(mailboxId, specialUse);
+	return mailboxId;
 };
 
 const seedThread = async (
 	mailboxId: string,
 	internalDate: number,
+	hasStars = false,
 ): Promise<string> => {
 	const messageId = randomUUID();
 	await client.message.create({
@@ -149,7 +159,7 @@ const seedThread = async (
 		isRead: false,
 		isDeleted: false,
 		hasAttachment: false,
-		hasStars: false,
+		hasStars,
 	});
 	return threadId;
 };
@@ -256,4 +266,71 @@ describe("listing one label across every account (#1639)", () => {
 		assert.deepEqual(foreign.items, []);
 		assert.equal(foreign.count, 0);
 	});
+});
+
+describe("the lists over all folders and the Trash of an account", () => {
+	const TRASH_BY = {
+		"flagged by the server": (accountId: string) =>
+			seedMailbox(accountId, "Bin", MailboxSpecialUse.Trash),
+		"found by its name": (accountId: string) => seedMailbox(accountId, "Trash"),
+		"chosen by the person": async (accountId: string) => {
+			const chosen = await seedMailbox(accountId, "Old mail");
+			await writeFolderRoleAppointment(
+				client.accountSetting,
+				ACCOUNT_CONFIG_ID,
+				await client.account.get(accountId),
+				CanonicalMailboxRole.Trash,
+				chosen,
+			);
+			return chosen;
+		},
+	};
+
+	for (const [how, seedTrash] of Object.entries(TRASH_BY)) {
+		it(`leaves out a Trash ${how}, and keeps another folder called Trash`, async () => {
+			const { labelId } = await client.label.create({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				name: "Priority",
+				color: LabelColor.Default,
+			});
+			const accountId = await seedAccount("a");
+			const trash = await seedTrash(accountId);
+			const other = await seedMailbox(accountId, "Projects/Trash");
+			for (const mailboxId of [trash, other]) {
+				await client.labelMailbox.put({ labelId, accountId, mailboxId });
+			}
+			const discarded = await seedThread(trash, NOW, true);
+			const kept = await seedThread(other, NOW + 1, true);
+			const found = async (params: Partial<UnifiedThreadParams>) => {
+				const { items, count } = await executeUnifiedThreadListing(
+					client,
+					ACCOUNT_CONFIG_ID,
+					{ count: true, results: true, ...params },
+				);
+				return { threads: items?.map(({ threadId }) => threadId), count };
+			};
+
+			for (const list of [
+				{ starred: true },
+				{ searchText: "priority" },
+				{ everywhere: true },
+				{ labelId },
+			]) {
+				assert.deepEqual(
+					await found(list),
+					{ threads: [kept], count: 1 },
+					JSON.stringify(list),
+				);
+			}
+			const [label] = await labelsWithUnread(client, ACCOUNT_CONFIG_ID);
+			assert.equal(label.unreadCount, 1);
+
+			for (const inside of [{}, { searchText: "priority" }]) {
+				assert.deepEqual(await found({ wholeFolderId: trash, ...inside }), {
+					threads: [discarded],
+					count: 1,
+				});
+			}
+		});
+	}
 });

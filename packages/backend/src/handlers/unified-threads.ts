@@ -7,6 +7,7 @@ import type {
 	AccountSettingItem,
 	IAccountSettingRepository,
 	ILabelMailboxRepository,
+	IMailboxSpecialUseRepository,
 	LabelScope,
 	MailboxItem,
 	MailboxSummary,
@@ -56,12 +57,13 @@ export interface InboxMapClient {
 		listAllByAccount(accountId: string): Promise<MailboxItem[]>;
 	};
 	accountSetting: Pick<IAccountSettingRepository, "listByAccountConfig">;
+	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailboxIds">;
 }
 
 /**
- * Special-use folders a star never surfaces from.
+ * Special-use folders a star never surfaces from, besides Trash.
  *
- * `Junk` and `Trash` match what Gmail and Fastmail do — a star on mail the user
+ * `Junk` and Trash match what Gmail and Fastmail do — a star on mail the user
  * already threw away or that was classed as spam is not something the starred
  * view should resurface. `All` is Gmail's All Mail: a second copy of everything
  * already reachable through its own folder, and on a backend that keys a row by
@@ -71,48 +73,12 @@ export interface InboxMapClient {
 const STARRED_EXCLUDED_SPECIAL_USE: readonly string[] = [
 	MailboxSpecialUse.All,
 	MailboxSpecialUse.Junk,
-	MailboxSpecialUse.Trash,
 ];
 
 const isExcludedFromStarred = (mailbox: MailboxSummary): boolean =>
 	mailbox.specialUse?.some((use) =>
 		STARRED_EXCLUDED_SPECIAL_USE.includes(use),
 	) === true;
-
-/**
- * The only folder the unscoped search never reaches: `Trash` holds mail the
- * user discarded, the same judgement `excludeDeleted` already applies to
- * soft-deleted rows.
- *
- * Everything else is in scope, and the rule is stated as a complement on
- * purpose — enumerating the folders a search DOES reach is what left Drafts out
- * of every description of it while it was in scope all along. `Junk` is in:
- * an unscoped search exists to reach the folders the user did not think to look
- * in, and misfiled mail in Spam is the case that matters most.
- *
- * Gmail's virtual folders (All Mail, Starred, Important) are in scope too, and
- * deliberately so. They hold a second copy of mail that also lives in a real
- * folder, which on a per-mailbox-row backend multiplies results — but a row
- * here is keyed by `(threadId, messageId)`, both mailbox-independent, so the
- * copies collapse into ONE row whose `mailboxId` is whichever mailbox synced it
- * first (message-sync calls this a "residual cross-mailbox collision"). Barring
- * those mailboxes therefore does not remove a duplicate, it removes the only
- * row a message has whenever a virtual folder won that race — mail that exists
- * and cannot be found. Duplicates are handled where they are safe to handle,
- * by `dedupeByMessageId` below.
- */
-const SEARCH_EXCLUDED_SPECIAL_USE: readonly string[] = [
-	MailboxSpecialUse.Trash,
-];
-
-const isExcludedFromSearch = (mailbox: MailboxSummary): boolean =>
-	mailbox.specialUse?.some((use) =>
-		SEARCH_EXCLUDED_SPECIAL_USE.includes(use),
-	) === true ||
-	// `specialUse` is absent on servers that do not advertise it and on accounts
-	// synced before it was recorded, so the well-known path is matched too.
-	// Whole path, never a prefix — a user's own `Trash talk` folder is real mail.
-	mailbox.fullPath.toLowerCase() === "[gmail]/trash";
 
 /**
  * Whether an account or a mailbox is muted. Mute flags live in per-target
@@ -131,11 +97,32 @@ const mutedTargets = (
 /**
  * The folders a search and a label reach, out of every folder of the config:
  * the `searchMailboxIds` of {@link inboxMailboxMapOf}.
+ *
+ * Trash is the only folder they never reach: it holds mail the user discarded,
+ * the same judgement `excludeDeleted` already applies to soft-deleted rows.
+ *
+ * Everything else is in scope, and the rule is stated as a complement on
+ * purpose — enumerating the folders a search DOES reach is what left Drafts out
+ * of every description of it while it was in scope all along. `Junk` is in:
+ * an unscoped search exists to reach the folders the user did not think to look
+ * in, and misfiled mail in Spam is the case that matters most.
+ *
+ * Gmail's virtual folders (All Mail, Starred, Important) are in scope too, and
+ * deliberately so. They hold a second copy of mail that also lives in a real
+ * folder, which on a per-mailbox-row backend multiplies results — but a row
+ * here is keyed by `(threadId, messageId)`, both mailbox-independent, so the
+ * copies collapse into ONE row whose `mailboxId` is whichever mailbox synced it
+ * first (message-sync calls this a "residual cross-mailbox collision"). Barring
+ * those mailboxes therefore does not remove a duplicate, it removes the only
+ * row a message has whenever a virtual folder won that race — mail that exists
+ * and cannot be found. Duplicates are handled where they are safe to handle,
+ * by `dedupeByMessageId` below.
  */
-export const searchableMailboxIds = (
-	mailboxes: readonly MailboxSummary[],
-	settings: AccountSettingItem[],
-): Set<string> => {
+export const searchableMailboxIds = ({
+	mailboxes,
+	settings,
+	trashMailboxIds,
+}: Omit<MailSources, "accounts">): Set<string> => {
 	const isMuted = mutedTargets(settings);
 	return new Set(
 		mailboxes
@@ -143,7 +130,7 @@ export const searchableMailboxIds = (
 				(mailbox) =>
 					!isMuted(mailbox.accountId) &&
 					!isMuted(mailbox.mailboxId) &&
-					!isExcludedFromSearch(mailbox),
+					!trashMailboxIds.includes(mailbox.mailboxId),
 			)
 			.map((mailbox) => mailbox.mailboxId),
 	);
@@ -154,6 +141,8 @@ export interface MailSources {
 	accounts: readonly Pick<AccountItem, "accountId" | "syncedServices">[];
 	settings: AccountSettingItem[];
 	mailboxes: readonly MailboxSummary[];
+	/** From `findTrashMailboxIds`, as a delete finds the Trash of an account. */
+	trashMailboxIds: readonly string[];
 }
 
 const readMailSources = async (
@@ -166,12 +155,18 @@ const readMailSources = async (
 		client.accountSetting.listByAccountConfig(accountConfigId),
 	]);
 	const isMuted = mutedTargets(settings);
-	const mailboxes = await pMap(
-		accounts.filter(({ accountId }) => withMuted || !isMuted(accountId)),
-		({ accountId }) => client.mailbox.listAllByAccount(accountId),
-		{ concurrency: MAILBOX_LIST_CONCURRENCY },
-	);
-	return { accounts, settings, mailboxes: mailboxes.flat() };
+	const accountIds = accounts
+		.map(({ accountId }) => accountId)
+		.filter((accountId) => withMuted || !isMuted(accountId));
+	const [mailboxes, trashMailboxIds] = await Promise.all([
+		pMap(
+			accountIds,
+			(accountId) => client.mailbox.listAllByAccount(accountId),
+			{ concurrency: MAILBOX_LIST_CONCURRENCY },
+		),
+		client.mailboxSpecialUse.findTrashMailboxIds(accountIds, settings),
+	]);
+	return { accounts, settings, mailboxes: mailboxes.flat(), trashMailboxIds };
 };
 
 /**
@@ -180,9 +175,9 @@ const readMailSources = async (
  * accountConfigId, plus three id sets — `inboxMailboxIds` (top-level INBOX
  * only, the unified inbox scope), `starredMailboxIds` (every folder a star may
  * surface from, see `STARRED_EXCLUDED_SPECIAL_USE`) and `searchMailboxIds`
- * (every folder the unscoped search reaches, see
- * `SEARCH_EXCLUDED_SPECIAL_USE`). The map covers all mailboxes, excluded ones
- * included, so any row still resolves its accountId.
+ * (every folder the unscoped search reaches, see `searchableMailboxIds`). The
+ * map covers all mailboxes, excluded ones included, so any row still resolves
+ * its accountId.
  *
  * INBOX is identified by exact match `fullPath.toUpperCase() === "INBOX"` —
  * MailboxSpecialUse has no Inbox value per RFC 6154. This is the same rule
@@ -215,6 +210,7 @@ export const inboxMailboxMapOf = ({
 	accounts,
 	settings,
 	mailboxes,
+	trashMailboxIds,
 }: MailSources) => {
 	const isMuted = mutedTargets(settings);
 	const activeAccountIds = new Set(
@@ -232,7 +228,11 @@ export const inboxMailboxMapOf = ({
 	const mailboxIdToAccountId = new Map<string, string>();
 	const inboxMailboxIds = new Set<string>();
 	const starredMailboxIds = new Set<string>();
-	const searchMailboxIds = searchableMailboxIds(listed, settings);
+	const searchMailboxIds = searchableMailboxIds({
+		mailboxes: listed,
+		settings,
+		trashMailboxIds,
+	});
 	const virtualCopyMailboxIds = new Set<string>();
 
 	const activeMailboxes = listed.filter(
@@ -241,7 +241,10 @@ export const inboxMailboxMapOf = ({
 
 	for (const mailbox of activeMailboxes) {
 		mailboxIdToAccountId.set(mailbox.mailboxId, mailbox.accountId);
-		if (!isExcludedFromStarred(mailbox)) {
+		if (
+			!isExcludedFromStarred(mailbox) &&
+			!trashMailboxIds.includes(mailbox.mailboxId)
+		) {
 			starredMailboxIds.add(mailbox.mailboxId);
 		}
 		if (isVirtualCopyMailbox(mailbox)) {
@@ -704,6 +707,7 @@ export const executeUnifiedThreadListing = async (
 							labels,
 							accountIdByMailboxId: mailboxIdToAccountId,
 							settings: sources.settings,
+							trashMailboxIds: sources.trashMailboxIds,
 						},
 					),
 					continuationToken,
