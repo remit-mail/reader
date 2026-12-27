@@ -9,6 +9,7 @@ import {
 	type RestoreSourcePlacementOutcome,
 	restoreSourcePlacement,
 } from "@remit/mailbox-service";
+import { findMailboxRow } from "../mailbox-row.js";
 
 /**
  * Give a delete up on the local rows alone; it needs no connection. The row
@@ -19,7 +20,8 @@ import {
  * the erase. The message row stays, because its category and Undo folder exist
  * nowhere else, and only a rebuild lists mail from below the sync watermark
  * again. The rebuild is asked for first: a failure in between leaves the row
- * waiting for its delete rather than back in a folder that never lists it.
+ * waiting for its delete rather than back in a folder that never lists it. A
+ * folder that is gone has nothing to rebuild.
  */
 export const giveBackDelete = async (
 	client: Pick<RemitClient, "mailbox" | "message" | "threadMessage">,
@@ -38,7 +40,11 @@ export const giveBackDelete = async (
 		input.accountConfigId,
 		messageId,
 	);
-	if (listings.length === 0) {
+	if (
+		listings.length === 0 &&
+		(await findMailboxRow(client.mailbox, accountId, mailboxId)).kind ===
+			"present"
+	) {
 		await client.mailbox.update(accountId, mailboxId, {
 			cursorState: MailboxCursorState.cursor_invalid,
 		});

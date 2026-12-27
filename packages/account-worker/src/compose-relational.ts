@@ -79,6 +79,6 @@ export const buildRelationalDeletionCapabilities =
 			deleteStoragePrefix(keyPrefix, log),
 		cascadeDelete: async (entities, log) =>
 			runDrizzleCascadeDelete(await getStores(), entities, log),
-		eraseAccountConfig: async (accountConfigId, log) =>
-			runDrizzleAccountConfigErase(await getStores(), accountConfigId, log),
+		eraseAccountConfig: async (removal, log) =>
+			runDrizzleAccountConfigErase(await getStores(), removal, log),
 	});

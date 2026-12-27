@@ -24,6 +24,14 @@ let errors: Array<Record<string, unknown>>;
 
 beforeEach(async () => {
 	store = await openStore();
+	await store.message.create({
+		messageId: target.messageId,
+		mailboxId: target.mailboxId,
+		uid: 1,
+		sequenceNumber: 1,
+		rfc822Size: 1,
+		internalDate: 0,
+	});
 	capture = recordingQueue();
 	errors = [];
 });

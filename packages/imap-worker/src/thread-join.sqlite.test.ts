@@ -12,6 +12,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savedAccount,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { MessageSyncService, SyncWarningService } from "@remit/mailbox-service";
@@ -68,7 +69,7 @@ const syncInOrder = async (
 		messageObjectsInMemory(),
 	);
 	const folder = await repos.mailbox.create({
-		accountId: ACCOUNT,
+		accountId: await savedAccount(db, ACCOUNT, CONFIG),
 		namespacePrefix: "",
 		hierarchyDelimiter: "/",
 		fullPath: "INBOX",

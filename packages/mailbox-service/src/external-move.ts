@@ -23,7 +23,8 @@ export interface ExternalMoveLogger {
 export interface Departures {
 	/**
 	 * The folder no longer holds the row's UID, so the mail has left it. A row
-	 * that a cursor rebuild left without a UID stands nowhere either.
+	 * that a cursor rebuild left without a UID stands nowhere either, and neither
+	 * does one whose folder is gone.
 	 */
 	departed: Set<string>;
 	/** The folder still holds it, so a sighting elsewhere is another copy. */
@@ -58,7 +59,8 @@ export interface DepartureProbeDeps {
  * A row whose own mutation has not settled is not asked about: it is in flight,
  * not stale (imap-mutations R1). In flight is `status`, and `status` alone
  * (#1096, R3): a row put back by `abandonDelete` is `active`, and needs this
- * repair more than any other row does.
+ * repair more than any other row does. A permanent delete in a folder that is
+ * gone has no mail left to erase, so nothing waits for it.
  *
  * The question is asked with a UID SEARCH rather than a FETCH, for the reason
  * `isMessageGoneFromOpenMailbox` documents: imapflow drops rows on back-to-back
@@ -82,8 +84,10 @@ export const confirmDepartures = async (
 	const departures: Departures = { departed: new Set(), held: new Set() };
 	const bySource = new Map<string, IdentityCandidate[]>();
 	for (const row of rows) {
-		if (row.status !== MessageStatus.active) continue;
-		if (row.uid === 0) {
+		const erasesNothing =
+			row.status === MessageStatus.deleting && row.folderIsGone;
+		if (row.status !== MessageStatus.active && !erasesNothing) continue;
+		if (row.uid === 0 || row.folderIsGone) {
 			departures.departed.add(row.messageId);
 			continue;
 		}

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+	AccountAsRead,
 	AccountSettingItem,
 	AccountSettingValue,
 	ClaimDailyCountInput,
@@ -11,6 +12,8 @@ import { and, eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { accountExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -108,11 +111,54 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 		return rowToAccountSetting(row);
 	}
 
+	async upsertOfAccount(
+		account: AccountAsRead,
+		{ accountConfigId, name, value }: UpsertAccountSettingInput,
+	): Promise<void> {
+		const now = Date.now();
+		await insertWhere(
+			this.db,
+			accountSettingTable,
+			[
+				{
+					accountSettingId: deriveId(accountConfigId, name),
+					accountConfigId,
+					name,
+					value: value as never,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			accountExists(this.db, account),
+		).onConflictDoUpdate({
+			target: accountSettingTable.accountSettingId,
+			set: { value: value as never, updatedAt: now },
+		});
+	}
+
 	async delete(accountConfigId: string, name: string): Promise<void> {
 		const accountSettingId = deriveId(accountConfigId, name);
 		await this.db
 			.delete(accountSettingTable)
 			.where(eq(accountSettingTable.accountSettingId, accountSettingId));
+	}
+
+	async deleteOfAccount(
+		account: AccountAsRead,
+		accountConfigId: string,
+		name: string,
+	): Promise<void> {
+		await this.db
+			.delete(accountSettingTable)
+			.where(
+				and(
+					eq(
+						accountSettingTable.accountSettingId,
+						deriveId(accountConfigId, name),
+					),
+					accountExists(this.db, account),
+				),
+			);
 	}
 
 	async claimDailyCount(input: ClaimDailyCountInput): Promise<DailyCountClaim> {

@@ -129,17 +129,41 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("listByUids searches the folder by UID", async () => {
+	for (const [name, read] of [
+		["listByUids", () => repos.message.listByUids("folder", [1, 2, 3])],
+		["listUids", () => repos.message.listUids("folder", 0, 10)],
+		[
+			"listActivePlacements",
+			() => repos.message.listActivePlacements("folder", [1, 2, 3], "Settled"),
+		],
+	] as const) {
+		test(`${name} searches the folder by UID`, async () => {
+			const plan = queryPlan(sqlite, await selectsIssuedDuring(read));
+
+			assertPlanSearches(
+				plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+				"message_by_mailbox_id",
+			);
+		});
+	}
+
+	test("a page of listActivePlacements starts at its first row and needs no sorting", async () => {
 		const plan = queryPlan(
 			sqlite,
 			await selectsIssuedDuring(() =>
-				repos.message.listByUids("folder", [1, 2, 3]),
+				repos.message.listActivePlacements("folder", [0], "Settled", {
+					after: "message",
+					limit: 10,
+				}),
 			),
 		);
 
-		assertPlanSearches(
-			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
-			"message_by_mailbox_id",
+		assert.deepEqual(
+			plan.filter((detail) => /^SEARCH |TEMP B-TREE/.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=? AND rowid>?)",
+				"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
+			],
 		);
 	});
 
@@ -255,7 +279,7 @@ describe("message lookups without sqlite_stat1", () => {
 				"SEARCH thread_message USING INDEX thread_message_by_date (account_config_id=? AND sent_date=?)",
 				"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
 				"SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)",
-				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?) LEFT-JOIN",
 				"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?) LEFT-JOIN",
 				"SEARCH envelope USING INDEX envelope_by_message_id (message_id=?) LEFT-JOIN",
 			],

@@ -357,28 +357,15 @@ export const handleMessageMove = async (
 		await requestSearch(emit, account, messageId);
 	};
 
-	// Nothing is left to move, and there is no folder to put the row back in. An
-	// earlier attempt may have landed, so the destination is synced: that lists
-	// the mail if it is there.
+	// Only a sync can say where the mail of a folder that is gone is now. It finds
+	// the row by its mail and not by its folder, so the row goes back to where it
+	// stood (R2, reconcile). An earlier attempt may have landed, so the destination
+	// is read again.
 	if (source.kind === "gone") {
-		const reconciled = await messageService.deleteIfPlacement(
-			messageId,
-			{
-				status: message.status,
-				mailboxId: message.mailboxId,
-				uid: message.uid,
-			},
-			"MayReturn",
-		);
-		log.warn(
-			{
-				metric: "message_move_source_gone",
-				accountId,
-				messageId,
-				mailboxId: sourceMailboxId,
-				reconciled,
-			},
-			"MESSAGE_MOVE not pushed: source mailbox no longer exists (deleted); stale row reconciled",
+		await handBackToSource(
+			MessageSyncStatus.abandoned,
+			{ metric: "message_move_source_gone" },
+			"source mailbox no longer exists (deleted)",
 		);
 		await emitMailboxResync(emit, {
 			accountId,

@@ -84,6 +84,7 @@ const repositoriesWithFilter = (
 	applied: CreateMessageLabelInput[] = [],
 ): RemitClientRepositories =>
 	({
+		account: { get: async () => [{ accountId: "acc-1" }] },
 		filter: {
 			listByAccountAndState: async () => [senderFilter],
 			refreshExpiry: async (filter: FilterItem) => filter,
@@ -147,7 +148,6 @@ const repositoriesWithFilter = (
 
 const storage = {
 	storeMessageBody: async () => ({ uri: "s3://bodies/m-1" }),
-	storeParsedBody: async () => {},
 	listBodyParts: async () => [],
 } as unknown as StorageService;
 

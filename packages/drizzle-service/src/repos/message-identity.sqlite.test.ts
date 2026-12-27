@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
-import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
+import {
+	createShippedSqliteDb,
+	savedAccount,
+	sharedDatabases,
+} from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const CONFIG = "config";
@@ -58,9 +62,11 @@ describe("finding the row of a sighted mail", () => {
 			["inbox", "account-1"],
 			["archive", "account-1"],
 			["other", "account-2"],
+			["renamed", "account-1"],
+			["other-renamed", "account-2"],
 		]) {
 			const created = await repos.mailbox.create({
-				accountId,
+				accountId: await savedAccount(db, accountId),
 				namespacePrefix: "",
 				hierarchyDelimiter: "/",
 				fullPath: name,
@@ -102,6 +108,33 @@ describe("finding the row of a sighted mail", () => {
 			rows.map((row) => row.messageId),
 			["settled"],
 		);
+	});
+
+	test("listActivePlacements leaves out what a search gave up on, until a person asks for it", async () => {
+		await store("untouched", "inbox", 20, SENT + 20);
+		await store("searched", "inbox", 21, SENT + 21);
+		await store("asked", "inbox", 22, SENT + 22);
+		const giveUp = (messageId: string, abandonedMutation: "none" | "move") =>
+			repos.message.transitionPlacement(
+				messageId,
+				{ status: "active" },
+				{ syncStatus: "abandoned", abandonedMutation },
+			);
+		await giveUp("searched", "none");
+		await giveUp("asked", "move");
+		const placed = async (which: "Settled" | "Asked") =>
+			(
+				await repos.message.listActivePlacements(
+					folders.inbox,
+					[20, 21, 22],
+					which,
+				)
+			)
+				.map(({ messageId }) => messageId)
+				.sort();
+
+		assert.deepEqual(await placed("Settled"), ["untouched"]);
+		assert.deepEqual(await placed("Asked"), ["asked", "untouched"]);
 	});
 
 	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {
@@ -155,5 +188,26 @@ describe("finding the row of a sighted mail", () => {
 
 		assert.equal(found.messageIdHeader, "<unlisted@example.com>");
 		assert.equal(found.sentDate, SENT + 20);
+	});
+
+	test("listIdentityCandidates finds a mail of a folder that another program renamed by id only", async () => {
+		await store("mine", "renamed", 30, SENT + 30);
+		await store("theirs", "other-renamed", 30, SENT + 30);
+		await repos.mailbox.delete("account-1", folders.renamed);
+		await repos.mailbox.delete("account-2", folders["other-renamed"]);
+		const find = (sentDates: number[], messageIds: string[]) =>
+			repos.message.listIdentityCandidates(
+				CONFIG,
+				"account-1",
+				sentDates,
+				messageIds,
+			);
+
+		assert.deepEqual(await find([SENT + 30], []), []);
+		const found = await find([SENT + 30], ["mine"]);
+		assert.deepEqual(
+			found.map(({ messageId, folderIsGone }) => ({ messageId, folderIsGone })),
+			[{ messageId: "mine", folderIsGone: true }],
+		);
 	});
 });

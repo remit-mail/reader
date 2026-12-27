@@ -17,6 +17,7 @@ import type {
 	CalendarWrite,
 } from "@remit/data-ports";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import { AccountService, CalendarChangeState } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
@@ -68,6 +69,8 @@ let accessToken: string;
 /** Around each write that leaves for the stand-in. An answer keeps it from leaving. */
 let beforeWrite: (write: RemoteWrite) => Promise<RemoteWriteResult | undefined>;
 let afterWrite: (result: RemoteWriteResult) => Promise<unknown>;
+/** After each part that a read gets from the stand-in. */
+let afterPart: () => Promise<unknown>;
 /** Before each commit of a job, with what it is about to write. */
 let beforeCommit: (writes: readonly CalendarWrite[]) => Promise<unknown>;
 let tokens: ProcessContext["oauth"]["getAccessToken"];
@@ -85,7 +88,13 @@ const provider = (): ListedProvider => {
 	});
 	const { calendar } = listed.provider;
 	assert.ok(calendar);
-	const { write } = calendar;
+	const { readChanges, write } = calendar;
+	calendar.readChanges = async function* (...request) {
+		for await (const change of readChanges(...request)) {
+			yield change;
+			await afterPart();
+		}
+	};
 	calendar.write = async (token, request) => {
 		const result =
 			(await beforeWrite(request)) ?? (await write(token, request));
@@ -116,6 +125,7 @@ const jobContext = (): ProcessContext => {
 beforeEach(async () => {
 	beforeWrite = nothing;
 	afterWrite = nothing;
+	afterPart = nothing;
 	beforeCommit = nothing;
 	google = await startFakeGoogle();
 	await google.addAccount({ email: OWN, timeZone: AMSTERDAM });
@@ -1201,6 +1211,35 @@ describe("something that happens in the middle of a job", () => {
 		const after = await row();
 		assert.equal(after.subscriptionFetchedAt, subscriptionFetchedAt);
 		assert.equal(after.syncCursor, syncCursor);
+	});
+
+	it("sends an edit once that is made while one full read overtakes another", async () => {
+		for (let count = 0; count < 250; count += 1) {
+			await google.addEvent(HOME, { summary: "Planning", ...NOON });
+		}
+		const id = await arrived();
+		await google.expireCursors(HOME);
+		let parts = 0;
+		afterPart = async () => {
+			parts += 1;
+			if (parts !== 150) return;
+			await update(id, { summary: "Retro" });
+			await read();
+			parts = 150;
+		};
+		await assert.rejects(read(), CalendarOvertakenError);
+		assert.ok(parts < 250, `${parts} parts`);
+
+		for (const { body } of queuedOf("PUSH_CALENDAR_CHANGE")) {
+			await deliver(body as unknown as PushCalendarChangeEvent);
+		}
+		await read();
+
+		assert.deepEqual(await writes(), ["PATCH 200"]);
+		assert.equal((await atGoogle(id)).summary, "Retro");
+		assert.equal((await inRemit(id))?.summary, "Retro");
+		assert.equal(await changeOf(id), null);
+		assert.notEqual((await row()).syncCursor, "");
 	});
 
 	// Google can't check a version for an event that is new.

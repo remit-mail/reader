@@ -7,7 +7,7 @@ import {
 	NOT_CHECKED,
 	type PlacementPredicate,
 	type RemovedMail,
-	type RowToRebuild,
+	type RowPlacement,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
 	readSpamScoreBands,
@@ -15,6 +15,7 @@ import {
 	readStoredSpamVerdict,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
+	type WhichPlacements,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import {
@@ -438,7 +439,14 @@ export const strandedPlacementCondition = (
 		or(
 			and(
 				eq(messageTable.status, "moving"),
-				inList(messageTable.originalMailboxId, mailboxIds),
+				or(
+					inList(messageTable.originalMailboxId, mailboxIds),
+					// Without its source folder, only the destination says whose move it is.
+					and(
+						inList(messageTable.mailboxId, mailboxIds),
+						sql`not exists (select 1 from ${mailboxTable} where ${mailboxTable.mailboxId} = ${messageTable.originalMailboxId})`,
+					),
+				),
 				isNotNull(messageTable.originalUid),
 			),
 			and(
@@ -1304,11 +1312,19 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.map(toMessageItem);
 	}
 
-	async listUids(mailboxId: string): Promise<number[]> {
+	async listUids(
+		mailboxId: string,
+		after: number,
+		limit: number,
+	): Promise<number[]> {
 		const rows = await this.db
-			.select({ uid: messageTable.uid })
+			.selectDistinct({ uid: messageTable.uid })
 			.from(messageTable)
-			.where(eq(messageTable.mailboxId, mailboxId));
+			.where(
+				and(eq(messageTable.mailboxId, mailboxId), gt(messageTable.uid, after)),
+			)
+			.orderBy(messageTable.uid)
+			.limit(limit);
 		return rows.map(({ uid }) => uid);
 	}
 
@@ -1405,6 +1421,33 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return claimed;
 	}
 
+	async deleteErased(
+		mailboxId: string,
+		rows: Parameters<IMessageRepository["deleteErased"]>[1],
+		mail: RemovedMail,
+	): Promise<void> {
+		for (const batch of chunk(rows, MAIL_DELETE_BATCH_SIZE)) {
+			const standing = this.db
+				.select({ messageId: messageTable.messageId })
+				.from(messageTable)
+				.where(
+					and(
+						standsIn(mailboxId),
+						pairInList(
+							messageTable.messageId,
+							messageTable.uid,
+							batch.map(({ messageId, uid }) => [messageId, uid] as const),
+						),
+					),
+				);
+			await this.removeMessages(
+				batch.map(({ messageId }) => messageId),
+				mail,
+				(column) => inArray(column, standing),
+			);
+		}
+	}
+
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
 		const rows = await this.db
 			.select()
@@ -1418,6 +1461,48 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		return rows.map(toMessageItem);
+	}
+
+	async listActivePlacements(
+		mailboxId: string,
+		uids: readonly number[],
+		which: WhichPlacements,
+		page?: Parameters<IMessageRepository["listActivePlacements"]>[3],
+	): Promise<RowPlacement[]> {
+		const row = sql`${messageTable}.rowid`;
+		const placements = this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uid: messageTable.uid,
+				status: messageTable.status,
+				syncStatus: messageTable.syncStatus,
+				abandonedMutation: messageTable.abandonedMutation,
+			})
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.mailboxId, mailboxId),
+					inList(messageTable.uid, uids),
+					eq(messageTable.status, "active"),
+					or(
+						ne(messageTable.syncStatus, "abandoned"),
+						which === "Asked"
+							? ne(messageTable.abandonedMutation, "none")
+							: undefined,
+					),
+					ownsItsUid,
+					page?.after
+						? gt(
+								row,
+								sql`(SELECT rowid FROM ${messageTable} WHERE message_id = ${page.after})`,
+							)
+						: undefined,
+				),
+			);
+		return page
+			? placements.orderBy(messageTable.uid, row).limit(page.limit)
+			: placements;
 	}
 
 	async listIdentityCandidates(
@@ -1448,10 +1533,14 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				.where(sql`${messageTable.messageId} = wanted.value`),
 		).as("found");
 		const rows = await this.db
-			.select({ message: messageTable, facts: mailFacts })
+			.select({
+				message: messageTable,
+				facts: mailFacts,
+				accountId: mailboxTable.accountId,
+			})
 			.from(found)
 			.crossJoin(messageTable)
-			.innerJoin(
+			.leftJoin(
 				mailboxTable,
 				eq(mailboxTable.mailboxId, messageTable.mailboxId),
 			)
@@ -1466,13 +1555,24 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.where(
 				and(
 					eq(messageTable.messageId, found.messageId),
-					eq(mailboxTable.accountId, accountId),
+					or(
+						eq(mailboxTable.accountId, accountId),
+						// Without its folder only the id says whose mail it is.
+						and(
+							isNull(mailboxTable.mailboxId),
+							inList(messageTable.messageId, messageIds),
+						),
+					),
 				),
 			);
 		const byId = new Map(
-			rows.map(({ message, facts }) => [
+			rows.map(({ message, facts, accountId: owner }) => [
 				message.messageId,
-				{ ...toMessageItem(message), ...toMailFacts(facts) },
+				{
+					...toMessageItem(message),
+					...toMailFacts(facts),
+					folderIsGone: owner === null,
+				},
 			]),
 		);
 		return [...byId.values()];

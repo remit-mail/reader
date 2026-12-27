@@ -30,4 +30,4 @@ Test a restore before you need one: decrypt a backup with the `age` private key,
 
 ## What the updater does on its own
 
-Every update snapshots the database before anything stops, and a failed update restores that snapshot itself. That covers a bad release. It does not cover a dead disk or a dead box, which is what the off-site copy is for.
+Every update copies the databases once everything has stopped, and a failed update puts them back itself. That covers a bad release. It does not cover a dead disk or a dead box, which is what the off-site copy is for.
