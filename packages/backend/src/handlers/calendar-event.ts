@@ -476,6 +476,12 @@ export const readScope = (
 export type EventWrite = PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 
 /**
+ * Starts the name of what a change of this and following makes. Only this server
+ * gives a name, and a UID can come from somebody else.
+ */
+const LATER_PART = "later-";
+
+/**
  * Turns what a scoped edit resolved to into the store writes it is, in order.
  * The last one is what the patch applied to: for a split, the remainder, under
  * an id the caller has never seen.
@@ -513,7 +519,7 @@ const prepareScopedWrite = async (
 	const following = await prepareCalendarObject(collection, {
 		accountConfigId,
 		calendarId,
-		resourceName: `${deps.newId()}.ics`,
+		resourceName: `${LATER_PART}${deps.newId()}.ics`,
 		icalData: write.following,
 	});
 	if (!following.ok) return following;
@@ -801,6 +807,35 @@ const findMadeBefore = async (
 	return { ok: true, value: null };
 };
 
+/** Whether a change of this and following made the later dates an event of their own. */
+const hasLaterPart = async (
+	deps: CalendarDeps,
+	places: Awaited<ReturnType<typeof placesOf>>,
+	uidPrefix: string,
+): Promise<boolean> => {
+	for (const { collection } of places) {
+		const found = await deps.calendarObject.listByUidPrefix(
+			collection.calendarId,
+			uidPrefix,
+		);
+		if (found.some(({ resourceName }) => resourceName.startsWith(LATER_PART))) {
+			return true;
+		}
+	}
+	return false;
+};
+
+/** Edits an event as it was read before. When it changed since, the caller reads it again. */
+const updateAsRead = async (
+	...edit: Parameters<typeof updateCalendarEventFor>
+): ReturnType<typeof updateCalendarEventFor> => {
+	const updated = await updateCalendarEventFor(...edit);
+	if (!updated.ok && updated.error.code === "EtagMismatch") {
+		throw new CalendarOvertakenError();
+	}
+	return updated;
+};
+
 /**
  * Creates an event. An `eventId` that an earlier try made an event under is an
  * edit of that event, so the last text counts and there is one event.
@@ -821,7 +856,15 @@ export const createCalendarEventFor = async (
 		input.eventId === undefined
 			? []
 			: await placesOf(deps, accountConfigId, input.eventId);
+	const uidPrefix = input.eventId === undefined ? "" : `${input.eventId}-`;
 	const before = await findMadeBefore(deps, places);
+	// Read after the event. A later split changes the event, so the commit fails.
+	if (await hasLaterPart(deps, places, uidPrefix)) {
+		return refuseCalendar(
+			"SeriesHasChangedDates",
+			"This series is already in your calendar, and its later dates were changed. Change it in the calendar instead.",
+		);
+	}
 	if (!before.ok) return before;
 	if (before.value) return makeAgain(deps, before.value, input);
 
@@ -845,7 +888,7 @@ export const createCalendarEventFor = async (
 	const id = connected ? randomUUID().replaceAll("-", "") : deps.newId();
 	const built = await buildEventCalendar(
 		eventFieldsOf(input),
-		`${id}@reader.remit`,
+		`${uidPrefix}${id}@reader.remit`,
 		deps.now(),
 	);
 	if (!built.ok) return built;
@@ -906,7 +949,7 @@ const makeAgain = async (
 ): Promise<CalendarOutcome<ScheduledWrite<CalendarObjectItem>>> => {
 	const { attendees, organizerAccountId } = input;
 	const { master } = await parsedOrThrow(object);
-	const again = await updateCalendarEventFor(
+	const again = await updateAsRead(
 		deps,
 		collection.accountConfigId,
 		{
@@ -914,7 +957,7 @@ const makeAgain = async (
 			calendarObjectId: object.calendarObjectId,
 			scope: RecurrenceScope.All,
 			recurrenceId: "",
-			ifMatch: undefined,
+			ifMatch: object.etag,
 		},
 		eventFieldsOf(input),
 		{
