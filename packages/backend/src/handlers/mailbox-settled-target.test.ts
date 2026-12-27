@@ -92,7 +92,6 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		},
 		label: { listByAccountConfig: async () => [] },
 		providers: testApiConfig().providers,
-		getClassificationDefault: async () => ({ state: "None" }),
 		accountConfig: { get: async () => [] },
 		calendarStore: {
 			repos: { calendarChange: { countByAccount: async () => new Map() } },

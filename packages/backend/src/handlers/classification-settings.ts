@@ -21,7 +21,6 @@ import {
 } from "@remit/data-ports/classification-presets";
 import {
 	type ClassificationResolverDeps,
-	type ClassificationResolverInput,
 	type ClassificationSettingRow,
 	type ResolvedClassification,
 	readResolvedClassification,
@@ -126,8 +125,7 @@ const presetIdOf = <Saved>(
 	known: KnownClassification<Saved>,
 ): ClassificationPresetId | undefined => {
 	if (known.state === "NotConfigured") return undefined;
-	if (known.state === "Unrunnable") return known.presetId;
-	return known.presetId.value;
+	return known.presetId;
 };
 
 const textWrite = (
@@ -161,7 +159,7 @@ const planProviderWrites = (
 	if (presetId === undefined) {
 		return refuse(
 			"ClassificationNotConfigured",
-			"classificationPresetId is required: no classification provider is saved or inherited",
+			"classificationPresetId is required: no classification provider is saved",
 		);
 	}
 	const baseUrl = input.classificationBaseUrl?.trim();
@@ -258,19 +256,17 @@ const applyWrites = (
 const savedKeyBaseUrlOf = <Saved>(
 	known: KnownClassification<Saved>,
 ): string | undefined =>
-	known.state === "Configured" && known.apiKey.source === "Saved"
-		? known.baseUrl.value
-		: undefined;
+	known.state === "Configured" && known.apiKey ? known.baseUrl : undefined;
 
 /** A saved key belongs to the base URL it was saved with, and goes when that changes. */
 const withoutStaleApiKey = (
-	current: ClassificationResolverInput,
+	current: readonly ClassificationSettingRow[],
 	known: KnownClassification,
 	writes: PlannedWrite[],
 ): PlannedWrite[] => {
 	if (writes.some((write) => write.action === "Encrypt")) return writes;
-	const rows = applyWrites(current.rows, writes, Date.now());
-	const next = knownOf(resolveClassification({ ...current, rows }));
+	const rows = applyWrites(current, writes, Date.now());
+	const next = knownOf(resolveClassification(rows));
 	if (savedKeyBaseUrlOf(next) === savedKeyBaseUrlOf(known)) return writes;
 	return [
 		{ action: "Delete", name: AccountSettingName.ClassificationApiKey },
@@ -306,31 +302,28 @@ const refuseUnrunnable = (
 };
 
 export const decideClassificationChange = (
-	current: ClassificationResolverInput,
+	current: readonly ClassificationSettingRow[],
 	input: ClassificationInput,
 ): Decision<ClassificationChange> => {
 	const known = knownOf(resolveClassification(current));
 	const planned = planWrites(input, known);
 	if (!planned.ok) return planned;
 	const writes = withoutStaleApiKey(current, known, planned.value);
-	const rows = applyWrites(current.rows, writes, Date.now());
+	const rows = applyWrites(current, writes, Date.now());
 	const resolved = knownOf(
-		resolveClassificationWith(
-			{ ...current, rows },
-			plannedApiKeyOf(rows, writes),
-		),
+		resolveClassificationWith(rows, plannedApiKeyOf(rows, writes)),
 	);
 	if (resolved.state === "NotConfigured") {
 		if (input.classificationEnabled === true) {
 			return refuse(
 				"ClassificationNotConfigured",
-				"classificationEnabled needs a saved or inherited classification provider",
+				"classificationEnabled needs a saved classification provider",
 			);
 		}
 		if (input.classificationDailyLimit !== undefined) {
 			return refuse(
 				"ClassificationNotConfigured",
-				"classificationDailyLimit needs a saved or inherited classification provider",
+				"classificationDailyLimit needs a saved classification provider",
 			);
 		}
 		return {
@@ -375,19 +368,11 @@ export const publicClassification = <Saved>(
 	}
 	return {
 		state: "Configured",
-		presetId: resolved.presetId.value,
-		model: resolved.model.value,
-		baseUrl: resolved.baseUrl.value,
-		enabled: resolved.enabled.value,
-		dailyLimit: resolved.dailyLimit.value,
-		sources: {
-			presetId: resolved.presetId.source,
-			model: resolved.model.source,
-			baseUrl: resolved.baseUrl.source,
-			apiKey: resolved.apiKey.source,
-			enabled: resolved.enabled.source,
-			dailyLimit: resolved.dailyLimit.source,
-		},
+		presetId: resolved.presetId,
+		model: resolved.model,
+		baseUrl: resolved.baseUrl,
+		enabled: resolved.enabled,
+		dailyLimit: resolved.dailyLimit,
 		usage,
 	};
 };

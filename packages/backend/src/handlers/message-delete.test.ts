@@ -42,11 +42,6 @@ const staleInboxRow = async (t: TestContext) => {
 				body: queue,
 				calendar: queue,
 			},
-			{
-				get: async () => ({ value: { state: "None" }, source: "Config" }),
-				put: async () => {},
-				delete: async () => {},
-			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
 			async () => [],
 		),

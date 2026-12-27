@@ -28,9 +28,9 @@ Apply an `.env` edit with `remit restart`. Compose's own `restart` reuses the ol
 
 `remit status` answers what is running. `remit doctor` answers whether anything is wrong: it runs the same checks the alerts fire on, names the accounts behind a stalled sync, and exits 0, 1 or 2, so a cron line makes it a monitoring check as it stands.
 
-## Classification default
+## Mail classification
 
-The `CLASSIFICATION_DEFAULT_*` values in `.env` set one classification provider for the deployment, and every account config inherits it. A value the server cannot use stops it from starting, with an error that names the value.
+Each person connects a classifier of their own, in Settings under Mail classification: connect OpenRouter with one sign-in, or pick another provider and enter its API key. A household can share one key when everybody enters it. The daily limit counts for each mail account. Without a provider, mail gets the built-in rules.
 
 ## Two deployments on one host
 

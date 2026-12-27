@@ -4,12 +4,10 @@ import type {
 	UpdateUserSettingsInput,
 } from "@remit/api-openapi-types";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
-import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountSettingName,
 	ClassificationPresetId,
 } from "@remit/domain-enums";
-import { requireOperator } from "../auth.js";
 import { exchangeOpenRouterCode } from "../service/openrouter.js";
 import {
 	clearClassificationProviderFor,
@@ -18,11 +16,7 @@ import {
 	updateUserSettingsFor,
 	userSettingsDepsOf,
 } from "../service/user-settings-operations.js";
-import type {
-	OperationHandler,
-	PersonSettingsOperationIds,
-	UserSettingsOperationIds,
-} from "../types.js";
+import type { OperationHandler, UserSettingsOperationIds } from "../types.js";
 import { badRequest } from "./calendar.js";
 
 export type { UserSettingsOutcome } from "../service/user-settings-operations.js";
@@ -104,40 +98,5 @@ export const UserSettingsOperations: Record<
 		);
 		if (!tested.ok) return badRequest(tested.error);
 		return tested.value;
-	},
-};
-
-export const PersonSettingsOperations: Record<
-	PersonSettingsOperationIds,
-	OperationHandler<PersonSettingsOperationIds>
-> = {
-	PersonSettingsOperations_getPersonSettings: async (context, ctx) => {
-		requireOperator(ctx);
-		return readUserSettings(
-			userSettingsDepsOf(ctx.client),
-			deriveAccountConfigId(context.request.params.userId),
-		);
-	},
-
-	PersonSettingsOperations_updatePersonSettings: async (context, ctx) => {
-		requireOperator(ctx);
-		const updated = await updateUserSettingsFor(
-			userSettingsDepsOf(ctx.client),
-			deriveAccountConfigId(context.request.params.userId),
-			context.request.requestBody as UpdateUserSettingsInput,
-		);
-		if (!updated.ok) return badRequest(updated.error);
-		return updated.value;
-	},
-
-	PersonSettingsOperations_clearPersonClassificationProvider: async (
-		context,
-		ctx,
-	) => {
-		requireOperator(ctx);
-		return clearClassificationProviderFor(
-			userSettingsDepsOf(ctx.client),
-			deriveAccountConfigId(context.request.params.userId),
-		);
 	},
 };

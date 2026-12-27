@@ -1,17 +1,13 @@
 import type {
-	IAccountConfigRepository,
 	IAccountRepository,
 	IAccountSettingRepository,
 	IMessageLabelRepository,
 } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import { CLASSIFICATION_PRESETS } from "@remit/data-ports/classification-presets";
 import {
-	CLASSIFICATION_PRESETS,
-	type ClassificationDeploymentDefault,
-} from "@remit/data-ports/classification-presets";
-import {
-	type ResolvedClassificationApiKey,
 	readResolvedClassification,
+	type SavedClassificationApiKey,
 } from "@remit/data-ports/classification-resolver";
 import { OutsideClassification } from "@remit/domain-enums";
 import { type ProviderList, providerByKey } from "@remit/mail-oauth-service";
@@ -45,8 +41,6 @@ export interface ClassifierConfig {
 		IAccountSettingRepository,
 		"getMany" | "claimDailyCount"
 	>;
-	accountConfig: Pick<IAccountConfigRepository, "get">;
-	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 	secrets: Pick<SecretsService, "decrypt">;
 	labelService: ClassificationLabelDeps;
 	messageLabelService: Pick<IMessageLabelRepository, "apply">;
@@ -69,14 +63,9 @@ type KeyRead = { ok: true; apiKey: string } | { ok: false };
 
 const readKey = (
 	config: ClassifierConfig,
-	apiKey: ResolvedClassificationApiKey,
+	apiKey: SavedClassificationApiKey | undefined,
 ): Promise<KeyRead> => {
-	if (apiKey.source === "Default") {
-		return Promise.resolve({ ok: true, apiKey: "" });
-	}
-	if (apiKey.source === "Deployment") {
-		return Promise.resolve({ ok: true, apiKey: apiKey.apiKey });
-	}
+	if (apiKey === undefined) return Promise.resolve({ ok: true, apiKey: "" });
 	const ciphertext = deserializeEncryptedPayload(apiKey.ciphertext);
 	return config.secrets.decrypt(ciphertext).then(
 		(apiKey): KeyRead => ({ ok: true, apiKey }),
@@ -134,13 +123,13 @@ export const readClassifierGate = async (
 		);
 		return CLASSIFIER_OFF;
 	}
-	if (resolved.state === "NotConfigured" || !resolved.enabled.value) {
+	if (resolved.state === "NotConfigured" || !resolved.enabled) {
 		return CLASSIFIER_OFF;
 	}
-	if (!(await mayUseService(config, accountId, resolved.baseUrl.value))) {
+	if (!(await mayUseService(config, accountId, resolved.baseUrl))) {
 		return CLASSIFIER_OFF;
 	}
-	const presetId = resolved.presetId.value;
+	const { presetId } = resolved;
 	const key = await readKey(config, resolved.apiKey);
 	if (!key.ok) {
 		config.logger.warn(
@@ -153,12 +142,12 @@ export const readClassifierGate = async (
 		state: "On",
 		provider: {
 			adapterShape: CLASSIFICATION_PRESETS[presetId].adapterShape,
-			baseUrl: resolved.baseUrl.value,
-			model: resolved.model.value,
+			baseUrl: resolved.baseUrl,
+			model: resolved.model,
 			apiKey: key.apiKey,
 		},
 		classifiesAfter: resolved.classifiesAfter,
-		dailyLimit: resolved.dailyLimit.value,
+		dailyLimit: resolved.dailyLimit,
 		labels: await ensureClassificationLabels(
 			config.labelService,
 			accountConfigId,

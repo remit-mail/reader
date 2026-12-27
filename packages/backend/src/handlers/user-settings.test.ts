@@ -10,7 +10,6 @@ import type { QueueName } from "../service/queues.js";
 import type { HandlerContext } from "../types.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 import {
-	PersonSettingsOperations,
 	UserSettingsOperations,
 	updateUserSettingsFor,
 } from "./user-settings.js";
@@ -34,8 +33,6 @@ describe("the default invitation sender", () => {
 		const refused = await updateUserSettingsFor(
 			{
 				accountSetting: client.accountSetting,
-				accountConfig: client.accountConfig,
-				getClassificationDefault: client.getClassificationDefault,
 				spamPipeline: client.spam.spamPipeline,
 				accounts: client.account,
 				secrets: client.secrets,
@@ -52,7 +49,6 @@ describe("the settings of somebody who never added a mailbox", () => {
 	const callerOf = (sub: string): HandlerContext<QueueName> => ({
 		client,
 		config: testApiConfig(),
-		operator: true,
 		identity: {
 			kind: "user",
 			accountConfigId: deriveAccountConfigId(sub),
@@ -60,10 +56,10 @@ describe("the settings of somebody who never added a mailbox", () => {
 			email: `${sub}@example.com`,
 		},
 	});
-	const saving = (userId?: string) =>
+	const saving = () =>
 		({
 			request: {
-				params: { userId },
+				params: {},
 				requestBody: { spamPlacementSpam: SpamLabelPlacement.WarnOnly },
 			},
 		}) as unknown as Context;
@@ -88,24 +84,6 @@ describe("the settings of somebody who never added a mailbox", () => {
 		assert.equal(
 			(await read()).spam.spamPlacement,
 			SpamLabelPlacement.WarnOnly,
-		);
-	});
-
-	it("are not made by an operator", async () => {
-		const sub = "settings-of-nobody";
-
-		await assert.rejects(
-			async () =>
-				PersonSettingsOperations.PersonSettingsOperations_updatePersonSettings(
-					saving(sub),
-					callerOf("settings-operator"),
-				),
-			{ statusCode: 404 },
-		);
-
-		assert.deepEqual(
-			await client.accountConfig.get([deriveAccountConfigId(sub)]),
-			[],
 		);
 	});
 });

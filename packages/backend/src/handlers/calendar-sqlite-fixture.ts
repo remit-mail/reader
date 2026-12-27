@@ -29,11 +29,6 @@ export const createCalendarSqliteClient = async (
 	createShippedSqliteFiles(directory);
 	return {
 		client: await buildSqliteClient(
-			{
-				get: async () => ({ value: { state: "None" }, source: "Config" }),
-				put: async () => {},
-				delete: async () => {},
-			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
 			providers,
 		),

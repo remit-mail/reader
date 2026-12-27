@@ -198,7 +198,6 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		calendarStore: repos.calendarStore,
 		secrets,
-		getClassificationDefault: async () => ({ state: "None" }),
 		providers: async () => [microsoftProvider({}), ASKS],
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		mailTransports: { imap: nodeTransport, smtp: directSmtpSocket },

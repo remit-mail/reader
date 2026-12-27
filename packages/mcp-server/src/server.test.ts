@@ -333,20 +333,14 @@ describe("the operator tools", () => {
 		assert.deepEqual(await toolNames([MCP_OPERATOR_SCOPE], false), []);
 		assert.deepEqual(await toolNames([], true), []);
 		assert.deepEqual(await toolNames([MCP_OPERATOR_SCOPE], true), [
-			"clear_classification_default",
-			"clear_tenant_classification",
 			"disable_person",
 			"enable_person",
-			"get_classification_default",
-			"get_tenant_settings",
 			"invite_person",
 			"list_audit",
 			"list_people",
 			"reset_person_factors",
 			"revoke_invite",
-			"set_classification_default",
 			"sign_out_person",
-			"update_tenant_settings",
 		]);
 	});
 });

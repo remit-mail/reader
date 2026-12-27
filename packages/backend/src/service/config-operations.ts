@@ -95,7 +95,6 @@ export const getConfigFor = async (
 		client.calendarStore.repos.calendarChange.countByAccount(accountConfigId),
 	);
 	const providersRead = startRead(client.providers());
-	const deploymentRead = startRead(client.getClassificationDefault());
 	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
 		return emptyConfigResponse(
@@ -145,13 +144,7 @@ export const getConfigFor = async (
 	const pendingImport = pendingImportOf(await importsRead);
 
 	const openChanges = await openChangesRead;
-	const baseUrl = serviceAddressOf(
-		resolveClassification({
-			rows: allSettings,
-			deployment: await deploymentRead,
-			accountConfigCreatedAt: accountConfig.createdAt,
-		}),
-	);
+	const baseUrl = serviceAddressOf(resolveClassification(allSettings));
 	return {
 		accountConfig: toAccountConfigResponse(accountConfig),
 		...(pendingImport ? { pendingImport } : {}),

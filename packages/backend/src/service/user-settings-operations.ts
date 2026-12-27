@@ -8,7 +8,6 @@ import {
 	sendingAccountFor,
 } from "@remit/calendar-service";
 import {
-	type IAccountConfigRepository,
 	type IAccountRepository,
 	type IAccountSettingRepository,
 	readResolvedSpamSettings,
@@ -16,8 +15,7 @@ import {
 	type SpamPipeline,
 } from "@remit/data-ports";
 import { parseAccountSettingValue } from "@remit/data-ports/account-settings";
-import type { ClassificationDeploymentDefault } from "@remit/data-ports/classification-presets";
-import { readClassificationInput } from "@remit/data-ports/classification-resolver";
+import { readClassificationRows } from "@remit/data-ports/classification-resolver";
 import { AccountSettingName } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import type { ClassificationLabelDeps } from "@remit/mailbox-service";
@@ -39,8 +37,6 @@ export interface UserSettingsDeps {
 		IAccountSettingRepository,
 		"get" | "getMany" | "upsert" | "upsertOfAccount" | "delete"
 	>;
-	accountConfig: Pick<IAccountConfigRepository, "get">;
-	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 	spamPipeline: SpamPipeline;
 	accounts: Pick<IAccountRepository, "listAllByAccountConfig">;
 	secrets: Pick<SecretsService, "encrypt">;
@@ -82,8 +78,8 @@ export const readUserSettings = async (
 					accountConfigId,
 					accounts.map((account) => account.accountId),
 					{
-						presetId: resolved.presetId.value,
-						dailyLimit: resolved.dailyLimit.value,
+						presetId: resolved.presetId,
+						dailyLimit: resolved.dailyLimit,
 					},
 					Date.now(),
 				)
@@ -108,7 +104,7 @@ export const updateUserSettingsFor = async (
 	input: UpdateUserSettingsInput,
 ): Promise<UserSettingsOutcome> => {
 	const classification = decideClassificationChange(
-		await readClassificationInput(deps, accountConfigId),
+		await readClassificationRows(deps, accountConfigId),
 		input,
 	);
 	if (!classification.ok) return classification;
@@ -150,8 +146,6 @@ export const userSettingsDepsOf = (
 	client: RemitClient<never>,
 ): UserSettingsDeps => ({
 	accountSetting: client.accountSetting,
-	accountConfig: client.accountConfig,
-	getClassificationDefault: client.getClassificationDefault,
 	spamPipeline: client.spam.spamPipeline,
 	accounts: client.account,
 	secrets: client.secrets,
@@ -174,8 +168,6 @@ export const testClassificationProviderFor = (
 	testClassificationProvider(
 		{
 			accountSetting: client.accountSetting,
-			accountConfig: client.accountConfig,
-			getClassificationDefault: client.getClassificationDefault,
 			secrets: client.secrets,
 			logger,
 		},

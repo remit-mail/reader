@@ -8,13 +8,11 @@ import type {
 import { CLASSIFICATION_PRESETS } from "@remit/data-ports/classification-presets";
 import {
 	type ClassificationResolverDeps,
-	type ResolvedClassificationApiKey,
-	readClassificationInput,
+	readClassificationRows,
 } from "@remit/data-ports/classification-resolver";
 import {
 	ClassificationFailureKind as FailureKind,
 	ClassificationField as Field,
-	ClassificationValueSource as ValueSource,
 } from "@remit/domain-enums";
 import {
 	CLASSIFIER_LABELS,
@@ -77,19 +75,14 @@ const FAILURE_HELP: Record<ClassificationFailureKind, FailureHelp> = {
 const apiKeyOf = (
 	deps: ClassificationTestDeps,
 	entered: string,
-	apiKey: ResolvedClassificationApiKey<PlannedApiKey>,
+	apiKey: PlannedApiKey | undefined,
 ): Promise<string> => {
 	if (entered !== "") return Promise.resolve(entered);
-	if (apiKey.source === ValueSource.Saved) {
-		if (apiKey.ciphertext === undefined) {
-			throw new Error("A saved classification key resolved without ciphertext");
-		}
-		return deps.secrets.decrypt(deserializeEncryptedPayload(apiKey.ciphertext));
+	if (apiKey === undefined) return Promise.resolve("");
+	if (apiKey.ciphertext === undefined) {
+		throw new Error("A saved classification key resolved without ciphertext");
 	}
-	if (apiKey.source === ValueSource.Deployment) {
-		return Promise.resolve(apiKey.apiKey);
-	}
-	return Promise.resolve("");
+	return deps.secrets.decrypt(deserializeEncryptedPayload(apiKey.ciphertext));
 };
 
 const topScore = (scores: ClassifierScore[]): ClassifierScore =>
@@ -124,7 +117,7 @@ export const testClassificationProvider = async (
 	input: ClassificationTestInput,
 ): Promise<ClassificationTestOutcome> => {
 	const decided = decideClassificationChange(
-		await readClassificationInput(deps, accountConfigId),
+		await readClassificationRows(deps, accountConfigId),
 		{
 			classificationPresetId: input.presetId,
 			classificationModel: input.model,
@@ -143,10 +136,9 @@ export const testClassificationProvider = async (
 	const result = await classifyWithProvider(
 		{
 			provider: {
-				adapterShape:
-					CLASSIFICATION_PRESETS[resolved.presetId.value].adapterShape,
-				baseUrl: resolved.baseUrl.value,
-				model: resolved.model.value,
+				adapterShape: CLASSIFICATION_PRESETS[resolved.presetId].adapterShape,
+				baseUrl: resolved.baseUrl,
+				model: resolved.model,
 				apiKey: await apiKeyOf(deps, input.apiKey.trim(), resolved.apiKey),
 			},
 			labels: CLASSIFIER_LABELS,
