@@ -23,7 +23,7 @@ remit mcp disable
 
 The container goes. Client registrations and tokens stay in the database, so turning it back on at the same address restores existing connections.
 
-**Settings → Connected apps** in the app opens the list of what is connected, where you can disconnect each one.
+**Settings → Connected apps** in the app shows what is connected. You can disconnect each one there.
 
 A hosted client such as claude.ai or Le Chat connects from its vendor's servers, so for a hosted client the address must be reachable from the internet, with a certificate that is trusted there. The `internal` and `off` modes don't give that.
 

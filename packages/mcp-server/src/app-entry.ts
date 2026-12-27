@@ -31,8 +31,6 @@ export {
 	API_PATH,
 	AUTH_BASE_PATH,
 	apiResource,
-	CONNECTED_APPS_API_PATH,
-	CONNECTED_APPS_PATH,
 	CONSENT_PATH,
 	createBetterAuthTokenVerifier,
 	createMcpAuth,
@@ -55,7 +53,6 @@ export {
 	type McpSubject,
 	mcpResource,
 	OAUTH2_PATH_PREFIX,
-	REVOKE_CLIENT_API_PATH,
 	SIGN_IN_PATH,
 	type SignIn,
 } from "./auth/authorization-server.js";
@@ -88,7 +85,6 @@ export {
 export { STYLESHEET_PATH } from "./pages/assets.js";
 export { errorPage, pageError, renderPage } from "./pages/render.js";
 export {
-	connectedAppsView,
 	consentView,
 	deviceView,
 	loginView,

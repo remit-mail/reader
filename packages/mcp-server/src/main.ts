@@ -78,6 +78,7 @@ const { auth, routes } = createSqliteMcpAuth(
 );
 const app = createMcpApp({
 	origin: config.origin,
+	appUrl: apiConfig.publicOrigin,
 	authRoutes: routes,
 	verifier: createBetterAuthTokenVerifier(auth),
 	deps,

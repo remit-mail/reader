@@ -50,15 +50,12 @@ export const AUTH_BASE_PATH = "/auth";
 export const LOGIN_PATH = "/login";
 export const CONSENT_PATH = "/consent";
 export const DEVICE_PATH = "/device";
-export const CONNECTED_APPS_PATH = "/apps";
 export const MCP_PATH = "/mcp";
 /** The API for the command line. A token for it opens nothing else. */
 export const API_PATH = "/mcp/api";
 export const PROTECTED_RESOURCE_METADATA_PATH =
 	"/.well-known/oauth-protected-resource";
 export const SIGN_IN_PATH = "/mcp/sign-in";
-export const CONNECTED_APPS_API_PATH = "/mcp/connected-apps";
-export const REVOKE_CLIENT_API_PATH = "/mcp/revoke-client";
 export const JWKS_PATH = "/jwks";
 export const OAUTH2_PATH_PREFIX = "/oauth2/";
 export const DEVICE_CODE_PATH = "/device/code";
@@ -298,8 +295,6 @@ const BROWSER_PATHS: ReadonlySet<string> = new Set([
 	DEVICE_PATH,
 	DEVICE_APPROVE_PATH,
 	DEVICE_DENY_PATH,
-	CONNECTED_APPS_API_PATH,
-	REVOKE_CLIENT_API_PATH,
 ]);
 
 const subjectSession = (
@@ -443,29 +438,6 @@ const remitMcpBridge = (
 						});
 					}
 					return ctx.json(payload);
-				},
-			),
-			remitMcpConnectedApps: createAuthEndpoint(
-				CONNECTED_APPS_API_PATH,
-				{ method: "GET", use: [sessionMiddleware] },
-				async (ctx) =>
-					ctx.json({
-						apps: await connectedApps.list(ctx.context.session.user.id),
-					}),
-			),
-			remitMcpRevokeClient: createAuthEndpoint(
-				REVOKE_CLIENT_API_PATH,
-				{
-					method: "POST",
-					use: [sessionMiddleware],
-					body: z.object({ client_id: z.string().min(1) }),
-				},
-				async (ctx) => {
-					await connectedApps.disconnect(
-						ctx.context.session.user.id,
-						ctx.body.client_id,
-					);
-					return ctx.json({ revoked: true });
 				},
 			),
 		},
@@ -834,8 +806,6 @@ export interface McpAuthRoutes {
 		userCode: string,
 		approve: boolean,
 	): Promise<Response>;
-	connectedApps(headers: Headers): Promise<Response>;
-	revokeClient(headers: Headers, clientId: string): Promise<Response>;
 }
 
 const DEVICE_AUTH_PATHS: ReadonlySet<string> = new Set([
@@ -874,17 +844,10 @@ const refusedWith = (error: unknown): undefined => {
 	throw error;
 };
 
-const refusalResponse = (error: unknown): Response => {
-	if (!isAPIError(error)) throw error;
-	return Response.json(error.body ?? {}, { status: error.statusCode });
-};
-
 const isServedAuthPath = (path: string): boolean =>
 	path.startsWith(OAUTH2_PATH_PREFIX) ||
 	DEVICE_AUTH_PATHS.has(path) ||
 	path === SIGN_IN_PATH ||
-	path === CONNECTED_APPS_API_PATH ||
-	path === REVOKE_CLIENT_API_PATH ||
 	path === JWKS_PATH;
 
 const SUBJECT_SERVED_PATHS: ReadonlySet<string> = new Set([
@@ -998,18 +961,6 @@ const createMcpAuthRoutes = (
 			approve ? DEVICE_APPROVE_PATH : DEVICE_DENY_PATH,
 			{ userCode },
 		),
-	connectedApps: (headers) =>
-		auth.api
-			.remitMcpConnectedApps({ headers, asResponse: true })
-			.catch(refusalResponse),
-	revokeClient: (headers, clientId) =>
-		auth.api
-			.remitMcpRevokeClient({
-				body: { client_id: clientId },
-				headers: jsonHeaders(headers),
-				asResponse: true,
-			})
-			.catch(refusalResponse),
 });
 
 export const createBetterAuthTokenVerifier = (

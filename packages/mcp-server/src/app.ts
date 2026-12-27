@@ -1,4 +1,3 @@
-import type { ConnectedApp } from "@remit/auth-service/connected-apps";
 import {
 	describeScopes,
 	MCP_OPERATOR_SCOPE,
@@ -14,7 +13,6 @@ import {
 import {
 	API_PATH,
 	apiResource,
-	CONNECTED_APPS_PATH,
 	CONSENT_PATH,
 	DEVICE_PATH,
 	LOGIN_PATH,
@@ -27,12 +25,7 @@ import {
 import type { TokenVerifier } from "./auth/token-verifier.js";
 import type { McpDeps } from "./deps.js";
 import { errorPage, pageError } from "./pages/render.js";
-import {
-	connectedAppsView,
-	consentView,
-	deviceView,
-	loginView,
-} from "./pages/views.js";
+import { consentView, deviceView, loginView } from "./pages/views.js";
 import { withRequestLimit } from "./request-limit.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
 
@@ -41,6 +34,8 @@ export interface McpResourceConfig {
 }
 
 export interface McpPagesConfig extends McpResourceConfig {
+	/** The address of the app, which can differ from the connector's own. */
+	appUrl: string;
 	authRoutes: McpAuthRoutes;
 }
 
@@ -103,24 +98,6 @@ export const protectedResourceMetadata = ({
 		MCP_OPERATOR_SCOPE,
 	]);
 
-const RETURN_PATHS: ReadonlySet<string> = new Set([
-	DEVICE_PATH,
-	CONNECTED_APPS_PATH,
-]);
-
-const connectedAppsSchema = z.object({
-	apps: z.array(
-		z.object({
-			clientId: z.string(),
-			name: z.string(),
-			permissions: z.array(
-				z.object({ scope: z.string(), description: z.string() }),
-			),
-			connectedAt: z.number(),
-		}),
-	),
-});
-
 // The library leaves the last two out for anybody but the person who opened the
 // code first.
 const deviceCodeSchema = z.object({
@@ -176,6 +153,7 @@ const redirectWithCookies = (location: string, from: Response): Response => {
 
 export const createMcpPages = ({
 	origin,
+	appUrl,
 	authRoutes,
 }: McpPagesConfig): McpRequestHandler => {
 	const continueFrom = async (response: Response): Promise<Response> => {
@@ -217,15 +195,8 @@ export const createMcpPages = ({
 		});
 	};
 
-	const returnToOf = (raw: string): string => {
-		if (!raw.startsWith("/") || raw.startsWith("//"))
-			return CONNECTED_APPS_PATH;
-		const url = new URL(raw, origin);
-		if (url.origin !== origin || !RETURN_PATHS.has(url.pathname)) {
-			return CONNECTED_APPS_PATH;
-		}
-		return `${url.pathname}${url.search}`;
-	};
+	const returnToOf = (raw: string): string =>
+		raw.startsWith(`${DEVICE_PATH}?`) ? raw : DEVICE_PATH;
 
 	const login = async (
 		request: Request,
@@ -304,6 +275,7 @@ export const createMcpPages = ({
 				scopes.filter((scope) => scope !== MCP_OPERATOR_SCOPE),
 				scopes.includes(MCP_OPERATOR_SCOPE) &&
 					(await authRoutes.operatorOf(request.headers)),
+				appUrl,
 			);
 		}
 		const form = await request.formData();
@@ -328,7 +300,7 @@ export const createMcpPages = ({
 		}
 		if (request.method === "GET") {
 			const userCode = (url.searchParams.get("user_code") ?? "").trim();
-			if (!userCode) return deviceView({ kind: "enter", userCode: "" });
+			if (!userCode) return deviceView({ kind: "enter", userCode: "" }, appUrl);
 			const claimed = await authRoutes.claimDeviceCode(
 				request.headers,
 				userCode,
@@ -343,22 +315,29 @@ export const createMcpPages = ({
 							"Use the new code shown by the CLI if pairing expired.",
 						),
 					},
+					appUrl,
 					claimed.status,
 				);
 			const code = deviceCodeSchema.parse(await claimed.json());
 			if (code.status !== "pending")
-				return deviceView({
-					kind: code.status === "approved" ? "approved" : "denied",
-				});
-			return deviceView({
-				kind: "confirm",
-				userCode,
-				clientName:
-					code.client_id === undefined
-						? undefined
-						: await authRoutes.clientName(request.headers, code.client_id),
-				permissions: describeScopes(scopesOf(code.scope ?? "")),
-			});
+				return deviceView(
+					{
+						kind: code.status === "approved" ? "approved" : "denied",
+					},
+					appUrl,
+				);
+			return deviceView(
+				{
+					kind: "confirm",
+					userCode,
+					clientName:
+						code.client_id === undefined
+							? undefined
+							: await authRoutes.clientName(request.headers, code.client_id),
+					permissions: describeScopes(scopesOf(code.scope ?? "")),
+				},
+				appUrl,
+			);
 		}
 		const form = await request.formData();
 		const userCode = formString(form, "user_code");
@@ -383,62 +362,12 @@ export const createMcpPages = ({
 						"Use the new code shown by the CLI if pairing expired.",
 					),
 				},
+				appUrl,
 				response.status,
 			);
 		}
 		await response.body?.cancel();
-		return deviceView({ kind: approve ? "approved" : "denied" });
-	};
-
-	const listConnectedApps = async (
-		request: Request,
-	): Promise<ConnectedApp[] | Response> => {
-		const response = await authRoutes.connectedApps(request.headers);
-		if (response.status === 401) {
-			await response.body?.cancel();
-			return toLogin(CONNECTED_APPS_PATH);
-		}
-		if (response.status === 403) {
-			await response.body?.cancel();
-			return disabledPage();
-		}
-		if (!response.ok) {
-			throw new Error(
-				`Listing connected apps failed with ${response.status}: ${await response.text()}`,
-			);
-		}
-		return connectedAppsSchema.parse(await response.json()).apps;
-	};
-
-	const connectedApps = async (request: Request): Promise<Response> => {
-		if (request.method === "GET") {
-			const apps = await listConnectedApps(request);
-			if (apps instanceof Response) return apps;
-			return connectedAppsView(apps);
-		}
-		const form = await request.formData();
-		const clientId = formString(form, "client_id");
-		const before = await listConnectedApps(request);
-		if (before instanceof Response) return before;
-		const name =
-			before.find((app) => app.clientId === clientId)?.name ?? clientId;
-		const response = await authRoutes.revokeClient(request.headers, clientId);
-		if (response.status === 401) return toLogin(CONNECTED_APPS_PATH);
-		if (!response.ok) {
-			return connectedAppsView(
-				before,
-				response.status,
-				undefined,
-				pageError(
-					`Disconnecting ${name} failed: ${await failureOf(response)}`,
-					"Reload the page and try again.",
-				),
-			);
-		}
-		await response.body?.cancel();
-		const after = await listConnectedApps(request);
-		if (after instanceof Response) return after;
-		return connectedAppsView(after, 200, name);
+		return deviceView({ kind: approve ? "approved" : "denied" }, appUrl);
 	};
 
 	return async (request) => {
@@ -460,7 +389,6 @@ export const createMcpPages = ({
 		}
 		if (pathname === CONSENT_PATH) return consent(request);
 		if (pathname === DEVICE_PATH) return device(request);
-		if (pathname === CONNECTED_APPS_PATH) return connectedApps(request);
 		return authRoutes.handle(request);
 	};
 };

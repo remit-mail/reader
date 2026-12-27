@@ -28,6 +28,10 @@ import {
 	openIdentityStore,
 	resolveAuthConfig,
 } from "@remit/auth-service";
+import {
+	type ConnectedApps,
+	createConnectedApps,
+} from "@remit/auth-service/connected-apps";
 import { migrateSqlite, openSqlite } from "@remit/drizzle-service/sqlite";
 import { FakeImapServer } from "@remit/mailbox-service/test-helpers/fake-imap";
 import {
@@ -72,6 +76,8 @@ let backendPort: number;
 let scriptToken: string;
 let origin: string;
 let cookie: string;
+let userId: string;
+let connectedApps: ConnectedApps;
 
 const freePort = (): Promise<number> =>
 	new Promise((resolve) => {
@@ -156,7 +162,10 @@ const login = async (
 		const shown = await fetch(link, { headers: { cookie } });
 		const user_code = new URL(link).searchParams.get("user_code") ?? "";
 		const decided = await post("/device", { user_code, action });
-		assert.equal(decided.status, 200, await decided.text());
+		const outcome = await decided.text();
+		assert.equal(decided.status, 200, outcome);
+		const manage = `href="${process.env.PUBLIC_ORIGIN}/settings/connected-apps"`;
+		assert.ok(outcome.includes(manage), outcome);
 		return shown.text();
 	};
 	const outcome = await remit(["login", ...args], {
@@ -171,10 +180,8 @@ const login = async (
 };
 
 /** How many apps the person sees as connected. */
-const connected = async (): Promise<number> => {
-	const page = await fetch(`${origin}/apps`, { headers: { cookie } });
-	return (await page.text()).match(/name="client_id"/g)?.length ?? 0;
-};
+const connected = async (): Promise<number> =>
+	(await connectedApps.list(userId)).length;
 
 before(async () => {
 	const port = await freePort();
@@ -218,9 +225,11 @@ before(async () => {
 		{ ...resolveAuthConfig(), selfSignUpEnabled: true, signInEnabled: true },
 		store,
 	);
-	await auth.api.signUpEmail({
+	const { user } = await auth.api.signUpEmail({
 		body: { email: EMAIL, password: PASSWORD, name: "Owner" },
 	});
+	userId = user.id;
+	connectedApps = createConnectedApps(store.db);
 	const connector = spawn(
 		process.execPath,
 		["--import", "tsx", "src/main.ts"],
@@ -357,7 +366,7 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 	const { clientId } = JSON.parse(
 		readFileSync(join(config, "config.json"), "utf8"),
 	);
-	await post("/apps", { client_id: clientId });
+	await connectedApps.disconnect(userId, clientId);
 	const refused = await remit(["accounts", "list"]);
 	assert.equal(refused.code, 1);
 	assert.match(

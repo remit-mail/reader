@@ -107,8 +107,8 @@ test.describe("the MCP connector on the instance's own address", () => {
 
 		await page.goto("/settings/connected-apps");
 		await expect(
-			page.getByRole("link", { name: "Open connected apps" }),
-		).toHaveAttribute("href", `${baseUrl}/apps`);
+			page.getByRole("button", { name: "Disconnect remit e2e device" }),
+		).toBeVisible();
 	});
 });
 
@@ -356,7 +356,7 @@ test.describe("the MCP connector with the profile on", () => {
 		}
 	});
 
-	// Connected once for both tests: the connector takes five new apps a minute,
+	// Connected once for all three tests: the connector takes five new apps a minute,
 	// and the other tests of this file are the other four.
 	test.describe("one assistant with a user of its own", () => {
 		let own: IsolatedRun;
@@ -454,6 +454,40 @@ test.describe("the MCP connector with the profile on", () => {
 			);
 			expect(await listServerSubjects(own.imapUser, "Sent")).toEqual([subject]);
 			await expectSameFolders(api, own);
+		});
+
+		test("the person sees it in Settings and disconnects it, and it is refused at once", async ({
+			browser,
+		}) => {
+			const context = await browser.newContext({
+				storageState: own.storageState,
+			});
+			try {
+				const page = await context.newPage();
+				// The packaged edge hands this one path to the connector. The
+				// source-built stack has no edge.
+				const metadata = "/.well-known/oauth-protected-resource/mcp";
+				await page.route(`**${metadata}`, async (route) =>
+					route.fulfill({
+						response: await route.fetch({ url: `${mcpOrigin()}${metadata}` }),
+					}),
+				);
+				await page.goto("/settings/connected-apps");
+				await page
+					.getByRole("button", { name: "Disconnect remit e2e" })
+					.click();
+				await expect(
+					page.getByText(
+						"Disconnected remit e2e. It can no longer use your mail.",
+					),
+				).toBeVisible();
+				await page.reload();
+				await expect(page.getByText("No apps are connected.")).toBeVisible();
+			} finally {
+				await context.close();
+			}
+			const refused = await mcpRequest(mcpOrigin(), token, "tools/list");
+			expect(refused.status).toBe(401);
 		});
 	});
 

@@ -14,7 +14,10 @@ import {
 	openIdentityStore,
 	type PeopleAdmin,
 } from "@remit/auth-service";
-import { createConnectedApps } from "@remit/auth-service/connected-apps";
+import {
+	type ConnectedApps,
+	createConnectedApps,
+} from "@remit/auth-service/connected-apps";
 import { describeScopes } from "@remit/auth-service/scopes";
 import {
 	createJwtVerifier,
@@ -66,6 +69,7 @@ import { createSqliteMcpAuth } from "./node-auth.js";
 const MCP_ORIGIN = "https://mcp.remit.test";
 const MAIN_ORIGIN = "https://reader.remit.test";
 const RESOURCE = `${MCP_ORIGIN}/mcp`;
+const MANAGE_APPS = `href="${MAIN_ORIGIN}/settings/connected-apps"`;
 const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const EMAIL = "owner@remit.test";
 const PASSWORD = "correct horse battery staple";
@@ -97,6 +101,7 @@ let mainSessionToken: string;
 let ownerId: string;
 let mainJwt: string;
 let connectedAccessToken: string;
+let connectedApps: ConnectedApps;
 
 const sharedRows = (): unknown[] => {
 	return [
@@ -117,6 +122,7 @@ const buildApp = (
 	auth: server.auth,
 	handler: createMcpApp({
 		origin: MCP_ORIGIN,
+		appUrl: MAIN_ORIGIN,
 		authRoutes: server.routes,
 		verifier: createBetterAuthTokenVerifier(server.auth),
 		deps,
@@ -130,6 +136,7 @@ before(async () => {
 	dir = mkdtempSync(join(tmpdir(), "mcp-auth-"));
 	filename = join(dir, "app.db");
 	database = openMcpAuthDatabase(filename);
+	connectedApps = createConnectedApps(database.db);
 	for (const set of ["app", "mcp"]) {
 		migrateSqlite(database, {
 			migrationsFolder: fileURLToPath(new URL(set, MIGRATIONS)),
@@ -342,6 +349,7 @@ const consent = async (toConsent: URL, cookie: string): Promise<URL> => {
 	const html = await consentPage.text();
 	assert.match(html, /Claude/);
 	assert.match(html, /Read your mail, drafts and outbox/);
+	assert.ok(html.includes(MANAGE_APPS));
 
 	return locationOf(
 		await form(
@@ -890,15 +898,11 @@ describe("the MCP authorization server", () => {
 		assert.equal((await attempt("203.0.113.100")).status, 401);
 	});
 
-	it("sends a signed-out visitor of the connected-apps and device pages to sign in", async () => {
-		for (const [path, returnTo] of [
-			["/apps", "/apps"],
-			["/device?user_code=ABCD-EFGH", "/device?user_code=ABCD-EFGH"],
-		] as const) {
-			const toLogin = locationOf(await call(path));
-			assert.equal(toLogin.pathname, "/login");
-			assert.equal(toLogin.searchParams.get("return_to"), returnTo);
-		}
+	it("sends a signed-out visitor of the device page to sign in", async () => {
+		const page = "/device?user_code=ABCD-EFGH";
+		const toLogin = locationOf(await call(page));
+		assert.equal(toLogin.pathname, "/login");
+		assert.equal(toLogin.searchParams.get("return_to"), page);
 	});
 
 	it("disconnecting an app kills its access and refresh tokens and spares the others", async () => {
@@ -917,24 +921,10 @@ describe("the MCP authorization server", () => {
 		assert.equal((await listTools(revoked.access)).status, 200);
 		assert.equal((await listTools(spared.access)).status, 200);
 
-		const listed = await call("/apps", {
-			headers: { cookie: mcpSessionCookie },
-		});
-		assert.equal(listed.status, 200);
-		const listedHtml = await listed.text();
-		assert.ok(listedHtml.includes(`value="${clientId}"`));
-		assert.ok(listedHtml.includes(`value="${otherClientId}"`));
-
-		const disconnected = await form(
-			"/apps",
-			{ client_id: clientId },
-			mcpSessionCookie,
-		);
-		assert.equal(disconnected.status, 200);
-		const disconnectedHtml = await disconnected.text();
-		assert.match(disconnectedHtml, /Disconnected Claude/);
-		assert.ok(!disconnectedHtml.includes(`value="${clientId}"`));
-		assert.ok(disconnectedHtml.includes(`value="${otherClientId}"`));
+		await connectedApps.disconnect(ownerId, clientId);
+		const left = (await connectedApps.list(ownerId)).map((app) => app.clientId);
+		assert.ok(!left.includes(clientId));
+		assert.ok(left.includes(otherClientId));
 
 		const refused = await listTools(revoked.access);
 		assert.equal(refused.status, 401);
@@ -1174,15 +1164,17 @@ describe("a host that authenticates the browser itself", () => {
 
 	it("provisions the subject the host names and opens its session", async () => {
 		const { handle } = hosted();
-		const signedIn = await handle(
-			new Request(`${MCP_ORIGIN}/apps`, { headers: asSubject("host-user") }),
+		const opened = await openDevice(
+			handle,
+			asSubject("host-user-new"),
+			"WRONGCODE",
 		);
-		assert.equal(signedIn.status, 200);
+		assert.equal(opened.status, 400);
 		const row = database.sqlite
 			.prepare("SELECT email FROM mcp_user WHERE id = ?")
-			.get("host-user");
-		assert.deepEqual(row, { email: "host-user@subject.invalid" });
-		const anonymous = await handle(new Request(`${MCP_ORIGIN}/apps`));
+			.get("host-user-new");
+		assert.deepEqual(row, { email: "host-user-new@subject.invalid" });
+		const anonymous = await handle(new Request(`${MCP_ORIGIN}/device`));
 		assert.equal(anonymous.status, 401);
 	});
 
@@ -1210,18 +1202,6 @@ describe("a host that authenticates the browser itself", () => {
 		);
 	});
 
-	it("never hands one subject another subject's session", async () => {
-		const { server } = hosted();
-		const appsOf = async (id: string): Promise<unknown[]> => {
-			const response = await server.routes.connectedApps(asSubject(id));
-			assert.equal(response.status, 200);
-			return ((await response.json()) as { apps: unknown[] }).apps;
-		};
-		assert.ok((await appsOf(ownerId)).length > 0);
-		assert.deepEqual(await appsOf("host-user-b"), []);
-		assert.ok((await appsOf(ownerId)).length > 0);
-	});
-
 	it("refuses a real issued token when the host reports its account disabled", async () => {
 		assert.equal((await listTools(connectedAccessToken)).status, 200);
 		const response = await hosted(true).handle(
@@ -1243,7 +1223,10 @@ describe("a host that authenticates the browser itself", () => {
 
 	it("refuses a disabled subject and audits the refusal", async () => {
 		const { server, audits } = hosted(true);
-		const response = await server.routes.connectedApps(asSubject(ownerId));
+		const response = await server.routes.claimDeviceCode(
+			asSubject(ownerId),
+			"WRONGCODE",
+		);
 		assert.equal(response.status, 403);
 		assert.deepEqual(
 			audits.map((record) => [record.actor, record.outcome]),
@@ -1251,9 +1234,9 @@ describe("a host that authenticates the browser itself", () => {
 		);
 	});
 
-	it("shows a disabled subject the refusal on the apps page", async () => {
+	it("shows a disabled subject the refusal on the device page", async () => {
 		const response = await hosted(true).handle(
-			new Request(`${MCP_ORIGIN}/apps`, { headers: asSubject(ownerId) }),
+			new Request(`${MCP_ORIGIN}/device`, { headers: asSubject(ownerId) }),
 		);
 		assert.equal(response.status, 403);
 		assert.match(await response.text(), /This account is disabled\./);
@@ -1349,7 +1332,9 @@ describe("device authorization (RFC 8628)", () => {
 			assert.match(await page.text(), new RegExp(`value="${userCode}"`));
 			const approved = await decide(peer, userCode, "approve");
 			assert.equal(approved.status, 200, await approved.clone().text());
-			assert.match(await approved.text(), /Device connected/);
+			const outcome = await approved.text();
+			assert.match(outcome, /Device connected/);
+			assert.ok(outcome.includes(MANAGE_APPS));
 			elapse(userCode, ms);
 		});
 
@@ -1612,9 +1597,6 @@ describe("the token door", () => {
 		return response.json();
 	};
 
-	const appsPage = async (): Promise<string> =>
-		(await call("/apps", { headers: { cookie } })).text();
-
 	it("says where to sign in, and for which permissions", async () => {
 		const metadata = await call(
 			"/.well-known/oauth-protected-resource/mcp/api",
@@ -1747,14 +1729,6 @@ describe("the token door", () => {
 		assert.equal((await api(bearer, labels)).status, 200);
 	});
 
-	it("shuts at the first call after a disconnect", async () => {
-		const { token: bearer, clientId } = await signIn();
-		assert.equal((await api(bearer, labels)).status, 200);
-		assert.match(await appsPage(), new RegExp(`value="${clientId}"`));
-		await form("/apps", { client_id: clientId }, cookie);
-		await refusedWith(await api(bearer, labels), 401);
-	});
-
 	it("neither sees nor disconnects an app, and shuts when the web app disconnects it", async () => {
 		const { token: bearer, clientId } = await signIn();
 		for (const [method, path] of [
@@ -1765,7 +1739,6 @@ describe("the token door", () => {
 			const { code } = (await refusedWith(refused, 403)) as { code: string };
 			assert.equal(code, "forbidden");
 		}
-		const connectedApps = createConnectedApps(database.db);
 		const listed = await connectedApps.list(ownerId);
 		assert.deepEqual(
 			listed.find((app) => app.clientId === clientId)?.permissions,
@@ -1787,9 +1760,9 @@ describe("the token door", () => {
 
 		assert.equal((await revoke(clientId)).status, 200);
 		await refusedWith(await api(bearer, labels), 401);
-		const apps = await appsPage();
-		assert.doesNotMatch(apps, new RegExp(`value="${clientId}"`));
-		assert.match(apps, new RegExp(`value="${other.clientId}"`));
+		const left = (await connectedApps.list(ownerId)).map((app) => app.clientId);
+		assert.ok(!left.includes(clientId));
+		assert.ok(left.includes(other.clientId));
 		assert.equal((await api(other.token, labels)).status, 200);
 	});
 });

@@ -96,7 +96,7 @@
 
 	@mcp_here {
 		expression `"mcp" in "{$COMPOSE_PROFILES}".split(",") && "{$MCP_PUBLIC_ORIGIN}" == "http://mcp.invalid"`
-		path /mcp /mcp/* /auth/* /login /consent /device /apps /.well-known/oauth-authorization-server* /.well-known/openid-configuration*
+		path /mcp /mcp/* /auth/* /login /consent /device /.well-known/oauth-authorization-server* /.well-known/openid-configuration*
 	}
 	route @mcp_here {
 		import mcp_proxy
