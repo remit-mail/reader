@@ -219,17 +219,9 @@ export const deriveSightedMessageId = (
 	);
 
 /**
- * Identity of a message copied into another folder (issue #75). Derived from
- * the source message and the destination mailbox so a copy is deterministic:
- * copying the same mail into the same folder twice — a replayed COPY event or a
- * repeated user copy — resolves to one row instead of a fresh unreachable
- * duplicate each time. A random id, which is what the copy path used before,
- * gave every attempt a new identity that no later sync or delete could reach.
- *
- * The destination mailbox is part of the name so a copy of one mail into two
- * folders is two rows, one per folder. It also keeps this id apart from the
- * ones sync gives a new row, so the copy row can never collide with, or be
- * overwritten by, a synced row.
+ * Identity of a message that was copied into another folder. Derived from the
+ * source message and the destination mailbox, so one mail has one such id per
+ * folder. It is apart from the ids that sync gives a new row.
  */
 export const deriveCopyMessageId = (
 	sourceMessageId: string,

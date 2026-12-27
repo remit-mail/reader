@@ -11,10 +11,7 @@
 	"dependencies": {
 		"@remit/logger": "*",
 		"@remit/drizzle-service": "*",
-		"@remit/logger-lambda": "*",
-		"@types/pg": "^8.0.0",
-		"drizzle-orm": "1.0.0-rc.5",
-		"pg": "^8.0.0"
+		"@remit/logger-lambda": "*"
 	},
 	"devDependencies": {
 		"drizzle-kit": "1.0.0-rc.5"

@@ -98,7 +98,7 @@ const DEFAULT_MOVE_SETTLE_POLL_MS = 250;
 /**
  * Local-first mover for a classification-driven placement move (issue #1271,
  * epic #1281). Distinct from {@link MessageMoveService} (user-initiated
- * moves/deletes/copies), which is untouched by this fix — the epic's UID
+ * moves/deletes), which is untouched by this fix — the epic's UID
  * staleness invariant (1) only applies to the NEW reconciler this class
  * feeds; generalizing it to every move type is out of scope here.
  *

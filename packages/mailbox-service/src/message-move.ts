@@ -378,7 +378,7 @@ const confirmedMessages = (
 };
 
 /**
- * Service for moving, copying, and deleting messages.
+ * Service for moving and deleting messages.
  *
  * Implements optimistic local-first pattern:
  * 1. Updates local state immediately (Message + ThreadMessage)
@@ -1072,32 +1072,6 @@ export class MessageMoveService {
 		}
 
 		return { moved, delayedMessageIds, fault };
-	};
-
-	/**
-	 * Restore a message from Trash to its original mailbox.
-	 *
-	 * @param messageId - Message to restore
-	 * @param accountId - Account ID
-	 */
-	restoreMessage = async (
-		accountConfigId: string,
-		messageId: string,
-		accountId: string,
-	): Promise<void> => {
-		const message = await this.messageService.get(messageId);
-
-		if (!message.originalMailboxId) {
-			throw new Error("Message has no original mailbox to restore to");
-		}
-
-		await this.moveMessage(
-			accountConfigId,
-			messageId,
-			message.originalMailboxId,
-			accountId,
-			message.mailboxId,
-		);
 	};
 
 	private readTrash = async (
