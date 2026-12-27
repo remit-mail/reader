@@ -2567,7 +2567,12 @@ prune_images() {
 		_pi_tag=${_pi##*:}
 		case "$_pi_tag" in "$RUN_FROM" | "$RUN_TARGET") continue ;; esac
 		[ "$_pi_tag" = latest ] || version_valid "$_pi_tag" || continue
-		printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}" || continue
+		# The compose file no longer lists an image that a release dropped. On a
+		# fork, the path in front of the name can hold the owner's other programs.
+		case "$_pi" in
+		ghcr.io/remit-mail/reader/*) ;;
+		*) printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}" || continue ;;
+		esac
 		if printf '%s\n' "$HELPER_IMAGE" "$_pi_used" | grep -qxF "$_pi"; then continue; fi
 		_pi_old="$_pi_old $_pi"
 	done

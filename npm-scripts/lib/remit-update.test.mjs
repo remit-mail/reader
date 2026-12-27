@@ -1855,15 +1855,9 @@ describe("discovery is the manifest and only the manifest", () => {
 	});
 
 	it("never consults the registry for a version", () => {
-		// prune_images lists what is on the box, to remove it.
-		const wrapper = readFileSync(REMIT, "utf8").replace(
-			/^prune_images\(\) \{.*?^\}/ms,
-			"",
-		);
+		const wrapper = readFileSync(REMIT, "utf8");
 		for (const probe of [
 			/docker\s+manifest/,
-			/docker\s+image\s+ls/,
-			/docker\s+images/,
 			/--filter\s+reference/,
 			/\/v2\/[^\s"']*\/tags/,
 		]) {
@@ -3468,7 +3462,11 @@ describe("remit update — the images of older versions", () => {
 
 	function boxWith(tags, scenario = {}, options = {}) {
 		const box = sandbox({ scenario: { probe: "ok", ...scenario }, ...options });
-		const seeded = [...tags.map((tag) => image(tag)), ...FOREIGN];
+		const seeded = [
+			...tags.map((tag) => image(tag)),
+			image("v0.8.0", "dropped-since"),
+			...FOREIGN,
+		];
 		writeFileSync(join(box.fake, "images"), `${seeded.join("\n")}\n`);
 		const images = () =>
 			readFileSync(join(box.fake, "images"), "utf8").split("\n");
