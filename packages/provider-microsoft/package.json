@@ -35,8 +35,7 @@
 		"@remit/mail-oauth-service": ">=0.0.0"
 	},
 	"devDependencies": {
-		"@remit/fake-microsoft": "*",
-		"@remit/imap-worker": "*"
+		"@remit/fake-microsoft": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {
