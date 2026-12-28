@@ -11,7 +11,7 @@ const RESULT: SchedulerTickResult = {
 	emptying: 0,
 	swept: 0,
 	sweepFailed: 0,
-	notErased: 0,
+	undone: 0,
 	lostChangesFailed: 0,
 };
 

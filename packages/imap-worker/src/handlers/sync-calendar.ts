@@ -1,4 +1,3 @@
-import { pushCalendarChange } from "@remit/backend/calendar-change-push";
 import {
 	type CalendarSignIn,
 	calendarSignInOf,
@@ -12,6 +11,7 @@ import { CalendarChangeState, CalendarColor } from "@remit/domain-enums";
 import type { RemoteCalendar } from "@remit/mail-oauth-service";
 import { isAccountDeleted } from "../account-check.js";
 import { readConnectedCalendar } from "../calendar-read.js";
+import { putChangeBack } from "../calendar-send.js";
 import { withCalendarToken } from "../calendar-token.js";
 import type { ProcessContext } from "../context.js";
 
@@ -133,20 +133,18 @@ const syncCalendarList = async (
 	}
 };
 
-/** A job has given up on a change by then, unless it was lost. */
+/** A job is done with a change by then, unless it was lost. */
 const JOB_IS_LOST_MS = 10 * 60 * 1000;
 
-/** Queues the pending changes of a calendar again whose job was lost. */
-const queuePendingChanges = async (
+/** Puts the pending changes of a calendar back whose job was lost. */
+const putLostChangesBack = async (
 	event: SyncCalendarEvent,
 	{ client }: ProcessContext,
 ): Promise<void> => {
-	const push = pushCalendarChange(client.queues.calendar);
 	for (const change of await pendingChangesOf(client, event)) {
 		if (change.calendarId !== event.calendarId) continue;
 		if (change.updatedAt > Date.now() - JOB_IS_LOST_MS) continue;
-		const { changeId } = change.attempt ?? change;
-		await push({ ...change, changeId });
+		await putChangeBack(client, change);
 	}
 };
 
@@ -204,7 +202,7 @@ const syncOneCalendar = async (
 
 	let calendar = await findEnabled();
 	if (calendar) {
-		await queuePendingChanges(event, ctx);
+		await putLostChangesBack(event, ctx);
 		// Before the read, so no change falls between the two.
 		await askForReports(calendar, ctx, signIn, token);
 	}

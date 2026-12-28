@@ -12,7 +12,6 @@ import {
 	scopeFromJob,
 } from "@remit/backend/organize";
 import type { Logger } from "@remit/logger";
-import { sendWaitingMoves } from "@remit/mailbox-service";
 import type { OrganizeJobEvent } from "../events.js";
 
 export interface ProcessOrganizeJobDeps {
@@ -91,17 +90,10 @@ const runSnapshot = async (
  * Reuses the shared matcher (so the applied set equals what preview returned)
  * and the idempotent apply plumbing; `appliedByFilterId` is never written and no
  * Filter row is ever created. Both back-apply actions run here: the
- * additive label upsert and the exclusive folder move, so a
- * redelivered job re-applies both idempotently. It first sends the moves again
- * that the run before it had started, because it no longer finds that mail.
+ * additive label upsert and the exclusive folder move.
  *
- * Two failures, two treatments (reader #463). A predicate this deployment's
- * matcher refuses is a rejected client input: the job row records the reason and
- * the record is acknowledged, because redelivering the same snapshotted
- * predicate can only be refused again — retrying it to the DLQ buries a 4xx in
- * the infrastructure alarms. Everything else — the SQS/DDB/S3-class failure a
- * retry can actually clear — fails the row and propagates, so partial batch
- * failure redelivers it.
+ * It runs once. Whatever stops it fails the row, which says why, and the person can
+ * ask for the rest again.
  */
 export const processOrganizeJob = async (
 	event: OrganizeJobEvent,
@@ -112,6 +104,14 @@ export const processOrganizeJob = async (
 	const { client } = deps;
 
 	const job = await client.organizeJobRequest.get(organizeJobId);
+	if (job.state === "Running") {
+		await client.organizeJobRequest.update(organizeJobId, {
+			state: "Failed",
+			errorMessage:
+				"Remit stopped before this was done. Start it again for the rest.",
+		});
+	}
+	if (job.state !== "Pending") return;
 	await client.organizeJobRequest.update(organizeJobId, { state: "Running" });
 	log.info(
 		{ accountConfigId, organizeJobId },
@@ -120,22 +120,6 @@ export const processOrganizeJob = async (
 
 	try {
 		const matchDeps = deps.matchDeps ?? buildOrganizeMatchDeps(client);
-		if (job.state !== "Pending") {
-			const accounts =
-				await client.account.listMailSourcesByAccountConfig(accountConfigId);
-			for (const { accountId } of accounts) {
-				const folders = await client.mailbox.listAllByAccount(accountId);
-				await sendWaitingMoves(
-					{
-						message: client.message,
-						mailbox: client.mailbox,
-						queue: client.queues.sync,
-					},
-					accountId,
-					folders.map(({ mailboxId }) => mailboxId),
-				);
-			}
-		}
 		const outcome = isFilterJob(job)
 			? await backApplyFilter(
 					{ client, matchDeps },
@@ -196,6 +180,9 @@ export const processOrganizeJob = async (
 			state: "Failed",
 			errorMessage: error instanceof Error ? error.message : String(error),
 		});
-		throw error;
+		log.error(
+			{ accountConfigId, organizeJobId, error },
+			"Organize back-apply failed",
+		);
 	}
 };

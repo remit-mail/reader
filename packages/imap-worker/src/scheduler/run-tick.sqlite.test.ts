@@ -182,7 +182,7 @@ describe("a scheduler tick", () => {
 		});
 
 		assert.deepEqual(enqueued.sort(), [live.accountId, busy.accountId].sort());
-		assert.equal(result.notErased, 2);
+		assert.equal(result.undone, 2);
 		assert.equal(result.lostChangesFailed, 1);
 		assert.ok(logs.some((line) => line.level === "error"));
 	});

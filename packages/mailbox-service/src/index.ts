@@ -58,11 +58,11 @@ export {
 	type ChangeMailDeps,
 	endLostChanges,
 	eraseMails,
+	LOST_AFTER_MILLIS,
 	type Move,
 	type MovedMail,
 	type MoveMails,
 	moveMails,
-	sendWaitingMoves,
 } from "./change-mail.js";
 export {
 	CLASSIFICATION_LABEL_NAMES,
@@ -237,7 +237,6 @@ export {
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
 export {
-	CHANGE_LOST_MS,
 	isReadToTheEnd,
 	MailboxSyncService,
 	type SyncAccountInfo,

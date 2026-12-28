@@ -1687,30 +1687,17 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		);
 	}
 
-	async takeWaiting(
+	async listWaiting(
 		mailboxIds: readonly string[],
 		since: number,
 	): Promise<MailPlace[]> {
-		const taken = await this.db
-			.update(messageTable)
-			.set({ updatedAt: Date.now() })
-			.where(
-				and(
-					isWaiting,
-					lte(messageTable.updatedAt, since),
-					inList(messageTable.mailboxId, mailboxIds),
-				),
-			)
-			.returning({ messageId: messageTable.messageId });
-		return this.placesOf(taken.map(({ messageId }) => messageId));
-	}
-
-	async keepWaiting(messageIds: readonly string[]): Promise<void> {
-		if (messageIds.length === 0) return;
-		await this.db
-			.update(messageTable)
-			.set({ updatedAt: Date.now() })
-			.where(and(isWaiting, inList(messageTable.messageId, messageIds)));
+		return this.places().where(
+			and(
+				isWaiting,
+				lte(messageTable.updatedAt, since),
+				inList(messageTable.mailboxId, mailboxIds),
+			),
+		);
 	}
 
 	async listIn(

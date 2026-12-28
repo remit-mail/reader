@@ -13,7 +13,6 @@ import { OutboxAttachmentUnavailableError } from "@remit/mailbox-service/outbox-
 import {
 	type IImapConnection,
 	MailConnectionError,
-	RefusedForNowError,
 } from "@remit/mailbox-service/types";
 import {
 	buildMailMessage,
@@ -55,7 +54,7 @@ type WithConnection = <T>(
 interface Filing {
 	/** Ends when the copy is there, with its UID. */
 	run: (withConnection: WithConnection) => Promise<number>;
-	/** After the last attempt. Without an error the account has to sign in again. */
+	/** Without an error the account has to sign in again. */
 	giveUp: (error?: unknown) => Promise<void>;
 }
 
@@ -218,9 +217,6 @@ export const handleAppendSentMessage = async (
 							`${fullPath}: ${String(error)}`,
 						),
 			run: async (withConnection) => {
-				// Inside the retried unit: a file that cannot be read is retried below
-				// the budget and settles `unfiled` at it, rather than dead-lettering a
-				// delivered message out of every view.
 				const attachments = await outboxAttachmentService.contentsFor(
 					account.accountConfigId,
 					accountId,
@@ -313,18 +309,12 @@ export const handleAppendSentMessage = async (
 	).then(
 		() => null,
 		(error: unknown) => {
-			// Below the redrive budget this is an ordinary retry — connections
-			// drop, servers go away, and the row is still `sent` for the next
-			// attempt to pick up. At the budget the record would dead-letter, and a
-			// dead-lettered APPEND is exactly how a delivered message goes missing.
-			//
-			// The budget still binds after a landed APPEND, though no longer to
-			// hold off a duplicate: the recorded uid does that, and the retries
-			// the budget allows re-drive the delete alone.
-			if (
-				error instanceof RefusedForNowError ||
-				receiveCount < config.attempts.appendSent
-			) {
+			// A copy that Remit can't store ends here, with its message. Only the look
+			// for the server's own copy, which can come a moment later, and the
+			// delete of the row are tried again.
+			const isTriedAgain =
+				filedContentHash !== undefined || isSentCopyFiled({ appendedUid });
+			if (isTriedAgain && receiveCount < config.attempts.appendSent) {
 				throw error;
 			}
 			return error;

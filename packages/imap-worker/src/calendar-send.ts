@@ -24,11 +24,7 @@ import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import { CalendarChangeKind, CalendarChangeState } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import {
-	AnswerLostError,
-	type RemotePart,
-	type RemoteSaveResult,
-} from "@remit/mail-oauth-service";
+import type { RemotePart, RemoteSaveResult } from "@remit/mail-oauth-service";
 import { cardsAsIn, movedCards } from "./calendar-invitation.js";
 import type { CalendarTokenOf } from "./calendar-token.js";
 
@@ -143,16 +139,16 @@ const fullRead = ({ calendar }: OpenChange): CalendarWrite => ({
  * Puts the event back to what the provider has, with the reason. Nothing sends
  * the change again after that. When it did arrive, the next read shows it.
  *
- * That can be a newer edit too, while the mark of this job is on it. Exported for
- * a host whose dead-letter consumer settles a job that was cut off in its last
- * delivery.
+ * That can be a newer edit too, while the mark of this job is on it. Gives the
+ * calendar that has to be read after it, or "" for none. Exported for a host whose
+ * dead-letter consumer settles a job that was cut off in its last delivery.
  */
 export const putChangeBack = async (
 	client: CalendarChangeClient,
 	address: ChangeAddress,
 	refusal?: Pick<Refusal, "reason" | "part"> & { sentBefore: boolean },
-): Promise<void> => {
-	await settle(client, address, async (open) => {
+): Promise<string> => {
+	const putBack = await settle(client, address, async (open) => {
 		const { change, calendar, object, signIn } = open;
 		const { accountConfigId, calendarObjectId } = change;
 		const why =
@@ -160,7 +156,7 @@ export const putChangeBack = async (
 			(!signIn
 				? "The sign-in for this calendar has ended."
 				: calendar.subscriptionEnabled
-					? `${signIn.name} didn't answer.`
+					? `${signIn.name} didn't confirm this change.`
 					: "This calendar is turned off.");
 		const { part } = refusal ?? {};
 		// A date can read as its series makes it, and then it is no part of its own.
@@ -189,6 +185,7 @@ export const putChangeBack = async (
 			...(await cardsAsIn(client.calendarStore, change, calendar, base ?? "")),
 		];
 	});
+	return putBack?.calendar.calendarId ?? "";
 };
 
 /** What a job sent of a change, or found back at the provider. */
@@ -275,8 +272,7 @@ export interface CalendarChangeSender {
  *
  * The change gets a mark before it leaves. Whoever finds the mark of the same
  * change knows that an answer got lost: the provider then only looks if the
- * change is there, and never gets it twice. The mark goes again when the
- * provider surely did nothing, so the queue can try again.
+ * change is there, and never gets it twice.
  */
 export const sendOpenChange = async (
 	{ client, tokenOf, log }: CalendarChangeSender,
@@ -311,26 +307,16 @@ export const sendOpenChange = async (
 			: stored(
 					await eventPartOf(object.icalData, calendar.timezone, recurrenceId),
 				);
-	const result = await provider
-		.save(token, {
-			at: {
-				calendarId: calendar.remoteCalendarId,
-				eventId: isStandIn(change) ? "" : resourceName,
-				recurrenceId,
-			},
-			was: change.baseIcalData,
-			icalData,
-			sentBefore,
-		})
-		.catch(async (error: unknown) => {
-			if (!sentBefore && !(error instanceof AnswerLostError)) {
-				await settle(client, address, async ({ change: marked }) => {
-					const { attempt: _, ...rest } = marked;
-					return [putChange(rest)];
-				});
-			}
-			throw error;
-		});
+	const result = await provider.save(token, {
+		at: {
+			calendarId: calendar.remoteCalendarId,
+			eventId: isStandIn(change) ? "" : resourceName,
+			recurrenceId,
+		},
+		was: change.baseIcalData,
+		icalData,
+		sentBefore,
+	});
 	const { calendarId } = change;
 	log.info(
 		{ calendarId, changeId, result: result.kind, sentBefore },
