@@ -597,8 +597,8 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------
-  # Backup sidecar (RFC 036 D6) — off by default. Enable with
-  # `docker compose -f docker-compose.sqlite.yml --profile backup up -d`.
+  # Backup sidecar (RFC 036 D6) — off by default. Enable by adding `backup` to
+  # COMPOSE_PROFILES in .env, then `remit restart`.
   # VACUUM INTO snapshots of the database file, then age + rclone
   # (see remit.env.template).
   # ---------------------------------------------------------------------
