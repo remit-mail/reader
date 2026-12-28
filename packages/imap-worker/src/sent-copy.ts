@@ -21,7 +21,7 @@ type Connection = Pick<
 >;
 
 /** Finds the copy in the folder that is open. */
-export type CopyFinder = (
+type CopyFinder = (
 	connection: Connection,
 	messageIdValue: string,
 ) => Promise<number | undefined>;
@@ -30,7 +30,7 @@ export type CopyFinder = (
  * Only equal content proves it: the server adds headers, so the size differs. It
  * reads a copy piece by piece, so one of any size can be compared.
  */
-export const byContent =
+const byContent =
 	(contentHash: string): CopyFinder =>
 	async (connection, messageIdValue) => {
 		const uids = await connection.search([
@@ -57,12 +57,8 @@ const headerOf = async (
 		start += (piece as Buffer).toString("latin1");
 		if (/\r?\n\r?\n/.test(start)) break;
 	}
-	return start
-		.split(/\r?\n\r?\n/, 1)[0]
-		?.split(/\r?\n(?![ \t])/)
-		.find((line) => line.toLowerCase().startsWith(`${name.toLowerCase()}:`))
-		?.slice(name.length + 1)
-		.trim();
+	const [headers = ""] = start.split(/\r?\n\r?\n/, 1);
+	return new RegExp(`^${name}:\\s*(\\S+)`, "im").exec(headers)?.[1];
 };
 
 /**
@@ -92,6 +88,17 @@ export const byIdHeader =
 		}
 		return undefined;
 	};
+
+/** `idHeader` is the provider's `sentCopyIdHeader`. */
+export const sentCopyFinder = (
+	contentHash: string,
+	idHeader: string | undefined,
+	sendStartedAt: number | undefined,
+): CopyFinder => {
+	if (!idHeader) return byContent(contentHash);
+	if (!sendStartedAt) throw new Error("A sent mail has no claim");
+	return byIdHeader(idHeader, sendStartedAt);
+};
 
 /**
  * The UID of the copy that the mail server filed in its own Sent folder. Nothing

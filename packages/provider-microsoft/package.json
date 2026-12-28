@@ -35,11 +35,8 @@
 		"@remit/mail-oauth-service": ">=0.0.0"
 	},
 	"devDependencies": {
-		"@remit/data-ports": "*",
 		"@remit/fake-microsoft": "*",
-		"@remit/logger": "*",
-		"@remit/mailbox-service": "*",
-		"@remit/smtp-service": "*"
+		"@remit/imap-worker": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {

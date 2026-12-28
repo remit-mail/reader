@@ -40,9 +40,9 @@
 		"@remit/api-openapi-types": "*",
 		"@remit/data-ports": "*",
 		"@remit/fake-google": "*",
+		"@remit/imap-worker": "*",
 		"@remit/logger": "*",
-		"@remit/mailbox-service": "*",
-		"@remit/smtp-service": "*"
+		"@remit/mailbox-service": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {

@@ -8,8 +8,6 @@ export interface MicrosoftAccount {
 	id?: string;
 	/** At Outlook.com, and not in an organisation. */
 	isPersonal?: boolean;
-	/** What the person signs in with, when it isn't their address. */
-	userName?: string;
 }
 
 /** What a test can ask of the stand-in, and what Microsoft itself has no call for. */
