@@ -5,13 +5,13 @@
 			"name": "remit-mailboxes.fifo",
 			"fifo": true,
 			"visibilityTimeoutSeconds": 60,
-			"deadLetter": { "name": "remit-mailboxes-dlq.fifo", "maxReceiveCount": 4 }
+			"deadLetter": { "name": "remit-mailboxes-dlq.fifo", "maxReceiveCount": 3 }
 		},
 		{
 			"name": "remit-messages.fifo",
 			"fifo": true,
 			"visibilityTimeoutSeconds": 60,
-			"deadLetter": { "name": "remit-messages-dlq.fifo", "maxReceiveCount": 4 }
+			"deadLetter": { "name": "remit-messages-dlq.fifo", "maxReceiveCount": 3 }
 		},
 		{
 			"name": "remit-flags.fifo",
