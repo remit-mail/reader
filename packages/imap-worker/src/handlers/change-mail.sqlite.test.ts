@@ -562,6 +562,22 @@ describe("a change whose job was lost", () => {
 		assert.deepEqual(s.jobs(), []);
 	});
 
+	it("erases no mail that is shown again while the job is at work", async () => {
+		const s = await setup();
+		const m = await s.w.unnamedMessage(s.trash);
+		// The server added a header, so the job reads the whole mail to recognise it.
+		const filed = Buffer.concat([Buffer.from("X-Filed: 1\r\n"), unnamedMail()]);
+		s.w.imap.expunge("Trash", m.uid);
+		s.w.imap.deliver("Trash", filed, { uid: m.uid });
+		await s.erase(s.trash, m);
+		s.w.imap.onFetchBody = async () => {
+			await end(s, Date.now());
+		};
+		await s.settle();
+		assert.deepEqual(s.w.imap.uids("Trash"), [1]);
+		assert.equal(await s.place(m), "Trash/1 listed in Trash");
+	});
+
 	it("keeps an erase waiting while a bulk job sends its moves again", async () => {
 		const s = await setup();
 		const erased = await s.w.message(s.trash);
