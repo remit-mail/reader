@@ -37,6 +37,7 @@ import { BUILD_HEADER } from "../src/partition.js";
 import { publicFetch } from "../src/public-fetch.js";
 import { serveApi } from "../src/serve.js";
 import { getClient } from "../src/service/data-client.js";
+import type { DeleteSignIn } from "../src/types.js";
 import { authorizeContentRequest } from "./content-auth.js";
 import { recordedType, serveContent } from "./content-handler.js";
 import { resolveContentPath } from "./content-path.js";
@@ -52,6 +53,7 @@ installNodeLogger();
 
 const app = express();
 let connectedApps: ConnectedApps | null = null;
+let deleteSignIn: DeleteSignIn = async () => {};
 let sessionPerson: FindSessionPerson = async () => null;
 const config = configFromEnv(process.env);
 const caller = {
@@ -64,6 +66,7 @@ const handler = withTelemetry(
 		...caller,
 		client: getClient,
 		connectedApps: async () => connectedApps,
+		deleteSignIn: (person) => deleteSignIn(person),
 	}),
 );
 
@@ -121,6 +124,7 @@ if (isSelfHostBackend) {
 	});
 	people.applySignInSwitch(authConfig.signInEnabled);
 	connectedApps = createConnectedApps(store.db);
+	deleteSignIn = async ({ sub }) => people.deleteSignIn(sub);
 	sessionPerson = (headers) => personOfSession(auth, headers);
 	app.all(/^\/api\/auth\//, toNodeHandler(withRateLimitLogging(auth)));
 }

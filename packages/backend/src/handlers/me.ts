@@ -6,7 +6,7 @@ import type {
 	QuarantineListResponse,
 	VipSuggestionsResponse,
 } from "@remit/api-openapi-types";
-import { BadRequestError } from "@remit/data-ports/errors";
+import { BadRequestError, ForbiddenError } from "@remit/data-ports/errors";
 import { logger } from "@remit/logger";
 import type { Context } from "openapi-backend";
 import {
@@ -37,6 +37,10 @@ export const MeOperations = {
 		context: Context,
 		ctx: HandlerContext<"accountFanout">,
 	): Promise<DeleteAccountConfigResponse> => {
+		const { deleteSignIn } = ctx;
+		if (!deleteSignIn) {
+			throw new ForbiddenError("This server can't delete your sign-in");
+		}
 		const accountConfigId = ctx.identity.accountConfigId;
 
 		const { confirmEmail } = context.request
@@ -61,12 +65,14 @@ export const MeOperations = {
 			body: {
 				type: "AccountDelete",
 				accountConfigId,
-				userId: ctx.identity.sub,
 			},
 		});
 
 		// biome-ignore lint/plugin/no-logger-info: account deletion is an audit-grade signal
 		logger.info({ accountConfigId }, "Account deletion initiated");
+
+		// Last, because a person whose request fails needs the sign-in to ask again.
+		await deleteSignIn(ctx.identity);
 
 		return {
 			statusCode: 202,

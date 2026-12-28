@@ -23,6 +23,7 @@ export const lambdaHandler = (
 		sessionPerson: async () => null,
 		client,
 		connectedApps: async () => null,
+		deleteSignIn: null,
 	});
 
 export const telemetryHandler = (

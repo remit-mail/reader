@@ -64,6 +64,7 @@ const staleInboxRow = async (t: TestContext) => {
 				}),
 				operator: async () => false,
 				connectedApps: async () => null,
+				deleteSignIn: null,
 			},
 			"delete-test",
 		);

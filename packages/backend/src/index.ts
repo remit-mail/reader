@@ -30,6 +30,7 @@ export const handleApiEvent = createApiEventHandler(
 		sessionPerson: async () => null,
 		client: getClient,
 		connectedApps: async () => null,
+		deleteSignIn: null,
 	},
 );
 
