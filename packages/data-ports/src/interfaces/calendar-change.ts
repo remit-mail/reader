@@ -12,6 +12,4 @@ export interface ICalendarChangeRepository {
 		accountConfigId: string,
 		accountId?: string,
 	): Promise<CalendarChangeItem[]>;
-	/** How many changes of each account of a person are on their way. One without any isn't in it. */
-	countByAccount(accountConfigId: string): Promise<Map<string, number>>;
 }

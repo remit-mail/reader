@@ -13,8 +13,8 @@ import {
 	CalendarInviteMethod,
 	CalendarSuggestionState,
 } from "@remit/domain-enums";
-import { isConnected } from "./connected.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
+import { kindOf } from "./kinds.js";
 import { deleteCalendarObjectWrite } from "./put.js";
 import { followingUidPrefix } from "./scope.js";
 
@@ -169,7 +169,7 @@ export const planReopen = async (
 					repos,
 					(
 						await repos.calendarCollection.listByAccountConfig(accountConfigId)
-					).filter((collection) => !isConnected(collection)),
+					).filter((collection) => kindOf(collection).takesMail),
 					suggestion.acceptedCalendarObjectId,
 				);
 	const removals = located

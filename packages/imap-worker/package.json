@@ -32,10 +32,6 @@
       "types": "./src/test-helpers/test-world.ts",
       "default": "./src/test-helpers/test-world.ts"
     },
-    "./calendar-change": {
-      "types": "./src/calendar-change.ts",
-      "default": "./src/calendar-change.ts"
-    },
     "./connection-scope": {
       "types": "./src/connection-scope.ts",
       "default": "./src/connection-scope.ts"

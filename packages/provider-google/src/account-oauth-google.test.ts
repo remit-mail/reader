@@ -285,7 +285,6 @@ describe("a person who signs in with Google", () => {
 			state: "Active",
 			grantedServices: [Calendar],
 			outsideClassification: "NotNeeded",
-			openChanges: 0,
 		});
 	});
 
@@ -896,7 +895,6 @@ describe("disconnecting", () => {
 				},
 			},
 		]);
-		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
 
 		const account = await answered<AccountResponse>(disconnect(accountId));
 

@@ -5,8 +5,8 @@ import {
 	calendarAddressOf,
 	deleteCalendarObjectWrite,
 	hasRecurrence,
-	isConnected,
 	isWaitingInvitation,
+	kindOf,
 	parseCalendar,
 	participationOf,
 	prepareCalendarObject,
@@ -31,7 +31,6 @@ import {
 	CalendarChangeState,
 	CalendarInviteMethod,
 	CalendarParticipation,
-	CalendarSource,
 } from "@remit/domain-enums";
 import type { ProviderList } from "@remit/mail-oauth-service";
 import { type CalendarOutcome, refuseCalendar } from "../handlers/calendar.js";
@@ -53,18 +52,6 @@ export interface ConnectedEvent {
 	change: CalendarChangeItem | null;
 }
 
-export interface AnswerPlace {
-	/** Where the answer goes. Null when it stays in remit's own calendars. */
-	connected: ConnectedEvent | null;
-	/**
-	 * An invitation that stands in for its event, with an earlier answer. It goes
-	 * once there is a new answer in its place.
-	 */
-	replaced: ConnectedEvent | null;
-	/** The open change that the card shows. */
-	change: CalendarChangeItem | null;
-}
-
 type PlaceClient = Pick<
 	RemitClient<never>,
 	| "account"
@@ -75,12 +62,6 @@ type PlaceClient = Pick<
 	| "message"
 	| "providers"
 >;
-
-const NOWHERE: AnswerPlace = {
-	connected: null,
-	replaced: null,
-	change: null,
-};
 
 const HAS_ANSWER_LINE: ReadonlySet<string> = new Set([
 	CalendarParticipation.NeedsAction,
@@ -173,25 +154,20 @@ export const answerPlaces = async (
 	client: PlaceClient,
 	accountConfigId: string,
 	suggestions: readonly CalendarSuggestionItem[],
-): Promise<(suggestion: CalendarSuggestionItem) => Promise<AnswerPlace>> => {
+): Promise<
+	(suggestion: CalendarSuggestionItem) => Promise<ConnectedEvent | null>
+> => {
 	const { calendarObject } = client;
 	const collections =
 		await client.calendarCollection.listByAccountConfig(accountConfigId);
-	const connected = collections.filter(isConnected);
-	if (connected.length === 0 || suggestions.length === 0) {
-		return async () => NOWHERE;
-	}
+	if (suggestions.length === 0) return async () => null;
 	const answering = await answeringCalendars(
 		client.providers,
 		await client.account.listAllByAccountConfig(accountConfigId),
-		connected,
+		collections,
 	);
-	if (answering.length === 0) return async () => NOWHERE;
-	const own = collections.filter(
-		(collection) =>
-			!isConnected(collection) &&
-			collection.source !== CalendarSource.Subscribed,
-	);
+	if (answering.length === 0) return async () => null;
+	const own = collections.filter((one) => kindOf(one).takesMail);
 	const accountOf = await accountsOfMail(
 		client,
 		suggestions.map(({ messageId }) => messageId),
@@ -283,51 +259,42 @@ export const answerPlaces = async (
 		// The cancellation of one date can't be read as an event, and the answer to
 		// its series stays.
 		const invitation = await parseCalendar(icalData);
-		if (!invitation.ok) return NOWHERE;
-		// The provider takes a cancelled event out by itself, but never had this one.
-		if (method === CalendarInviteMethod.Cancel) {
-			return { ...NOWHERE, replaced: waiting };
-		}
+		if (!invitation.ok) return null;
+		// The provider takes a cancelled event out by itself.
+		if (method === CalendarInviteMethod.Cancel) return null;
 
 		const recurs = hasRecurrence(invitation.value);
 		const found = await firstOf(calendars, (collection) =>
 			findIn(collection, icalUid, recurs),
 		);
-		if (found) {
-			const change = found.change ?? waiting?.change ?? null;
-			return { connected: found, replaced: waiting, change };
-		}
-		if (waiting) {
-			return { connected: waiting, replaced: null, change: waiting.change };
-		}
+		if (found ?? waiting) return found ?? waiting;
 		const [collection] = calendars.filter(isAsked);
 		if (
 			!collection ||
 			method !== CalendarInviteMethod.Request ||
 			own.some((one) => namesIn(one, icalUid).length > 0) ||
-			// The provider doesn't have it, as an earlier answer found out.
+			// The provider refused an earlier answer, so another one is no use.
 			changes.some(
 				({ change }) =>
 					change.calendarId === collection.calendarId &&
 					change.resourceName === standIn &&
-					change.state === CalendarChangeState.Refused,
+					change.state === CalendarChangeState.PutBack &&
+					change.attempt !== undefined,
 			)
 		) {
-			return NOWHERE;
+			return null;
 		}
-		return {
-			...NOWHERE,
-			connected: { collection, object: null, change: null },
-		};
+		return { collection, object: null, change: null };
 	};
 };
 
 /** Takes an invitation that never got to the provider out of the calendar. */
-export const removeWaiting = (
-	waiting: ConnectedEvent | null,
-): CalendarWrite[] => {
-	if (!waiting?.object) return [];
-	const { collection, object, change } = waiting;
+const removeWaiting = ({
+	collection,
+	object,
+	change,
+}: ConnectedEvent): CalendarWrite[] => {
+	if (!object) return [];
 	const { accountConfigId, calendarId } = collection;
 	const { calendarObjectId } = object;
 	const event = { accountConfigId, calendarObjectId };

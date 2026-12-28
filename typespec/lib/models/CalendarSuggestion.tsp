@@ -218,7 +218,4 @@ model CalendarSuggestionResponse {
 
   @doc("The connected calendar that takes the answer. Accepting into another one is refused with 400 `answer_in_connected_calendar`. Absent when the answer doesn't go to the provider, also once the provider has said that it doesn't have the invitation.")
   answersIn?: UUID;
-
-  @doc("The change that carries the answer, while it is on its way or once it was put back. Absent when the provider has everything.")
-  change?: CalendarEventChange;
 }

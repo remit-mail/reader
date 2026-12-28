@@ -1,12 +1,9 @@
 import type { ICalendarStore } from "@remit/data-ports";
-import {
-	CalendarInviteMethod,
-	CalendarSource,
-	RecurrenceScope,
-} from "@remit/domain-enums";
+import { CalendarInviteMethod, RecurrenceScope } from "@remit/domain-enums";
 import ICAL from "ical.js";
 import { CALENDAR_PRODID } from "./build.js";
 import { overridesBySlot } from "./expand.js";
+import { kindOf } from "./kinds.js";
 import {
 	type ParsedCalendar,
 	parseCalendar,
@@ -204,7 +201,7 @@ const applyReply = async (
 	);
 	for (const collection of collections) {
 		// The provider takes this answer itself, and the next read brings it.
-		if (isReply && collection.source === CalendarSource.Connected) continue;
+		if (isReply && !kindOf(collection).takesMail) continue;
 		work.spend(LOOKUP_WORK);
 		const object = await store.repos.calendarObject.findByUid(
 			collection.calendarId,

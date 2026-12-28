@@ -16,7 +16,6 @@ import type {
 	RemitImapMessageSpamVerdict,
 	RemitImapOpenCalendarChange,
 	RemitImapRecurrenceScope,
-	RemitImapResolveCalendarChangeInput,
 	RemitImapUpdateCalendarEventInput,
 } from "@remit/api-http-client";
 import { baseUrl } from "./env.js";
@@ -1162,17 +1161,6 @@ export class ApiClient {
 			"/calendar-changes",
 		);
 		return result.items ?? [];
-	}
-
-	resolveCalendarChange(
-		calendarObjectId: string,
-		answer: RemitImapResolveCalendarChangeInput,
-	): Promise<CalendarEventResource> {
-		return this.json(
-			"POST",
-			`/calendar-events/${calendarObjectId}/change`,
-			answer,
-		);
 	}
 
 	/** Every suggestion one message produced, whatever became of each. */
