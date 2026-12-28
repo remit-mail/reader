@@ -378,18 +378,13 @@ export function calendarStoreConformance(
 				await store.commit([
 					putChange(
 						changeOf("ferry", {
-							attempt: {
-								writeId: harness.makeId(),
-								version: "7",
-								icalData: "sent",
-								sentAgain: false,
-							},
+							attempt: { changeId: "7" },
 							reason: "refused",
 						}),
 					),
 				]);
 				const first = await findChange("ferry");
-				assert.equal(first?.attempt?.version, "7");
+				assert.equal(first?.attempt?.changeId, "7");
 
 				const second = changeOf("ferry");
 				await store.commit([putChange(second)]);
@@ -434,44 +429,13 @@ export function calendarStoreConformance(
 				);
 			});
 
-			test("is counted for its own person and account only, until it was put back", async () => {
-				const first = account.accountId;
-				await store.commit([
-					putChange(changeOf("ferry")),
-					putChange(changeOf("lock")),
-					putChange(changeOf("harbour", { state: "Refused" })),
-				]);
-				account = { ...account, accountId: harness.makeId() };
-				await harness.saveAccount(account);
-				await connect();
-				const second = (await calendars()).find(
-					({ accountId }) => accountId === account.accountId,
-				);
-				assert.ok(second);
-				calendar = second;
-				await store.commit([putChange(changeOf("ferry"))]);
-				const { calendarChange } = store.repos;
-
-				assert.deepEqual(
-					await calendarChange.countByAccount(calendar.accountConfigId),
-					new Map([
-						[first, 2],
-						[account.accountId, 1],
-					]),
-				);
-				assert.deepEqual(
-					await calendarChange.countByAccount(harness.makeId()),
-					new Map(),
-				);
-			});
-
 			test("goes with its calendar, unless the calendar has to be without a pending one", async () => {
 				const takeAway: CalendarWrite = {
 					kind: "DeleteCollection",
 					accountConfigId: calendar.accountConfigId,
 					calendarId: calendar.calendarId,
 				};
-				await store.commit([putChange(changeOf("lock", { state: "Refused" }))]);
+				await store.commit([putChange(changeOf("lock", { state: "PutBack" }))]);
 				await store.commit([asRead({ withoutChanges: true })]);
 				await store.commit([
 					put("ferry", "Ferry"),
@@ -639,12 +603,7 @@ export function calendarStoreConformance(
 					await store.commit([
 						putChange({
 							...change,
-							attempt: {
-								writeId: harness.makeId(),
-								version: "7",
-								icalData: "sent",
-								sentAgain: false,
-							},
+							attempt: { changeId: change.changeId },
 						}),
 					]);
 				},
@@ -729,28 +688,23 @@ export function calendarStoreConformance(
 				const change = await findChange("ferry");
 				assert.ok(change);
 				const read = await eventAsRead("ferry");
-				const writeIds = [harness.makeId(), harness.makeId()];
+				const jobs = [harness.makeId(), harness.makeId()];
 
 				const winner = await oneOf(
-					...writeIds.map((writeId) =>
+					...jobs.map((changeId) =>
 						store.commit([
 							asRead(),
 							read,
 							putChange({
 								...change,
-								attempt: {
-									writeId,
-									version: "7",
-									icalData: "sent",
-									sentAgain: false,
-								},
+								attempt: { changeId },
 							}),
 						]),
 					),
 				);
 
 				const stored = await findChange("ferry");
-				assert.equal(stored?.attempt?.writeId, writeIds[winner]);
+				assert.equal(stored?.attempt?.changeId, jobs[winner]);
 			});
 
 			test("a person's edit and a read never overwrite each other", async () => {

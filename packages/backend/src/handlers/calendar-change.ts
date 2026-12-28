@@ -1,14 +1,11 @@
 import type {
+	CalendarEventChange,
 	OpenCalendarChange,
-	ResolveCalendarChangeInput,
 } from "@remit/api-openapi-types";
 import {
 	eventTimeFields,
-	isConnected,
 	listObjectInstances,
 	parseEventPart,
-	planConnectedAnswer,
-	shownPartOf,
 	toOffsetIso,
 	toUtcIso,
 } from "@remit/calendar-service";
@@ -18,34 +15,22 @@ import type {
 	CalendarEventIndexItem,
 	CalendarObjectItem,
 } from "@remit/data-ports";
-import { base36uuid, deriveCalendarObjectId } from "@remit/data-ports/id";
-import { CalendarChangeChoice, CalendarChangeState } from "@remit/domain-enums";
-import {
-	type PushCalendarChange,
-	pushCalendarChange,
-} from "../service/calendar-change-push.js";
+import { CalendarChangeState } from "@remit/domain-enums";
 import type {
 	CalendarChangeOperationIds,
 	HandlerContext,
 	OperationHandler,
 } from "../types.js";
-import {
-	type CalendarDeps,
-	type CalendarOutcome,
-	calendarDepsOf,
-	findWritableCalendarFor,
-	refuseCalendar,
-} from "./calendar.js";
-import {
-	answerRefusal,
-	CALENDAR_MAX_WINDOW_DAYS,
-	decidingAgain,
-	locateResource,
-	type ResolvedResource,
-	takeBack,
-	toChangeResponse,
-	toEventResponse,
-} from "./calendar-event.js";
+import { type CalendarDeps, calendarDepsOf } from "./calendar.js";
+import { CALENDAR_MAX_WINDOW_DAYS } from "./calendar-event.js";
+
+const toChangeResponse = (change: CalendarChangeItem): CalendarEventChange => ({
+	changeId: change.changeId,
+	recurrenceId: change.recurrenceId,
+	kind: change.kind,
+	state: change.state,
+	reason: change.reason,
+});
 
 type Occurrence = Pick<CalendarEventIndexItem, "startAt" | "summary">;
 
@@ -77,15 +62,15 @@ const nextDateOf = async (
 	return live ?? stored.at(-1);
 };
 
-/** The one date that a change is about, also when its event is gone. */
+/** The date that a change is about, also when its event is gone. */
 const changedDateOf = async (
 	{ timezone }: CalendarCollectionItem,
-	object: CalendarObjectItem | null,
-	change: CalendarChangeItem,
-): Promise<Occurrence> => {
-	const part = await parseEventPart(
-		await shownPartOf(change, object, timezone),
-	);
+	{ baseIcalData, icalData }: CalendarChangeItem,
+): Promise<Occurrence | null> => {
+	const text = baseIcalData || icalData;
+	// A new event that was deleted again before the provider had it.
+	if (text === "") return null;
+	const part = await parseEventPart(text);
 	if (!part.ok) {
 		throw new Error(`a stored change can't be read: ${part.error.code}`);
 	}
@@ -112,9 +97,9 @@ const listChanges = async (
 	);
 	if (changes.length === 0) return [];
 	const calendars = new Map(
-		(await deps.calendarCollection.listByAccountConfig(accountConfigId))
-			.filter(isConnected)
-			.map((calendar) => [calendar.calendarId, calendar]),
+		(await deps.calendarCollection.listByAccountConfig(accountConfigId)).map(
+			(calendar) => [calendar.calendarId, calendar],
+		),
 	);
 	const items: OpenCalendarChange[] = [];
 	for (const change of changes) {
@@ -122,11 +107,13 @@ const listChanges = async (
 		const calendar = calendars.get(calendarId);
 		if (!calendar) continue;
 		const object = await deps.calendarObject.find(calendarId, calendarObjectId);
-		const { startAt, summary } =
+		const date =
 			(change.recurrenceId === "" &&
 				object &&
 				(await nextDateOf(deps, calendar, object))) ||
-			(await changedDateOf(calendar, object, change));
+			(await changedDateOf(calendar, change));
+		if (!date) continue;
+		const { startAt, summary } = date;
 		items.push({
 			calendarObjectId,
 			calendarId,
@@ -136,80 +123,6 @@ const listChanges = async (
 		});
 	}
 	return items;
-};
-
-/**
- * Stores what the person does with a change that was put back, and queues the job
- * for what goes out. It holds only for the change and the event that they saw:
- * after anything else came in, the answer is refused and changes nothing.
- *
- * When the job can't be queued, the change is put back again and the
- * request fails, so the same answer can be given once more.
- */
-const resolveChange = async (
-	deps: CalendarDeps & { newId: () => string; pushChange: PushCalendarChange },
-	accountConfigId: string,
-	calendarObjectId: string,
-	{ changeId, keep }: ResolveCalendarChangeInput,
-): Promise<CalendarOutcome<ResolvedResource | null>> => {
-	const { calendarStore, calendarObject } = deps;
-	const { calendarChange } = calendarStore.repos;
-	const open = await calendarChange.find(accountConfigId, calendarObjectId);
-	if (!open) {
-		const calendars =
-			await deps.calendarCollection.listByAccountConfig(accountConfigId);
-		if (!(await locateResource(deps, calendars, calendarObjectId))) {
-			return refuseCalendar(
-				"NotFound",
-				`no event ${calendarObjectId} on this account`,
-			);
-		}
-	}
-	if (
-		open?.changeId !== changeId ||
-		open.state === CalendarChangeState.Pending
-	) {
-		return refuseCalendar(
-			"ChangeReplaced",
-			"this change no longer waits for an answer — read the event again",
-		);
-	}
-	const { calendarId } = open;
-	const found = await findWritableCalendarFor(
-		deps,
-		accountConfigId,
-		calendarId,
-		{ alsoReadOnly: keep === CalendarChangeChoice.Theirs },
-	);
-	if (!found.ok) return found;
-	const collection = found.value;
-	const object = await calendarObject.find(calendarId, calendarObjectId);
-	const planned = await planConnectedAnswer({
-		collection,
-		object,
-		open,
-		keep,
-		changeId: deps.newId(),
-		isThere: async (resourceName) =>
-			(await calendarObject.find(
-				calendarId,
-				deriveCalendarObjectId(calendarId, resourceName),
-			)) !== null,
-	});
-	if (!planned.ok) return planned;
-	const { writes, sent, calendarObjectId: left } = planned.value;
-	await calendarStore.commit(writes);
-
-	if (sent) {
-		const { accountId } = open;
-		await deps
-			.pushChange({ ...sent.change, accountId })
-			.catch(async (error) => {
-				if (await takeBack(deps, { collection, ...sent })) throw error;
-			});
-	}
-	const event = left && (await calendarObject.find(calendarId, left));
-	return { ok: true, value: event ? { collection, object: event } : null };
 };
 
 export const CalendarChangeOperations: Record<
@@ -225,27 +138,4 @@ export const CalendarChangeOperations: Record<
 			ctx.identity.accountConfigId,
 		),
 	}),
-
-	CalendarEventChangeOperations_resolveCalendarChange: async (
-		context,
-		ctx: HandlerContext<"calendar">,
-	) => {
-		const { accountConfigId } = ctx.identity;
-		const { calendarObjectId } = context.request.params as {
-			calendarObjectId: string;
-		};
-		const input = context.request.requestBody as ResolveCalendarChangeInput;
-		const deps = {
-			...calendarDepsOf(ctx.client),
-			newId: base36uuid,
-			pushChange: pushCalendarChange(ctx.client.queues.calendar),
-		};
-		const resolved = await decidingAgain(() =>
-			resolveChange(deps, accountConfigId, calendarObjectId, input),
-		);
-		if (!resolved.ok) return answerRefusal(resolved.error);
-		return resolved.value
-			? toEventResponse(deps, resolved.value, [])
-			: { statusCode: 204 };
-	},
 };

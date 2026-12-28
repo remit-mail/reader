@@ -4,7 +4,6 @@ import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
-	MCP_CALENDAR_SCOPE,
 	MCP_OPERATOR_SCOPE,
 	MCP_READ_SCOPE,
 	MCP_RULES_SCOPE,
@@ -102,7 +101,6 @@ const buildServer = (
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),
-			principal.scopes.includes(MCP_CALENDAR_SCOPE),
 		);
 	}
 	if (
