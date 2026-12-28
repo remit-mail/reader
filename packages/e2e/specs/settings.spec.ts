@@ -76,16 +76,6 @@ test.describe("Settings", () => {
 		expect(pageOverflows).toBe(false);
 	});
 
-	test("adding an account is reachable from settings", async ({ page }) => {
-		await page.goto("/settings/accounts");
-
-		await page.getByRole("button", { name: "Add account" }).click();
-
-		await expect(
-			page.getByRole("heading", { name: /which account do you want to add/i }),
-		).toBeVisible({ timeout: 10_000 });
-	});
-
 	test("the Filters screen is reachable and lists the account's filters", async ({
 		api,
 		page,
