@@ -28,13 +28,16 @@ import { localIdentityFromEnv } from "../src/auth.js";
 import { configFromEnv } from "../src/config/from-env.js";
 import { handlers, publicHandlers } from "../src/handlers/index.js";
 import { safeJsonParse } from "../src/json.js";
+import { identityFromSelfHostRequest } from "../src/jwt-auth.js";
 import { createApiEventHandler } from "../src/lambda.js";
+import { publicFetch } from "../src/public-fetch.js";
 import { serveApi } from "../src/serve.js";
 import { getClient } from "../src/service/data-client.js";
 import { authorizeContentRequest } from "./content-auth.js";
 import { serveContent } from "./content-handler.js";
 import { resolveContentPath } from "./content-path.js";
 import { parseAllowedOrigins, resolveAllowOrigin } from "./cors.js";
+import { imageProxyRoute } from "./image-proxy-route.js";
 import { createLambdaContext, createLambdaEvent } from "./lambda-helpers.js";
 import { checkRelationalStore } from "./relational-health.js";
 import { collectAccountSyncAges } from "./sync-age.js";
@@ -208,6 +211,18 @@ app.put(
 		res.status(result.status);
 		res.send(result.status === 204 ? undefined : result.reason);
 	},
+);
+
+app.post(
+	"/image-proxy",
+	imageProxyRoute(
+		(req) =>
+			identityFromSelfHostRequest(
+				createLambdaEvent(req),
+				localIdentityFromEnv(process.env),
+			),
+		publicFetch,
+	),
 );
 
 app.use(express.json({ limit: "10mb" }));
