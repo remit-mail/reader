@@ -91,8 +91,7 @@ const runLoop = async (): Promise<void> => {
 			tickIntervalMs,
 			offlineIntervalMs,
 			sweepAttachments: buildAttachmentSweep(client, log),
-			endLostChanges: (waiting, now) =>
-				endLostChangesOf({ client, queue: queues.mailboxes }, waiting, now),
+			endLostChanges: (waiting, now) => endLostChangesOf(client, waiting, now),
 		},
 		heartbeat: createHeartbeat("tick"),
 		onHeartbeatError: onBeatError,

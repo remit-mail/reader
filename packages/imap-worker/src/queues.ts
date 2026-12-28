@@ -1,14 +1,10 @@
-import type {
-	DelayingQueueProducer,
-	FifoQueueProducer,
-	QueueProducer,
-} from "@remit/data-ports";
+import type { FifoQueueProducer, QueueProducer } from "@remit/data-ports";
 import type { ImapEvent, WorkerEvent } from "./events.js";
 
 export interface WorkerQueues {
 	mailboxes: FifoQueueProducer<ImapEvent>;
 	messages: FifoQueueProducer<ImapEvent>;
-	body: DelayingQueueProducer<ImapEvent>;
+	body: QueueProducer<ImapEvent>;
 	mailboxManagement: QueueProducer<ImapEvent>;
-	messageManagement: DelayingQueueProducer<WorkerEvent>;
+	messageManagement: QueueProducer<WorkerEvent>;
 }

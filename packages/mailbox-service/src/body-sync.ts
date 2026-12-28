@@ -775,9 +775,13 @@ export class BodySyncService {
 		const failedMessageIds = [...pending.values()];
 		failedUids.push(...pending.keys());
 
+		// A refusal for now is no failure of the mails, as above.
+		const isRefusedForNow = faults[0] instanceof RefusedForNowError;
 		await this.settleWarnings(
 			location,
-			failedUids.filter((uid) => !lateUids.includes(uid)),
+			isRefusedForNow
+				? []
+				: failedUids.filter((uid) => !lateUids.includes(uid)),
 			synced,
 		);
 

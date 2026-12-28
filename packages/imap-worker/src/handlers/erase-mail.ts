@@ -2,12 +2,10 @@ import type { AccountItem, MailboxItem, MailPlace } from "@remit/data-ports";
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
-	ExpungeRefusedError,
 	guardConnectionCursor,
 	type IImapConnection,
 	isStoredMailAt,
 	MailboxCursorPausedError,
-	RefusedForNowError,
 	recognisedUids,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -16,8 +14,7 @@ import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { EraseMailEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
-import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
-import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { makeChange } from "../make-change.js";
 import { emitMailboxResync } from "./emit-resync.js";
 
 const MAILS_PER_ERASE = 500;
@@ -47,28 +44,9 @@ export const handleEraseMail = async (
 		return;
 	}
 
-	const isDone = await withOAuthLifecycle(
-		buildLifecycleDeps(client.secrets, client.account, ctx.oauth),
-		account,
-		log,
-		async (credentials) => {
-			const scope = ctx.pool.borrow(account, credentials);
-			await eraseHidden(ctx, account, folder.mailbox, event.uidValidity, () =>
-				scope.getConnection(),
-			).finally(() => scope.release());
-		},
-	).catch(async (error: unknown) => {
-		if (error instanceof RefusedForNowError) {
-			const hidden = await client.message.listHidden(mailboxId);
-			await client.message.keepWaiting(hidden.map((place) => place.messageId));
-			throw error;
-		}
-		const isAnswer =
-			error instanceof ExpungeRefusedError ||
-			error instanceof MailboxCursorPausedError;
-		if (!isAnswer && receiveCount < ctx.config.attempts.mailChange) {
-			throw error;
-		}
+	const isDone = await makeChange(ctx, account, receiveCount, (connection) =>
+		eraseHidden(ctx, account, folder.mailbox, event.uidValidity, connection),
+	).catch((error: unknown) => {
 		log.error(
 			{ alert: "mail_not_erased", accountId, mailboxId, error },
 			"Mail was not erased; it is listed again",
@@ -86,13 +64,13 @@ const eraseHidden = async (
 	account: AccountItem,
 	folder: MailboxItem,
 	uidValidity: number,
-	connect: () => Promise<IImapConnection>,
+	opened: IImapConnection,
 ): Promise<void> => {
 	const { message, mailbox } = ctx.client;
 	const { accountId } = account;
 	const { mailboxId } = folder;
 	const connection = guardConnectionCursor(
-		await connect(),
+		opened,
 		{ mailboxService: mailbox },
 		accountId,
 		folder,

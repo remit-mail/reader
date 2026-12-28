@@ -8,10 +8,11 @@ import {
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse, MailboxSyncStatus } from "@remit/domain-enums";
 import {
-	CHANGE_LOST_MS,
 	type FolderDeleteRequest,
+	LOST_AFTER_MILLIS,
 	type MailboxManagementEvent,
 	MoveBrokenOffError,
+	RefusedForNowError,
 } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { processEvent } from "../processor.js";
@@ -23,8 +24,6 @@ import {
 } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
-
-const LAST_TRY = 3;
 
 let store: Awaited<ReturnType<typeof openStore>>;
 let w: World;
@@ -49,8 +48,8 @@ const arrange = async () => {
 
 const lastJob = () => w.queued().at(-1) as unknown as MailboxManagementEvent;
 
-const run = (job = lastJob(), receiveCount = 1, ctx = w.ctx()) =>
-	processMailboxManagement(job, ctx, receiveCount, async () => LAST_TRY);
+const run = (job = lastJob(), ctx = w.ctx(), receiveCount = 1) =>
+	processMailboxManagement(job, ctx, receiveCount);
 
 const create = (path: string) =>
 	w.client.mailboxQueue.createMailbox(
@@ -152,25 +151,18 @@ describe("renaming a folder", () => {
 		await assertRenamed();
 	});
 
-	it("goes on where it was when it happened without an answer, by the job or by a folder sync", async () => {
-		for (const [finish, tries] of [
-			[() => run(), 1],
-			[() => syncFolders(), 1],
-			[() => syncFolders(), LAST_TRY],
-		] as const) {
-			await arrange();
-			await rename("Projects");
-			const job = lastJob();
-			w.imap.justBefore.set("RENAME Work Projects", () =>
-				w.imap.renameFolder("Work", "Projects"),
-			);
-			await run(job, tries).catch(() => {});
+	it("is taken over by a folder sync when it happened without an answer", async () => {
+		await arrange();
+		await rename("Projects");
+		w.imap.justBefore.set("RENAME Work Projects", () =>
+			w.imap.renameFolder("Work", "Projects"),
+		);
+		await run();
 
-			await (tries === LAST_TRY ? syncFolders() : finish());
+		await syncFolders();
 
-			await assertRenamed();
-			assert.equal(w.imap.commands("RENAME").length, 1);
-		}
+		await assertRenamed();
+		assert.equal(w.imap.commands("RENAME").length, 1);
 	});
 
 	for (const by of ["its job", "a folder sync"]) {
@@ -230,6 +222,12 @@ describe("renaming a folder", () => {
 			],
 			[
 				() => {
+					w.imap.failNext.RENAME = new RefusedForNowError("LIMIT");
+				},
+				/takes nothing more from this account for now/,
+			],
+			[
+				() => {
 					w.imap.failNext.RENAME = new Error("Connection reset");
 				},
 				/Connection reset/,
@@ -239,9 +237,28 @@ describe("renaming a folder", () => {
 			await rename("Projects");
 			happens();
 
-			await run(lastJob(), LAST_TRY);
+			await run();
 
 			await assertAsBefore(reason);
+		}
+	});
+
+	it("has failed when its job was cut off, or it waits at an update", async () => {
+		for (const [happens, reason] of [
+			[() => run(lastJob(), w.ctx(), 2), /cut off/],
+			[
+				async () =>
+					store.runMigration("mail", "20261228110000_end_changes_that_wait"),
+				/Remit was updated/,
+			],
+		] as const) {
+			await arrange();
+			await rename("Projects");
+
+			await happens();
+
+			await assertAsBefore(reason);
+			assert.deepEqual(w.imap.commands("RENAME"), []);
 		}
 	});
 
@@ -275,7 +292,7 @@ describe("renaming a folder", () => {
 		await setTimeout(2);
 		await rename("Jobs");
 
-		await run(first, 2);
+		await run(first);
 
 		assert.equal(w.imap.commands("RENAME").length, 1);
 		await run();
@@ -344,7 +361,7 @@ describe("deleting a folder", () => {
 			disconnect: async () => {},
 		}));
 
-		await run(lastJob(), 1, w.ctx({ pool }));
+		await run(lastJob(), w.ctx({ pool }));
 
 		await assertAsBefore(/did not list all mail/);
 		assert.equal(held("Work").length, 1);
@@ -366,7 +383,7 @@ describe("deleting a folder", () => {
 			await erase();
 			happens();
 
-			await run(lastJob(), LAST_TRY);
+			await run();
 
 			await assertAsBefore(/./);
 			assert.equal(held("Work").length, 1);
@@ -417,7 +434,7 @@ describe("deleting a folder", () => {
 			await assert.rejects(erase(), /still on its way/);
 
 			assert.equal((await shown("Work"))?.[1], MailboxSyncStatus.synced);
-			await processEvent(move, w.ctx(), 1, async () => LAST_TRY);
+			await processEvent(move, w.ctx(), 1);
 		}
 		await erase();
 	});
@@ -437,7 +454,7 @@ describe("deleting a folder", () => {
 				await run(job);
 				assert.match(`${(await shown("Work"))?.[2]}`, /still holds 1 message/);
 			}
-			await processEvent(move, w.ctx(), 1, async () => LAST_TRY);
+			await processEvent(move, w.ctx(), 1);
 			if (isFirst) {
 				await erase({});
 				job = lastJob();
@@ -467,7 +484,7 @@ describe("deleting a folder", () => {
 
 		await run();
 		assert.match(`${(await shown("Target"))?.[2]}`, /still on its way/);
-		await processEvent(move, w.ctx(), 1, async () => LAST_TRY);
+		await processEvent(move, w.ctx(), 1);
 
 		assert.equal(held("Target").length, 1);
 		assert.equal((await w.row(message.messageId))?.mailboxId, target.mailboxId);
@@ -482,7 +499,7 @@ describe("deleting a folder", () => {
 		await setTimeout(2);
 		await erase({ moveMailTo: "Archive" });
 
-		await run(first, 2);
+		await run(first);
 
 		assert.equal(held("Work").length, 1);
 		await run();
@@ -499,7 +516,7 @@ describe("a folder sync", () => {
 			assert.notEqual((await shown("Work"))?.[1], MailboxSyncStatus.failed);
 			t.mock.timers.enable({
 				apis: ["Date"],
-				now: Date.now() + CHANGE_LOST_MS + 1,
+				now: Date.now() + LOST_AFTER_MILLIS + 1,
 			});
 
 			await syncFolders();

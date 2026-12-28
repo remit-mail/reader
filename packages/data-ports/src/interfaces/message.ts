@@ -195,14 +195,12 @@ export interface IMessageRepository {
 	): Promise<boolean>;
 	/**
 	 * The mails of these folders whose move or erase waits for an answer, written last
-	 * at `since` or before. Their clock starts again, so another call doesn't get them.
+	 * at `since` or before.
 	 */
-	takeWaiting(
+	listWaiting(
 		mailboxIds: readonly string[],
 		since: number,
 	): Promise<MailPlace[]>;
-	/** The job of these mails runs again later, so `takeWaiting` counts from now. */
-	keepWaiting(messageIds: readonly string[]): Promise<void>;
 	/** The server moved a mail. Its listing stays as the person wants it by now. */
 	saveMoved(
 		messageId: string,

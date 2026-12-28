@@ -103,15 +103,8 @@ export const TARGETS = [
 		name: "queue-sidecar",
 		entry: "packages/queue-sidecar/src/main.ts",
 	},
-	// `remit redrive`, as an alternate entrypoint in the same image: it asks
-	// the running sidecar to move the messages, so the store keeps one writer.
-	{
-		name: "queue-sidecar-redrive",
-		entry: "packages/queue-sidecar/src/redrive-cli.ts",
-		outfile: "dist-docker/queue-sidecar/redrive.mjs",
-	},
-	// The same image again: `remit update` reads the release's queues.json with
-	// it before it stops anything.
+	// An alternate entrypoint in the same image: `remit update` reads the release's
+	// queues.json with it before it stops anything.
 	{
 		name: "queue-sidecar-check-queues",
 		entry: "packages/queue-sidecar/src/check-queues.ts",

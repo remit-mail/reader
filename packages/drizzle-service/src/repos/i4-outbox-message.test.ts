@@ -255,7 +255,7 @@ describe("OutboxMessageRepo", () => {
 			};
 		};
 
-		for (const refusal of [failed, blocked, queued] as const) {
+		for (const refusal of [failed, blocked] as const) {
 			test(`is said from the claim on, and taken back when it ends as \`${refusal}\``, async () => {
 				const { claim, ends, since } = await mail();
 				assert.equal(await since(), undefined);
@@ -286,8 +286,6 @@ describe("OutboxMessageRepo", () => {
 			const only = await claim();
 			await write({ status: unfiled });
 
-			assert.equal(await ends(only, queued), null, "its job is over");
-			assert.equal(await since(), only);
 			assert.ok(await ends(only, failed));
 			assert.equal(await since(), undefined);
 		});
@@ -507,28 +505,6 @@ describe("OutboxMessageRepo", () => {
 		});
 	});
 
-	test("listByStatus returns only the messages at that status", async () => {
-		const accountId = await savedAccount(db);
-		const accountConfigId = randomId();
-		const queued = await repo.create(
-			makeOutboxInput(accountId, accountConfigId),
-		);
-		const sent = await repo.create({
-			...makeOutboxInput(accountId, accountConfigId),
-			status: "sent",
-		});
-
-		const list = await repo.listByStatus(accountId, "queued");
-		const ids = list.map((m) => m.outboxMessageId);
-		assert.ok(ids.includes(queued.outboxMessageId));
-		assert.equal(ids.includes(sent.outboxMessageId), false);
-
-		await repo.deleteMany(accountConfigId, [
-			queued.outboxMessageId,
-			sent.outboxMessageId,
-		]);
-	});
-
 	test("cross-tenant: get refuses a foreign accountConfig", async () => {
 		const accountConfigId = randomId();
 		const other = randomId();
@@ -663,12 +639,12 @@ describe("OutboxMessageRepo", () => {
 			const last = messages.at(-1);
 			assert.ok(last);
 			last.part.recipient = null as never;
-			const before = await repo.listByStatus(accountId, "failed");
+			const before = await repo.listByAccount(accountId);
 
 			await assert.rejects(repo.createScheduled(messages));
 
-			const after = await repo.listByStatus(accountId, "failed");
-			assert.equal(after.length, before.length);
+			const after = await repo.listByAccount(accountId);
+			assert.equal(after.items.length, before.items.length);
 			assert.deepEqual(
 				await parts().listByCalendarObject(accountConfigId, calendarObjectId),
 				[],

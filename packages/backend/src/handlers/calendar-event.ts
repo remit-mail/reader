@@ -21,6 +21,7 @@ import {
 	countAttendees,
 	deleteCalendarObjectWrite,
 	type EventSchedulingUpdate,
+	eventWrite,
 	followingUidOf,
 	kindOf,
 	listBusyEvents,
@@ -42,6 +43,7 @@ import {
 	planEventUpdate,
 	planUpdateSends,
 	prepareCalendarObject,
+	putChange,
 	type RecurrenceScopeValue,
 	readWrittenObject,
 	type SchedulingSends,
@@ -490,7 +492,8 @@ type ConnectedEditDeps = Pick<
 >;
 
 /**
- * Stores an edit in a connected calendar, and queues the job that sends it out.
+ * Stores an edit in a connected calendar, and queues the job that sends it out. An
+ * edit whose job can't be queued is taken back, and the caller hears why.
  *
  * An edit of a part that already has a pending change, and the delete of the
  * whole event, reconcile: they take the place of that change, and the
@@ -508,13 +511,12 @@ export const commitConnected = async (
 	const { accountConfigId, accountId } = collection;
 	const calendarObjectId = resourceIdOf(write);
 	const changeId = deps.newId();
+	const { calendarChange, calendarObject } = deps.calendarStore.repos;
+	const open = await calendarChange.find(accountConfigId, calendarObjectId);
 	const planned = await planConnectedEdit({
 		collection,
 		object,
-		change: await deps.calendarStore.repos.calendarChange.find(
-			accountConfigId,
-			calendarObjectId,
-		),
+		change: open,
 		write,
 		...part,
 		changeId,
@@ -523,7 +525,32 @@ export const commitConnected = async (
 	const { writes, isSent } = planned.value;
 	await deps.calendarStore.commit([...writes, ...elsewhere]);
 	const change = { accountId, accountConfigId, calendarObjectId, changeId };
-	if (isSent) await deps.pushChange(change);
+	if (!isSent) return { ok: true, value: null };
+	await deps.pushChange(change).catch(async (error: unknown) => {
+		const stored = await calendarChange.find(accountConfigId, calendarObjectId);
+		// The queue can have taken the job without an answer, and then a newer edit or
+		// the end of this one stays.
+		if (stored?.changeId !== changeId) throw error;
+		const { calendarId } = collection;
+		const event = { accountConfigId, calendarObjectId };
+		const before = await eventWrite(
+			collection,
+			stored.resourceName,
+			object?.icalData ?? null,
+		);
+		if (!before.ok) throw error;
+		await deps.calendarStore.commit([
+			{
+				kind: "RequireEvent",
+				...event,
+				object: await calendarObject.find(calendarId, calendarObjectId),
+				change: stored,
+			},
+			before.value,
+			open ? putChange(open) : { kind: "DeleteChange", ...event },
+		]);
+		throw error;
+	});
 	return { ok: true, value: null };
 };
 

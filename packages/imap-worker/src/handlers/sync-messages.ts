@@ -7,7 +7,6 @@ import { isSyncStopped, LostLeaseError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus, SyncPhase } from "@remit/domain-enums";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
-	isCursorRebuildNeeded,
 	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
 	isOldMail,
@@ -27,7 +26,6 @@ import type { BorrowedConnection } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
 import type { SyncMessageBodyEvent, SyncMessagesEvent } from "../events.js";
-import { endLostChangesIn } from "../lost-changes.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -427,14 +425,6 @@ const syncMailboxMessages = async (
 		return round;
 	})().finally(() => borrowed.release());
 	await lease.renew();
-	if (isCursorRebuildNeeded(mailbox.cursorState)) {
-		await endLostChangesIn(
-			{ client: ctx.client, queue: ctx.queues.mailboxes },
-			account,
-			[mailboxId],
-			Date.now(),
-		);
-	}
 	log.info(
 		{
 			syncedCount: result.syncedCount,

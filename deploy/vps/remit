@@ -157,13 +157,6 @@ Usage: $PROG <command> [args]
                        failing. Exits 0 healthy, 1 degraded, 2 when no verdict
                        could be produced, so cron or an external monitor can
                        call it directly.
-  redrive <dlq>        Move everything on a body, flag or filing dead-letter
-                       queue, and the folder changes on a mailbox one, back to
-                       the queue it came from, with a fresh retry budget.
-                       'doctor' names the ones holding work. Run it once the
-                       cause is fixed. Sends are refused, since a
-                       replay could deliver mail long after the user gave up
-                       on it; folder syncs are refused, purge those instead.
   config               Print the effective configuration, secrets redacted.
   config save <file>   Write every setting — accounts, filters, labels, folder
     [--user <email>]   roles, signatures, flagged senders — to <file> as one
@@ -3984,14 +3977,6 @@ run '$PROG purge --yes' again."
 	purge_snapshot_note
 }
 
-# The policy of which dead-letter queues are safe to replay lives in the
-# queue image's redrive entrypoint, next to the store it moves messages in.
-cmd_redrive() {
-	require_deployment
-	[ $# -eq 1 ] || die "redrive: name one dead-letter queue, e.g. 'remit redrive remit-body-dlq'"
-	compose exec -T queue node redrive.mjs "$1"
-}
-
 # The root CA only exists in internal mode, and only on the caddy volume: the
 # first thing an internal-mode operator has to do is get it off the box, so it
 # is a command rather than a compose invocation to copy out of the docs.
@@ -4659,7 +4644,6 @@ main() {
 	down) cmd_down "$@" ;;
 	purge) cmd_purge "$@" ;;
 	doctor) cmd_doctor "$@" ;;
-	redrive) cmd_redrive "$@" ;;
 	config) cmd_config "$@" ;;
 	cert) cmd_cert "$@" ;;
 	mcp) cmd_mcp "$@" ;;

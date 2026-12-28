@@ -17,9 +17,7 @@ import {
 	receiveMessageResult,
 	sendMessageBatchResult,
 	sendMessageResult,
-	taskHandleResult,
 } from "./protocol.js";
-import { replayedTypes } from "./redrive.js";
 import {
 	QueueDoesNotExistError,
 	type QueueStore,
@@ -74,12 +72,6 @@ class InvalidRequestError extends SqsError {
 		super("InvalidParameterValue", message);
 	}
 }
-
-const queueNameFromArn = (arn: string): string => {
-	const name = arn.split(":").at(-1);
-	if (!name) throw new InvalidRequestError(`malformed queue ARN: ${arn}`);
-	return name;
-};
 
 const collectIndexed = (params: URLSearchParams, prefix: string): string[] => {
 	const values: string[] = [];
@@ -216,25 +208,6 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 			};
 		}
 
-		if (action === "StartMessageMoveTask") {
-			const sourceArn = params.get("SourceArn");
-			if (!sourceArn) {
-				throw new InvalidRequestError(
-					"StartMessageMoveTask requires SourceArn",
-				);
-			}
-			const name = queueNameFromArn(sourceArn);
-			const moved = store.redriveDeadLetters({
-				name,
-				types: replayedTypes(name),
-			});
-			log.info({ sourceArn, moved }, "sidecar: dead letters redriven");
-			return {
-				status: 200,
-				body: queryResponse(action, taskHandleResult(randomUUID()), requestId),
-			};
-		}
-
 		const queueName = requireQueueName(params);
 
 		if (action === "SendMessage") {
@@ -247,7 +220,6 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 				body,
 				groupId: params.get("MessageGroupId") ?? undefined,
 				deduplicationId: params.get("MessageDeduplicationId") ?? undefined,
-				delaySeconds: Number(params.get("DelaySeconds") ?? 0),
 			});
 			return {
 				status: 200,

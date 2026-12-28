@@ -48,7 +48,7 @@ export interface RunSchedulerTickDeps {
 	 * both real entry points pass it.
 	 */
 	sweepAttachments?: (account: AccountItem) => Promise<void>;
-	/** Resolves with the number of mails that are listed again as not deleted. */
+	/** Resolves with the number of mails that were not moved or erased. */
 	endLostChanges: (account: AccountItem, now: number) => Promise<number>;
 	mailboxService: Pick<IMailboxRepository, "listNeverReadWithMail">;
 }
@@ -61,7 +61,7 @@ export interface SchedulerTickResult {
 	emptying: number;
 	swept: number;
 	sweepFailed: number;
-	notErased: number;
+	undone: number;
 	lostChangesFailed: number;
 }
 
@@ -142,7 +142,7 @@ export const runSchedulerTick = async (
 	let emptying = 0;
 	let swept = 0;
 	let sweepFailed = 0;
-	let notErased = 0;
+	let undone = 0;
 	let lostChangesFailed = 0;
 
 	const goOnEmptying = async (account: AccountItem): Promise<number> => {
@@ -208,13 +208,13 @@ export const runSchedulerTick = async (
 		}
 
 		// Contained like the sweep, and for the same reason: a failure costs one
-		// account this tick, never the scheduler. Only for an account that can be
-		// connected to, since a move that is sent again needs that.
+		// account this tick, never the scheduler. Also for an account that has to sign
+		// in again, since a change that got lost ends without the mail server.
 		//
 		// An account with mail off comes back here until its mail is gone, so a lost
 		// job or a change that still waited keeps none of it.
 		const checks = await pMap(
-			page.items.filter((account) => isEligible(account) || isOff(account)),
+			page.items.filter((account) => !isAccountDeleted(account, silentLogger)),
 			(account) =>
 				(isOff(account)
 					? goOnEmptying(account)
@@ -233,7 +233,7 @@ export const runSchedulerTick = async (
 		);
 		for (const count of checks) {
 			if (count === null) lostChangesFailed += 1;
-			else notErased += count;
+			else undone += count;
 		}
 
 		cursor = page.cursor ?? undefined;
@@ -247,7 +247,7 @@ export const runSchedulerTick = async (
 			emptying,
 			swept,
 			sweepFailed,
-			notErased,
+			undone,
 			lostChangesFailed,
 		},
 		"Scheduled-sync tick complete",
@@ -260,7 +260,7 @@ export const runSchedulerTick = async (
 		emptying,
 		swept,
 		sweepFailed,
-		notErased,
+		undone,
 		lostChangesFailed,
 	};
 };

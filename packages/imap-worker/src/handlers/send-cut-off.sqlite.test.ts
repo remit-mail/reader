@@ -188,7 +188,6 @@ const startSend = async (filedBy: FiledBy) => {
 					getSocket: (_request, callback) => {
 						callback(null, { connection: net.connect(smtp.port, "127.0.0.1") });
 					},
-					maxAttempts: DELIVERIES,
 					turns,
 					recordSmtpFailure: () => {},
 				},
@@ -316,19 +315,22 @@ for (const filedBy of FILED_BY) {
 				}
 			});
 
-			it(`files it when the job for Sent ${name} any of its calls`, async () => {
+			it(`files it once, or says so, when the job for Sent ${name} any of its calls`, async () => {
 				for (let step = 1, reached = true; reached; step += 1) {
 					const send = await startSend(filedBy);
 					await send.send(straight, 1);
-					({ reached } = await cutAt(step, cut, (around) =>
+					const first = await cutAt(step, cut, (around) =>
 						send.file(around, 1),
-					));
-					await finish(send, { isOver: true, fileFirst: true });
-					assert.equal(await send.row(), null);
+					);
+					reached = first.reached;
+					for (let count = 2, { isOver } = first; !isOver; count += 1) {
+						assert.ok(count <= DELIVERIES);
+						isOver = await ends(send.file(straight, count));
+					}
+					const row = await send.row();
+					if (row) assert.deepEqual([row.status, filedBy], [unfiled, "Remit"]);
 					assert.equal(send.mails().length, 1);
-					// A stop between the copy and the note of it can't be told from a
-					// copy that never came.
-					assert.ok([1, 2].includes(send.copies()));
+					assert.ok(row ? send.copies() <= 1 : send.copies() === 1);
 				}
 			});
 		}

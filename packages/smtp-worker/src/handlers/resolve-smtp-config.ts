@@ -1,5 +1,4 @@
 import type { AccountItem } from "@remit/data-ports";
-import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import {
 	deserializeEncryptedPayload,
 	type SecretsService,
@@ -8,6 +7,9 @@ import type { SmtpServerConfig } from "@remit/smtp-service";
 
 const NO_MAIL_SERVER =
 	"This account has no mail server to send with. Add one in Settings, then send this message again.";
+
+const PASSWORD_NEEDED =
+	"This account needs its password before it can send. Open Settings → Accounts and enter it, then send this message again.";
 
 export interface SmtpConfigMissing {
 	ok: false;
@@ -92,7 +94,7 @@ export const resolveSmtpConfig = async (
 	// IMAP password and must NOT override an account's separate SMTP password.
 	const passwordHash = account.smtpPasswordHash ?? account.passwordHash;
 	if (!passwordHash) {
-		return { ok: false, reason: PASSWORD_NEEDED_TO_SEND };
+		return { ok: false, reason: PASSWORD_NEEDED };
 	}
 	const smtpPassword = await secrets.decrypt(
 		deserializeEncryptedPayload(JSON.parse(passwordHash)),

@@ -17,9 +17,9 @@ enum OutboxMessageStatus {
   @doc("May have been delivered but is not filed in the Sent mailbox: the account has no Sent folder, the connection dropped after the message was written, or sending stopped before its result was stored. Never re-sent on its own; the user can edit and send it again.")
   unfiled: "unfiled",
 
-  @doc("Permanent failure - exceeded retries or non-retryable error")
+  @doc("Not sent. Never sent again on its own; the user can edit and send it again.")
   failed: "failed",
 
-  @doc("Cannot be sent until account is reconfigured (e.g. SMTP not configured). Distinct from `failed` — no auto-retry, requires user action. Only a message that waits for the password of its account goes out by itself, once that password is saved.")
+  @doc("Cannot be sent until account is reconfigured (e.g. SMTP not configured). Never sent on its own once that is done; the user sends it again.")
   blocked: "blocked",
 }

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { inspect } from "node:util";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -50,8 +49,6 @@ import {
 	handleSendMessage,
 	type SendMessageContext,
 } from "./send-message.js";
-
-const MAX_ATTEMPTS = 3;
 
 const storedSecret = (plaintext: string): string =>
 	JSON.stringify(
@@ -134,7 +131,6 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 				callback(null, { connection }),
 			);
 		},
-		maxAttempts: MAX_ATTEMPTS,
 		turns: new Map(),
 		recordSmtpFailure: (kind) => failures.push(kind),
 	};
@@ -208,6 +204,7 @@ const arrange = async (
 			timestamp: 0,
 			accountId: account.accountId,
 			outboxMessageId: outbox.outboxMessageId,
+			rowUpdatedAt: 0,
 		},
 	};
 };
@@ -359,32 +356,11 @@ describe("handleSendMessage", () => {
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
-	it("retries a message whose files could not be read, below the budget", async () => {
-		const a = await arrange(w);
-		await attach(w, a, {
-			id: "att-1",
-			filename: "payroll.xlsx",
-			content: null,
-		});
-
-		await assert.rejects(
-			() => handleSendMessage(a.event, w.ctx, 1),
-			(error: unknown) => {
-				assert.match(inspect(error), /Attachment att-1 could not be read/);
-				assert.doesNotMatch(inspect(error), /payroll\.xlsx/);
-				return true;
-			},
-		);
-
-		assert.deepEqual(w.requests, [], "never dialled the server");
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
-	});
-
-	it("settles a message whose files cannot be read as failed, naming the file, at the budget", async () => {
+	it("settles a message whose files cannot be read as failed, naming the file", async () => {
 		const a = await arrange(w);
 		await attach(w, a, { filename: "payroll.xlsx", content: null });
 
-		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
+		await handleSendMessage(a.event, w.ctx, 1);
 
 		assert.deepEqual(w.requests, []);
 		const row = await outboxRow(w, a);
@@ -400,7 +376,7 @@ describe("handleSendMessage", () => {
 		await attach(w, a, { filename: "first.pdf", content: LARGE_FILE });
 		await attach(w, a, { filename: "second.pdf", content: null });
 
-		await assert.rejects(() => handleSendMessage(a.event, w.ctx, 1));
+		await handleSendMessage(a.event, w.ctx, 1);
 
 		assert.deepEqual(w.requests, []);
 	});
@@ -446,7 +422,7 @@ describe("handleSendMessage", () => {
 		});
 	}
 
-	it("delivers no half mail when the connection drops inside a file, and the whole mail on the next try", async () => {
+	it("delivers no half mail when the connection drops inside a file, and says that it was not sent", async () => {
 		const a = await arrange(w);
 		await attach(w, a, { filename: "report.pdf", content: LARGE_FILE });
 		const cutHalfway: SendMessageContext["getSocket"] = (
@@ -466,21 +442,11 @@ describe("handleSendMessage", () => {
 			};
 		};
 
-		await assert.rejects(
-			() => handleSendMessage(a.event, { ...w.ctx, getSocket: cutHalfway }, 1),
-			SmtpConnectionError,
-		);
+		await handleSendMessage(a.event, { ...w.ctx, getSocket: cutHalfway }, 1);
 
 		assert.match(w.smtp.received.join(""), /filename=report\.pdf/);
 		assert.equal(mailsTaken(w), 0);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
-
-		w.smtp.received.length = 0;
-		await handleSendMessage(a.event, w.ctx, 2);
-
-		assert.equal(mailsTaken(w), 1);
-		assert.ok(fileInMail(w).equals(LARGE_FILE));
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.failed);
 	});
 
 	it("marks status `blocked` when SMTP is disabled — never `sent`", async () => {
@@ -513,19 +479,6 @@ describe("handleSendMessage", () => {
 		assert.deepEqual(w.queue.sent, []);
 		const address = await w.repos.address.getAddress("cfg-1", bob);
 		assert.equal(address.outboundCount ?? 0, 0);
-	});
-
-	it("reverts to `queued` and rethrows on a transient SMTP refusal", async () => {
-		w.close();
-		w = await openWorld({ dataFinalResponse: "451 4.3.0 Try later\r\n" });
-		const a = await arrange(w);
-
-		await assert.rejects(
-			() => handleSendMessage(a.event, w.ctx, 1),
-			/SMTP transient error/,
-		);
-
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
 	});
 
 	for (const status of [
@@ -643,13 +596,10 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 			},
 		});
 
-	it("settles `unfiled` on the next delivery when the result of a send was not stored", async () => {
+	it("settles `unfiled` when the result of a send was not stored", async () => {
 		const a = await arrange(w);
-		await assert.rejects(
-			() => handleSendMessage(a.event, failingResult(), 1),
-			/database is locked/,
-		);
 
+		await handleSendMessage(a.event, failingResult(), 1);
 		await handleSendMessage(a.event, w.ctx, 2);
 
 		assert.equal(mailsTaken(w), 1);
@@ -658,22 +608,10 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.match(String(row.lastError), /may already have been delivered/);
 	});
 
-	it("settles `unfiled` from the dead letter when no delivery is left", async () => {
-		const a = await arrange(w);
-		await assert.rejects(() =>
-			handleSendMessage(a.event, failingResult(), MAX_ATTEMPTS),
-		);
-
-		await handleDeadSendMessage(a.event, w.ctx);
-
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.unfiled);
-	});
-
-	it("settles `failed` from the dead letter what never got to its send", async () => {
+	it("sends nothing on a second delivery, and says that it was not sent", async () => {
 		const a = await arrange(w);
 
-		await handleDeadSendMessage({ ...a.event, rowUpdatedAt: 1 }, w.ctx);
+		await handleSendMessage(a.event, w.ctx, 2);
 
 		assert.deepEqual(w.requests, []);
 		const row = await outboxRow(w, a);
@@ -684,37 +622,14 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 	it("settles `unfiled` from the dead letter of an older version, which may have sent it", async () => {
 		const a = await arrange(w);
 
-		await handleDeadSendMessage(a.event, w.ctx);
+		await handleDeadSendMessage(
+			{ ...a.event, rowUpdatedAt: undefined as never },
+			w.ctx,
+		);
 
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.unfiled);
 		assert.match(String(row.lastError), /may already have been delivered/);
-	});
-
-	it("sends in the last delivery what an overlapping one gave back", async () => {
-		const a = await arrange(w);
-		const refused = await closedPort();
-		const later: Promise<void>[] = [];
-
-		await assert.rejects(
-			() =>
-				handleSendMessage(
-					a.event,
-					{
-						...w.ctx,
-						getSocket: (request, callback) => {
-							later.push(handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS));
-							socketTo(refused)(request, callback);
-						},
-					},
-					MAX_ATTEMPTS - 1,
-				),
-			SmtpConnectionError,
-		);
-		await Promise.all(later);
-
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
 	it("says `failed` for what did not leave when a delivery in another process ended the job meanwhile", async () => {
@@ -740,46 +655,6 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 			row.lastError,
 			"Remit couldn't connect to the mail server. Send this message again later.",
 		);
-	});
-
-	it("keeps its job when it loses the row to a delivery that is sending", async () => {
-		const a = await arrange(w, {
-			account: { connectionState: ConnectionState.ReauthRequired },
-		});
-		const claimedMeanwhile = withOutbox({
-			updateIfUnchanged: async (accountConfigId, read, input) => {
-				await w.repos.outboxMessage.updateIfUnchanged(accountConfigId, read, {
-					status: OutboxMessageStatus.sending,
-				});
-				return w.repos.outboxMessage.updateIfUnchanged(
-					accountConfigId,
-					read,
-					input,
-				);
-			},
-		});
-
-		await assert.rejects(() => handleSendMessage(a.event, claimedMeanwhile, 2));
-
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sending);
-	});
-
-	it("sends on a later delivery what certainly did not leave", async () => {
-		const a = await arrange(w);
-
-		await assert.rejects(
-			async () =>
-				handleSendMessage(
-					a.event,
-					{ ...w.ctx, getSocket: socketTo(await closedPort()) },
-					1,
-				),
-			SmtpConnectionError,
-		);
-		await handleSendMessage(a.event, w.ctx, 2);
-
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
 	for (const status of [
@@ -848,25 +723,10 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 				...more,
 			});
 
-		it("sends on the next delivery", async () => {
+		it("says that it was not sent", async () => {
 			const a = await arrange(w);
 
-			await assert.rejects(
-				() => handleSendMessage(a.event, unreadable(), 1),
-				/database is locked/,
-			);
-
-			assert.equal(mailsTaken(w), 0);
-			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
-			await handleSendMessage(a.event, w.ctx, 2);
-			assert.equal(mailsTaken(w), 1);
-			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
-		});
-
-		it("says that it was not sent when no delivery is left", async () => {
-			const a = await arrange(w);
-
-			await handleSendMessage(a.event, unreadable(), MAX_ATTEMPTS);
+			await handleSendMessage(a.event, unreadable(), 1);
 
 			assert.equal(mailsTaken(w), 0);
 			const row = await outboxRow(w, a);
@@ -908,7 +768,7 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 			},
 		});
 
-		await assert.rejects(() => handleSendMessage(a.event, edited, 1));
+		await handleSendMessage(a.event, edited, 1);
 
 		assert.deepEqual(w.requests, []);
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.draft);
@@ -936,7 +796,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		provider: "files-a-copy",
 	};
 
-	it("sends once on a later delivery when a login breaks off, and leaves the account signed in", async (t) => {
+	it("says that it was not sent when a login breaks off, and leaves the account signed in", async (t) => {
 		for (const { options } of loginsThatBreakOff().filter(
 			({ refused }) => !refused,
 		)) {
@@ -944,28 +804,20 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			t.after(breaksOff.close);
 			const a = await arrange(w, { account: oauthAccount });
 
-			await assert.rejects(
-				() =>
-					handleSendMessage(
-						a.event,
-						{ ...w.ctx, getSocket: socketTo(breaksOff.port) },
-						1,
-					),
-				SmtpConnectionError,
+			await handleSendMessage(
+				a.event,
+				{ ...w.ctx, getSocket: socketTo(breaksOff.port) },
+				1,
 			);
+			await handleSendMessage(a.event, w.ctx, 2);
 
 			assert.deepEqual(breaksOff.received, []);
-			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+			assert.equal(mailsTaken(w), 0);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.failed);
 			assert.equal(
 				(await accountRow(w, a)).connectionState,
 				ConnectionState.Authenticated,
 			);
-
-			w.smtp.mails.length = 0;
-			await handleSendMessage(a.event, w.ctx, 2);
-			await handleSendMessage(a.event, w.ctx, 3);
-			assert.equal(mailsTaken(w), 1);
-			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 		}
 	});
 
@@ -976,8 +828,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 				const server = await startFakeSmtp(options);
 				t.after(server.close);
 				const ctx = { ...w.ctx, getSocket: socketTo(server.port) };
-				for (let count = 1; count <= MAX_ATTEMPTS; count += 1)
-					await handleSendMessage(a.event, ctx, count).catch(() => {});
+				await handleSendMessage(a.event, ctx, 1);
 				return outboxRow(w, a);
 			};
 			const first = await sendOn({ dropAfterData: true });
@@ -1100,7 +951,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		["the old sign-in had ended", false],
 		["the server refused the old sign-in", true],
 	] as const) {
-		it(`sends once with the new sign-in when ${what}`, async (t) => {
+		it(`says that it was not sent when ${what} and the person signed in again`, async (t) => {
 			const a = await arrange(w, { account: oauthAccount });
 			const tokensOf: string[] = [];
 			const signInAgain = () =>
@@ -1108,7 +959,6 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 					oauthRefreshTokenHash: storedSecret("newer"),
 					connectionState: ConnectionState.NotAuthenticated,
 				});
-			const { getSocket } = w.ctx;
 			const refusing = await startFakeSmtp({
 				authResponse: "535 5.7.8 Token rejected\r\n",
 			});
@@ -1121,7 +971,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 					tokenService: {
 						getAccessToken: async ({ refreshToken }) => {
 							tokensOf.push(refreshToken);
-							if (refreshToken !== "newer" && !refusesLogin) {
+							if (!refusesLogin) {
 								await signInAgain();
 								throw new RefreshTokenError({
 									kind: "reauth-required",
@@ -1131,8 +981,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 							return { accessToken: "a", expiresAt: 0, grantedScopes: [] };
 						},
 					},
-					getSocket: (request, callback) => {
-						if (tokensOf.includes("newer")) return getSocket(request, callback);
+					getSocket: (_request, callback) => {
 						signInAgain().then(() => {
 							const connection = net.connect(refusing.port, "127.0.0.1", () =>
 								callback(null, { connection }),
@@ -1140,43 +989,18 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 						});
 					},
 				},
-				MAX_ATTEMPTS,
+				1,
 			);
 
-			assert.deepEqual(tokensOf, ["refresh-token", "newer"]);
-			assert.equal(mailsTaken(w), 1);
-			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+			assert.deepEqual(tokensOf, ["refresh-token"]);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, OutboxMessageStatus.failed);
+			assert.match(String(row.lastError), /was not sent/);
 			const account = await accountRow(w, a);
 			assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
 			assert.equal(account.oauthRefreshTokenHash, storedSecret("newer"));
 		});
 	}
-
-	it("blocks the message, as one that did not arrive, when the server refuses the new sign-in too", async () => {
-		w.close();
-		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
-		const a = await arrange(w, { account: oauthAccount });
-		const { getSocket } = w.ctx;
-
-		await handleSendMessage(
-			a.event,
-			{
-				...w.ctx,
-				getSocket: async (request, callback) => {
-					if (w.requests.length === 0)
-						await w.repos.account.update(a.accountId, {
-							oauthRefreshTokenHash: storedSecret("newer"),
-						});
-					getSocket(request, callback);
-				},
-			},
-			MAX_ATTEMPTS,
-		);
-
-		assert.equal(w.smtp.authCommands.length, 2);
-		await assertBlockedOnReauth(w, a);
-		assert.equal((await outboxRow(w, a)).mayHaveArrivedAt, undefined);
-	});
 
 	for (const [what, sendsAgain, status] of [
 		["another process ended the job", false, OutboxMessageStatus.failed],
@@ -1188,15 +1012,19 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 				authResponse: "535 5.7.8 Token rejected\r\n",
 			});
 			t.after(() => refusing.close());
-			const deliverElsewhere = () =>
-				handleSendMessage(a.event, { ...w.ctx, turns: new Map() }, 2);
+			const deliverElsewhere = (receiveCount: number) =>
+				handleSendMessage(
+					a.event,
+					{ ...w.ctx, turns: new Map() },
+					receiveCount,
+				);
 
 			await handleSendMessage(
 				a.event,
 				{
 					...w.ctx,
 					getSocket: async (request, callback) => {
-						await deliverElsewhere();
+						await deliverElsewhere(2);
 						await w.repos.account.update(a.accountId, {
 							oauthRefreshTokenHash: storedSecret("newer"),
 						});
@@ -1206,7 +1034,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 								a.outboxMessageId,
 								{ status: OutboxMessageStatus.queued },
 							);
-							await deliverElsewhere();
+							await deliverElsewhere(1);
 						}
 						socketTo(refusing.port)(request, callback);
 					},
@@ -1235,57 +1063,23 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.blocked);
 	});
 
-	for (const [what, saved] of [
-		["password was saved", { passwordHash: storedSecret("smtp-password") }],
-		["account got a sign-in", accountWhoseServerFilesACopy],
-	] as const) {
-		it(`sends a message whose ${what} while it was being set aside`, async () => {
-			const a = await arrange(w, { account: { passwordHash: undefined } });
-			const savedMeanwhile: SendMessageContext = {
-				...w.ctx,
-				ports: {
-					...w.repos,
-					outboxMessage: Object.assign(Object.create(w.repos.outboxMessage), {
-						updateIfUnchanged: async (
-							...args: Parameters<
-								typeof w.repos.outboxMessage.updateIfUnchanged
-							>
-						) => {
-							if (args[2].status === OutboxMessageStatus.blocked) {
-								await w.repos.account.update(a.accountId, saved);
-							}
-							return w.repos.outboxMessage.updateIfUnchanged(...args);
-						},
-					}),
-				},
-			};
-
-			await handleSendMessage(a.event, savedMeanwhile, MAX_ATTEMPTS);
-
-			assert.equal(w.requests.length, 1);
-			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
-		});
-	}
-
-	it("rethrows a transient refresh failure without flipping the account", async () => {
+	it("says that it was not sent when the provider gives no answer, without flipping the account", async () => {
 		const a = await arrange(w, { account: oauthAccount });
 
-		await assert.rejects(
-			() =>
-				handleSendMessage(
-					a.event,
-					{
-						...w.ctx,
-						tokenService: {
-							getAccessToken: async () => {
-								throw new RefreshTokenError({ kind: "transient", code: "503" });
-							},
-						},
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				tokenService: {
+					getAccessToken: async () => {
+						throw new RefreshTokenError({ kind: "transient", code: "503" });
 					},
-					1,
-				),
-			/transient/,
+				},
+			},
+			1,
 		);
+
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.failed);
 		assert.equal(
 			(await accountRow(w, a)).connectionState,
 			ConnectionState.Authenticated,
@@ -1311,66 +1105,6 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.deepEqual(w.requests, []);
 		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
 		await assertBlockedOnReauth(w, a);
-	});
-
-	it("sends on a later delivery when the server takes no login right now, and leaves the account signed in", async (t) => {
-		const busy = await startFakeSmtp({
-			authResponse: "454 4.7.0 Temporary authentication failure\r\n",
-		});
-		t.after(busy.close);
-		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
-
-		await assert.rejects(
-			() =>
-				handleSendMessage(
-					a.event,
-					{ ...w.ctx, getSocket: socketTo(busy.port) },
-					1,
-				),
-			SmtpConnectionError,
-		);
-
-		assert.deepEqual(busy.received, []);
-		assert.equal(
-			(await accountRow(w, a)).connectionState,
-			ConnectionState.Authenticated,
-		);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
-
-		await handleSendMessage(a.event, w.ctx, 2);
-		await handleSendMessage(a.event, w.ctx, 3);
-
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
-	});
-
-	it("rethrows a password account's SMTP auth refusal while resolving, leaving the account alone", async () => {
-		const a = await arrange(w);
-
-		await assert.rejects(
-			() =>
-				handleSendMessage(
-					a.event,
-					{
-						...w.ctx,
-						secrets: {
-							...w.ctx.secrets,
-							decrypt: async () => {
-								throw new SmtpConnectionError(
-									"auth",
-									"535 authentication failed",
-								);
-							},
-						},
-					},
-					1,
-				),
-			/535 authentication failed/,
-		);
-		assert.equal(
-			(await accountRow(w, a)).connectionState,
-			ConnectionState.Authenticated,
-		);
 	});
 
 	it("flips an OAuth account to reauth_required when the server refuses its token, settling the row from `sending`", async () => {
@@ -1469,25 +1203,13 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	});
 });
 
-describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
-	it("rethrows a password account's auth refusal below the budget, giving the row back to the queue", async () => {
+describe("handleSendMessage ends a send that did not leave at once (issue #951)", () => {
+	it("settles a password account's auth refusal at `failed`", async () => {
 		w.close();
 		w = await openWorld({ authResponse: "535 5.7.8 Bad credentials\r\n" });
 		const a = await arrange(w);
 
-		await assert.rejects(
-			() => handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS - 1),
-			/authentication failed/,
-		);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
-	});
-
-	it("settles a password account's exhausted auth refusal at `failed`", async () => {
-		w.close();
-		w = await openWorld({ authResponse: "535 5.7.8 Bad credentials\r\n" });
-		const a = await arrange(w);
-
-		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
+		await handleSendMessage(a.event, w.ctx, 1);
 
 		assert.equal(
 			(await accountRow(w, a)).connectionState,
@@ -1507,7 +1229,7 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		w = await openWorld({ authResponse: "454 4.7.0 Try later\r\n" });
 		const a = await arrange(w);
 
-		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
+		await handleSendMessage(a.event, w.ctx, 1);
 
 		assert.equal(
 			(await outboxRow(w, a)).lastError,
@@ -1515,12 +1237,12 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		);
 	});
 
-	it("settles a refused connection at `failed` on the context's budget", async () => {
+	it("settles a refused connection at `failed`", async () => {
 		const a = await arrange(w);
 
 		await handleSendMessage(
 			a.event,
-			{ ...w.ctx, getSocket: socketTo(await closedPort()), maxAttempts: 1 },
+			{ ...w.ctx, getSocket: socketTo(await closedPort()) },
 			1,
 		);
 
@@ -1553,16 +1275,12 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		assert.equal(mailsTaken(w), 1);
 	});
 
-	it("retries a connection the server drops before DATA, then settles it `failed`", async () => {
+	it("settles a connection the server drops before DATA at `failed`", async () => {
 		w.close();
 		w = await openWorld({ dropBeforeGreeting: true });
 		const a = await arrange(w);
 
-		await assert.rejects(
-			() => handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS - 1),
-			SmtpConnectionError,
-		);
-		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
+		await handleSendMessage(a.event, w.ctx, 1);
 
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
@@ -1584,12 +1302,12 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		assert.deepEqual(w.failures, ["network"]);
 	});
 
-	it("settles an exhausted transient SMTP refusal at `failed` instead of leaving it `queued` forever", async () => {
+	it("settles a transient SMTP refusal at `failed`", async () => {
 		w.close();
 		w = await openWorld({ dataFinalResponse: "451 4.3.0 Try later\r\n" });
 		const a = await arrange(w);
 
-		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
+		await handleSendMessage(a.event, w.ctx, 1);
 
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);

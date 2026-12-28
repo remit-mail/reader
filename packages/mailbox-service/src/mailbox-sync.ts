@@ -17,6 +17,7 @@ import {
 } from "@remit/domain-enums";
 import pMap from "p-map";
 import { isNoSelect, parseImapAttributes } from "./attribute-mapper.js";
+import { LOST_AFTER_MILLIS } from "./change-mail.js";
 import { isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
 	listedPath,
@@ -117,12 +118,6 @@ export interface MailboxSyncLogger {
 	debug(obj: Record<string, unknown>, msg: string): void;
 	error(obj: Record<string, unknown>, msg: string): void;
 }
-
-/**
- * A folder, read or star change that waits longer has no job any more. Its job can wait
- * for more than a day while the mail server refuses for now.
- */
-export const CHANGE_LOST_MS = 2 * 24 * 60 * 60 * 1000;
 
 /**
  * Service for synchronizing mailbox metadata between IMAP and the data backend.
@@ -412,7 +407,7 @@ export class MailboxSyncService {
 			}
 		}
 		if (syncStatus === MailboxSyncStatus.failed) return;
-		if (folder.updatedAt > Date.now() - CHANGE_LOST_MS) return;
+		if (folder.updatedAt > Date.now() - LOST_AFTER_MILLIS) return;
 		await this.mailboxService.transition(accountId, mailboxId, {
 			from: [syncStatus],
 			to: MailboxSyncStatus.failed,

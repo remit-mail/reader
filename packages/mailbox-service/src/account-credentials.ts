@@ -150,14 +150,6 @@ export const isMailboxReachable = (
 	return connectionState === ConnectionState.Authenticated && !lastError;
 };
 
-/**
- * Why a send stopped at an account without a password. The message stays
- * `blocked` with this reason, and saving the password orders its send. Stored
- * messages carry this text, so another wording has to find the old one too.
- */
-export const PASSWORD_NEEDED_TO_SEND =
-	"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.";
-
 export interface AccountCredentialsDeps {
 	secrets: Pick<SecretsService, "decrypt" | "encrypt">;
 	tokenService: AccessTokenService;

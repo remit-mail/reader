@@ -43,8 +43,7 @@ export class MailConnectionError extends Error {
 
 /**
  * The mail server takes nothing more from this account for now, because it used too
- * much. That says nothing about the credentials, and it can last longer than the tries
- * of a job. So a job keeps all its tries and runs again later.
+ * much. That says nothing about the credentials, so the account stays signed in.
  *
  * The app reads its message as a wrong password when "login" or "auth" is in it, and
  * the server's own words can have both. They are in `cause`, for the log.
@@ -53,7 +52,7 @@ export class RefusedForNowError extends MailConnectionError {
 	constructor(serverWords: string) {
 		super(
 			"network",
-			"The mail server takes nothing more from this account for now. Remit goes on by itself once it does.",
+			"The mail server takes nothing more from this account for now.",
 			serverWords,
 		);
 		this.name = "RefusedForNowError";

@@ -36,6 +36,14 @@ import type { CalendarTokenOf } from "./calendar-token.js";
 const TRIES = 5;
 const REASON_MAX_LENGTH = 512;
 
+/**
+ * The edit is second in line, and has not failed. Its job comes back to the queue
+ * until the earlier change of the same event is settled.
+ */
+export class EarlierChangeError extends Error {
+	name = "EarlierChangeError";
+}
+
 /** What settling a change needs of a host's client. */
 export type CalendarChangeClient = Pick<
 	RemitClient<never>,
@@ -143,16 +151,16 @@ const fullRead = ({ calendar }: OpenChange): CalendarWrite => ({
  * Puts the event back to what the provider has, with the reason. Nothing sends
  * the change again after that. When it did arrive, the next read shows it.
  *
- * That can be a newer edit too, while the mark of this job is on it. Exported for
- * a host whose dead-letter consumer settles a job that was cut off in its last
- * delivery.
+ * That can be a newer edit too, while the mark of this job is on it. Gives the
+ * calendar that has to be read after it, or "" for none. Exported for a host whose
+ * dead-letter consumer settles a job that was cut off in its last delivery.
  */
 export const putChangeBack = async (
 	client: CalendarChangeClient,
 	address: ChangeAddress,
 	refusal?: Pick<Refusal, "reason" | "part"> & { sentBefore: boolean },
-): Promise<void> => {
-	await settle(client, address, async (open) => {
+): Promise<string> => {
+	const putBack = await settle(client, address, async (open) => {
 		const { change, calendar, object, signIn } = open;
 		const { accountConfigId, calendarObjectId } = change;
 		const why =
@@ -189,6 +197,7 @@ export const putChangeBack = async (
 			...(await cardsAsIn(client.calendarStore, change, calendar, base ?? "")),
 		];
 	});
+	return putBack?.calendar.calendarId ?? "";
 };
 
 /** What a job sent of a change, or found back at the provider. */
@@ -276,7 +285,7 @@ export interface CalendarChangeSender {
  * The change gets a mark before it leaves. Whoever finds the mark of the same
  * change knows that an answer got lost: the provider then only looks if the
  * change is there, and never gets it twice. The mark goes again when the
- * provider surely did nothing, so the queue can try again.
+ * provider surely did nothing, as with an access token that it refuses.
  */
 export const sendOpenChange = async (
 	{ client, tokenOf, log }: CalendarChangeSender,
@@ -295,7 +304,9 @@ export const sendOpenChange = async (
 	const open = await settle(client, address, async ({ change }) => {
 		sentBefore = change.attempt?.changeId === changeId;
 		if (change.attempt && !sentBefore) {
-			throw new Error("An earlier change of this event is on its way");
+			throw new EarlierChangeError(
+				"An earlier change of this event is on its way",
+			);
 		}
 		return [putChange({ ...change, attempt: { changeId } })];
 	});

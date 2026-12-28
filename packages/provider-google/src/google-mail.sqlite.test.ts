@@ -163,7 +163,6 @@ describe("a Gmail account that goes over to the sign-in", () => {
 			tokenService: oauth,
 			providers,
 			getSocket: directSmtpSocket,
-			maxAttempts: 3,
 			turns: new Map(),
 			recordSmtpFailure: () => {},
 		};

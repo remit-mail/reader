@@ -26,8 +26,8 @@ const lambdaSendContext = (): Promise<SendMessageContext> => {
 /**
  * Parse SQS's `ApproximateReceiveCount` record attribute (1 on first
  * delivery). Missing/malformed defaults to 1 so a record with no attribute
- * (e.g. an older local harness) is treated as a first attempt rather than
- * skipping straight to retry-exhaustion handling. Mirrors
+ * (e.g. an older local harness) is treated as a first attempt, and not
+ * as one that comes again, which sends nothing. Mirrors
  * `imap-worker/src/index.ts`'s `parseReceiveCount`.
  */
 export const parseReceiveCount = (value: string | undefined): number => {

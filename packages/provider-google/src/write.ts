@@ -17,16 +17,6 @@ import { fromICalendar } from "./translate.js";
 /** What a write sets. A null empties the field, and what isn't here stays as it is. */
 type Fields = Record<string, unknown>;
 
-/** A 403 for one of these says nothing about the change itself. */
-const NOT_ABOUT_THE_CHANGE = [
-	"rateLimitExceeded",
-	"userRateLimitExceeded",
-	"quotaExceeded",
-	"dailyLimitExceeded",
-	"accessNotConfigured",
-	"insufficientPermissions",
-];
-
 const refused = (reason: string): RemoteSaveResult => ({
 	kind: "Refused",
 	reason,
@@ -183,12 +173,6 @@ export const googleCalendarWriter = (
 				return refused(
 					"You can still look at this calendar, but not change it.",
 				);
-			}
-			if (
-				status === 429 ||
-				(status === 403 && NOT_ABOUT_THE_CHANGE.includes(reason))
-			) {
-				throw error;
 			}
 			return refused(`Google said: ${explanation}`);
 		}
