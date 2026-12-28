@@ -6,12 +6,12 @@ import {
 } from "@aws-sdk/client-sqs";
 import { AwsQueryProtocol } from "@aws-sdk/core/protocols";
 import type {
+	DelayingQueueProducer,
 	FifoQueueMessage,
 	FifoQueueProducer,
 	QueueBatchResult,
 	QueueKind,
 	QueueMessage,
-	QueueProducer,
 	QueueProducerOf,
 } from "@remit/data-ports";
 import { resolveSqsCredentials, type SqsStaticCredentials } from "./index.js";
@@ -87,7 +87,7 @@ export const createSqsClient = (options: CreateSqsClientOptions): SQSClient => {
 
 type MessageAttributes = Pick<
 	SendMessageRequest,
-	"MessageGroupId" | "MessageDeduplicationId"
+	"MessageGroupId" | "MessageDeduplicationId" | "DelaySeconds"
 >;
 
 const createProducer = <K extends QueueKind, M extends QueueMessage<unknown>>(
@@ -130,8 +130,19 @@ const createProducer = <K extends QueueKind, M extends QueueMessage<unknown>>(
 
 export const createStandardQueueProducer = <T>(
 	options: CreateSqsClientOptions,
-): QueueProducer<T> =>
-	createProducer<"Standard", QueueMessage<T>>("Standard", options, () => ({}));
+): DelayingQueueProducer<T> => {
+	const producer = createProducer<
+		"Standard",
+		QueueMessage<T> & { delaySeconds?: number }
+	>("Standard", options, ({ delaySeconds }) =>
+		delaySeconds === undefined ? {} : { DelaySeconds: delaySeconds },
+	);
+	return {
+		...producer,
+		sendLater: (message, delaySeconds) =>
+			producer.send({ ...message, delaySeconds }),
+	};
+};
 
 export const createFifoQueueProducer = <T>(
 	options: CreateSqsClientOptions,

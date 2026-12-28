@@ -415,6 +415,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 				accountId: a.w.account.accountId,
 				accountConfigId: a.w.account.accountConfigId,
 				messageId: a.message.messageId,
+				triedBefore: true,
 			},
 		]);
 	});
@@ -479,6 +480,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 				sourceMailboxId: a.inbox.mailboxId,
 				destinationMailboxId: a.siblingTravel.mailboxId,
 				uid: a.message.uid,
+				triedBefore: true,
 			},
 		]);
 
@@ -536,6 +538,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 				uid: a.message.uid,
 				operation: "move_to_trash",
 				destinationMailboxId: a.trash.mailboxId,
+				triedBefore: true,
 			},
 		]);
 	});
@@ -558,6 +561,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		mailboxId: mailbox.mailboxId,
 		uid: a.message.uid,
 		operation: "permanent_delete",
+		triedBefore: true,
 	});
 
 	it("erases by the re-sent event of a permanent delete whose own was lost", async () => {

@@ -4,7 +4,11 @@ import { after, describe, it } from "node:test";
 import type { ImapTransport } from "imapflow";
 import { ImapFlowConnection } from "./imapflow-connection.js";
 import { nodeTransport } from "./node-transport.js";
-import { MailConnectionError, type MailCredentials } from "./types.js";
+import {
+	MailConnectionError,
+	type MailCredentials,
+	RefusedForNowError,
+} from "./types.js";
 
 const servers: Server[] = [];
 const sockets: Socket[] = [];
@@ -123,7 +127,6 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 	] as const) {
 		for (const [refusal, kind] of [
 			["[UNAVAILABLE] Temporary authentication failure", "network"],
-			["[LIMIT] Too many connections", "network"],
 			["[AUTHENTICATIONFAILED] Invalid credentials", "auth"],
 			["Not today", "auth"],
 		] as const) {
@@ -137,7 +140,33 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 					(error: unknown) => {
 						assert.ok(error instanceof MailConnectionError);
 						assert.equal(error.kind, kind);
+						assert.ok(!(error instanceof RefusedForNowError));
 						assert.ok(error.message.endsWith(refusal.replace(/^\[.*\] /, "")));
+						return true;
+					},
+				);
+				assert.equal(state.connections, 1);
+			});
+		}
+
+		for (const refusal of [
+			"TAG NO [LIMIT] Too many connections",
+			"TAG NO [OVERQUOTA] Account exceeded command or bandwidth limits.",
+			"TAG NO Account exceeded command or bandwidth limits. (Failure)",
+			"TAG BAD Account exceeded bandwidth limits. (Failure)",
+			"TAG NO [ALERT] Too many simultaneous connections. (Failure)",
+			"* BYE [OVERQUOTA] Account exceeded command or bandwidth limits.",
+		]) {
+			it(`reads ${refusal} to ${verb} as a refusal for now, not of the credentials`, async () => {
+				const { port, state } = await imapServer({ [verb]: refusal });
+
+				await assert.rejects(
+					connectionTo(port, undefined, credentials).connect(),
+					(error: unknown) => {
+						assert.ok(error instanceof RefusedForNowError);
+						assert.equal(error.kind, "network");
+						// The app reads these words as a wrong password.
+						assert.doesNotMatch(error.message, /auth|login|credential|535/i);
 						return true;
 					},
 				);
@@ -185,6 +214,57 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 
 		assert.deepEqual(opened, [{ host: "127.0.0.1", port, secure: false }]);
 		assert.equal(state.connections, 1);
+	});
+});
+
+describe("ImapFlowConnection in a session that the server refuses for now", () => {
+	const LIMIT = "Account exceeded command or bandwidth limits.";
+	const openInbox = async (answers: Record<string, string>) => {
+		const { port, state } = await imapServer({
+			LOGIN: "TAG OK [CAPABILITY IMAP4rev1 MOVE UIDPLUS] done",
+			LIST: '* LIST () "/" INBOX\r\nTAG OK done',
+			SELECT: "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\nTAG OK done",
+			...answers,
+		});
+		const connection = connectionTo(port);
+		await connection.connect();
+		await connection.openBox("INBOX", false);
+		return { connection, state };
+	};
+
+	for (const answer of [`TAG NO ${LIMIT}`, `* BYE [OVERQUOTA] ${LIMIT}`]) {
+		for (const [name, run] of [
+			["a search", (c: ImapFlowConnection) => c.search(["ALL"])],
+			[
+				"a read mark",
+				(c: ImapFlowConnection) => c.changeFlag(1, "\\Seen", "add"),
+			],
+			["a move", (c: ImapFlowConnection) => c.moveMessages([1], "Archive")],
+			["a mail", (c: ImapFlowConnection) => c.fetchMessageBody(1)],
+		] as const) {
+			it(`says so for ${name}, and sends no more (${answer})`, async () => {
+				const { connection, state } = await openInbox({ UID: answer });
+
+				await assert.rejects(run(connection), RefusedForNowError);
+
+				assert.equal(connection.isConnected, false);
+				await assert.rejects(connection.search(["ALL"]), RefusedForNowError);
+				const asked = state.commands.filter((verb) => verb === "UID");
+				assert.equal(asked.length, 1);
+			});
+		}
+	}
+
+	it("takes a full mailbox as an ordinary refusal", async () => {
+		const { connection } = await openInbox({
+			CREATE: "TAG NO [OVERQUOTA] The mailbox is full",
+		});
+
+		await assert.rejects(
+			connection.createMailbox("Archive"),
+			(error) => !(error instanceof RefusedForNowError),
+		);
+		assert.equal(connection.isConnected, true);
 	});
 });
 
