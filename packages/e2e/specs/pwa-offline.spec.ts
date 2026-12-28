@@ -142,7 +142,9 @@ test("a mail that was open is there after a start without a connection, with its
 	}
 });
 
-test("signing out leaves no saved mail", async ({ browser }) => {
+test("signing out needs the server, and leaves no saved mail", async ({
+	browser,
+}) => {
 	// A session of its own, because this one ends.
 	const context = await browser.newContext(
 		withServiceWorker(cookiesToStorageState(await signIn(anna))),
@@ -150,6 +152,14 @@ test("signing out leaves no saved mail", async ({ browser }) => {
 	const page = await context.newPage();
 	await keepMail(page);
 	const observer = await openObserver(context);
+
+	await context.setOffline(true);
+	await signOut(page);
+	await expect(
+		page.getByText("Couldn't sign you out. You are still signed in."),
+	).toBeVisible();
+	await context.setOffline(false);
+
 	await signOut(page);
 	await expect.poll(() => savedMail(observer)).toEqual([]);
 	await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
