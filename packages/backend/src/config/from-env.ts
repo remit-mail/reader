@@ -5,6 +5,7 @@ import {
 } from "@remit/auth-service/verifier";
 import { logger } from "@remit/logger";
 import { providersFromSettings } from "@remit/mail-oauth-service";
+import { publicFetch } from "../public-fetch.js";
 import type { ApiConfig, AuthConfig, Switch } from "./api-config.js";
 import { optional, required } from "./env-keys.js";
 import { providerPlugins } from "./provider-plugins.js";
@@ -77,5 +78,6 @@ export const configFromEnv = (env: NodeJS.ProcessEnv): ApiConfig => {
 		responseValidation: env.STAGE_NAME === "dev" ? "Log" : "Skip",
 		// The other half is for the rest of the server.
 		textMemoryBytes: getHeapStatistics().heap_size_limit / 2,
+		calendarFeedFetch: publicFetch,
 	};
 };

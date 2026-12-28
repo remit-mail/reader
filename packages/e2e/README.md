@@ -62,7 +62,8 @@ The source stack also tells the suite where its SQLite files are
 public surface, so `src/database.ts` opens the files read-only. The last test of
 `account-lifecycle.spec.ts` and `erased-mail.spec.ts` look for an ID in every
 column of every table, and `config-transfer.spec.ts` reads the copy that an import
-keeps of its file. On the image stack the files are inside a volume, and a test
+keeps of its file. `calendar-subscription.spec.ts` writes one row, a subscription
+from before its address was refused. On the image stack the files are inside a volume, and a test
 that needs them is skipped by name.
 
 No surface can lose a file either, so `src/storage.ts` removes the stored text of a

@@ -30,6 +30,7 @@ const SCHEMES: Record<string, string> = {
 	"webcals:": "https:",
 };
 
+/** Rejects with an error called `AddressRefused` for an address it doesn't fetch from. */
 export type CalendarFeedFetcher = (
 	url: string,
 	init: RequestInit,
@@ -46,6 +47,7 @@ export interface CalendarFeedFailure {
 				reason:
 					| "unreachable"
 					| "timeout"
+					| "address_refused"
 					| "not_a_calendar"
 					| "several_calendars";
 		  };
@@ -141,6 +143,14 @@ const feedUnreachable = (error: unknown): CalendarFeedFailure => {
 			ok: false,
 			reason: `the feed did not answer within ${CALENDAR_SUBSCRIPTION_TIMEOUT_MS / 1000} seconds`,
 			details: { reason: "timeout" },
+		};
+	}
+	if (error instanceof Error && error.name === "AddressRefused") {
+		return {
+			ok: false,
+			reason:
+				"this address can't be used, because a subscription needs an address on the public internet",
+			details: { reason: "address_refused" },
 		};
 	}
 	const cause =

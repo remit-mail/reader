@@ -1,3 +1,4 @@
+import type { CalendarFeedFetcher } from "@remit/calendar-service";
 import type { ProviderList } from "@remit/mail-oauth-service";
 
 export type Switch = "Enabled" | "Disabled";
@@ -36,4 +37,6 @@ export interface ApiConfig {
 	 * says otherwise. A larger one is refused, and the answer says why.
 	 */
 	calendarFeedMaxBytes?: number;
+	/** What a calendar feed is fetched with, `fetch` unless the host says otherwise. */
+	calendarFeedFetch?: CalendarFeedFetcher;
 }

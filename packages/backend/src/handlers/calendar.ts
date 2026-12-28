@@ -5,6 +5,7 @@ import type {
 } from "@remit/api-openapi-types";
 import {
 	CALENDAR_WORK,
+	type CalendarFeedFailure,
 	type CalendarFeedFetcher,
 	type CalendarKind,
 	CalendarWork,
@@ -306,6 +307,13 @@ export const readCollectionTimezone = (
 	return { ok: true, value: timezone };
 };
 
+const feedRefusalOf = ({ details }: CalendarFeedFailure) => {
+	if ("maxMegabytes" in details) return "SubscriptionTooLarge";
+	return details.reason === "address_refused"
+		? "InvalidSubscriptionUrl"
+		: "SubscriptionUnreachable";
+};
+
 /**
  * Creates a collection subscribed to a feed. The feed is read before anything
  * is written, so an address that cannot be fetched leaves no empty calendar
@@ -327,9 +335,7 @@ const createSubscribedCalendarFor = async (
 	const feed = await readCalendarFeed(url.value, fetcher, maxFeedBytes);
 	if (!feed.ok) {
 		return refuseCalendar(
-			"maxMegabytes" in feed.details
-				? "SubscriptionTooLarge"
-				: "SubscriptionUnreachable",
+			feedRefusalOf(feed),
 			`the calendar was not created: ${feed.reason}`,
 			feed.details,
 		);
@@ -554,7 +560,7 @@ export const CalendarOperations = {
 			deps,
 			accountConfigId,
 			input,
-			fetch,
+			ctx.config.calendarFeedFetch,
 			Date.now(),
 			ctx.config.calendarFeedMaxBytes,
 		);

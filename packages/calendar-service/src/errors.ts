@@ -41,7 +41,7 @@ export type CalendarValidationCode =
 	/** A series that can't be cut at a date without losing or adding another. */
 	| "UnsplittableSeries"
 	| "UneditableCancellation"
-	/** A subscription address that is not an http, https or webcal URL. */
+	/** A subscription address that is not an http, https or webcal URL, or that the host refuses. */
 	| "InvalidSubscriptionUrl"
 	| "NotReopenable"
 	| "AnswerOvertaken"

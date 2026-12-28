@@ -1,4 +1,7 @@
-import { runCalendarRefresh } from "@remit/backend/calendar-refresh";
+import {
+	type CalendarReadOptions,
+	runCalendarRefresh,
+} from "@remit/backend/calendar-refresh";
 import type { RemitClient } from "@remit/backend/client";
 import { runNeverSpamBackApply } from "@remit/backend/never-spam";
 import type { GroupedQueueProducer } from "@remit/data-ports";
@@ -53,6 +56,8 @@ export interface AccountFanoutContext {
 	calendarReadsAtOnce?: number;
 	/** The same number as `ApiConfig.calendarFeedMaxBytes`. */
 	calendarFeedMaxBytes?: number;
+	/** The same as `ApiConfig.calendarFeedFetch`. */
+	calendarFeedFetch?: CalendarReadOptions["fetcher"];
 }
 
 export type AccountPurgeEvent =
@@ -101,6 +106,7 @@ export const processAccountFanoutEvent = (
 			return runCalendarRefresh(ctx.client, event, log, {
 				readsAtOnce: ctx.calendarReadsAtOnce,
 				maxFeedBytes: ctx.calendarFeedMaxBytes,
+				fetcher: ctx.calendarFeedFetch,
 			});
 	}
 };
