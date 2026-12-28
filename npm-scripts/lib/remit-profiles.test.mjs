@@ -41,7 +41,7 @@ after(() => {
 });
 
 const ALWAYS_ON =
-	"queue backend caddy web apisix imap-worker smtp-worker account-worker updater";
+	"queue backend caddy web imap-worker smtp-worker account-worker updater";
 const PROFILE_SERVICES = "dozzle victoriametrics";
 
 function sandbox({ profileRunning = true, stopped = [], scenario = {} } = {}) {
@@ -526,34 +526,8 @@ describe("remit restart applies .env to a running profile without --hard", () =>
 	});
 });
 
-// The gateway keeps the backend's address, so a backend that stopped and started
-// on its own leaves the app on a 502 (reader#2069).
-describe("remit restart after the backend was stopped", () => {
-	it("ends with an app that answers", () => {
-		const box = sandbox();
-		assert.equal(box.run(["restart"]).status, 0);
-		rmSync(join(box.fake, "up-backend"));
-
-		const result = box.run(["restart"]);
-
-		assert.equal(result.status, 0, result.stderr);
-		assert.match(result.stdout, /is live/);
-	});
-
-	it("leaves the gateway alone when the backend kept running", () => {
-		const box = sandbox();
-		assert.equal(box.run(["restart"]).status, 0);
-		const started = join(box.fake, "started-apisix");
-		const before = readFileSync(started, "utf8");
-
-		assert.equal(box.run(["restart"]).status, 0);
-
-		assert.equal(readFileSync(started, "utf8"), before);
-	});
-});
-
 describe("remit restart while the app doesn't answer", () => {
-	const box = sandbox({ scenario: { gateway: "fail" } });
+	const box = sandbox({ scenario: { app: "fail" } });
 	const result = box.run(["restart"]);
 
 	it("fails and says so", () => {

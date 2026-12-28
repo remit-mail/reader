@@ -5,7 +5,6 @@
 import type { Page } from "@playwright/test";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
-import { imageStackOnly } from "../src/stack.js";
 
 const browserFetch = (
 	page: Page,
@@ -47,15 +46,7 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 	expect(await browserFetch(page, "/api/config")).toBe(401);
 });
 
-test.describe("API gateway", () => {
-	// The gateway is a property of the packaged deployment: Caddy in front, then
-	// APISIX. The source-built stack serves the browser from vite and proxies to
-	// the backend directly, so a pass there says nothing about the way through
-	// the gateway.
-	imageStackOnly(
-		"there is no Caddy/APISIX edge in front of the source-built stack",
-	);
-
+test.describe("the API", () => {
 	test("rejects an unauthenticated business request", async ({ run }) => {
 		const response = await fetch(
 			`${baseUrl}/api/mailboxes/${run.inboxId}/threads`,
@@ -79,17 +70,21 @@ test.describe("API gateway", () => {
 		api,
 		run,
 	}) => {
-		const response = await api.request(
-			"GET",
-			`/mailboxes/${run.inboxId}/threads`,
-		);
-		expect(response.status).toBe(200);
-
-		const body = (await response.json()) as { items?: { subject?: string }[] };
-		const subjects = (body.items ?? []).map((item) => item.subject);
-		for (const seeded of run.seededSubjects) {
-			expect(subjects).toContain(seeded);
-		}
+		const subjects = async () => {
+			const response = await api.request(
+				"GET",
+				`/mailboxes/${run.inboxId}/threads`,
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				items?: { subject?: string }[];
+			};
+			return (body.items ?? []).map((item) => item.subject);
+		};
+		// The first sync may still be busy.
+		await expect
+			.poll(subjects, { timeout: 30_000 })
+			.toEqual(expect.arrayContaining(run.seededSubjects));
 	});
 
 	// The same read against a mailbox this caller does not own must not return

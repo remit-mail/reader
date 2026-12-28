@@ -114,6 +114,7 @@ jobs:
           python3 -c 'import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' \
             .github/workflows/ci.yml .github/workflows/publish.yml \
             .github/workflows/release.yml .github/workflows/release-server.yml \
+            .github/workflows/stage.yml \
             .github/workflows/release-cli.yml .github/workflows/try-cli-arm-mac.yml \
             .github/actions/setup/action.yml
 
@@ -274,7 +275,7 @@ jobs:
   # container — and runs the black-box suite against it. It is the regression
   # gate: a spec that breaks does so on the commit that broke it.
   #
-  # This lane has no packaged edge, so the Caddy and APISIX assertions are
+  # This lane has no packaged edge, so the assertions about Caddy are
   # skipped by name here (packages/e2e/src/stack.ts); `npm run e2e` runs them
   # against the published images.
   #

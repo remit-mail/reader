@@ -62,7 +62,8 @@ The source stack also tells the suite where its SQLite files are
 public surface, so `src/database.ts` opens the files read-only. The last test of
 `account-lifecycle.spec.ts` and `erased-mail.spec.ts` look for an ID in every
 column of every table, and `config-transfer.spec.ts` reads the copy that an import
-keeps of its file. On the image stack the files are inside a volume, and a test
+keeps of its file. `calendar-subscription.spec.ts` writes one row, a subscription
+from before its address was refused. On the image stack the files are inside a volume, and a test
 that needs them is skipped by name.
 
 No surface can lose a file either, so `src/storage.ts` removes the stored text of a
@@ -70,12 +71,12 @@ mail itself, for `sync-warnings.spec.ts`. It works on both stacks: the source st
 says where its files are (`E2E_STORAGE_PATH`), and on the image stack it goes through
 the backend container. Nothing else in the suite reaches past the public surface.
 
-What the source stack does not have is the packaged edge: no Caddy, no APISIX.
+What the source stack does not have is the packaged edge: no Caddy.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.
 Specs that assert something ABOUT the edge therefore have nothing to assert
 against there, and are skipped by name — see `src/stack.ts`, and the annotation
-each skipped test carries in the report. Today that is `gateway.spec.ts`,
-`metrics-not-public.spec.ts`, and the four tests of `mcp-connector.spec.ts` that
+each skipped test carries in the report. Today that is
+`metrics-not-public.spec.ts` and the four tests of `mcp-connector.spec.ts` that
 switch the packaged connector on or off or look for it at the app's own address.
 On this stack the connector always runs, on a port of its own.
 
@@ -122,6 +123,30 @@ way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_MSOAUTH_TOKEN_PORT`, `E2E_MCP_PORT`, `E2E_GOOGLE_PORT`. Setting
 `E2E_DEV_SLOT` instead derives all twelve from the slot name, which is how several
 lanes share one host.
+
+## Against an outside address
+
+`.github/workflows/stage.yml` installs every release on a testing stage and runs the
+suite against it. The same run works from any machine, against any Remit that was
+installed with the manual:
+
+```
+export E2E_ORIGIN=https://remit.example.com
+export E2E_IMAP_PASSWORD=…     # the one password of the test mail server
+npm run e2e:test
+```
+
+- `stage/stage.env` says how the app reaches the test mail servers, and at which local
+  ports the suite does. `stage/docker-compose.yml` opens those ports to the stage.
+- `src/outside.ts` lists the tests that stay on pull requests, and why.
+- The run removes the logins and the mail it made (`global-teardown.ts`).
+- It signs up and signs in more often than a person does. So that Remit needs higher
+  values for `BETTER_AUTH_RATE_LIMIT_SIGN_UP_MAX` and
+  `BETTER_AUTH_RATE_LIMIT_SIGN_IN_MAX` in its `.env`, such as 1000.
+- `first-run.spec.ts` expects a provider in the wizard for a new account, so that Remit
+  also needs the `GOOGLE_OAUTH_*` settings.
+- The log in GitHub is public. It says which test failed and at which line, and never
+  why. To see why, run that test yourself as above.
 
 ## Isolation
 

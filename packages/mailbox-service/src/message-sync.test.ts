@@ -423,6 +423,18 @@ describe("a message the database already holds, sighted in another folder", () =
 		);
 	});
 
+	it("follows a mail that took a \\Deleted mark along to its new folder", async () => {
+		const { uid, message } = await arrive(inbox);
+		imap.store("INBOX", [uid], [MessageSystemFlag.Deleted]);
+		const filed = await serverMove(inbox, uid, receipts);
+		assert.ok(imap.messages("Receipts")[0].flags.includes("\\Deleted"));
+
+		await sync(receipts);
+
+		const row = await store.message.get(message.messageId);
+		assert.deepEqual([row.mailboxId, row.uid], [receipts.mailboxId, filed]);
+	});
+
 	it("holds the watermark when the folder it came from cannot be asked", async () => {
 		const { uid, message } = await arrive(inbox);
 		await serverMove(inbox, uid, junk);

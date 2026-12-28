@@ -231,11 +231,10 @@ export const createAuth = async (
 					window: intEnv("BETTER_AUTH_RATE_LIMIT_SIGN_UP_WINDOW", 60),
 					max: intEnv("BETTER_AUTH_RATE_LIMIT_SIGN_UP_MAX", 5),
 				},
-				// The token endpoint is the hot path: it is polled per session, per
-				// tab, and on every page load, so it needs a far higher ceiling than
-				// a generic auth route. The global bucket keyed by IP otherwise
-				// throttles a legitimate browser — several tabs, or a NAT'd office —
-				// and a throttled mint strands the session in a 401 cascade.
+				// The app sends its cookie and doesn't ask for a token. Scripts, such as
+				// the update of the testing stage, and the browser suite do, and so does
+				// a tab that was opened before the app dropped its token. The scripts can
+				// ask before every call, so the limit is higher than the general one.
 				"/token": {
 					window: intEnv("BETTER_AUTH_RATE_LIMIT_TOKEN_WINDOW", 60),
 					max: intEnv("BETTER_AUTH_RATE_LIMIT_TOKEN_MAX", 300),

@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
-import { baseUrl } from "./src/env.js";
+import { baseUrl, isOutside } from "./src/env.js";
+import { NOT_FROM_OUTSIDE } from "./src/outside.js";
 import { storageStatePath } from "./src/state.js";
 
 /**
@@ -29,5 +30,19 @@ export default defineConfig({
 		trace: "retain-on-failure",
 		screenshot: "only-on-failure",
 	},
+	// A Remit at an outside address (README: Against an outside address). Its
+	// certificate can be Caddy's own, and nothing that a run saw is kept.
+	...(isOutside && {
+		grepInvert: NOT_FROM_OUTSIDE,
+		globalTeardown: "./global-teardown.ts",
+		// A broken release fails nearly every test, and slowly.
+		maxFailures: 25,
+		reporter: process.env.CI ? "./src/public-reporter.ts" : "list",
+		use: {
+			baseURL: baseUrl,
+			storageState: storageStatePath,
+			ignoreHTTPSErrors: true,
+		},
+	}),
 	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

@@ -38,7 +38,7 @@ after(() => {
 });
 
 const SERVICES =
-	"queue backend caddy web apisix imap-worker smtp-worker account-worker updater";
+	"queue backend caddy web imap-worker smtp-worker account-worker updater";
 
 function sandbox(envLines) {
 	const dir = mkdtempSync(join(TMP_ROOT, "remit-mcp-"));

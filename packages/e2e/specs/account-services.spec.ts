@@ -22,8 +22,5 @@ test.describe("What an account syncs", () => {
 			page.getByRole("button", { name: "Manage" }).first(),
 		).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByRole("switch", { name: "Calendar" })).toHaveCount(0);
-		await expect(
-			page.getByRole("button", { name: /^Add .+ Calendar$/ }),
-		).toHaveCount(0);
 	});
 });

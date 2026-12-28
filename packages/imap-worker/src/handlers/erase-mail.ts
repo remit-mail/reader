@@ -109,18 +109,23 @@ const eraseHidden = async (
 	const confirmed = await message.listHidden(mailboxId);
 	for (let at = 0; at < confirmed.length; at += MAILS_PER_ERASE) {
 		const batch = confirmed.slice(at, at + MAILS_PER_ERASE);
-		const { own, unsure, left, isRenumbered } = await look(
-			ctx,
-			account,
-			connection,
-			batch,
-		);
+		const {
+			own: recognised,
+			unsure,
+			left,
+			isRenumbered,
+		} = await look(ctx, account, connection, batch);
 		if (isRenumbered) {
 			await mailbox.update(accountId, mailboxId, {
 				cursorState: MailboxCursorState.cursor_invalid,
 			});
 		}
 		await showAgain(ctx, account, unsure);
+		// A mail that was listed again during the look is no longer confirmed.
+		const hidden = new Set(
+			(await message.listHidden(mailboxId)).map(({ messageId }) => messageId),
+		);
+		const own = recognised.filter(({ messageId }) => hidden.has(messageId));
 		const { erased, unmarked } = await connection.deleteMessages(
 			own.map(({ uid }) => uid),
 		);

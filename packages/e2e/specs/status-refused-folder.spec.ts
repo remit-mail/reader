@@ -16,6 +16,7 @@ import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 const STAMP = Date.now();
 
 test.describe("A folder whose STATUS the server refuses", () => {
+	const path = `Unreadable ${STAMP}`;
 	let run: IsolatedRun;
 	let api: ApiClient;
 
@@ -24,10 +25,12 @@ test.describe("A folder whose STATUS the server refuses", () => {
 		api = new ApiClient(run);
 	});
 
+	// So that the folder can be removed.
+	test.afterAll(() => setServerMailboxOwnerRights(run.imapUser, path, "lrx"));
+
 	test("is marked refused while the other folders keep syncing", async () => {
 		test.setTimeout(240_000);
 
-		const path = `Unreadable ${STAMP}`;
 		const subject = `Arrives beside a refused folder ${STAMP}`;
 
 		await createServerMailbox(run.imapUser, path);
@@ -40,13 +43,20 @@ test.describe("A folder whose STATUS the server refuses", () => {
 
 		await setServerMailboxOwnerRights(run.imapUser, path, "l");
 		await appendMessages(run.imapUser, [{ subject }], "INBOX");
-		await api.triggerSync(run.accountId);
 
+		// Dovecot can still answer once on a connection that Remit had open.
 		const list = await waitFor(
-			() => api.listMailboxes(run.accountId),
+			async () => {
+				await api.triggerSync(run.accountId);
+				return api.listMailboxes(run.accountId);
+			},
 			(boxes) =>
 				boxes.some((box) => box.fullPath === path && box.statusRefused),
-			{ timeoutMs: 120_000, what: `"${path}" to be marked refused` },
+			{
+				intervalMs: 2_000,
+				timeoutMs: 120_000,
+				what: `"${path}" to be marked refused`,
+			},
 		);
 		expect(list.find((box) => box.fullPath === "INBOX")?.statusRefused).toBe(
 			false,

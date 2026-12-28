@@ -84,7 +84,7 @@ const justNow = () => new Date().toISOString();
 const agedBy = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 
 const ALL_SERVICES =
-	"queue backend caddy web apisix imap-worker smtp-worker account-worker";
+	"queue backend caddy web imap-worker smtp-worker account-worker";
 
 // The always-on stack the shipped compose file declares — every service with no
 // `profiles:` key. The stand-in answers `config --services` from that file, so
@@ -93,7 +93,6 @@ const ALL_SERVICES =
 // A service added to the deployment fails the check that compares the two.
 const COMPOSE_ALWAYS_ON = [
 	"account-worker",
-	"apisix",
 	"backend",
 	"caddy",
 	"doctor",
@@ -670,7 +669,9 @@ describe("remit update — the happy path", () => {
 		const commit = box
 			.log()
 			.split("\n")
-			.filter((l) => l.startsWith("compose up -d ") && l.includes("apisix"));
+			.filter(
+				(l) => l.startsWith("compose up -d ") && l.includes("smtp-worker"),
+			);
 		assert.equal(commit.length, 1);
 		assert.ok(commit[0].includes("web"));
 	});
@@ -1020,7 +1021,7 @@ describe("remit update — a container engine older than the release needs", () 
 	});
 });
 
-const RELEASE_ROUTES = `(upstream) {\n\treverse_proxy apisix:9080\n}\n${shippedCaddy("routes.caddy")}`;
+const RELEASE_ROUTES = `(upstream) {\n\treverse_proxy backend:8080\n}\n${shippedCaddy("routes.caddy")}`;
 const RELEASE_MODES = Object.fromEntries(
 	CADDY_FILES.filter((name) => name !== "routes.caddy").map((name) => [
 		name,
@@ -1095,6 +1096,12 @@ function updateFromPreCaddyWrapper(scenario, runId) {
 
 function updateFromWrapperListing(hostAssets, options, runId) {
 	const box = sandbox(options);
+	// BusyBox's timeout, as in the updater, leaves a watcher behind for a moment. It
+	// holds what the wrapper has open, the locks included.
+	writeExecutable(
+		join(box.dir, "bin", "timeout"),
+		'#!/bin/sh\nshift\n"$@"\n_rc=$?\nsleep 1 >/dev/null 2>&1 &\nexit $_rc\n',
+	);
 	const previous = join(box.dir, "previous-remit");
 	writeExecutable(
 		previous,
@@ -2663,7 +2670,7 @@ describe("everything that ran before an update runs again", () => {
 	// it had stopped are down, and the list of them is beside .env.
 	const halfStarted = () => {
 		const box = sandbox({ scenario: { probe: "ok", services: RAN } });
-		stop(box, "web", "apisix", "imap-worker", "backup");
+		stop(box, "web", "imap-worker", "backup");
 		writeFileSync(join(box.deployment, HELD), `${RAN}\n`);
 		return box;
 	};
@@ -3395,7 +3402,9 @@ describe("the updater self-replace survives the wrapper (reader#291)", () => {
 		const held = box
 			.log()
 			.split("\n")
-			.filter((l) => l.startsWith("compose up -d ") && l.includes("apisix"));
+			.filter(
+				(l) => l.startsWith("compose up -d ") && l.includes("smtp-worker"),
+			);
 		assert.equal(held.length, 1);
 		assert.ok(!held[0].includes("updater"));
 	});
@@ -3429,6 +3438,23 @@ describe("an update at a shell replaces the updater", () => {
 		);
 		assert.ok(gateUp >= 0 && gateUp < lines.indexOf("compose up -d updater"));
 		assert.ok(!lines.some((l) => l.startsWith("run updater-recreate")));
+	});
+
+	// Without the policy a server that restarts between the stop of the old one and
+	// the start of the new one boots without an updater.
+	it("lets a boot start the old one until the new one runs", () => {
+		const { lines } = shellUpdate({
+			services: `${ALL_SERVICES} updater`,
+			up_leaves: "updater",
+		});
+		const steps = lines.filter((l) =>
+			/^docker update|^compose (up -d|start) updater$/.test(l),
+		);
+		assert.match(steps[0], /^docker update --restart always cupdater\d+$/);
+		assert.deepEqual(steps.slice(1), [
+			"compose up -d updater",
+			"compose start updater",
+		]);
 	});
 
 	it("says so when that fails, and what to do", () => {
@@ -3521,6 +3547,52 @@ describe("remit update — the images of older versions", () => {
 			for (const tag of OLD) assert.ok(box.versions().includes(tag));
 		});
 	}
+});
+
+describe("remit update — a release that no longer has a service", () => {
+	const image = (name, tag) => `ghcr.io/remit-mail/reader/${name}:${tag}`;
+	const updated = (scenario) => {
+		const box = sandbox({
+			scenario: { services: `${ALL_SERVICES} apisix`, ...scenario },
+		});
+		writeFileSync(
+			join(box.deployment, "docker-compose.sqlite.yml"),
+			readFileSync(COMPOSE, "utf8").replace(
+				/^services:$/m,
+				`services:\n  apisix:\n    image: ${image("apisix", "${REMIT_TAG:-latest}")}\n`,
+			),
+		);
+		const images = [image("apisix", "v1.0.0"), image("backend", "v1.0.0")];
+		writeFileSync(join(box.fake, "images"), `${images.join("\n")}\n`);
+		const result = box.run(["update"]);
+		assert.equal(result.status, 0, result.stderr);
+		return {
+			outcome: box.stateJson().run.outcome,
+			running: box.running().includes("apisix"),
+			container: existsSync(join(box.fake, "cid-apisix")),
+			images: readFileSync(join(box.fake, "images"), "utf8")
+				.split("\n")
+				.filter((line) => line.endsWith(":v1.0.0")),
+		};
+	};
+
+	it("leaves no container and no image of it", () => {
+		assert.deepEqual(updated({ probe: "ok" }), {
+			outcome: "succeeded",
+			running: false,
+			container: false,
+			images: [image("backend", "v1.0.0")],
+		});
+	});
+
+	it("starts it again when the update goes back", () => {
+		assert.deepEqual(updated({ probe: "fail", probe2: "ok" }), {
+			outcome: "rolledBack",
+			running: true,
+			container: true,
+			images: [image("apisix", "v1.0.0"), image("backend", "v1.0.0")],
+		});
+	});
 });
 
 // reader#1048: the pruner ran inside commit_run under `set -eu`, ahead of both
@@ -3983,6 +4055,20 @@ describe("remit status", () => {
 		assert.match(status.stdout, /Updates:\s+up to date/);
 		assert.match(status.stdout, /Update:\s+succeeded/);
 	});
+
+	it("says when the updater is down, and remit restart starts it", () => {
+		const services = `${ALL_SERVICES} updater`;
+		const box = sandbox({
+			operatorShell: true,
+			scenario: { probe: "ok", services, up_leaves: "updater" },
+		});
+		rmSync(join(box.fake, "up-updater"));
+		const down = /^Updater: +not running.*\n.*remit restart$/m;
+		assert.match(box.run(["status"]).stdout, down);
+		const restart = box.run(["restart"]);
+		assert.equal(restart.status, 0, restart.stderr);
+		assert.doesNotMatch(box.run(["status"]).stdout, down);
+	});
 });
 
 // reader#573. install.sh's first update is the only one that runs in the
@@ -4303,7 +4389,9 @@ describe("a stopped box that still holds a database", () => {
 		const commit = box
 			.log()
 			.split("\n")
-			.filter((l) => l.startsWith("compose up -d ") && l.includes("apisix"));
+			.filter(
+				(l) => l.startsWith("compose up -d ") && l.includes("smtp-worker"),
+			);
 		assert.equal(commit.length, 1);
 		const started = commit[0].split(/\s+/);
 		assert.ok(started.includes("scheduler"));

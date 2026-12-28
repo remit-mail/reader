@@ -87,14 +87,10 @@ describe("strayFiles", () => {
 	it("names files in no workspace, which no workspace script reaches", () => {
 		assert.deepEqual(
 			strayFiles(
-				[
-					"packages/backend/src/index.ts",
-					"apisix/generate-config.ts",
-					"e2e/src/api.ts",
-				],
+				["packages/backend/src/index.ts", "docs/example.ts", "e2e/src/api.ts"],
 				workspaces,
 			),
-			["apisix/generate-config.ts", "e2e/src/api.ts"],
+			["docs/example.ts", "e2e/src/api.ts"],
 		);
 	});
 

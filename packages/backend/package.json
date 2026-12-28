@@ -179,6 +179,18 @@
       "types": "./src/config/test-config.ts",
       "default": "./src/config/test-config.ts"
     },
+    "./image-proxy": {
+      "types": "./src/image-proxy.ts",
+      "default": "./src/image-proxy.ts"
+    },
+    "./partition": {
+      "types": "./src/partition.ts",
+      "default": "./src/partition.ts"
+    },
+    "./public-fetch": {
+      "types": "./src/public-fetch.ts",
+      "default": "./src/public-fetch.ts"
+    },
     "./sign-in-cookie-fixture": {
       "types": "./src/handlers/sign-in-cookie-fixture.ts",
       "default": "./src/handlers/sign-in-cookie-fixture.ts"
@@ -343,6 +355,18 @@
       "./content-handler": {
         "types": "./dist/dev-server/content-handler.d.ts",
         "default": "./dist/dev-server/content-handler.js"
+      },
+      "./image-proxy": {
+        "types": "./dist/src/image-proxy.d.ts",
+        "default": "./dist/src/image-proxy.js"
+      },
+      "./partition": {
+        "types": "./dist/src/partition.d.ts",
+        "default": "./dist/src/partition.js"
+      },
+      "./public-fetch": {
+        "types": "./dist/src/public-fetch.d.ts",
+        "default": "./dist/src/public-fetch.js"
       }
     },
     "files": [
@@ -361,7 +385,6 @@
     "serve": "node --import tsx dev-server/server.ts"
   },
   "devDependencies": {
-    "@remit/apisix": "*",
     "@types/express": "^5.0.3",
     "@types/swagger-ui-express": "^4.1.8",
     "esbuild": "^0.28.1",
@@ -391,6 +414,7 @@
     "openapi-backend": "^5.18.0",
     "p-map": "^2.1.0",
     "tldts": "^7.4.9",
+    "undici": "^7.30.1",
     "@types/aws-lambda": "^8.10.162",
     "@remit/logger": ">=0.0.0",
     "@remit/api-openapi-spec": ">=0.0.0"

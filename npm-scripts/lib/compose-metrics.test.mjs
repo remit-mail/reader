@@ -79,27 +79,6 @@ const published = Object.entries(ports).filter(
 	([, entries]) => entries.length > 0,
 );
 
-// Every `route <matcher> {` block and the upstream it proxies to.
-function caddyRoutes(source) {
-	const routes = [];
-	const lines = source.split("\n");
-	for (let index = 0; index < lines.length; index += 1) {
-		const opened = lines[index].match(/^\troute\s*(\S*)\s*\{/);
-		if (!opened) continue;
-		const matcher = opened[1] || "*";
-		const upstreams = [];
-		for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
-			if (/^\t\}/.test(lines[cursor])) break;
-			const proxy = lines[cursor].match(/reverse_proxy\s+(\S+)/);
-			if (proxy) upstreams.push(proxy[1]);
-		}
-		routes.push({ matcher, upstreams });
-	}
-	return routes;
-}
-
-const routes = caddyRoutes(ROUTES);
-
 describe("the metrics endpoint is not published to the host", () => {
 	it("leaves caddy the only service reachable off the host", () => {
 		const reachable = published
@@ -163,29 +142,6 @@ describe("the observability profile binds loopback and nothing else", () => {
 	});
 });
 
-describe("the observability profile is not reachable through Caddy", () => {
-	it("routes to no observability upstream", () => {
-		for (const { matcher, upstreams } of routes) {
-			for (const upstream of upstreams) {
-				const host = upstream.split(":")[0];
-				assert.ok(
-					!["dozzle", "victoriametrics"].includes(host),
-					`caddy routes ${matcher} to ${host}`,
-				);
-			}
-		}
-	});
-
-	it("routes no path that reads as one of their UIs", () => {
-		for (const { matcher } of routes) {
-			assert.ok(
-				!/vmui|dozzle/.test(matcher),
-				`caddy routes ${matcher}, which reaches an observability UI`,
-			);
-		}
-	});
-});
-
 // The scrape list is the second half of "is it actually being collected": a
 // target silently dropped from this file is a signal that stops existing without
 // anything failing.
@@ -218,50 +174,15 @@ describe("VictoriaMetrics scrapes every service that owns a signal", () => {
 	});
 });
 
-describe("the metrics endpoint is not reachable through Caddy", () => {
-	it("declares at least the routes this suite reasons about", () => {
-		assert.ok(routes.length >= 5, "expected the routing table to be parsed");
-	});
-
-	it("routes no path containing /metrics", () => {
-		for (const { matcher } of routes) {
-			assert.ok(
-				!matcher.includes("metrics"),
-				`caddy routes ${matcher}, which reaches /metrics`,
-			);
-		}
-	});
-
-	it("sends anything unmatched to the static web server, which serves no metrics", () => {
-		const fallback = routes.at(-1);
-		assert.equal(fallback.matcher, "*");
-		assert.deepEqual(fallback.upstreams, ["web:8080"]);
-	});
-
-	it("proxies to the backend only on the signed-URL paths, never /metrics", () => {
-		const backendRoutes = routes.filter(({ upstreams }) =>
-			upstreams.some((upstream) => upstream.startsWith("backend:")),
-		);
-		// The two that carry their own authority in the URL and so cannot go
-		// through the edge's bearer gate: content out, an attachment upload in.
-		// Every other backend path is reached through apisix.
-		assert.deepEqual(
-			backendRoutes.map(({ matcher }) => matcher),
-			["/content/*", "/outbox-upload/*"],
-		);
-	});
-
-	it("never proxies to a worker or to the queue sidecar", () => {
-		const workers = ["imap-worker", "smtp-worker", "account-worker", "queue"];
-		for (const { matcher, upstreams } of routes) {
-			for (const upstream of upstreams) {
-				const host = upstream.split(":")[0];
-				assert.ok(
-					!workers.includes(host),
-					`caddy routes ${matcher} to ${host}`,
-				);
-			}
-		}
+// That Caddy refuses the backend's own /metrics is in caddy-routes.test.mjs.
+describe("what Caddy can reach", () => {
+	it("is no worker, no queue and no observability UI", () => {
+		const upstreams = [...ROUTES.matchAll(/reverse_proxy (\S+)/g)];
+		assert.deepEqual([...new Set(upstreams.map((match) => match[1]))].sort(), [
+			"backend:8080",
+			"mcp:8080",
+			"web:8080",
+		]);
 	});
 });
 

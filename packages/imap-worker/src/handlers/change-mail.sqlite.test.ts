@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
+import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
 import {
 	endLostChanges,
 	eraseMails,
@@ -562,6 +564,22 @@ describe("a change whose job was lost", () => {
 		assert.deepEqual(s.jobs(), []);
 	});
 
+	it("erases no mail that is shown again while the job is at work", async () => {
+		const s = await setup();
+		const m = await s.w.unnamedMessage(s.trash);
+		// The server added a header, so the job reads the whole mail to recognise it.
+		const filed = Buffer.concat([Buffer.from("X-Filed: 1\r\n"), unnamedMail()]);
+		s.w.imap.expunge("Trash", m.uid);
+		s.w.imap.deliver("Trash", filed, { uid: m.uid });
+		await s.erase(s.trash, m);
+		s.w.imap.onFetchBody = async () => {
+			await end(s, Date.now());
+		};
+		await s.settle();
+		assert.deepEqual(s.w.imap.uids("Trash"), [1]);
+		assert.equal(await s.place(m), "Trash/1 listed in Trash");
+	});
+
 	it("keeps an erase waiting while a bulk job sends its moves again", async () => {
 		const s = await setup();
 		const erased = await s.w.message(s.trash);
@@ -642,5 +660,83 @@ describe("a folder that is being deleted", () => {
 		assert.deepEqual(await s.move(out, s.archive), []);
 		assert.deepEqual(await s.move(into, s.projects), []);
 		assert.equal(await s.place(into), "INBOX/1 listed in INBOX");
+	});
+});
+
+describe("the update", () => {
+	/** How the release before this one wrote a change that waits. */
+	const waitInOldForm = (
+		m: SeededMessage,
+		status: "moving" | "deleting",
+		{
+			from,
+			to,
+			listedIn = to,
+		}: Record<"from" | "to", MailboxItem> & {
+			listedIn?: MailboxItem;
+		},
+	) => {
+		const database = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		database.exec(`
+			UPDATE message SET status = '${status}', mailbox_id = '${to.mailboxId}',
+				original_mailbox_id = '${from.mailboxId}', original_uid = uid
+			WHERE message_id = '${m.messageId}';
+			UPDATE thread_message SET mailbox_id = '${listedIn.mailboxId}',
+				is_deleted = ${status === "deleting" ? 1 : 0}
+			WHERE message_id = '${m.messageId}';
+		`);
+		database.close();
+	};
+
+	it("makes each move that waited, and no erase", async () => {
+		const s = await setup();
+		const { w, inbox, archive, projects, trash } = s;
+		const { accountId } = w.account;
+		const gone = await w.folder("Gone");
+		const filed = await w.message(inbox);
+		const cutOff = await w.message(inbox);
+		const made = await w.message(inbox);
+		const erased = await w.message(trash);
+		const lost = await w.message(gone);
+		waitInOldForm(filed, "moving", { from: inbox, to: projects });
+		waitInOldForm(cutOff, "moving", {
+			from: inbox,
+			to: trash,
+			listedIn: inbox,
+		});
+		waitInOldForm(made, "moving", { from: inbox, to: projects });
+		moveElsewhere(s, made, "INBOX", "Projects");
+		waitInOldForm(erased, "deleting", { from: trash, to: trash });
+		await w.client.mailbox.deleteOnceEmpty(gone);
+		waitInOldForm(lost, "moving", { from: gone, to: projects });
+
+		store.runMigration(
+			"mail",
+			"20261227211956_mail_stands_where_the_server_has_it",
+		);
+		const isReadAgain = async ({ mailboxId }: MailboxItem) =>
+			(await w.client.mailbox.get(accountId, mailboxId)).cursorState ===
+			"cursor_invalid";
+		assert.equal(await isReadAgain(archive), false);
+		for (const folder of [inbox, projects, trash]) {
+			assert.ok(await isReadAgain(folder));
+			await w.sync(folder.mailboxId);
+		}
+		await s.settle();
+
+		assert.equal(await s.place(filed), "Projects/2 listed in Projects");
+		assert.equal(await s.place(cutOff), "Trash/2 listed in Trash");
+		assert.equal(await s.place(made), "Projects/1 listed in Projects");
+		assert.equal(await s.place(lost), "gone");
+		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
+		assert.equal(w.imap.commands("MOVE").length, 2);
+		assert.deepEqual(w.imap.uids("INBOX"), []);
+		for (const m of [filed, cutOff, made, erased]) {
+			assert.equal(await s.notMade(m), "none");
+			assert.equal((await w.row(m.messageId))?.status, "active");
+		}
 	});
 });

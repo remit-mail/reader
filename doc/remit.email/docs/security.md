@@ -9,7 +9,7 @@ Reader's security model starts from where it runs: your box, your mailbox, your 
 
 ## The boundary
 
-One origin serves everything. Caddy terminates TLS and publishes the only host ports; the backend checks every API request for a sign-in, as a session cookie or an identity JWT. A change that comes with only the cookie must also come from a page on that origin. The stack pins sessions and tokens to that one origin.
+One origin serves everything. Caddy terminates TLS and publishes the only host ports; the backend checks every API request for a sign-in, as a session cookie or an identity JWT. A change that comes with only the cookie must also come from a page on that origin. The same goes for the answer when you allow an app or the command line. The stack pins sessions and tokens to that one origin.
 
 Sign-up is open only as long as you leave it open. The intended shape is: create your account, then set `SELF_SIGN_UP_ENABLED=false`.
 

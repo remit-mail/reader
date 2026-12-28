@@ -2,7 +2,7 @@
  * The client's recovery from an expired bearer, proven against a stubbed
  * `fetch` so the behaviour is checked without a running deployment.
  *
- * The gateway-verified token lives 15 minutes; a saturated run outlasts it and
+ * The token lives 15 minutes; a saturated run outlasts it and
  * every request after expiry comes back 401. The client re-mints once through
  * the sign-in path and replays — and only on a 401.
  */

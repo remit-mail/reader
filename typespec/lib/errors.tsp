@@ -65,7 +65,8 @@ model RequestValidationDetail {
   when what came back is not a calendar, or is one that can't be read, for example
   because it broke off halfway, so trying again can help, or `several_calendars`.
   An older server sends no `details` with it, and a newer one may send another
-  reason. The outbox answers `mail_sync_off` to a
+  reason. `invalid_subscription_url` has `address_refused` in `details.reason`
+  when this server doesn't fetch from that address. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the
   account in `details.accountId`, and `forward_original_missing` to a send of a
   forward that does not have its whole original in it, with the id of the original in

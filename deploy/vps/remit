@@ -98,8 +98,10 @@ GATE_BUDGET_SECONDS="${REMIT_UPDATE_GATE_BUDGET:-300}"
 GATE_PROBE_INTERVAL="${REMIT_UPDATE_PROBE_INTERVAL:-2}"
 
 # Nothing is served and no worker runs between the stop and the verdict, so
-# nothing is written, sent, purged or indexed in the window. volume-init joins
-# by depends_on whether or not it is named.
+# nothing is written, sent, purged or indexed in the window. It is why `web` is
+# not in here: Caddy lets nothing through to the backend before `web` is up
+# (caddy/routes.caddy). volume-init joins by depends_on whether or not it is
+# named.
 GATE_SET="queue migrate backend"
 
 # Scoped for gate conditions 2 and 3: migrate and volume-init are one-shots that
@@ -650,24 +652,18 @@ apply() {
 		die "docker compose up failed (see above)"
 	fi
 	check_migrate
-	refresh_gateway
-}
-
-# The gateway keeps the address it looked up for the backend, and a container
-# that stops and starts can get another one while its old address goes to another
-# service. Compose restarts the gateway only when it makes the backend again, so
-# one that is older than the backend's last start is restarted here (reader#2069).
-refresh_gateway() {
-	if awk -v g="$(started_at apisix)" -v b="$(started_at backend)" 'BEGIN { exit !(g "" < b "") }'; then
-		compose restart apisix || die "the gateway could not be restarted (see above)"
+	# Where a replacement of the updater was cut off there are two containers, and
+	# `up` tidies them into one that it doesn't start.
+	if updater_is_down; then
+		compose start updater || die "the updater could not be started (see above)"
 	fi
 }
 
 # Whether the app answers, asked the way Caddy asks it. Docker's word alone is
-# not enough: a gateway that was healthy stays so for ten failed checks.
+# not enough: a backend that was healthy stays so for ten failed checks.
 app_answers() {
-	compose up -d --no-deps --wait apisix &&
-		compose exec -T caddy wget -q -T 5 -O /dev/null http://apisix:9080/health
+	compose up -d --no-deps --wait backend web &&
+		compose exec -T caddy wget -q -T 5 -O /dev/null http://backend:8080/health
 }
 
 # A command that starts services would start them in the middle of an update, so
@@ -714,7 +710,7 @@ cmd_restart() {
 	if ! app_answers; then
 		report_profiles_gone
 		report_profiles_down
-		die "the services were started, but the app does not answer (see above). Look at '$PROG logs apisix' and '$PROG logs backend'."
+		die "the services were started, but the app does not answer (see above). Look at '$PROG logs backend' and '$PROG logs web'."
 	fi
 	report_serving
 	printf 'Configuration in %s/.env is live.\n' "$REMIT_DIR"
@@ -1073,6 +1069,10 @@ cmd_status() {
 	else
 		report_check "$UPDATE_CHECK_JSON"
 		report_last_run "$UPDATE_RUN_JSON"
+	fi
+	if updater_is_down; then
+		printf 'Updater:   not running, so the app offers no new updates and installs none\n'
+		printf '           Start it with: %s restart\n' "$PROG"
 	fi
 	printf '\n'
 	compose ps
@@ -1468,8 +1468,13 @@ lock_acquire() {
 Install util-linux (or busybox's flock) and try again."
 	# A shell and the updater each have a STATE_DIR. The deployment directory is
 	# the one place both can lock.
-	exec 7<"$REMIT_DIR"
-	flock -n 7 || die "$UPDATE_RUNNING"
+	# The previous release's wrapper handed this run over with fd 7 still held.
+	# Opening it again would lose to a helper that outlives its command for a
+	# moment and holds it too, as BusyBox's timeout leaves behind.
+	if [ -z "${REMIT_UPDATE_HANDOFF:-}" ] || ! flock -n 7 2>/dev/null; then
+		exec 7<"$REMIT_DIR"
+		flock -n 7 || die "$UPDATE_RUNNING"
+	fi
 	# A brief guard serialises acquisition and any reclaim, so two starts that both
 	# find a dead holder cannot both break the lock. It is dropped the moment the
 	# run's own lock (fd 9) is held — fd 9 is what carries mutual exclusion for the
@@ -1980,6 +1985,14 @@ updater_state_file() {
 		-c "cat /state/$1 2>/dev/null || true" 2>/dev/null
 }
 
+updater_runs() {
+	compose ps --services --status running 2>/dev/null | grep -qx updater
+}
+
+updater_is_down() {
+	compose config --services 2>/dev/null | grep -qx updater && ! updater_runs
+}
+
 # The write side of that same reach. A check asked for at a host shell has to
 # happen where its answer is read — check.json on the state volume, state.json
 # on the control seam the backend reads — and neither of those is the directory
@@ -1999,7 +2012,7 @@ updater_state_file() {
 # install.sh runs quiet and prints its own summary, and a second voice from
 # inside the container is not part of it.
 updater_check() {
-	if ! compose ps --services --status running 2>/dev/null | grep -qx updater; then
+	if ! updater_runs; then
 		die "update: the updater is not running, so a check asked for here would land where nothing reads it. Start the stack with '$PROG restart', then run '$PROG update --check' again."
 	fi
 	capped_run "$HELPER_RUN_TIMEOUT" docker compose \
@@ -2564,14 +2577,15 @@ prune_images() {
 	_pi_old=""
 	for _pi in $_pi_all; do
 		_pi_tag=${_pi##*:}
-		case "$_pi_tag" in "$RUN_FROM" | "$RUN_TARGET") continue ;; esac
 		[ "$_pi_tag" = latest ] || version_valid "$_pi_tag" || continue
-		# The compose file no longer lists an image that a release dropped. On a
-		# fork, the path in front of the name can hold the owner's other programs.
-		case "$_pi" in
-		ghcr.io/remit-mail/reader/*) ;;
-		*) printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}" || continue ;;
-		esac
+		# The compose file no longer lists an image that a release dropped, so that
+		# one goes at once. On a fork, the path in front of the name can hold the
+		# owner's other programs.
+		if printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}"; then
+			case "$_pi_tag" in "$RUN_FROM" | "$RUN_TARGET") continue ;; esac
+		else
+			case "$_pi" in ghcr.io/remit-mail/reader/*) ;; *) continue ;; esac
+		fi
 		if printf '%s\n' "$HELPER_IMAGE" "$_pi_used" | grep -qxF "$_pi"; then continue; fi
 		_pi_old="$_pi_old $_pi"
 	done
@@ -2716,8 +2730,8 @@ gate_running() {
 }
 
 # Condition 3. Services without a healthcheck report none and pass; the
-# healthchecks that make this more than "the port answers" are on backend,
-# apisix and web.
+# healthchecks that make this more than "the port answers" are on queue and
+# backend.
 gate_healthy() {
 	for _svc in $GATE_SERVICES; do
 		_cid=$(service_cid "$_svc")
@@ -2737,10 +2751,10 @@ gate_healthy() {
 	return 0
 }
 
-# Condition 4. The backend directly: APISIX is held down for the whole window,
-# so there is nothing else to ask. Joining the backend's own network namespace
-# avoids having to know what the compose network is called, and fails by itself
-# when the backend has no container.
+# Condition 4. The backend directly: Caddy lets nothing through to it before the
+# web server is up, and that is held down for the whole window. Joining the
+# backend's own network namespace avoids having to know what the compose network
+# is called, and fails by itself when the backend has no container.
 #
 # --entrypoint wget, always, and the id resolved here rather than captured
 # earlier: without the explicit entrypoint the updater image runs its own
@@ -2960,6 +2974,9 @@ start_gate_set() {
 # The gate has already spoken by the time this runs and its verdict stands: the
 # tag and the database are in place, and only the app plane is missing. So this
 # fails with what is missing in HELD_DOWN, and the caller says what to do.
+#
+# A service that this version no longer has goes here and not sooner, because an
+# update that fails starts it again.
 HELD_DOWN=""
 
 start_held_back() {
@@ -2968,7 +2985,7 @@ start_held_back() {
 	fi
 	RUN_SERVICES=$(known_services "$RUN_SERVICES")
 	# shellcheck disable=SC2086 # the recorded service list, split on purpose
-	compose up -d $RUN_SERVICES || true
+	compose up -d --remove-orphans $RUN_SERVICES || true
 	HELD_DOWN=$(stopped_among "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")")
 	[ -z "$HELD_DOWN" ] || return 1
 	profile_hold_write ""
@@ -3009,6 +3026,16 @@ updater_handoff_field() {
 	' "$STATE_DIR/updater-handoff"
 }
 
+# Replaces the updater and starts it. Compose stops the old one before it starts
+# the new one, and Docker starts a container that was stopped only under `always`
+# when the server boots. So the old one gets that first: a server that restarts
+# halfway then has an updater. The new one has the policy of the compose file.
+# `up` alone is not enough after such a restart, for the reason in apply.
+updater_swap() {
+	_us_compose="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env'"
+	printf '%s' "$_us_compose ps -q updater | xargs -r docker update --restart always >/dev/null; $_us_compose up -d updater && $_us_compose start updater"
+}
+
 # The detached container recreates the updater and, on success, drops the done
 # marker on the shared state volume — /state here is the same storage the updater
 # reads as STATE_DIR, so the marker lands where a later boot recover looks. The
@@ -3017,7 +3044,7 @@ updater_handoff_field() {
 # Only inside the updater: the helper image there carries a docker command, and
 # the one a shell falls back to does not.
 launch_updater_recreate() {
-	_ur_script="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env' up -d updater && : >/state/updater-handoff.done"
+	_ur_script="$(updater_swap) && : >/state/updater-handoff.done"
 	UPDATER_RECREATE_ISSUED=1
 	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm --security-opt label=disable \
 		-v "$DOCKER_SOCKET:/var/run/docker.sock" \
@@ -3032,7 +3059,7 @@ launch_updater_recreate() {
 recreate_updater() {
 	compose config --services 2>/dev/null | grep -qx updater || return 0
 	if [ -z "${REMIT_UPDATE_STATE_DIR:-}" ]; then
-		compose up -d updater
+		sh -c "$(updater_swap)"
 		return
 	fi
 	updater_handoff_write
@@ -3052,14 +3079,12 @@ replace_updater() {
 }
 
 # Run at boot, after recover_run. A handoff left from a previous boot means the
-# updater's own last act was to hand its recreate to a detached helper; that this
-# fresh updater is running to read it is itself proof the recreate reached a
-# started container. A done marker confirms the helper saw compose succeed. With
-# neither — the helper never recorded success — the recreate is re-issued so the
-# service matches its definition, then the handoff is cleared; a later boot
-# re-running this finds nothing to do. Skipped when this same boot just issued a
-# handoff of its own (a recovered run that committed), which has nothing prior to
-# verify.
+# updater's own last act was to hand its recreate to a detached helper. A done
+# marker confirms the helper saw compose succeed. Without one the recreate is
+# re-issued so the service matches its definition, then the handoff is cleared; a
+# later boot re-running this finds nothing to do. Skipped when this same boot just
+# issued a handoff of its own (a recovered run that committed), which has nothing
+# prior to verify.
 verify_updater_handoff() {
 	[ "$UPDATER_RECREATE_ISSUED" = "1" ] && return 0
 	[ -f "$STATE_DIR/updater-handoff" ] || return 0

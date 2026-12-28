@@ -69,7 +69,6 @@ const count = (subjects: string[], subject: string): number =>
 const HIGHEST = {
 	openTheApp: {
 		"GET /auth/get-session": 1,
-		"GET /auth/token": 1,
 		"GET /calendar-changes": 1,
 		"GET /config": 1,
 		"GET /me/quarantine": 1,
@@ -91,6 +90,8 @@ const HIGHEST = {
 	comeBackToNewMailInTwoAccounts: {
 		"GET /outbox": 1,
 		"GET /sidebar": 1,
+		// Where Remit can update itself, this comes back by the clock.
+		"GET /system/update": 1,
 		"GET /threads": 1,
 		"GET /threads (count)": 1,
 		"GET /threads/{id}/messages": 1,
@@ -153,10 +154,13 @@ test.describe("Long conversations, searches and the count of requests", () => {
 
 	/**
 	 * The unread number beside the unified inbox. It is asked for last, together
-	 * with the sidebar, and moves only with the answer, so a step ends here.
+	 * with the sidebar, and moves only with the answer, so a step ends here. On a
+	 * busy server the answer to a move of a hundred mails takes some seconds.
 	 */
 	const expectUnread = (unread: number): Promise<void> =>
-		expect(folderLink("inbox")).toHaveText(`Unified inbox${unread}`);
+		expect(folderLink("inbox")).toHaveText(`Unified inbox${unread}`, {
+			timeout: 20_000,
+		});
 
 	/** Off the list: a row under the pointer has its mail read ahead. */
 	const restPointer = (): Promise<void> => page.mouse.move(0, 0);
@@ -361,7 +365,7 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			FOLDER,
 			(subjects) => count(subjects, subject) === LONGER,
 			{
-				timeoutMs: 20_000,
+				timeoutMs: 45_000,
 				what: "every mail of the longer conversation to move",
 			},
 		);

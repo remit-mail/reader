@@ -45,6 +45,7 @@
     "tsx": "*"
   },
   "dependencies": {
+    "@better-auth/core": "^1.7.27",
     "@remit/logger": ">=0.0.0",
     "better-auth": "^1.7.27",
     "drizzle-orm": "1.0.0-rc.5",
