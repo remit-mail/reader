@@ -15,10 +15,6 @@ import {
 	getStorageService,
 	sqsFanoutQueues,
 } from "../config.js";
-import {
-	type DeletionCapabilities,
-	getDeletionCapabilities,
-} from "../deletion-capabilities.js";
 import type { AccountFanoutEvent, AccountFinalizeEvent } from "../events.js";
 import { processAccountFanoutEvent } from "../process.js";
 import { processAccountDelete } from "./account-delete.js";
@@ -30,7 +26,6 @@ installNodeLogger();
 export interface ProcessAccountFanoutDeps {
 	queues: FanoutQueues;
 	services?: CascadeServices;
-	signOut?: DeletionCapabilities["signOut"];
 }
 
 export const processAccountFanout = async (
@@ -75,7 +70,6 @@ export const processAccountFanout = async (
 
 	await processAccountDelete(event, log, {
 		services,
-		signOut: deps.signOut ?? (await getDeletionCapabilities()).signOut,
 		enqueueFinalize,
 	});
 };

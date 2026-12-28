@@ -13,12 +13,9 @@ const buildServices = (): CascadeServices =>
 		messageService: { listByAccounts: async () => ({ items: [] }) },
 	}) as unknown as CascadeServices;
 
-const signOut = async () => {};
-
 const deleteEvent: AccountDeleteEvent = {
 	type: "AccountDelete",
 	accountConfigId: "cfg-1",
-	userId: "user-1",
 };
 
 describe("processAccountFanout on account delete", () => {
@@ -28,7 +25,6 @@ describe("processAccountFanout on account delete", () => {
 		await processAccountFanout(deleteEvent, noopLogger, {
 			queues: { accountFinalize },
 			services: buildServices(),
-			signOut,
 		});
 
 		assert.deepEqual(
@@ -49,7 +45,7 @@ describe("processAccountFanout on a removed mailbox", () => {
 				accountConfigId: "cfg-1",
 			},
 			noopLogger,
-			{ queues: { accountFinalize }, services: buildServices(), signOut },
+			{ queues: { accountFinalize }, services: buildServices() },
 		);
 
 		assert.deepEqual(

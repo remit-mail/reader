@@ -1,35 +1,26 @@
 import { randomUUID } from "node:crypto";
+import {
+	mcp_device_code,
+	mcp_oauth_access_token,
+	mcp_oauth_client,
+	mcp_oauth_consent,
+	mcp_oauth_refresh_token,
+	mcp_session,
+} from "@remit/drizzle-service/schema-sets/mcp";
 import type { Db } from "@remit/drizzle-service/sqlite";
 import { logger } from "@remit/logger";
 import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { AuditAction, AuditRecord } from "./constants.js";
 import {
 	auth_session,
 	auth_user,
+	auth_verification,
 	identity_audit_event,
 } from "./schema/auth-schema-sqlite.js";
 
 export const HOST_CLIENT_IP = "host";
 
 const AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
-
-// The MCP connector's tables share the app database. auth-service cannot depend
-// on mcp-server, so the four columns a revocation writes are declared here.
-const mcp_oauth_consent = sqliteTable("mcp_oauth_consent", {
-	userId: text("user_id"),
-});
-const mcp_oauth_access_token = sqliteTable("mcp_oauth_access_token", {
-	userId: text("user_id"),
-	revoked: integer("revoked", { mode: "timestamp_ms" }),
-});
-const mcp_oauth_refresh_token = sqliteTable("mcp_oauth_refresh_token", {
-	userId: text("user_id"),
-	revoked: integer("revoked", { mode: "timestamp_ms" }),
-});
-const mcp_session = sqliteTable("mcp_session", {
-	userId: text("user_id"),
-});
 
 export type IdentityDb = Db;
 
@@ -157,6 +148,30 @@ export const revokeUser = (store: IdentityStore, userId: string): void => {
 		.run();
 	db.delete(mcp_session).where(eq(mcp_session.userId, userId)).run();
 };
+
+/**
+ * Deletes what a person signs in with, and every app that was connected through
+ * it. The sessions and the password go with the row of the person. Audit records
+ * stay until their own end. A sign-in that is already gone is fine.
+ */
+export const deleteSignIn = (store: IdentityStore, userId: string): void =>
+	store.immediate(() => {
+		const { db } = store;
+		for (const table of [
+			mcp_session,
+			mcp_oauth_client,
+			mcp_oauth_refresh_token,
+			mcp_oauth_access_token,
+			mcp_oauth_consent,
+			mcp_device_code,
+		]) {
+			db.delete(table).where(eq(table.userId, userId)).run();
+		}
+		db.delete(auth_verification)
+			.where(eq(auth_verification.value, userId))
+			.run();
+		db.delete(auth_user).where(eq(auth_user.id, userId)).run();
+	});
 
 const revokeEveryone = (store: IdentityStore): void => {
 	const { db } = store;

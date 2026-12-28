@@ -114,6 +114,7 @@ const mailIn = async (
 				}),
 				operator: async () => false,
 				connectedApps: async () => null,
+				deleteSignIn: null,
 			},
 			"text-test",
 		);

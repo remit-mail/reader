@@ -3,6 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Auth } from "./auth.js";
 import {
 	applySignInSwitch,
+	deleteSignIn,
 	HOST_CLIENT_IP,
 	type IdentityStore,
 	revokeUser,
@@ -19,6 +20,7 @@ export interface PeopleAdmin {
 	/** The reset link, or undefined when no account has this email. */
 	resetByEmail(email: string): Promise<string | undefined>;
 	applySignInSwitch(signInEnabled: boolean): void;
+	deleteSignIn(userId: string): void;
 	close(): void;
 }
 
@@ -129,6 +131,8 @@ export const createPeopleDirectory = async (
 
 		applySignInSwitch: (signInEnabled) =>
 			applySignInSwitch(store, signInEnabled),
+
+		deleteSignIn: (userId) => deleteSignIn(store, userId),
 
 		close: () => store.close(),
 	};

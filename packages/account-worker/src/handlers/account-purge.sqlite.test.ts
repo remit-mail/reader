@@ -70,7 +70,6 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 			purgeQueue: queue.grouped,
 			capabilities: {
 				assertReady: async () => {},
-				signOut: async () => {},
 				invalidateContent,
 				deleteStoragePrefix,
 				cascadeDelete,

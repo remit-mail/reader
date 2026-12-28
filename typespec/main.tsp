@@ -42,14 +42,15 @@ namespace RemitApi {
 
   @route("/me")
   namespace MeOperations {
-    @doc("Request full erasure of the current user's account and all associated data. Calendar changes that have not reached the provider are erased with it, and nothing changes at the provider. Asking again while the erasure runs is fine.")
+    @doc("Request full erasure of the current user's account and all associated data. Calendar changes that have not reached the provider are erased with it, and nothing changes at the provider. The sign-in is deleted in the request, and the rest is erased after it. A request that failed can be sent again.")
     @extension("x-remit-scope", "account")
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
     @delete
     op deleteMe(@body body: DeleteMeInput):
       | DeleteAccountConfigResponse
       | ValidationError
-      | UnauthorizedError;
+      | UnauthorizedError
+      | ForbiddenError;
 
     @doc("List senders you often have mail with who aren't VIP yet, at most 10. The ones with the most mail and answers come first (`replyCount` + `inboundCount`), and then the ones who wrote last (`lastInboundAt`).")
     @extension("x-remit-scope", "mail:read")

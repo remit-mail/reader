@@ -24,14 +24,13 @@ const removalMark = async (
 
 export interface AccountDeleteDeps {
 	services: CascadeServices;
-	signOut: DeletionCapabilities["signOut"];
 	enqueueFinalize: (event: AccountDeleteFinalizeEvent) => Promise<void>;
 }
 
 export const processAccountDelete = async (
 	event: AccountDeleteEvent,
 	log: Logger,
-	{ services, signOut, enqueueFinalize }: AccountDeleteDeps,
+	{ services, enqueueFinalize }: AccountDeleteDeps,
 ): Promise<void> => {
 	const { accountConfigId } = event;
 	if ((await removalMark(accountConfigId, services)) === undefined) {
@@ -39,7 +38,6 @@ export const processAccountDelete = async (
 		return;
 	}
 
-	await signOut(event.userId, log);
 	await enqueueFinalize({ type: "FinalizeAccountDelete", accountConfigId });
 	log.info({ accountConfigId }, "Enqueued finalize event");
 };
