@@ -92,7 +92,6 @@ import "./CalendarComponentSet.tsp";
 import "./CalendarSource.tsp";
 import "./CalendarChangeKind.tsp";
 import "./CalendarChangeState.tsp";
-import "./CalendarChangeChoice.tsp";
 import "./CalendarEventStatus.tsp";
 import "./CalendarTransparency.tsp";
 import "./CalendarParticipation.tsp";

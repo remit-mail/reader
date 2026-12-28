@@ -10,11 +10,10 @@ import type {
 import {
 	CalendarEventStatus,
 	CalendarParticipation,
-	CalendarSource,
 	CalendarTransparency,
 } from "@remit/domain-enums";
-import { isConnected, organizedElsewhere, selfIn } from "./connected.js";
 import { expandCalendarWindow } from "./expand.js";
+import { kindOf, organizedElsewhere, selfIn } from "./kinds.js";
 import { type ParsedCalendar, parseCalendar } from "./parse.js";
 import { participationBySlot } from "./participation.js";
 import { toOffsetIso, toUtcIso } from "./time.js";
@@ -188,7 +187,9 @@ const drawnOnce = async (
 	objects: CalendarObjectItem[],
 ): Promise<CalendarObjectItem[]> => {
 	const connected = collections
-		.filter((one) => isConnected(one) && one.subscriptionEnabled)
+		.filter(
+			(one) => kindOf(one).addressOf(one) !== null && one.subscriptionEnabled,
+		)
 		.map((one) => one.calendarId);
 	const inConnected = connected.includes(calendarId);
 	const asked = inConnected
@@ -226,8 +227,8 @@ const readWindow = async (
 	const work = new CalendarWork(VIEW_WORK);
 	// The reader's own calendars come first, so a feed never spends their share.
 	const ownFirst = [
-		...collections.filter(({ source }) => source !== CalendarSource.Subscribed),
-		...collections.filter(({ source }) => source === CalendarSource.Subscribed),
+		...collections.filter((one) => !kindOf(one).drawnLast),
+		...collections.filter((one) => kindOf(one).drawnLast),
 	];
 	for (const collection of ownFirst) {
 		// Both reads are bounded by the window: the occurrence rows that start in

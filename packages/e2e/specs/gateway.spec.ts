@@ -1,17 +1,57 @@
 /**
- * The gateway is the deployment's only defence in front of the API: if it stops
- * demanding a token, every other guarantee in this suite is decoration.
+ * What a caller has to show before the API answers. If it stops asking, every
+ * other guarantee in this suite is decoration.
  */
+import type { Page } from "@playwright/test";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
 import { imageStackOnly } from "../src/stack.js";
 
+const browserFetch = (
+	page: Page,
+	path: string,
+	init?: { method: string; headers: Record<string, string>; body: string },
+): Promise<number> =>
+	page.evaluate(async ([url, options]) => (await fetch(url, options)).status, [
+		path,
+		init,
+	] as const);
+
+test("a browser with only the session cookie reads and writes, and a page elsewhere can't write with it", async ({
+	page,
+	context,
+}) => {
+	// Only the check of a document: nothing is written.
+	const write = {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ mode: "validate", document: {} }),
+	};
+	await page.goto("/");
+
+	expect(await browserFetch(page, "/api/config")).toBe(200);
+	expect(await browserFetch(page, "/api/config/import", write)).toBe(200);
+
+	const cookies = await context.cookies(baseUrl);
+	const fromElsewhere = await fetch(`${baseUrl}/api/config/import`, {
+		...write,
+		headers: {
+			...write.headers,
+			cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
+			origin: "https://elsewhere.example",
+		},
+	});
+	expect(fromElsewhere.status).toBe(403);
+
+	await context.clearCookies();
+	expect(await browserFetch(page, "/api/config")).toBe(401);
+});
+
 test.describe("API gateway", () => {
-	// The gateway is a property of the packaged deployment: Caddy in front,
-	// APISIX gating every business route on the JWT. The source-built stack
-	// serves the browser from vite and proxies to the backend directly, so
-	// there is no gateway there to answer for — a pass would be the backend's
-	// own behaviour wearing this suite's name.
+	// The gateway is a property of the packaged deployment: Caddy in front, then
+	// APISIX. The source-built stack serves the browser from vite and proxies to
+	// the backend directly, so a pass there says nothing about the way through
+	// the gateway.
 	imageStackOnly(
 		"there is no Caddy/APISIX edge in front of the source-built stack",
 	);

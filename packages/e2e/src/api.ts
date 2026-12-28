@@ -16,7 +16,6 @@ import type {
 	RemitImapMessageSpamVerdict,
 	RemitImapOpenCalendarChange,
 	RemitImapRecurrenceScope,
-	RemitImapResolveCalendarChangeInput,
 	RemitImapUpdateCalendarEventInput,
 } from "@remit/api-http-client";
 import { baseUrl } from "./env.js";
@@ -397,7 +396,7 @@ export const signIn = async (
 };
 
 /**
- * Exchange the session cookie for the RS256 bearer token the gateway verifies.
+ * Exchange the session cookie for the RS256 bearer token the backend verifies.
  * This is the same two-step the browser client performs.
  */
 export const fetchBearerToken = async (cookie: string): Promise<string> => {
@@ -1164,17 +1163,6 @@ export class ApiClient {
 			"/calendar-changes",
 		);
 		return result.items ?? [];
-	}
-
-	resolveCalendarChange(
-		calendarObjectId: string,
-		answer: RemitImapResolveCalendarChangeInput,
-	): Promise<CalendarEventResource> {
-		return this.json(
-			"POST",
-			`/calendar-events/${calendarObjectId}/change`,
-			answer,
-		);
 	}
 
 	/** Every suggestion one message produced, whatever became of each. */

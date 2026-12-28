@@ -115,13 +115,12 @@ npm run e2e:test         # run the suite against whichever stack is up
 between runs, and it reads its configuration from the generated env whichever
 lane wrote it, so it needs no argument to know which one it is talking to.
 
-The source stack needs the monorepo installed and generated (`npm ci && make`). Thirteen ports move it if something else is in the
+The source stack needs the monorepo installed and generated (`npm ci && make`). Twelve ports move it if something else is in the
 way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_SMTP_PORT`, `E2E_SMTP_HTTP_PORT`, `E2E_SMTP_REJECT_PORT`,
 `E2E_SMTP_REJECT_HTTP_PORT`, `SERVER_PORT`, `QUEUE_SIDECAR_PORT`,
-`E2E_MSOAUTH_TOKEN_PORT`, `E2E_PEOPLE_SERVER_PORT`, `E2E_MCP_PORT`,
-`E2E_GOOGLE_PORT`. Setting
-`E2E_DEV_SLOT` instead derives all thirteen from the slot name, which is how several
+`E2E_MSOAUTH_TOKEN_PORT`, `E2E_MCP_PORT`, `E2E_GOOGLE_PORT`. Setting
+`E2E_DEV_SLOT` instead derives all twelve from the slot name, which is how several
 lanes share one host.
 
 ## Against an outside address

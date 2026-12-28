@@ -8,7 +8,6 @@ import {
 	calendarFeedIsUnmodifiedSince,
 	hashCalendarFeedToken,
 	isCalendarFeedToken,
-	isConnected,
 	mintCalendarFeedToken,
 	readCalendarFeedToken,
 } from "@remit/calendar-service";
@@ -30,6 +29,7 @@ import {
 	findCalendarFor,
 	notFound,
 	refuseCalendar,
+	refuseStep,
 } from "./calendar.js";
 
 const toFeedState = (
@@ -55,12 +55,8 @@ export const putCalendarFeedFor = async (
 ): Promise<CalendarOutcome<CalendarFeedResponse>> => {
 	const calendar = await findCalendarFor(deps, accountConfigId, calendarId);
 	if (!calendar.ok) return calendar;
-	if (isConnected(calendar.value)) {
-		return refuseCalendar(
-			"ConnectedCalendar",
-			`"${calendar.value.displayName}" is a calendar of a connected account and cannot have a feed address`,
-		);
-	}
+	const refused = refuseStep(calendar.value, "Share");
+	if (refused) return refused;
 
 	const secret = mintCalendarFeedToken();
 	const stored = await deps.calendarFeedToken.put({

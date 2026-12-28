@@ -6,8 +6,8 @@
  * infer: whether the packaged edge is in front of the app.
  *
  *   "image"  the published-image stack (`npm run e2e`). Caddy terminates the
- *            request and APISIX gates every business route on the JWT. It runs
- *            the whole suite.
+ *            request and APISIX sends it on to the backend. It runs the whole
+ *            suite.
  *   "dev"    the source-built stack (`npm run e2e:dev`). The browser talks to
  *            vite's preview server, whose proxy table mirrors the Caddy routing
  *            1:1, and which forwards to the backend directly. There is no edge
@@ -18,7 +18,7 @@
  * does not.
  */
 import { test } from "@playwright/test";
-import { databaseDir, googleOrigin, peopleApiUrl } from "./env.js";
+import { databaseDir, googleOrigin } from "./env.js";
 
 export const stack: "image" | "dev" =
 	process.env.E2E_STACK === "dev" ? "dev" : "image";
@@ -39,17 +39,6 @@ export const imageStackOnly = (reason: string): void => {
 		console.log(`e2e: skipped on the source-built stack — ${reason}`);
 	}
 	test.skip(isDevStack, `image stack only: ${reason}`);
-};
-
-/**
- * Declare a group as needing the backend with self sign-up closed, which only
- * the source-built lane runs. Like `imageStackOnly`, the skip is named.
- */
-export const peopleApiOnly = (reason: string): void => {
-	test.skip(
-		peopleApiUrl === undefined,
-		`needs the closed sign-up backend: ${reason}`,
-	);
 };
 
 /**
