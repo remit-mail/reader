@@ -1,5 +1,6 @@
 import {
 	type AccountProvider,
+	type AccountServiceName,
 	type IssuedToken,
 	type ProviderPlugin,
 	parseJwtClaims,
@@ -12,11 +13,7 @@ import {
 } from "@remit/mail-oauth-service";
 import { classifyMicrosoftError } from "./errors.js";
 import { MICROSOFT_LOOK } from "./look.js";
-import {
-	givenScopes,
-	MICROSOFT_SCOPES,
-	microsoftServicesGranted,
-} from "./scopes.js";
+import { givenScopes, microsoftServicesGranted, scopesFor } from "./scopes.js";
 
 const TOKEN_ENDPOINT =
 	"https://login.microsoftonline.com/common/oauth2/v2.0/token";
@@ -59,8 +56,9 @@ export interface MicrosoftOverrides {
 
 /**
  * The access token for Outlook's IMAP and SMTP is opaque, so only the ID token
- * says who signed in. The `oid` stays when an address changes. The user name can
- * be something else than an address, so `email` goes first:
+ * says who signed in. The `tid` and `oid` stay when an address changes, and `sub`
+ * is another one for every registration. The user name can be something else than
+ * an address, so `email` goes first:
  * https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference
  */
 const personOf = ({
@@ -69,12 +67,12 @@ const personOf = ({
 	const claims = parseJwtClaims(idToken);
 	// Without an id the address would say who somebody is, and an address can go
 	// to another person.
-	if (!claims?.oid) {
+	if (!claims?.tid || !claims.oid) {
 		throw new RefreshTokenError({ kind: "transient", code: "no_account_id" });
 	}
 	const { oid, tid, email, preferred_username: userName } = claims;
 	return {
-		providerAccountId: String(oid),
+		providerAccountId: `${tid}/${oid}`,
 		email: String(email ?? userName ?? ""),
 		...(tid === PERSONAL_TENANT && { smtp: PERSONAL_SMTP_SERVER }),
 	};
@@ -84,7 +82,10 @@ const connect = (
 	client: SignInClient | undefined,
 	overrides: MicrosoftOverrides = {},
 ): AccountProvider => {
-	const issueToken = (grant: Record<string, string>): Promise<IssuedToken> => {
+	const issueToken = (
+		services: readonly AccountServiceName[],
+		grant: Record<string, string>,
+	): Promise<IssuedToken> => {
 		const { clientId, clientSecret } = requireClient(client);
 		return requestToken(
 			overrides.tokenEndpoint ?? TOKEN_ENDPOINT,
@@ -92,7 +93,7 @@ const connect = (
 				...grant,
 				client_id: clientId,
 				client_secret: clientSecret,
-				scope: MICROSOFT_SCOPES,
+				scope: scopesFor(services),
 			},
 			classifyMicrosoftError,
 		);
@@ -104,14 +105,14 @@ const connect = (
 		look: MICROSOFT_LOOK,
 		outsideClassificationNeedsConsent: false,
 		signIn: {
-			authorizationUrl: ({ state, email }) => {
+			authorizationUrl: ({ state, services, email }) => {
 				const { clientId, redirectUri } = requireClient(client);
 				const url = new URL(
 					overrides.authorizationEndpoint ?? AUTHORIZATION_ENDPOINT,
 				);
 				url.searchParams.set("client_id", clientId);
 				url.searchParams.set("response_type", "code");
-				url.searchParams.set("scope", MICROSOFT_SCOPES);
+				url.searchParams.set("scope", scopesFor(services));
 				url.searchParams.set("redirect_uri", redirectUri);
 				url.searchParams.set("state", state);
 				if (email) url.searchParams.set("login_hint", email);
@@ -119,8 +120,8 @@ const connect = (
 				else url.searchParams.set("prompt", "select_account");
 				return url.toString();
 			},
-			redeem: async (code) => {
-				const issued = await issueToken({
+			redeem: async (code, services) => {
+				const issued = await issueToken(services, {
 					grant_type: "authorization_code",
 					code,
 					redirect_uri: requireClient(client).redirectUri,
@@ -133,12 +134,12 @@ const connect = (
 				};
 			},
 			servicesGranted: microsoftServicesGranted,
-			refresh: async (refreshToken) => {
+			refresh: async (refreshToken, service) => {
 				const {
 					scope,
 					idToken: _idToken,
 					...token
-				} = await issueToken({
+				} = await issueToken([service], {
 					grant_type: "refresh_token",
 					refresh_token: refreshToken,
 				});

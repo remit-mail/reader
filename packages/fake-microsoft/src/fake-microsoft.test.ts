@@ -126,18 +126,17 @@ describe("Microsoft's sign-in", () => {
 		const both = `${MAIL} ${CALENDAR}`;
 		const code = (await signIn(both)).get("code");
 
-		assert.deepEqual(refusalOf(await redeem(both, code)), [
-			400,
-			"invalid_request",
-			28000,
-		]);
+		const refusal = [400, "invalid_request", 28000];
+		assert.deepEqual(refusalOf(await redeem(both, code)), refusal);
 		const { body } = await redeem(MAIL, code);
 		assert.equal(body.scope, `${IMAP} ${SMTP}`);
 
 		const calendar = await refresh(body.refresh_token, CALENDAR);
 		assert.equal(calendar.body.scope, CALENDAR);
-		const first = await refresh(body.refresh_token, `${CALENDAR} ${IMAP}`);
-		assert.equal(first.body.scope, CALENDAR);
+		assert.deepEqual(
+			refusalOf(await refresh(body.refresh_token, both)),
+			refusal,
+		);
 	});
 
 	it("refuses an API that the person never gave", async () => {

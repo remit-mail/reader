@@ -84,7 +84,11 @@ describe("redeeming a code at Microsoft", () => {
 		answers = [
 			issued({
 				refresh_token: "first",
-				id_token: idToken({ oid: "person-1", email: "person@example.com" }),
+				id_token: idToken({
+					tid: "tenant",
+					oid: "person-1",
+					email: "person@example.com",
+				}),
 				scope: `${IMAP} ${SMTP} openid`,
 			}),
 		];
@@ -105,7 +109,7 @@ describe("redeeming a code at Microsoft", () => {
 			],
 		);
 		assert.deepEqual(grant, {
-			providerAccountId: "person-1",
+			providerAccountId: "tenant/person-1",
 			email: "person@example.com",
 			refreshToken: "first",
 			grantedScopes: [IMAP, SMTP],
@@ -126,7 +130,11 @@ describe("redeeming a code at Microsoft", () => {
 		["nothing", {}, ""],
 	] as const) {
 		test(`reads the address from ${name}`, async () => {
-			answers = [issued({ id_token: idToken({ oid: "person-1", ...claims }) })];
+			answers = [
+				issued({
+					id_token: idToken({ tid: "tenant", oid: "person-1", ...claims }),
+				}),
+			];
 
 			assert.equal((await signIn.redeem("code", client.services)).email, email);
 		});
@@ -153,7 +161,11 @@ describe("redeeming a code at Microsoft", () => {
 	});
 
 	test("goes no further when Microsoft doesn't say who it is", async () => {
-		answers = [issued({ id_token: idToken({ email: "person@example.com" }) })];
+		answers = [
+			issued({
+				id_token: idToken({ tid: "tenant", email: "person@example.com" }),
+			}),
+		];
 
 		await assert.rejects(
 			signIn.redeem("code", client.services),

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	type Account,
 	SignIn as BaseSignIn,
+	type Code,
 	unsignedToken,
 } from "@remit/fake-provider";
 import { notCovered, SignInError } from "./errors.js";
@@ -160,17 +161,9 @@ export class SignIn extends BaseSignIn {
 				"The reply address doesn't match the one of the authorization request.",
 			);
 		}
-		const { all, forApis } = scopesOf(form);
-		if (new Set(forApis.map(resourceOf)).size > 1) {
-			throw new SignInError(
-				400,
-				"invalid_request",
-				28000,
-				"The input parameter scope isn't valid because it contains more than one resource.",
-			);
-		}
+		const tokens = this.#tokens(form, code, code.offline);
 		this.codes.delete(given);
-		return this.#tokens(code.account, all, code.offline, code.nonce);
+		return tokens;
 	}
 
 	/**
@@ -188,14 +181,24 @@ export class SignIn extends BaseSignIn {
 				"The refresh token has expired or was revoked.",
 			);
 		}
-		return this.#tokens(grant.account, scopesOf(form).all, true);
+		return this.#tokens(form, grant, true);
 	}
 
-	/**
-	 * One access token, for one API. Scopes of more than one give a token for the
-	 * API of the first.
-	 */
-	#tokens(account: Account, asked: string[], offline: boolean, nonce?: string) {
+	/** One access token, which is for one API. */
+	#tokens(
+		form: URLSearchParams,
+		{ account, nonce }: Pick<Code, "account" | "nonce">,
+		offline: boolean,
+	) {
+		const { all: asked, forApis: scopes } = scopesOf(form);
+		if (new Set(scopes.map(resourceOf)).size > 1) {
+			throw new SignInError(
+				400,
+				"invalid_request",
+				28000,
+				"The input parameter scope isn't valid because it contains more than one resource.",
+			);
+		}
 		if (!asked.every((scope) => account.granted.has(scope))) {
 			throw new SignInError(
 				400,
@@ -204,9 +207,6 @@ export class SignIn extends BaseSignIn {
 				"The user or administrator hasn't consented to use the application.",
 			);
 		}
-		const forApis = asked.filter((scope) => !IDENTITY_SCOPES.includes(scope));
-		const resource = resourceOf(forApis[0] ?? GRAPH);
-		const scopes = forApis.filter((scope) => resourceOf(scope) === resource);
 		return {
 			token_type: "Bearer",
 			scope: scopes.join(" "),

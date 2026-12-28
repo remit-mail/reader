@@ -5,6 +5,7 @@ export { Mail, type MailDialect, type Refusal } from "./mail.js";
 export {
 	type Account,
 	type Client,
+	type Code,
 	type Grant,
 	SignIn,
 	unsignedToken,
