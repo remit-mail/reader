@@ -102,7 +102,7 @@ export interface IsolatedRun {
 	storageState: StorageState;
 }
 
-const cookiesToStorageState = (cookie: string): StorageState => ({
+export const cookiesToStorageState = (cookie: string): StorageState => ({
 	cookies: cookie.split("; ").map((pair) => {
 		const separator = pair.indexOf("=");
 		return {

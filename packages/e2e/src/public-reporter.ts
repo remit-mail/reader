@@ -9,15 +9,16 @@ import { writeSync } from "node:fs";
 import { relative } from "node:path";
 import type {
 	FullResult,
+	Location,
 	Reporter,
 	TestCase,
 	TestError,
 	TestResult,
 } from "@playwright/test/reporter";
 
-const place = (error: TestError | undefined): string =>
-	error?.location
-		? `${relative(process.cwd(), error.location.file)}:${error.location.line}`
+const place = (location: Location | undefined): string =>
+	location
+		? `${relative(process.cwd(), location.file)}:${location.line}`
 		: "a line that is not known";
 
 export default class PublicReporter implements Reporter {
@@ -42,13 +43,13 @@ export default class PublicReporter implements Reporter {
 		const at =
 			status === "passed" || status === "skipped"
 				? ""
-				: `, at ${place(result.error)}`;
+				: `, at ${place(result.error?.location ?? test.location)}`;
 		this.write(`${status} (${seconds} s) ${title}${at}`);
 	}
 
 	/** An error outside a test, such as one in global setup. */
 	onError(error: TestError): void {
-		this.write(`failed outside a test, at ${place(error)}`);
+		this.write(`failed outside a test, at ${place(error.location)}`);
 	}
 
 	onEnd({ status }: FullResult): void {

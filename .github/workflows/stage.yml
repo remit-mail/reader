@@ -28,7 +28,11 @@ permissions: {}
 
 jobs:
   settings:
-    if: github.event.workflow_run.conclusion == 'success'
+    # Only the ways release.yml itself starts. A pull request from outside can bring
+    # a workflow with the same title, and its code may not run next to these secrets.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event.workflow_run.event)
     runs-on: ubuntu-latest
     outputs:
       complete: ${{ steps.check.outputs.complete }}
