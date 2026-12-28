@@ -59,6 +59,25 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 	expect(await browserFetch(page, "/api/session")).toBe(401);
 });
 
+test.describe("the build", () => {
+	imageStackOnly("only an image has its commit put into the server");
+
+	// An open tab takes itself for old when the two differ.
+	test("is the same for the server and for the app it comes with", async ({
+		page,
+	}) => {
+		await page.goto("/");
+		const [server, app] = await page.evaluate(async () => {
+			const response = await fetch("/api/config");
+			const { build } = (
+				window as unknown as { __REMIT_CONFIG__: { build: { commit: string } } }
+			).__REMIT_CONFIG__;
+			return [response.headers.get("x-remit-build"), build.commit];
+		});
+		expect(server).toBe(app);
+	});
+});
+
 test.describe("API gateway", () => {
 	// The gateway is a property of the packaged deployment: Caddy in front, then
 	// APISIX. The source-built stack serves the browser from vite and proxies to

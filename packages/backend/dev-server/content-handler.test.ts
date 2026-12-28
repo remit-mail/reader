@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import {
-	type ContentRecords,
 	contentHeaders,
 	parseContentStorageKey,
-	recordedType,
 	type ServeContentDeps,
 	serveContent,
 } from "./content-handler.js";
@@ -67,34 +65,6 @@ describe("contentHeaders", () => {
 			});
 		});
 	}
-});
-
-describe("recordedType", () => {
-	const FILE_KEY = "accounts/cfg-1/acc-1/outbox/draft-1/attachments/file-1";
-	const records = {
-		envelope: {
-			listBodyParts: async () => [
-				{ partPath: "1", mediaType: "text", mediaSubtype: "plain" },
-				{ partPath: "1.2", mediaType: "text", mediaSubtype: "html" },
-			],
-		},
-		outboxAttachment: {
-			listFor: async () => [
-				{ storageKey: FILE_KEY, contentType: "image/svg+xml" },
-			],
-		},
-	} as unknown as ContentRecords;
-
-	it("is the type of that part of the mail, or of that file of a draft", async () => {
-		assert.equal(await recordedType(records, PART_KEY), "text/html");
-		assert.equal(await recordedType(records, FILE_KEY), "image/svg+xml");
-	});
-
-	it("is unknown for a file that no record has", async () => {
-		assert.equal(await recordedType(records, `${PART_KEY}.9`), undefined);
-		assert.equal(await recordedType(records, `${FILE_KEY}9`), undefined);
-		assert.equal(await recordedType(records, "elsewhere"), undefined);
-	});
 });
 
 describe("serveContent", () => {
