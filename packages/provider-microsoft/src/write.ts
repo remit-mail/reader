@@ -350,10 +350,13 @@ export const microsoftCalendarWriter = (
 				return { kind: "Saved", part };
 			} catch (error) {
 				if (error instanceof Refusal) return refused(error.message);
-				if (error instanceof MicrosoftError && error.status < 500) {
-					return refused(reasonOf(error));
-				}
-				throw error;
+				// A refused look says nothing about the change that was sent before.
+				const isAboutTheChange =
+					error instanceof MicrosoftError &&
+					error.status < 500 &&
+					!change.sentBefore;
+				if (!isAboutTheChange) throw error;
+				return refused(reasonOf(error));
 			}
 		},
 	};

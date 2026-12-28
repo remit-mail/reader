@@ -618,6 +618,11 @@ describe("a change of an event", () => {
 			with: { status: 503, reason: "ErrorServerBusy" },
 		});
 		await assert.rejects(save(part, titled("Mine")), AnswerLostError);
+		await microsoft.failNext({
+			path: "/events/",
+			with: { status: 429, reason: "ApplicationThrottled" },
+		});
+		await assert.rejects(save(part, titled("Mine"), true), /429/);
 		assert.match(
 			refusal(await save(part, titled("Mine"), true)),
 			/isn't there/,
