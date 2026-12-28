@@ -95,6 +95,7 @@ beforeEach(() => {
 	);
 });
 afterEach(() => {
+	mock.restoreAll();
 	mock.timers.reset();
 	setLogger(createJsonLogger());
 });
@@ -111,7 +112,9 @@ describe("external image proxy", () => {
 			method: "GET",
 			body: undefined,
 		});
-		assert.equal((await response).status, 405);
+		const { status, headers } = await response;
+		assert.equal(status, 405);
+		assert.equal(headers.get("Allow"), "POST");
 	});
 
 	for (const [reason, url] of FORBIDDEN) {
@@ -252,6 +255,38 @@ describe("external image proxy", () => {
 		);
 	});
 
+	it("ends a fetch without an answer after 15 seconds, and waits longer before each retry", async () => {
+		mock.timers.enable({ apis: ["setTimeout"] });
+		const waits: number[] = [];
+		const schedule = globalThis.setTimeout;
+		mock.method(globalThis, "setTimeout", ((run: () => void, ms: number) => {
+			waits.push(ms);
+			return schedule(run, ms);
+		}) as typeof setTimeout);
+		const fetch = mock.fn<ImageFetch>(
+			(_url, { signal }) =>
+				new Promise((_resolve, reject) =>
+					signal?.addEventListener("abort", () => reject(new Error("late"))),
+				),
+		);
+		const response = await throughRetries(
+			serveImageProxy(
+				new Request("https://app.remit.test/api/image-proxy", {
+					method: "POST",
+					body: PICTURE,
+				}),
+				"server-tenant",
+				fetch,
+			),
+		);
+		assert.equal(response.status, 502);
+		assert.equal(fetch.mock.callCount(), 10);
+		assert.deepEqual(
+			waits.filter((ms) => ms !== 15_000),
+			[100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600],
+		);
+	});
+
 	it("cancels a pending upstream read without a refusal when the client stops reading", async () => {
 		const pulled = Promise.withResolvers<void>();
 		const cancelled = mock.fn();
@@ -371,6 +406,6 @@ describe("external image proxy", () => {
 
 	it("allows HTTP port 80", async () => {
 		const { response } = load("http://images.example.org:80/a");
-		assert.equal((await response).status, 200);
+		assert.equal(await (await response).text(), "image bytes");
 	});
 });

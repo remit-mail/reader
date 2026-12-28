@@ -65,6 +65,9 @@
 
 	# Routing mirrors the dev vite proxy 1:1 (packages/web/vite.config.ts):
 	#   /api/auth/*  -> apisix, path unchanged (better-auth's own routes)
+	#   /api/image-proxy -> backend directly, with the /api prefix stripped (the
+	#                   pictures of a mail; not part of the openapi surface. The
+	#                   backend checks the sign-in itself)
 	#   /api/*       -> apisix, with the /api prefix stripped (business routes,
 	#                   matching the openapi-generated apisix route table, which
 	#                   has no /api prefix)
@@ -104,6 +107,13 @@
 
 	route /api/auth/* {
 		reverse_proxy apisix:9080 {
+			import upstream
+		}
+	}
+
+	route /api/image-proxy {
+		uri strip_prefix /api
+		reverse_proxy backend:8080 {
 			import upstream
 		}
 	}
