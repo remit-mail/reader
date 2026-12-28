@@ -28,6 +28,9 @@
 #   probe=ok|fail             GET /health
 #   probe2=ok|fail            the same after a restore
 #   restarts=N                RestartCount from the second inspect onwards
+#   other_volumes=...         volumes of other projects, space separated
+#   used_images=...           images that a container is made from
+#   image_rm=ok|fail          whether an image can be removed
 #   services=...              services with a container, space separated
 #   data_probe=ok|fail        whether the sqlite volume can be read at all
 #   unlabelled_volumes=...    volumes something other than compose created, which
@@ -443,6 +446,7 @@ compose_cmd() {
 			printf 'denied: requested access to the resource is denied\n' >&2
 			exit 1
 		fi
+		sed -n "s/^ *image: *//; s/\\\${REMIT_TAG[^}]*}/${REMIT_TAG:-}/p" "$_compose_file" >>"$S/images"
 		exit 0
 		;;
 	stop)
@@ -1182,6 +1186,7 @@ volume)
 	ls)
 		if [ "$(val volume_ls ok)" = "fail" ]; then exit 1; fi
 		cat "$S/volumes-kept" 2>/dev/null || true
+		for _v in $(val other_volumes ""); do printf '%s\n' "$_v"; done
 		exit 0
 		;;
 	rm)
@@ -1206,6 +1211,29 @@ volume)
 	esac
 	if [ "$(val updater_volume present)" = "absent" ]; then exit 1; fi
 	exit 0
+	;;
+# The images on the box, one `repository:tag` per line. `image_rm=fail` is a
+# daemon that removes none of them.
+image)
+	log "$*"
+	case "$2" in
+	ls) sort -u "$S/images" ;;
+	rm)
+		shift 2
+		if [ "$(val image_rm ok)" = "fail" ]; then
+			printf 'Error response from daemon: conflict\n' >&2
+			exit 1
+		fi
+		printf '%s\n' "$@" | grep -vxFf - "$S/images" >"$S/images.left" || true
+		mv "$S/images.left" "$S/images"
+		;;
+	esac
+	;;
+ps)
+	log "$*"
+	case " $* " in
+	*" {{.Image}} "*) printf '%s\n' "$(val used_images "")" | tr ' ' '\n' ;;
+	esac
 	;;
 version)
 	log "$*"

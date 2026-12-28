@@ -468,6 +468,12 @@ in order:
     Caddy files and the previous tag are restored, the gate runs again, and the
     outcome is `rolledBack`, or `rollbackFailed`.
 
+After an update that worked, only the images of the running release and of the one
+before it stay. Images of other programs stay too, and so does an image that a
+container uses or whose tag isn't a release. A second deployment on the same server
+runs the same images, so while there is one, no image is removed. An update that
+fails or goes back removes none.
+
 `remit status` reports the running version, the last check and the last run's
 outcome.
 
