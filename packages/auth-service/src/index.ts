@@ -38,6 +38,7 @@ export {
 	type AuthFetchHandler,
 	withRateLimitLogging,
 } from "./rate-limit-log.js";
+export { personOfSession, type SessionPerson } from "./session.js";
 export {
 	createJwtVerifier,
 	extractBearerToken,

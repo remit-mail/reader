@@ -9,13 +9,13 @@ Reader's security model starts from where it runs: your box, your mailbox, your 
 
 ## The boundary
 
-One origin serves everything. Caddy terminates TLS and publishes the only host ports; every API request passes an edge gate that verifies the identity JWT before it reaches the backend. The stack pins sessions and tokens to that one origin.
+One origin serves everything. Caddy terminates TLS and publishes the only host ports; the backend checks every API request for a sign-in, as a session cookie or an identity JWT. A change that comes with only the cookie must also come from a page on that origin. The stack pins sessions and tokens to that one origin.
 
 Sign-up is open only as long as you leave it open. The intended shape is: create your account, then set `SELF_SIGN_UP_ENABLED=false`.
 
 ## Secrets
 
-Two secrets carry the deployment. `BETTER_AUTH_SECRET` signs the identity JWTs. `FAKE_KMS_DATAKEY` encrypts every stored mailbox credential at rest, and only you hold it: the installer generates it into a `.env` with mode 600, and it exists nowhere else. Back it up; losing it means re-entering each account's credentials.
+Two secrets carry the deployment. `BETTER_AUTH_SECRET` signs the session cookies. `FAKE_KMS_DATAKEY` encrypts every stored mailbox credential at rest, and only you hold it: the installer generates it into a `.env` with mode 600, and it exists nowhere else. Back it up; losing it means re-entering each account's credentials.
 
 `remit config` prints the configuration as the stack sees it, with secrets redacted, so a support paste does not leak them.
 

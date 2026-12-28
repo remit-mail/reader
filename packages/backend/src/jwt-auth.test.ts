@@ -21,6 +21,7 @@ import { testApiConfig } from "./config/test-config.js";
 import {
 	_setVerifierForTest,
 	identityFromSelfHostRequest,
+	type SelfHost,
 } from "./jwt-auth.js";
 import type { HandlerIdentity } from "./types.js";
 
@@ -33,7 +34,16 @@ const buildEvent = (
 		...overrides,
 	}) as APIGatewayProxyEvent;
 
-const NO_BYPASS: HandlerIdentity = { kind: "anonymous" };
+const APP = "https://mail.example.com";
+
+const KIM = { sub: "person-1", email: "kim@example.com" };
+
+const NO_BYPASS: SelfHost = {
+	localIdentity: { kind: "anonymous" },
+	publicOrigin: APP,
+	sessionPerson: async (headers) =>
+		headers.get("cookie") === "session=kim" ? KIM : null,
+};
 
 afterEach(() => {
 	_setVerifierForTest(null);
@@ -73,13 +83,62 @@ test("no token with a local bypass configured is the pinned user", async () => {
 	};
 
 	assert.deepEqual(
-		await identityFromSelfHostRequest(buildEvent(), pinned),
+		await identityFromSelfHostRequest(buildEvent(), {
+			...NO_BYPASS,
+			localIdentity: pinned,
+		}),
 		pinned,
 	);
 });
 
 test("no token and no bypass is an anonymous caller", async () => {
 	assert.deepEqual(await identityFromSelfHostRequest(buildEvent(), NO_BYPASS), {
+		kind: "anonymous",
+	});
+});
+
+const withSession = (
+	httpMethod: string,
+	headers: Record<string, string> = {},
+): Promise<HandlerIdentity> =>
+	identityFromSelfHostRequest(
+		buildEvent({ httpMethod, headers: { cookie: "session=kim", ...headers } }),
+		NO_BYPASS,
+	);
+
+test("a session cookie is the person it belongs to, for a read and for a write from the app", async () => {
+	const kim = {
+		kind: "user",
+		accountConfigId: deriveAccountConfigId(KIM.sub),
+		...KIM,
+	};
+
+	assert.deepEqual(await withSession("GET"), kim);
+	assert.deepEqual(await withSession("POST", { origin: APP }), kim);
+	assert.deepEqual(await withSession("GET", { cookie: "session=old" }), {
+		kind: "anonymous",
+	});
+});
+
+test("a write with only the cookie from anywhere but the app is refused with a 403", async () => {
+	const refused = { statusCode: 403 };
+
+	await assert.rejects(
+		withSession("DELETE", { origin: "https://other.example.com" }),
+		refused,
+	);
+	await assert.rejects(withSession("DELETE"), refused);
+});
+
+test("a token decides over the cookie, and can write from anywhere", async () => {
+	_setVerifierForTest(async (token) => {
+		if (token !== "good") throw new Error("bad signature");
+		return { sub: "user-abc", email: "a@b.com" };
+	});
+	const identity = await withSession("POST", { authorization: "Bearer good" });
+
+	assert.equal(identity.kind === "user" && identity.sub, "user-abc");
+	assert.deepEqual(await withSession("GET", { authorization: "Bearer bad" }), {
 		kind: "anonymous",
 	});
 });
@@ -136,20 +195,15 @@ test("a token that another process of the server signs is the person it is for",
 			buildEvent({ headers: { authorization: `Bearer ${token}` } }),
 			NO_BYPASS,
 		);
-	const person = { sub: "person-1", email: "kim@example.com" };
-
-	const token = await signPersonToken(own.other, person);
+	const token = await signPersonToken(own.other, KIM);
 	assert.deepEqual(await callerOf(token), {
 		kind: "user",
 		accountConfigId: deriveAccountConfigId("person-1"),
-		...person,
+		...KIM,
 	});
-	assert.deepEqual(
-		await callerOf(await signPersonToken(foreign.other, person)),
-		{
-			kind: "anonymous",
-		},
-	);
+	assert.deepEqual(await callerOf(await signPersonToken(foreign.other, KIM)), {
+		kind: "anonymous",
+	});
 
 	mock.timers.enable({ apis: ["Date"], now: Date.now() + 61_000 });
 	t.after(() => mock.timers.reset());
