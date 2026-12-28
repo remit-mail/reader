@@ -8,7 +8,6 @@ import type {
 import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import { isNoSelect } from "./attribute-mapper.js";
-import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import type { MailboxDeleteEvent } from "./mailbox-queue.js";
 import {
 	FolderChangeRefusedError,
@@ -17,8 +16,9 @@ import {
 	MAIL_ON_ITS_WAY,
 } from "./mailbox-upstream.js";
 import { recognisedUids } from "./recognised-mail.js";
-import { listSince } from "./sync-limit.js";
 import type { IImapConnection, UidSet } from "./types.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A folder that moved on the server, and the path the server has it at now. */
 export interface RenamedFolder {
@@ -204,26 +204,6 @@ const countMail = async (
 	return read.uidValidity === uidValidity ? read.messages : undefined;
 };
 
-/** Those of these mails of the open folder that the server received from `from` on. */
-const receivedFrom = async (
-	connection: Pick<IImapConnection, "fetchEnvelopeSnapshots" | "search">,
-	uids: readonly number[],
-	from: number,
-): Promise<Set<number>> => {
-	const recent = new Set(await connection.search([["SINCE", listSince(from)]]));
-	const asked = uids.filter((uid) => recent.has(uid));
-	const received = new Set<number>();
-	for (let start = 0; start < asked.length; start += ENVELOPES_PER_FETCH) {
-		const mails = await connection.fetchEnvelopeSnapshots(
-			asked.slice(start, start + ENVELOPES_PER_FETCH),
-		);
-		for (const { uid, internalDate } of mails) {
-			if (internalDate.getTime() >= from) received.add(uid);
-		}
-	}
-	return received;
-};
-
 /** Erases or moves all mail up to `lastUid`, and then its rows. */
 const takeMail = async (
 	{ connection, mailboxes, messages, account, from }: FolderChangeDeps,
@@ -255,11 +235,14 @@ const takeMail = async (
 		({ uid }) => uid > 0 && uid <= lastUid,
 	);
 	if (from !== undefined) {
-		// The person can't have seen this mail in Remit, so they didn't agree to it.
-		const held = new Set(rows.map(({ uid }) => uid));
-		const unlisted = listed.filter((uid) => uid <= lastUid && !held.has(uid));
-		const arrived = await receivedFrom(connection, unlisted, from);
-		const hidden = unlisted.filter((uid) => !arrived.has(uid));
+		// The person can't have seen this mail in Remit, so they didn't agree to it. Servers
+		// count days in their own time zone, and two days on, all mail is surely from after
+		// `from`.
+		const shown = new Set([
+			...(await connection.search([["SINCE", new Date(from + 2 * DAY_MS)]])),
+			...rows.map(({ uid }) => uid),
+		]);
+		const hidden = listed.filter((uid) => uid <= lastUid && !shown.has(uid));
 		if (hidden.length > 0) {
 			throw new FolderChangeRefusedError(
 				`The folder still holds ${hidden.length} older ${hidden.length === 1 ? "message" : "messages"} that Remit doesn’t show, so nothing was deleted. Choose all mail for this account first, or delete the folder in another mail app`,

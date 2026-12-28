@@ -15,10 +15,7 @@ import {
 	FilterScope,
 	MailboxSpecialUse,
 } from "@remit/domain-enums";
-import {
-	type MailboxManagementEvent,
-	readSyncChoice,
-} from "@remit/mailbox-service";
+import type { MailboxManagementEvent } from "@remit/mailbox-service";
 import type { ProcessContext } from "../context.js";
 import type { SyncMailboxesEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
@@ -471,26 +468,17 @@ describe("the update of an account that had a number of months", () => {
 		assert.deepEqual(w.imap.commands("FETCH"), []);
 		assert.deepEqual(w.imap.commands("BODY"), []);
 
+		// The self-hosted update reads the folders once more, for mail that had aged out.
+		await w.client.mailbox.readAgain(w.account.accountId, "NewestDown");
+		await accountSync(w);
+		await runJobs(w);
+		assert.deepEqual(await rowsIn(w, inbox), before);
+		assert.deepEqual(w.imap.commands("BODY"), []);
+
 		// The same day in the time zone of the person.
 		await choose(w, "2025-12-28T00:00:00+13:00");
 		await runJobs(w);
 		assert.deepEqual(await uidsIn(w, inbox), [...firstDay, newer]);
-	});
-
-	it("keeps the choice for all mail and its time", async (t) => {
-		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-		const w = await store.world();
-		await chosenBefore(w, 0);
-		const chosenAt = Date.now();
-		t.mock.timers.tick(DAY_MS);
-
-		update();
-
-		assert.equal(await shown(w), ALL_MAIL);
-		assert.deepEqual(await readSyncChoice(w.client.accountSetting, w.account), {
-			from: undefined,
-			chosenAt,
-		});
 	});
 });
 

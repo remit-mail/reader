@@ -504,8 +504,8 @@ model AccountResponse {
   @doc("Per-account appointment of each canonical role (Inbox, Drafts, Sent, Archive, Junk, Trash, All, Flagged) to at most one mailbox (RFC 032 exclusive-folder-appointment, issue #976). Always carries one entry per CanonicalMailboxRole member; an entry's `mailboxId` is a persisted user choice when set, or a server-proposed detection result when the user hasn't appointed that role yet. Write with PUT /accounts/{accountId}/folder-roles/{role}.")
   folderAppointments: FolderAppointment[];
 
-  @doc("From which day on this account syncs its mail, by the time the mail server received it: the first moment of that day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty for all mail. The day is the date as written here. With a day, the unread number of a folder counts the mail in Remit, and its total stays that of the mail server.")
-  syncFrom: SyncFrom;
+  @doc("From which day on this account syncs its mail, by the time the mail server received it: the first moment of that day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty for all mail. The day is the date as written here. With a day, the unread number of a folder counts the mail in Remit, and its total stays that of the mail server. Always there, but an older server answers without it, so a newer client doesn't count on it.")
+  syncFrom?: SyncFrom;
 
   @doc("The sign-in with a provider. Absent when the account never signed in with one.")
   signIn?: AccountSignIn;

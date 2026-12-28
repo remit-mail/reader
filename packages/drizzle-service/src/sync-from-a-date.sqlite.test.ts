@@ -7,8 +7,6 @@ import {
 	applyMigrationSet,
 } from "./test-shipped-sqlite-schema.js";
 
-const DAY = 24 * 60 * 60 * 1000;
-
 const appWith = (rows: [name: string, value: object, updatedAt: number][]) => {
 	const app = openMemorySqlite();
 	applyMigrationSet(app, "app");
@@ -83,12 +81,10 @@ test("a number of months becomes the day it meant when it was chosen", () => {
 	app.close();
 });
 
-test("only accounts that can have lost mail to time read their folders again", () => {
-	const now = Date.parse("2026-12-30T00:00:00Z");
+test("only accounts that had a number of months read their folders again", () => {
 	const app = appWith([
-		["AccountSyncMonths#aged", months(12), now - DAY - 1],
-		["AccountSyncMonths#yesterday", months(12), now - DAY],
-		["AccountSyncMonths#all", months(0), now - 3 * DAY],
+		["AccountSyncMonths#aged", months(12), 5],
+		["AccountSyncMonths#all", months(0), 5],
 	]);
 	const mail = openMemorySqlite();
 	applyMigrationSet(mail, "mail");
@@ -115,11 +111,10 @@ test("only accounts that can have lost mail to time read their folders again", (
 	};
 	add("read", "aged", 8);
 	add("never read", "aged", 0);
-	add("yesterday", "yesterday", 8);
 	add("all", "all", 8);
 
-	readAgedMailAgain({ app, mail }, now);
-	readAgedMailAgain({ app: openMemorySqlite(), mail: openMemorySqlite() }, now);
+	readAgedMailAgain({ app, mail });
+	readAgedMailAgain({ app: openMemorySqlite(), mail: openMemorySqlite() });
 
 	assert.deepEqual(
 		mail.sqlite
@@ -130,7 +125,6 @@ test("only accounts that can have lost mail to time read their folders again", (
 		[
 			{ id: "read", next: 1, modseq: "0", lowest: 9, highest: 8 },
 			{ id: "never read", next: 1, modseq: "0", lowest: 0, highest: 0 },
-			{ id: "yesterday", next: 9, modseq: "40", lowest: 2, highest: 8 },
 			{ id: "all", next: 9, modseq: "40", lowest: 2, highest: 8 },
 		],
 	);

@@ -53,7 +53,7 @@ export const applyMigrationSets = (
 	root: string,
 	log: (database: string) => void,
 ): void => {
-	readAgedMailAgain(databases, Date.now());
+	readAgedMailAgain(databases);
 	for (const set of MIGRATION_SETS) {
 		log(set.database);
 		migrateSqlite(databases[set.database], {
