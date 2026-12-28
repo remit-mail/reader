@@ -11,8 +11,11 @@
  * trusted, because a 512 that is really an upscaled 192 installs happily and
  * looks wrong only on the home screen.
  */
+import { signIn } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { cookiesToStorageState } from "../src/provision.js";
+import { waitForWorker, withServiceWorker } from "../src/pwa.js";
 
 const MOBILE = { width: 390, height: 844 };
 
@@ -162,24 +165,76 @@ test.describe("Installable web app", () => {
 			).toBeVisible({ timeout: 30_000 });
 		}
 	});
+});
 
-	// Nothing here registers a service worker. A phase that adds one has to flip
-	// this deliberately, having decided what it does with authenticated
-	// responses and with offline errors. Registrations rather than
-	// `controller`, which is null on a context's first navigation whether or not
-	// a worker was registered.
-	test("no service worker is registered for the app", async ({ page }) => {
+test.describe("Service worker", () => {
+	test.use({ serviceWorkers: "allow" });
+
+	test("it opens the app, and never answers for the server", async ({
+		page,
+	}) => {
 		await page.goto("/");
+		await waitForWorker(page);
 
-		const registrations = await page.evaluate(async () => {
-			const existing = await navigator.serviceWorker.getRegistrations();
-			return existing.map((registration) => registration.scope);
-		});
-		expect(registrations).toEqual([]);
-		expect(
-			await page.evaluate(
-				() => navigator.serviceWorker.controller?.scriptURL ?? null,
-			),
-		).toBeNull();
+		const app = await page.goto("/calendar");
+		expect(app?.fromServiceWorker()).toBe(true);
+		for (const path of [
+			// The connector, and the pages where a person signs in to it.
+			"/mcp",
+			"/login",
+			"/consent",
+			"/device",
+			"/auth/jwks",
+			"/.well-known/oauth-protected-resource",
+			// The backend.
+			"/api/session",
+			"/content/none",
+			"/outbox-upload/none",
+			"/feeds/calendar/none",
+			"/health",
+		]) {
+			const response = await page.goto(path);
+			expect(response?.fromServiceWorker(), path).toBe(false);
+		}
+	});
+
+	test("the app offers to install itself, and Settings brings back an offer that was hidden", async ({
+		browser,
+		run,
+	}) => {
+		const context = await browser.newContext(
+			withServiceWorker(cookiesToStorageState(await signIn(run))),
+		);
+		const page = await context.newPage();
+		// Chromium makes no offer in a browser without a screen.
+		const offer = () =>
+			page.evaluate(() => {
+				window.dispatchEvent(
+					Object.assign(new Event("beforeinstallprompt"), {
+						prompt: async () => {
+							document.documentElement.dataset.asked = "true";
+						},
+						userChoice: Promise.resolve({ outcome: "accepted" }),
+					}),
+				);
+			});
+		const install = page.getByRole("button", { name: "Install app" });
+
+		await page.goto("/mail/inbox");
+		await waitForWorker(page);
+		await offer();
+		await page.getByRole("button", { name: "Dismiss install option" }).click();
+		await expect(install).toHaveCount(0);
+
+		await page.goto("/settings/advanced");
+		await page
+			.getByRole("button", { name: "Show install option again" })
+			.click();
+		await page.goto("/mail/inbox");
+		await expect(page.getByRole("button", { name: "Compose" })).toBeVisible();
+		await offer();
+		await install.click();
+		await expect(page.locator("html")).toHaveAttribute("data-asked", "true");
+		await context.close();
 	});
 });
