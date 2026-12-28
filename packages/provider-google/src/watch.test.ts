@@ -54,8 +54,13 @@ describe("asking for reports of changes", () => {
 
 describe("a call from Google", () => {
 	const { readNotification } = googleCalendarReports(() => assert.fail());
+	const textsOf = (headers: Headers) => {
+		const query = new URLSearchParams();
+		const call = readNotification({ headers, query, body: "" });
+		return call.kind === "Reports" && call.signedTexts;
+	};
 	const called = (state: string, token?: string) =>
-		readNotification(
+		textsOf(
 			new Headers({
 				"X-Goog-Resource-State": state,
 				...(token && { "X-Goog-Channel-Token": token }),
@@ -63,10 +68,10 @@ describe("a call from Google", () => {
 		);
 
 	it("brings the signed text back, unless it only says that the reports started", () => {
-		assert.equal(called("exists", "signed"), "signed");
-		assert.equal(called("not_exists", "signed"), "signed");
-		assert.equal(called("exists"), "");
-		assert.equal(called("sync", "signed"), null);
-		assert.equal(readNotification(new Headers()), "");
+		assert.deepEqual(called("exists", "signed"), ["signed"]);
+		assert.deepEqual(called("not_exists", "signed"), ["signed"]);
+		assert.deepEqual(called("exists"), [""]);
+		assert.deepEqual(called("sync", "signed"), []);
+		assert.deepEqual(textsOf(new Headers()), [""]);
 	});
 });

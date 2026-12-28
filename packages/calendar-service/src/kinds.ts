@@ -1,7 +1,7 @@
 import type { AccountItem, CalendarCollectionItem } from "@remit/data-ports";
 import { AccountService, CalendarSource } from "@remit/domain-enums";
 import type { ParsedCalendar } from "./parse.js";
-import { calendarAddressOf, organizerOf } from "./participation.js";
+import { organizerOf } from "./participation.js";
 
 type Calendar = CalendarCollectionItem;
 
@@ -61,7 +61,7 @@ const ofAccount = (why: string) => ({
 });
 
 const atProvider: CalendarKind = {
-	addressOf: ({ remoteCalendarId }) => calendarAddressOf(remoteCalendarId),
+	addressOf: ({ remoteAddress }) => remoteAddress,
 	isOn: ({ accountId, subscriptionEnabled }, accounts) =>
 		subscriptionEnabled &&
 		accounts.some(

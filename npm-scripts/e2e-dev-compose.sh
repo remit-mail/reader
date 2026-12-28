@@ -127,11 +127,13 @@ e2e_dev_install_env() {
 		printf 'BETTER_AUTH_JWKS_URL=http://127.0.0.1:%s/api/auth/jwks\n' "$SERVER_PORT"
 		printf 'VITE_PROXY_BACKEND_PORT=%s\n' "$SERVER_PORT"
 
-		# In quotes, because the shell reads this file as well.
-		local microsoft="http://127.0.0.1:$E2E_MICROSOFT_PORT/common/oauth2/v2.0"
-		local server='{"host":"127.0.0.1","port":%s,"tls":false,"startTls":false}'
-		printf "MSOAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/authorize\",\"tokenEndpoint\":\"%s/token\",\"imapServer\":$server,\"smtpServer\":$server}'\n" \
-			"$microsoft" "$microsoft" "$E2E_MICROSOFT_IMAP_PORT" "$E2E_MICROSOFT_SMTP_PORT"
+		# In quotes, because the shell reads this file as well. The mail servers have
+		# a host of their own, as in reality. Under the host of the suite's Dovecot,
+		# every account there would count as one at Microsoft.
+		local microsoft="http://127.0.0.1:$E2E_MICROSOFT_PORT"
+		local server='{"host":"localhost","port":%s,"tls":false,"startTls":false}'
+		printf "MSOAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/common/oauth2/v2.0/authorize\",\"tokenEndpoint\":\"%s/common/oauth2/v2.0/token\",\"graphApi\":\"%s/v1.0\",\"imapServer\":$server,\"smtpServer\":$server}'\n" \
+			"$microsoft" "$microsoft" "$microsoft" "$E2E_MICROSOFT_IMAP_PORT" "$E2E_MICROSOFT_SMTP_PORT"
 		local google="http://127.0.0.1:$E2E_GOOGLE_PORT"
 		printf "GOOGLE_OAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/o/oauth2/v2/auth\",\"tokenEndpoint\":\"%s/token\",\"calendarApi\":\"%s/calendar/v3\"}'\n" \
 			"$google" "$google" "$google"

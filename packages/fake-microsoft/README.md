@@ -1,8 +1,8 @@
 # A stand-in for Microsoft
 
-Tests of the Microsoft sign-in and mail run against this server. It speaks the HTTP
-of the sign-in, and enough IMAP and SMTP to sign in, to send a mail and to find its
-copy in Sent. It keeps everything in memory, and does what a test asks of it. It
+Tests of the Microsoft sign-in, mail and calendar run against this server. It speaks
+the HTTP of the sign-in and of the calendar in Microsoft Graph, and enough IMAP and
+SMTP to sign in, to send a mail and to find its copy in Sent. It keeps everything in memory, and does what a test asks of it. It
 never calls the real Microsoft, and a mail goes nowhere.
 
 What it has in common with the stand-in for Google is in `packages/fake-provider`.
@@ -44,6 +44,7 @@ Point the code under test at these addresses:
 |---|---|
 | `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` | `<origin>/common/oauth2/v2.0/authorize` |
 | `https://login.microsoftonline.com/common/oauth2/v2.0/token` | `<origin>/common/oauth2/v2.0/token` |
+| `https://graph.microsoft.com/v1.0` | `<origin>/v1.0` |
 | `outlook.office365.com:993`, `smtp.office365.com:587` | what `mailServers()` answers, without TLS |
 
 A server of remit's takes them as JSON from `MSOAUTH_OVERRIDES`, with the names in
@@ -72,6 +73,20 @@ that Microsoft does and this server doesn't gets a 501, never a guess.
   [can switch off](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/set-mailbox).
 - [SMTP switched off](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission)
   for a person or an organisation.
+- [Events](https://learn.microsoft.com/en-us/graph/api/resources/event): single ones
+  and series in [a list](https://learn.microsoft.com/en-us/graph/api/calendar-list-events),
+  times in UTC with the zone beside them, and
+  [the changed and cancelled dates](https://learn.microsoft.com/en-us/graph/api/event-get)
+  of a series only by its id.
+- [A change](https://learn.microsoft.com/en-us/graph/api/event-update): who gets mail,
+  and a date of a series that can't pass the one next to it.
+- [Answers](https://learn.microsoft.com/en-us/graph/api/event-accept) to invitations,
+  and when Microsoft refuses one.
+- [`transactionId`](https://learn.microsoft.com/en-us/graph/api/resources/event), which
+  comes back when an app has set it and never changes.
+- [Reports of changes](https://learn.microsoft.com/en-us/graph/change-notifications-delivery-webhooks):
+  the check of the address, `clientState` of at most 128 characters, and
+  [almost seven days](https://learn.microsoft.com/en-us/graph/api/resources/subscription#subscription-lifetime).
 
 ## What we assumed
 
@@ -100,3 +115,25 @@ of them proves nothing about Microsoft, so check them with a real account.
 - The copy is in Sent before Microsoft says yes to the mail. In reality it can come a
   little later.
 - With IMAP switched off, Microsoft refuses the login as it refuses a wrong token.
+
+**Calendar**
+
+- The list of events can be put in the order of `lastModifiedDateTime` and counted, in
+  every calendar. A change of one date counts as a change of its series.
+- A new event is in the list of its calendar at once, with its `transactionId`: in the
+  main one, a second one and a shared one, and on a personal account.
+- Another start or repeat of a series puts its changed and cancelled dates back. So Remit
+  refuses to change those of a series that has such dates. Does a changed series keep them?
+- The iCalendar UID of an invitation from elsewhere is its `iCalUId`.
+- Whether an event stays after a "no". `removeDeclined` does both.
+- Whether a whole day starts at midnight in UTC or in its own zone.
+  `wholeDaysInTheirZone` does both.
+- A series that isn't daily gets a 501, so nothing here shows how Microsoft repeats one.
+- A second event with a `transactionId` that is known gets a 501, because nobody
+  documents the answer.
+- Reports of `me/events` cover the other calendars of the person's own too, and end with
+  the sign-in. For a calendar that somebody shares there are none, with
+  [the permission that Remit asks for](https://learn.microsoft.com/en-us/graph/outlook-get-shared-events-calendars).
+  The stand-in sends those all the same. In reality its changes come in when somebody
+  looks at the calendar.
+- The words of a refusal, and its code where the documentation has none.

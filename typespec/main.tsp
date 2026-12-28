@@ -1008,13 +1008,24 @@ namespace RemitApi {
 
   @route("/calendar-notifications/{provider}")
   namespace CalendarNotificationOperations {
-    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing. A provider can also check first that this address wants its reports: that call gets its own text back and starts nothing.")
     @extension("x-remit-scope", "calendar")
     @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
     @useAuth(NoAuth)
     @post
-    op receiveCalendarNotification(@path provider: String64):
+    op receiveCalendarNotification(
+      @path provider: String64,
+
+      @doc("The text of an address check, which goes back as it is.")
+      @query(#{ explode: true })
+      validationToken?: String2048,
+
+      @doc("The reports, in the provider's own format.")
+      @body
+      report?: unknown,
+    ):
       | CalendarNoContent
+      | CalendarAddressCheck
       | NotFoundError
       | UnauthorizedError;
   }

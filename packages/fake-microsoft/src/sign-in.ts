@@ -6,7 +6,7 @@ import {
 	unsignedToken,
 } from "@remit/fake-provider";
 import { notCovered, SignInError } from "./errors.js";
-import type { MicrosoftAccount } from "./types.js";
+import type { MicrosoftAccount, SignInAnswer } from "./types.js";
 
 const MINUTE = 60;
 const CODE_SECONDS = MINUTE;
@@ -54,7 +54,7 @@ const scopesOf = (parameters: URLSearchParams) => {
 	return { all, forApis };
 };
 
-export class SignIn extends BaseSignIn {
+export class SignIn extends BaseSignIn<SignInAnswer> {
 	readonly #personal = new Set<string>();
 
 	add(account: MicrosoftAccount) {
@@ -98,7 +98,9 @@ export class SignIn extends BaseSignIn {
 		}
 
 		const account = this.whoSignsIn(answer, query.get("login_hint"));
-		for (const scope of all) account.granted.add(scope);
+		for (const scope of all) {
+			if (!answer.withhold?.includes(scope)) account.granted.add(scope);
+		}
 		const code = `M.C5_BAY.2.U.${randomUUID()}`;
 		this.codes.set(code, {
 			account,
@@ -131,6 +133,13 @@ export class SignIn extends BaseSignIn {
 			70003,
 			`The app requested an unsupported grant type '${grantType}'.`,
 		);
+	}
+
+	/** What a sign-in for the calendar gives, without the page. */
+	accessTokenOf(email: string, scopes: string[]): string {
+		const account = this.account(email);
+		for (const scope of scopes) account.granted.add(scope);
+		return this.newAccessToken({ account, scopes }, "EwB4A8l6", TOKEN_SECONDS);
 	}
 
 	#unknownClient() {

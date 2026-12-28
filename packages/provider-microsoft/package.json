@@ -1,6 +1,7 @@
 {
 	"name": "@remit/provider-microsoft",
 	"version": "0.0.1",
+	"description": "What remit knows of Microsoft: its sign-in, reading and writing its calendars, and the translation between its events and iCalendar",
 	"type": "module",
 	"main": "src/index.ts",
 	"types": "src/index.ts",
@@ -31,8 +32,12 @@
 		"test": "npm run test:typecheck && npm run test:run"
 	},
 	"dependencies": {
+		"@remit/calendar-service": ">=0.0.0",
 		"@remit/domain-enums": ">=0.0.0",
-		"@remit/mail-oauth-service": ">=0.0.0"
+		"@remit/mail-oauth-service": ">=0.0.0",
+		"ical.js": "^2.2.1",
+		"p-map": "^2.1.0",
+		"windows-iana": "^5.1.0"
 	},
 	"devDependencies": {
 		"@remit/fake-microsoft": "*"

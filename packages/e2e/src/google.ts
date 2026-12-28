@@ -9,11 +9,9 @@ import {
 } from "../../fake-google/src/client.js";
 import type { ApiClient } from "./api.js";
 import { baseUrl, googleOrigin } from "./env.js";
+import { PUBLIC_ORIGIN, signInAtProvider } from "./sign-in-at-provider.js";
 
 export const google = connectFakeGoogle(googleOrigin ?? "");
-
-/** The address that the worker asks Google to call (`npm-scripts/e2e-dev-up.sh`). */
-const PUBLIC_ORIGIN = "https://remit.test";
 
 /** Somebody new at Google, whose changes the stand-in reports to the app. */
 export const addGoogleAccount = async (label: string): Promise<string> => {
@@ -23,35 +21,12 @@ export const addGoogleAccount = async (label: string): Promise<string> => {
 	return email;
 };
 
-/**
- * Signs in at Google with their calendar, as a browser does: over Google's page
- * and back to the app with the cookie of the start. Answers where the app sends
- * the browser last.
- */
-export const signInAtGoogle = async (
+/** Signs in at Google with their calendar. Answers where the app sends the browser last. */
+export const signInAtGoogle = (
 	api: ApiClient,
 	email: string,
-): Promise<URLSearchParams> => {
-	const start = await api.request("POST", "/accounts/oauth/google/start", {
-		email,
-		services: ["Calendar"],
-	});
-	const { authorizationUrl } = (await start.json()) as {
-		authorizationUrl: string;
-	};
-	const consented = await fetch(authorizationUrl, { redirect: "manual" });
-	const back = new URL(consented.headers.get("location") ?? "");
-	const finished = await fetch(`${baseUrl}${back.pathname}${back.search}`, {
-		redirect: "manual",
-		headers: {
-			cookie: start.headers
-				.getSetCookie()
-				.map((cookie) => cookie.split(";")[0])
-				.join("; "),
-		},
-	});
-	return new URL(finished.headers.get("location") ?? "").searchParams;
-};
+): Promise<URLSearchParams> =>
+	signInAtProvider(api, "google", email, ["Calendar"]);
 
 const eventsPath = (email: string) =>
 	`/calendar/v3/calendars/${encodeURIComponent(email)}/events`;

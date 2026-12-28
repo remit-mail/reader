@@ -355,6 +355,30 @@ export const onSeriesClock = (
 		: ICAL.Time.fromJSDate(new Date(instantMs), true);
 };
 
+/**
+ * A moment as a property, on the clock of a zone that this platform knows. In UTC
+ * when that clock shows the time twice and means the other one, unless the
+ * property `recurs`: it then follows the clock of its series.
+ */
+export const momentProperty = (
+	name: string,
+	instantMs: number,
+	timeZone: string,
+	recurs: boolean,
+): ICAL.Property => {
+	const property = new ICAL.Property(name);
+	if (timeZone !== "UTC") {
+		const time = onClockOf(timeZone, instantMs);
+		if (recurs || resolveTime(time, timeZone, "").instantMs === instantMs) {
+			property.setValue(time);
+			property.setParameter("tzid", timeZone);
+			return property;
+		}
+	}
+	property.setValue(ICAL.Time.fromJSDate(new Date(instantMs), true));
+	return property;
+};
+
 /** The zone a component's DTSTART was written in. */
 export const dtStartTzid = (component: ICAL.Component): string =>
 	tzidOf(component.getFirstProperty("dtstart"));

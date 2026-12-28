@@ -39,6 +39,7 @@ function rowToCalendar(
 		subscriptionError: row.subscriptionError,
 		accountId: row.accountId,
 		remoteCalendarId: row.remoteCalendarId,
+		remoteAddress: row.remoteAddress,
 		syncCursor: row.syncCursor,
 		readOnly: row.readOnly,
 		watchedUntil: row.watchedUntil,

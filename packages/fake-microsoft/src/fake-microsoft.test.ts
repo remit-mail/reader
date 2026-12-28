@@ -218,7 +218,7 @@ describe("Microsoft's sign-in", () => {
 		] as const) {
 			assert.equal((await authorize(parameters)).status, status);
 		}
-		assert.equal((await fetch(`${microsoft.origin}/v1.0/me`)).status, 501);
+		assert.equal((await fetch(`${microsoft.origin}/v2.0/me`)).status, 501);
 		await microsoft.failNext({ with: { status: 503, reason: "busy" } });
 		assert.deepEqual(refusalOf(await token({})), [503, "busy", 0]);
 	});

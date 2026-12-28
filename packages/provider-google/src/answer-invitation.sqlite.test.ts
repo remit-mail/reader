@@ -112,6 +112,7 @@ beforeEach(async () => {
 				accountConfigId,
 				accountId,
 				remoteCalendarId: OWN,
+				remoteAddress: OWN,
 				displayName: "Ada",
 				color: "Cal2",
 				timezone: AMSTERDAM,

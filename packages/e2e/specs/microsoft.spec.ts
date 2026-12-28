@@ -20,6 +20,8 @@ const signIn = async (page: Page): Promise<void> => {
 	await page.getByRole("button", { name: "Add account" }).first().click();
 	await page.getByRole("button", { name: /^Microsoft/ }).click();
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
+	await page.getByRole("checkbox", { name: "Mail", exact: true }).check();
+	await page.getByRole("checkbox", { name: "Calendar", exact: true }).check();
 	// The list of steps has an entry with the same words.
 	await page
 		.getByRole("button", { name: "Sign in with Microsoft", exact: true })
@@ -76,10 +78,11 @@ test.describe("An account at Microsoft", () => {
 
 		await signIn(page);
 
-		await page.waitForURL("**/mail**", { timeout: 30_000 });
+		// With a calendar the app opens that.
+		await page.waitForURL("**/calendar/**", { timeout: 30_000 });
 		const [account, ...more] = await accountsAtMicrosoft();
 		expect(more).toEqual([]);
-		expect(account?.syncedServices).toEqual(["Mail"]);
+		expect(account?.syncedServices).toEqual(["Mail", "Calendar"]);
 		const folders = await waitFor(
 			() => api.listMailboxes(account.accountId),
 			(all) => all.some(({ fullPath }) => fullPath === "INBOX"),
@@ -139,7 +142,7 @@ test.describe("An account at Microsoft", () => {
 
 		await signIn(page);
 
-		await page.waitForURL("**/mail**", { timeout: 30_000 });
+		await page.waitForURL("**/calendar/**", { timeout: 30_000 });
 		expect(
 			(await accountsAtMicrosoft()).map(({ accountId }) => accountId),
 		).toEqual([before.accountId]);

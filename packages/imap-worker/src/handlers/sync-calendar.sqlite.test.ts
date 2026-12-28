@@ -100,6 +100,7 @@ const connect = async (
 				accountConfigId,
 				accountId,
 				remoteCalendarId,
+				remoteAddress: remoteCalendarId,
 				displayName: "Team",
 				color: "Cal2",
 				timezone: "Europe/Amsterdam",
@@ -814,20 +815,21 @@ describe("a person's change that waits", () => {
 	});
 });
 
-describe("the list of calendars", () => {
-	const listed = (
-		calendarId: string,
-		settings: Partial<RemoteCalendar> = {},
-	): RemoteCalendar => ({
-		calendarId,
-		name: "Team",
-		color: "#aabbcc",
-		timezone: "Europe/Amsterdam",
-		readOnly: false,
-		selected: true,
-		...settings,
-	});
+const listed = (
+	calendarId: string,
+	settings: Partial<RemoteCalendar> = {},
+): RemoteCalendar => ({
+	calendarId,
+	address: calendarId,
+	name: "Team",
+	color: "#aabbcc",
+	timezone: "Europe/Amsterdam",
+	readOnly: false,
+	selected: true,
+	...settings,
+});
 
+describe("the list of calendars", () => {
 	/** The provider with another answer to who asks for its list. */
 	const listing = (listCalendars: () => Promise<RemoteCalendar[]>) => {
 		const other = provider.listed();
@@ -892,6 +894,22 @@ describe("the list of calendars", () => {
 		assert.deepEqual([timezone, readOnly], ["Asia/Tokyo", true]);
 		assert.deepEqual(readsInFull().slice(-2), [true, true]);
 		assert.deepEqual(await shown(), ["2026-08-31T15:00 Off"]);
+	});
+
+	it("keeps a calendar whose address changed, and reads it in full", async () => {
+		await run(job());
+		provider.list = [listed(TEAM, { address: "New.Team@Example.com" })];
+
+		await run(job({}));
+
+		const { calendarId, remoteAddress, syncCursor } = await row();
+		assert.equal(calendarId, calendar.calendarId);
+		assert.equal(remoteAddress, "new.team@example.com");
+		assert.equal(syncCursor, "");
+		assert.equal(queuedOf("SYNC_CALENDAR").length, 1);
+		await run(job());
+		await run(job({}));
+		assert.notEqual((await row()).syncCursor, "");
 	});
 
 	it("takes a calendar away that is gone, unless a change is on its way in it", async () => {
@@ -959,15 +977,15 @@ describe("the reports of changes at a provider", () => {
 			});
 
 		await run(job());
-		assert.equal((await row()).watchedUntil, month);
+		assert.equal((await row()).watchedUntil, month - 3 * DAY_MS);
 		await run(job());
-		await leave(3 * DAY_MS + 60_000);
+		await leave(60_000);
 		await run(job());
 		assert.equal(provider.watches.length, 1);
-		await leave(3 * DAY_MS - 60_000);
+		await leave(-60_000);
 		await run(job());
 
-		assert.equal((await row()).watchedUntil, month);
+		assert.equal((await row()).watchedUntil, month - 3 * DAY_MS);
 		assert.deepEqual(
 			provider.watches.map((asked) => [
 				asked.calendarId,
@@ -991,17 +1009,20 @@ describe("the reports of changes at a provider", () => {
 			},
 		],
 	] as const) {
-		it(`stop no read when the provider ${refusal}, and the next read asks again`, async () => {
+		it(`stop no read when the provider ${refusal}, and are asked for again after a day`, async () => {
 			provider.watch = watch;
 			provider.put("event", planning("event", "SUMMARY:Planning"));
+			const tomorrow = Date.now() + DAY_MS;
 
 			await run(job());
 			await run(job());
 
 			assert.deepEqual(await summaries(), ["Planning"]);
-			assert.equal((await row()).subscriptionError, "");
-			assert.equal((await row()).watchedUntil, 0);
-			assert.equal(provider.watches.length, 2);
+			const { subscriptionError, watchedUntil } = await row();
+			assert.equal(subscriptionError, "");
+			assert.ok(watchedUntil >= tomorrow);
+			assert.ok(watchedUntil <= Date.now() + DAY_MS);
+			assert.equal(provider.watches.length, 1);
 		});
 	}
 
@@ -1021,9 +1042,12 @@ describe("the reports of changes at a provider", () => {
 
 	it("are asked for again after a new sign-in, also one that comes in while a job asks", async () => {
 		const month = Date.now() + 30 * DAY_MS;
+		let signedInAt = 0;
 		const signInAgain = async (token: string) => {
 			const { account } = w.client;
+			signedInAt += 1;
 			return account.updateAsRead(await account.get(w.account.accountId), {
+				oauthTokenUpdatedAt: signedInAt,
 				oauthRefreshTokenHash: await encryptRefreshToken(
 					token,
 					w.client.secrets,
@@ -1045,7 +1069,8 @@ describe("the reports of changes at a provider", () => {
 
 		provider.watch = () => ({ until: month });
 		await run(job());
-		assert.equal((await row()).watchedUntil, month);
+		const { watchedUntil } = await row();
+		assert.equal(watchedUntil, month - 3 * DAY_MS);
 		assert.equal(
 			new Set(provider.watches.map(({ requestId }) => requestId)).size,
 			3,
@@ -1053,6 +1078,34 @@ describe("the reports of changes at a provider", () => {
 
 		// A sign-in that is too late changes nothing, so the reports still count.
 		await assert.rejects(w.client.account.updateAsRead(before, {}));
-		assert.equal((await row()).watchedUntil, month);
+		assert.equal((await row()).watchedUntil, watchedUntil);
+	});
+
+	it("are asked for once by the read of the list when they cover the account, also with a calendar off", async () => {
+		const until = Date.now() + 7 * DAY_MS;
+		provider.reportsCover = "Account";
+		provider.watch = () => ({ until });
+		provider.list = [listed(TEAM), listed("family", { selected: false })];
+		const { accountConfigId, calendarId } = calendar;
+		await connect({ remoteCalendarId: "family", subscriptionEnabled: true });
+		await w.client.calendarCollection.update(accountConfigId, calendarId, {
+			subscriptionEnabled: false,
+		});
+
+		await run(job({}));
+		await run(job({}));
+		await run(job());
+
+		const [asked, ...more] = provider.watches;
+		assert.deepEqual(more, []);
+		assert.equal(asked?.calendarId, "");
+		assert.match(
+			asked?.signedText ?? "",
+			new RegExp(`^${accountConfigId}\\.${w.account.accountId}\\.`),
+		);
+		assert.deepEqual(
+			(await calendars()).map(({ watchedUntil }) => watchedUntil),
+			[until - 3 * DAY_MS, until - 3 * DAY_MS],
+		);
 	});
 });
