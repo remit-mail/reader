@@ -165,10 +165,8 @@ e2e_dev_install_env() {
 		printf 'QUEUE_SIDECAR_DB=%s/queue.db\n' "$DEV_STATE_DIR"
 		printf 'QUEUE_SIDECAR_QUEUES_CONFIG=%s/queues.json\n' "$DEPLOY_DIR"
 
-		# `vite preview` serves /config.js from this, replacing the static default
-		# wholesale — so better-auth has to be named here too or every spec fails
-		# at sign-in.
-		printf 'REMIT_RUNTIME_CONFIG={"betterAuthEnabled":true}\n'
+		# The server and the app name the same build, as two images of one release do.
+		printf 'GITHUB_SHA=%s\n' "${GITHUB_SHA:-$(git -C "$REPO_ROOT" rev-parse HEAD)}"
 
 		# HOME follows the state dir so vite and npm write their caches there and
 		# not into a CI runner's home.

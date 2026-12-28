@@ -105,6 +105,10 @@ COPY --from=hunspell-wasm /out/ ./build/hunspell/
 ARG GIT_SHA=""
 ENV GITHUB_SHA=${GIT_SHA}
 
+# The release this image is, which Settings > Advanced shows and links to.
+ARG RELEASE=""
+ENV REMIT_RELEASE=${RELEASE}
+
 # packages/web composes the published @remit/web-client with the better-auth
 # shell only — the self-host stack is a distributor and omits the Cognito shell
 # entirely. The client defaults to the same-origin "/api" base; Caddy proxies
