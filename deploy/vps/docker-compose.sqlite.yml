@@ -172,33 +172,6 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  apisix:
-    image: ghcr.io/remit-mail/reader/apisix:${REMIT_TAG:-latest}
-    depends_on:
-      backend:
-        condition: service_healthy
-        # The gateway keeps the address it looked up. A changed .env recreates the
-        # backend, and its old address can go to another container.
-        restart: true
-    # No curl/wget/node in apache/apisix's debian base — resty (OpenResty's
-    # own Lua CLI, already on PATH) opens the cosocket itself and checks the
-    # generated /health route's status line, so this adds nothing to the image.
-    healthcheck:
-      test:
-        - CMD
-        - resty
-        - -e
-        - 'local sock = ngx.socket.tcp() sock:settimeout(2000) local ok = sock:connect("127.0.0.1", 9080) if not ok then os.exit(1) end local sent = sock:send("GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n") if not sent then os.exit(1) end local line = sock:receive("*l") sock:close() if line and line:match("^HTTP/1%.[01]%s+200") then os.exit(0) else os.exit(1) end'
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 60s
-      # Probe every second while inside start_period so a boot or self-update
-      # swap flips to "healthy" within ~1s of the port answering; the 5s
-      # interval above still governs the steady state.
-      start_interval: 1s
-    restart: unless-stopped
-
   web:
     image: ghcr.io/remit-mail/reader/web:${REMIT_TAG:-latest}
     # server.mjs rewrites config.js's tlsMode from this at startup — the

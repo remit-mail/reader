@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { publicFetch } from "../public-fetch.js";
 import { configFromEnv } from "./from-env.js";
 
 const ORIGIN = "https://mail.example.com";
@@ -54,5 +55,6 @@ describe("configFromEnv", () => {
 		assert.equal(config.contentDeliveryDomain, ORIGIN);
 		assert.equal(config.selfUpdate, "Enabled");
 		assert.equal(config.responseValidation, "Log");
+		assert.equal(config.calendarFeedFetch, publicFetch);
 	});
 });

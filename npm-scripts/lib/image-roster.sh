@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The image roster, derived from the build contexts present in this tree —
-# packages/apisix and every docker/runtime/<service>. Adding a service's runtime
+# every docker/runtime/<service>. Adding a service's runtime
 # context is what puts it on the roster; there is no second list to update.
 # Shared by images-publish.sh and the release preflight so the two never drift.
 #
@@ -10,7 +10,6 @@
 # call can't. Run from the repo root.
 image_roster() {
 	ALL_TARGETS=()
-	[ -d packages/apisix ] && ALL_TARGETS+=(apisix)
 	for dir in docker/runtime/*/; do
 		ALL_TARGETS+=("$(basename "$dir")")
 	done
@@ -18,7 +17,7 @@ image_roster() {
 
 # Aborts if the roster came back empty. A wrong-but-nonzero count has nothing
 # independent to check it against, but empty is always wrong — every roster
-# gained so far has had at least apisix and one node service.
+# gained so far has had at least one node service.
 assert_roster_nonempty() {
 	if [ "${#ALL_TARGETS[@]}" -eq 0 ]; then
 		echo "release: image roster is empty; refusing to proceed" >&2

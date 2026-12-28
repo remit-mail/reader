@@ -206,7 +206,6 @@ signing in at the address you set as `PUBLIC_ORIGIN`.
 | Service | Image | Role |
 |---|---|---|
 | `caddy` | `caddy:2-alpine` | The edge: reverse proxy and TLS termination. Publishes the only host ports, 80 and 443 (443 is bound in every mode but serves traffic only in the TLS modes). See [TLS](#tls). |
-| `apisix` | `ghcr.io/remit-mail/reader/apisix` | Gateway in front of the backend, with the generated route table baked in. |
 | `web` | `ghcr.io/remit-mail/reader/web` | Static server for the built web client. |
 | `backend` | `ghcr.io/remit-mail/reader/backend` | The API. Also the image the `migrate` and `volume-init` one-shots run. |
 | `imap-worker`, `smtp-worker`, `account-worker` | `ghcr.io/remit-mail/reader/*` | Queue pollers: sync mail, push flag and folder changes back, and send outgoing mail. |
@@ -452,7 +451,8 @@ in order:
    `.env`, before the start, so a host that reboots mid-update comes back on
    binaries that match the migrated database.
 7. Only `queue`, `migrate` and `backend` start, so nothing is served and nothing
-   is sent, purged or indexed between the stop and the verdict.
+   is sent, purged or indexed between the stop and the verdict. Caddy lets a
+   request through to `backend` only while `web` is up.
 8. The gate: this run's `migrate` exited `0`, every recreated service is up and
    not restarting, every healthcheck reports healthy, and `/health` answers
    three times in a row. 300 seconds, then the update has failed.
@@ -471,8 +471,9 @@ in order:
     outcome is `rolledBack`, or `rollbackFailed`.
 
 After an update that worked, only the images of the running release and of the one
-before it stay. Images of other programs stay too, and so does an image that a
-container uses or whose tag isn't a release. A second deployment on the same server
+before it stay, without those of a service that the running release no longer has.
+Images of other programs stay too, and so does an image that a container uses or
+whose tag isn't a release. A second deployment on the same server
 runs the same images, so while there is one, no image is removed. An update that
 fails or goes back removes none.
 

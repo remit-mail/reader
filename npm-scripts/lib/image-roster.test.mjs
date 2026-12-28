@@ -10,10 +10,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const LIB = join(HERE, "image-roster.sh");
 const REPO_ROOT = join(HERE, "..", "..");
 
-function makeFixture(runtimeTargets, { withApisix = true } = {}) {
+function makeFixture(runtimeTargets) {
 	const root = mkdtempSync(join(tmpdir(), "image-roster-"));
-	if (withApisix)
-		mkdirSync(join(root, "packages", "apisix"), { recursive: true });
 	for (const target of runtimeTargets) {
 		mkdirSync(join(root, "docker", "runtime", target), { recursive: true });
 	}
@@ -51,25 +49,11 @@ describe("image_roster", () => {
 	// caller to catch. Populating the array directly in the caller's shell, as
 	// here, can't do that: there is no subshell boundary to hide a failure
 	// behind.
-	it("lists apisix plus every docker/runtime target", () => {
+	it("lists every docker/runtime target", () => {
 		const fixture = makeFixture(["backend", "web", "smtp-worker"]);
 		try {
 			// docker/runtime/*/ globs in lexicographic order, not insertion order.
-			assert.deepEqual(roster(fixture), [
-				"apisix",
-				"backend",
-				"smtp-worker",
-				"web",
-			]);
-		} finally {
-			rmSync(fixture, { recursive: true, force: true });
-		}
-	});
-
-	it("omits apisix when its directory is absent", () => {
-		const fixture = makeFixture(["backend"], { withApisix: false });
-		try {
-			assert.deepEqual(roster(fixture), ["backend"]);
+			assert.deepEqual(roster(fixture), ["backend", "smtp-worker", "web"]);
 		} finally {
 			rmSync(fixture, { recursive: true, force: true });
 		}
@@ -78,19 +62,15 @@ describe("image_roster", () => {
 	it("reflects every docker/runtime/* directory present, not a fixed count", () => {
 		const fixture = makeFixture(["a", "b", "c", "d", "e"]);
 		try {
-			assert.equal(roster(fixture).length, 6);
+			assert.equal(roster(fixture).length, 5);
 		} finally {
 			rmSync(fixture, { recursive: true, force: true });
 		}
 	});
 });
 
-// Everything above runs against a synthetic tree, which is what let the roster
-// keep passing while it had stopped naming a real image: `apisix/` moved to
-// `packages/apisix` and the fixture went on creating the old path, so the suite
-// asserted the probe against a directory only the suite created. A fixture can
-// only prove the shape of the function, never that its probes still point at
-// this tree.
+// Everything above runs against a synthetic tree. A fixture can only prove the
+// shape of the function, never that its probes still point at this tree.
 //
 // The roster is what gets built and pushed, and the shipped compose file is what
 // an instance pulls, so the two are the same list seen from either end. Checking
@@ -117,7 +97,7 @@ describe("the roster this tree produces", () => {
 
 describe("assert_roster_nonempty", () => {
 	it("exits non-zero on an empty roster instead of letting the caller continue", () => {
-		const fixture = makeFixture([], { withApisix: false });
+		const fixture = makeFixture([]);
 		try {
 			assert.equal(assertNonemptyExitCode(fixture), 1);
 		} finally {

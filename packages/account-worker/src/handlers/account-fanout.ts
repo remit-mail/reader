@@ -1,4 +1,5 @@
 import { getClient } from "@remit/backend/client";
+import { publicFetch } from "@remit/backend/public-fetch";
 import { createLogger, type Logger } from "@remit/logger";
 import {
 	queueNameFromEventSource,
@@ -65,7 +66,10 @@ export const processAccountFanout = async (
 		event.type === "SenderNeverSpamBackApply" ||
 		event.type === "CalendarRefresh"
 	) {
-		await processAccountFanoutEvent(event, { client: await getClient() });
+		await processAccountFanoutEvent(event, {
+			client: await getClient(),
+			calendarFeedFetch: publicFetch,
+		});
 		return;
 	}
 

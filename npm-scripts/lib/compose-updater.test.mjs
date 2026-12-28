@@ -106,7 +106,6 @@ describe("the updater compose surface", () => {
 			"account-worker",
 			"queue",
 			"web",
-			"apisix",
 			"caddy",
 		]) {
 			assert.ok(

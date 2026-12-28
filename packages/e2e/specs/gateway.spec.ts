@@ -78,15 +78,7 @@ test.describe("the build", () => {
 	});
 });
 
-test.describe("API gateway", () => {
-	// The gateway is a property of the packaged deployment: Caddy in front, then
-	// APISIX. The source-built stack serves the browser from vite and proxies to
-	// the backend directly, so a pass there says nothing about the way through
-	// the gateway.
-	imageStackOnly(
-		"there is no Caddy/APISIX edge in front of the source-built stack",
-	);
-
+test.describe("the API", () => {
 	test("rejects an unauthenticated business request", async ({ run }) => {
 		const response = await fetch(
 			`${baseUrl}/api/mailboxes/${run.inboxId}/threads`,

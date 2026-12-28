@@ -69,7 +69,6 @@ const count = (subjects: string[], subject: string): number =>
 const HIGHEST = {
 	openTheApp: {
 		"GET /auth/get-session": 1,
-		"GET /auth/token": 1,
 		"GET /calendar-changes": 1,
 		"GET /config": 1,
 		"GET /me/quarantine": 1,
