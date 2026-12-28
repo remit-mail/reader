@@ -3079,14 +3079,12 @@ replace_updater() {
 }
 
 # Run at boot, after recover_run. A handoff left from a previous boot means the
-# updater's own last act was to hand its recreate to a detached helper; that this
-# fresh updater is running to read it is itself proof the recreate reached a
-# started container. A done marker confirms the helper saw compose succeed. With
-# neither — the helper never recorded success — the recreate is re-issued so the
-# service matches its definition, then the handoff is cleared; a later boot
-# re-running this finds nothing to do. Skipped when this same boot just issued a
-# handoff of its own (a recovered run that committed), which has nothing prior to
-# verify.
+# updater's own last act was to hand its recreate to a detached helper. A done
+# marker confirms the helper saw compose succeed. Without one the recreate is
+# re-issued so the service matches its definition, then the handoff is cleared; a
+# later boot re-running this finds nothing to do. Skipped when this same boot just
+# issued a handoff of its own (a recovered run that committed), which has nothing
+# prior to verify.
 verify_updater_handoff() {
 	[ "$UPDATER_RECREATE_ISSUED" = "1" ] && return 0
 	[ -f "$STATE_DIR/updater-handoff" ] || return 0
