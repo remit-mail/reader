@@ -441,8 +441,10 @@ describe("FilterPipeline.decide before the text of the mail is there", () => {
 			{ actionLabelId: "lbl-a" },
 			{ stop: true },
 		]) {
-			const filters = [older, newer(inText, over)];
-			assert.equal(movedTo(filters, headers, byLabel), undefined);
+			assert.equal(
+				movedTo([older, newer(inText, over)], headers, byLabel),
+				undefined,
+			);
 		}
 	});
 
