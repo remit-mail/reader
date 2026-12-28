@@ -143,8 +143,8 @@ npm run e2e:test
 - It signs up and signs in more often than a person does. So that Remit needs higher
   values for `BETTER_AUTH_RATE_LIMIT_SIGN_UP_MAX` and
   `BETTER_AUTH_RATE_LIMIT_SIGN_IN_MAX` in its `.env`, such as 1000.
-- Two tests open the wizard for a new account and expect a provider in it, so that
-  Remit also needs the `GOOGLE_OAUTH_*` settings.
+- `first-run.spec.ts` expects a provider in the wizard for a new account, so that Remit
+  also needs the `GOOGLE_OAUTH_*` settings.
 - The log in GitHub is public. It says which test failed and at which line, and never
   why. To see why, run that test yourself as above.
 
