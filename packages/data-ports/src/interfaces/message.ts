@@ -136,10 +136,19 @@ export interface IMessageRepository {
 		uids: readonly number[],
 		limit: number,
 	): Promise<RowPlacement[]>;
-	/** The UIDs of the `active` rows of this folder that the list shows as unread there. */
+	/**
+	 * The UIDs of the `active` rows of this folder that the list shows as unread there.
+	 * Leaves out a row without a UID.
+	 */
 	listUnreadUids(accountConfigId: string, mailboxId: string): Promise<number[]>;
-	/** Where the `active` rows stand that the list shows with a star, in all folders. */
-	listStarredPlaces(accountConfigId: string): Promise<ServerPlace[]>;
+	/**
+	 * Where the `active` rows stand that the list shows with a star, in this folder or in
+	 * all. Leaves out a row without a UID.
+	 */
+	listStarredPlaces(
+		accountConfigId: string,
+		mailboxId?: string,
+	): Promise<ServerPlace[]>;
 	/** The marks that the list shows for the `active` rows of {@link listByUids}. */
 	listShownMarks(
 		mailboxId: string,

@@ -654,6 +654,7 @@ export class FakeImapConnection implements IImapConnection {
 
 	fetchFlags = async (uids: number[]) => {
 		this.server.run("FETCH", `${this.selected} ${this.uidList(uids)} FLAGS`);
+		if (uids.includes(0)) throw new Error("BAD Invalid UID set");
 		const { messages } = this.open();
 		return uids.flatMap((uid) => {
 			const stored = messages.get(uid);

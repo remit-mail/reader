@@ -1254,12 +1254,16 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(threadMessageTable.isRead, false),
 					sql`+${messageTable.mailboxId} = ${mailboxId}`,
 					eq(messageTable.status, "active"),
+					gt(messageTable.uid, 0),
 				),
 			);
 		return rows.map(({ uid }) => uid);
 	}
 
-	async listStarredPlaces(accountConfigId: string): Promise<ServerPlace[]> {
+	async listStarredPlaces(
+		accountConfigId: string,
+		mailboxId?: string,
+	): Promise<ServerPlace[]> {
 		return this.db
 			.select({ mailboxId: messageTable.mailboxId, uid: messageTable.uid })
 			.from(threadMessageTable)
@@ -1271,7 +1275,11 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				and(
 					eq(threadMessageTable.accountConfigId, accountConfigId),
 					eq(threadMessageTable.hasStars, true),
+					mailboxId === undefined
+						? undefined
+						: sql`+${messageTable.mailboxId} = ${mailboxId}`,
 					eq(messageTable.status, "active"),
+					gt(messageTable.uid, 0),
 				),
 			);
 	}

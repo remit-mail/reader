@@ -775,7 +775,8 @@ export class MessageSyncService {
 	 * mark that the person sets later makes the list another one, and then nothing is
 	 * written. The next round compares again.
 	 *
-	 * @returns Whether there can be more
+	 * @returns Whether marks changed and there can be more. A round that changed none would
+	 *   only be repeated.
 	 */
 	private async takeOtherMarks(
 		accountConfigId: string,
@@ -784,18 +785,16 @@ export class MessageSyncService {
 	): Promise<boolean> {
 		if (this.connection.supportsCondstore()) return false;
 		const { accountId, mailboxId } = mailbox;
-		const starred =
-			await this.messageService.listStarredPlaces(accountConfigId);
+		const starred = await this.messageService.listStarredPlaces(
+			accountConfigId,
+			mailboxId,
+		);
 		const others = await findOtherMarks(
 			this.connection,
 			this.messageService,
 			accountConfigId,
 			mailbox,
-			new Set(
-				starred
-					.filter((place) => place.mailboxId === mailboxId)
-					.map(({ uid }) => uid),
-			),
+			new Set(starred.map(({ uid }) => uid)),
 			from,
 			MARKS_PER_ROUND,
 		);
@@ -820,7 +819,11 @@ export class MessageSyncService {
 			async (shown) => {
 				const { uid } = shown;
 				const flags = served.get(uid);
-				if (!flags) return false;
+				// Older mail that is still to go is in no answer, and has the same marks.
+				const isSame =
+					flags?.includes(MessageSystemFlag.Seen) === shown.isRead &&
+					flags.includes(MessageSystemFlag.Flagged) === shown.hasStars;
+				if (!flags || isSame) return false;
 				return this.applyServerFlags(shown, { mailboxId, uid }, flags, shown);
 			},
 			{ concurrency: MESSAGE_SAVE_CONCURRENCY },

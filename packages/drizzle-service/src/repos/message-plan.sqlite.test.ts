@@ -124,6 +124,11 @@ describe("message lookups without sqlite_stat1", () => {
 			"thread_message_by_starred (account_config_id=? AND has_stars=?)",
 			() => repos.message.listStarredPlaces("config"),
 		],
+		[
+			"listStarredPlaces of one folder",
+			"thread_message_by_starred (account_config_id=? AND has_stars=?)",
+			() => repos.message.listStarredPlaces("config", "folder"),
+		],
 	] as const) {
 		test(`${name} reads the marked mail alone`, async () => {
 			assert.deepEqual(queryPlan(sqlite, await selectsIssuedDuring(read)), [

@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { after, before as beforeAll, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
-import { composeSettingName } from "@remit/data-ports/account-settings";
-import { AccountSettingName, MessageSystemFlag } from "@remit/domain-enums";
+import { MessageSystemFlag } from "@remit/domain-enums";
+import { saveSyncFrom } from "@remit/mailbox-service";
 import type { ProcessContext } from "../context.js";
 import type { FlagPushEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
@@ -100,6 +100,18 @@ const syncWith = (
 		},
 		w.ctx({ client }),
 	);
+
+/** More mail in the inbox, which Remit then has too. */
+const deliverMany = async (
+	w: World,
+	count: number,
+	internalDate: Date,
+): Promise<void> => {
+	for (let n = 0; n < count; n += 1) {
+		w.imap.deliver("INBOX", mail(`<many-${n}@example.com>`), { internalDate });
+	}
+	await syncFolders(w);
+};
 
 const withoutCounter = async () => {
 	const w = await store.world();
@@ -263,12 +275,7 @@ describe("a server without a change counter", () => {
 
 	it("isn't read again and again for older mail that the account leaves out", async () => {
 		const { w, message } = await withoutCounter();
-		const { accountConfigId, accountId } = w.account;
-		await w.client.accountSetting.upsertOfAccount(w.account, {
-			accountConfigId,
-			name: composeSettingName(AccountSettingName.AccountSyncFrom, accountId),
-			value: { kind: "String", value: new Date(FROM).toISOString() },
-		});
+		await saveSyncFrom(w.client, w.account, new Date(FROM).toISOString());
 		for (const internalDate of [
 			new Date(FROM - HOUR),
 			new Date(FROM - 90 * DAY),
@@ -289,5 +296,71 @@ describe("a server without a change counter", () => {
 		assert.equal((await shown(w, message.messageId)).isRead, true);
 		await askFolders(w);
 		assert.deepEqual(rounds(w), []);
+	});
+
+	it("takes over the newest marks first when a whole folder was read, and comes to rest", async () => {
+		const { w, inbox, message } = await withoutCounter();
+		await deliverMany(w, 502, new Date());
+		const newest = w.imap.uids("INBOX").at(-1) ?? 0;
+		w.imap.store("INBOX", w.imap.uids("INBOX"), ["\\Seen"]);
+
+		await syncWith(w, inbox, w.client);
+
+		const { accountConfigId } = w.account;
+		const unread = () =>
+			w.client.message.listUnreadUids(accountConfigId, inbox.mailboxId);
+		const left = await unread();
+		assert.equal(left.length, 4);
+		assert.ok(left.includes(message.uid));
+		assert.ok(!left.includes(newest));
+
+		await syncFolders(w);
+		assert.deepEqual(await unread(), []);
+		await askFolders(w);
+		assert.deepEqual(rounds(w), []);
+	});
+
+	it("lets go of very much older unread mail after a later day was chosen", async () => {
+		const { w, inbox } = await withoutCounter();
+		await deliverMany(w, 501, new Date(FROM - 90 * DAY));
+		await saveSyncFrom(w.client, w.account, new Date(FROM).toISOString());
+
+		await syncFolders(w);
+
+		const rows = await w.client.message.listAllByMailbox(inbox.mailboxId);
+		assert.equal(rows.length, 2);
+	});
+
+	it("goes on with a mail that has no UID after a renumbering", async () => {
+		const { w, inbox, message, beside } = await withoutCounter();
+		const { messageId, uid } = message;
+		await setMarks(w, messageId, { isStarred: true });
+		await pushMarks(w);
+		await w.client.message.renumberUids(inbox.mailboxId, [
+			{ messageId, uid, newUid: 0 },
+		]);
+		w.imap.store("INBOX", [beside.uid], ["\\Seen"]);
+
+		await syncFolders(w);
+
+		assert.equal((await shown(w, beside.messageId)).isRead, true);
+	});
+
+	it("puts no mark on another mail when the folder is renumbered during a round", async () => {
+		const { w, inbox, message, beside } = await withoutCounter();
+		const last = await w.message(inbox);
+		w.imap.store("INBOX", [last.uid], ["\\Flagged"]);
+		w.imap.expunge("INBOX", message.uid);
+		w.imap.justBefore.set('SEARCH INBOX ["ALL"]', () => {
+			w.imap.renumber("INBOX", 8);
+			assert.deepEqual(w.imap.flagsOf("INBOX", beside.uid), ["\\Flagged"]);
+		});
+
+		await syncWith(w, inbox, w.client);
+		assert.equal((await shown(w, beside.messageId)).hasStars, false);
+
+		for (let n = 0; n < 3; n += 1) await syncFolders(w);
+		assert.equal((await shown(w, beside.messageId)).hasStars, false);
+		assert.equal((await shown(w, last.messageId)).hasStars, true);
 	});
 });
