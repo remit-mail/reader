@@ -17,6 +17,7 @@ interface TriggerAccountSyncInput {
 	 * refresh control, pull-to-refresh, and the web client's automatic poll
 	 * (`useStaleAccountSync`) — a timer, not a person. It travels on the event
 	 * and makes the worker's fan-out sync every mailbox even if one just ran.
+	 * Switching the mail of an account on or off in its settings sets it too.
 	 *
 	 * Everything else triggers a sync as a side effect of doing something else
 	 * (OAuth connect, account create, the scheduled tick), leaves this unset, and

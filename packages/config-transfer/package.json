@@ -25,11 +25,11 @@
 		"directory": "packages/config-transfer"
 	},
 	"dependencies": {
-		"@remit/config-format": "*",
-		"@remit/data-ports": "*",
-		"@remit/domain-enums": "*",
-		"@remit/mail-oauth-service": "*",
-		"@remit/mailbox-service": "*"
+		"@remit/config-format": ">=0.0.0",
+		"@remit/data-ports": ">=0.0.0",
+		"@remit/domain-enums": ">=0.0.0",
+		"@remit/mail-oauth-service": ">=0.0.0",
+		"@remit/mailbox-service": ">=0.0.0"
 	},
 	"devDependencies": {
 		"@remit/drizzle-service": "*"

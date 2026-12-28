@@ -251,6 +251,60 @@ describe("the services an account syncs", () => {
 		]);
 	});
 
+	it("asks for a sync at once when mail goes off and when it goes on", async () => {
+		const { accountId } = await seedAccount(AccountAuthType.Oauth);
+		await accounts.update(accountId, {
+			provider: madeUpProvider().key,
+			grantedScopes: [AccountService.Mail, AccountService.Calendar],
+		});
+		const asked = async (syncedServices: string[]) => {
+			syncs.sent.length = 0;
+			assert.equal(
+				(await patchServices(accountId, syncedServices)).statusCode,
+				200,
+			);
+			return syncs.sent.map(({ body }) => [
+				body.type,
+				body.accountId,
+				body.explicitRequest,
+			]);
+		};
+		const sync = ["SYNC_MAILBOXES", accountId, true];
+
+		const both = [AccountService.Mail, AccountService.Calendar];
+		assert.deepEqual(await asked(both), []);
+		assert.deepEqual(await asked([AccountService.Calendar]), [sync]);
+		assert.deepEqual(await asked([AccountService.Calendar]), []);
+		assert.deepEqual(await asked(both), [sync]);
+	});
+
+	it("saves a limit first and then asks for one sync, also when mail goes on with it", async (t) => {
+		const { accountId } = await seedAccount(AccountAuthType.Oauth);
+		await accounts.update(accountId, {
+			provider: madeUpProvider().key,
+			grantedScopes: [AccountService.Mail, AccountService.Calendar],
+			syncedServices: [AccountService.Calendar],
+		});
+		const asked: unknown[] = [];
+		t.mock.method(
+			syncs.fifo,
+			"send",
+			async ({ body }: { body: { explicitRequest: boolean } }) => {
+				const config = bodyOf<ConfigDescriptionResponse>(
+					await respond(() => getConfig(context(), caller())),
+				);
+				asked.push([config.accounts[0]?.syncMonths, body.explicitRequest]);
+			},
+		);
+		const save = (input: object) =>
+			respond(() => updateAccount(context({ accountId }, input), caller()));
+
+		await save({ syncMonths: 3, syncedServices: [AccountService.Mail] });
+		assert.deepEqual(asked.splice(0), [[3, true]]);
+		await save({ syncMonths: 6 });
+		assert.deepEqual(asked, [[6, true]]);
+	});
+
 	it("refuses an empty selection and points at deleting the account", async () => {
 		const account = await seedAccount(AccountAuthType.Oauth);
 

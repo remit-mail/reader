@@ -8,6 +8,7 @@ import {
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
+	AccountService,
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterScope,
@@ -257,6 +258,35 @@ describe("a limit saved while the job for old mail stands still", () => {
 			assert.equal(await runJobs(w), 0);
 		});
 	}
+});
+
+describe("a limit saved while mail is off", () => {
+	it("counts once mail goes on", async () => {
+		const w = await store.world();
+		const { accountId } = w.account;
+		const inbox = await w.folder("INBOX");
+		const { newer } = deliverMails(w, "INBOX", 8, 4);
+		await accountSync(w);
+		while ((await rowsIn(w, inbox)).length < 6) await runJob(w);
+		const listed = await uidsIn(w, inbox);
+
+		await w.client.account.update(accountId, {
+			syncedServices: [AccountService.Calendar],
+		});
+		const asked = w.imap.log.length;
+		await choose(w, 3);
+		await runJobs(w);
+		assert.equal(w.imap.log.length, asked);
+		assert.deepEqual(await uidsWithText(w, inbox), []);
+
+		await w.client.account.update(accountId, {
+			syncedServices: [AccountService.Mail],
+		});
+		await accountSync(w);
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), listed);
+		assert.deepEqual(await uidsWithText(w, inbox), newer);
+	});
 });
 
 describe("an account with a limit from the start", () => {
