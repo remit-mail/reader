@@ -177,45 +177,41 @@ interface StoredMessage {
 }
 
 /**
- * What `readStoredParts` answers for a message that storage holds in full, or
- * undefined when something is missing. It repairs nothing and asks for nothing, so a
+ * What `readStoredParts` answers for one part, or for none, of a message that storage
+ * holds in full, and undefined when something is missing. It repairs nothing and asks for nothing, so a
  * caller may start it before it knows whether the person may read the message.
  */
-export const readPartsAtHand = async (
+export const readPartAtHand = async (
 	storage: Pick<StorageService, "bodyPartExists" | "retrieveBodyPartWithin">,
 	{
 		accountConfigId,
 		accountId,
 		messageId,
 		bodyParts,
+		partPath,
 		maxBytes,
 	}: {
 		accountConfigId: string;
 		accountId: string;
 		messageId: string;
 		bodyParts: readonly BodyPartItem[];
+		partPath: string | undefined;
 		maxBytes: number;
 	},
-	partPaths: readonly string[],
 ): Promise<Exclude<StoredParts, NotStored> | undefined> => {
 	const message = [accountConfigId, accountId, messageId] as const;
-	const [isStored, ...parts] = await Promise.all([
+	const [isStored, part] = await Promise.all([
 		storage.bodyPartExists(
 			...message,
 			materializedSentinelOf(bodyParts).partPath,
 		),
-		...partPaths.map((partPath) =>
-			storage.retrieveBodyPartWithin(...message, partPath, maxBytes),
-		),
+		partPath === undefined
+			? undefined
+			: storage.retrieveBodyPartWithin(...message, partPath, maxBytes),
 	]);
-	if (!isStored) return undefined;
-	const contents: Buffer[] = [];
-	for (const part of parts) {
-		if (part.state === "Missing") return undefined;
-		if (part.state === "TooLarge") return { state: "TooLarge" };
-		contents.push(part.content);
-	}
-	return { state: "Ready", contents };
+	if (!isStored || part?.state === "Missing") return undefined;
+	if (part?.state === "TooLarge") return { state: "TooLarge" };
+	return { state: "Ready", contents: part ? [part.content] : [] };
 };
 
 type MissingPart = { state: "Missing"; partPath: string };

@@ -16,7 +16,7 @@ import {
 import { BodySyncService } from "./body-sync.js";
 import { BodySyncQueueService } from "./body-sync-queue.js";
 import {
-	readPartsAtHand,
+	readPartAtHand,
 	readStoredParts,
 	resolveBodyReadMiss,
 } from "./message-read.js";
@@ -382,17 +382,14 @@ describe("the stored parts of a message", () => {
 	});
 
 	const atHand = async (messageId: string) =>
-		readPartsAtHand(
-			storage,
-			{
-				accountConfigId: account.accountConfigId,
-				accountId: account.accountId,
-				messageId,
-				bodyParts: await store.envelope.listBodyParts(messageId),
-				maxBytes: 100,
-			},
-			["1"],
-		);
+		readPartAtHand(storage, {
+			accountConfigId: account.accountConfigId,
+			accountId: account.accountId,
+			messageId,
+			bodyParts: await store.envelope.listBodyParts(messageId),
+			partPath: "1",
+			maxBytes: 100,
+		});
 
 	it("are put right from the stored mail when the parts were stored wrong", async () => {
 		const messageId = await withTextFile();

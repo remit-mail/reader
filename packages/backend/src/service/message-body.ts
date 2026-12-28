@@ -22,7 +22,7 @@ import {
 	MailConnectionError,
 	openStoredPart,
 	type PartFilter,
-	readPartsAtHand,
+	readPartAtHand,
 	readStoredParts,
 	readSyncChoice,
 	resolveFolderPlacement,
@@ -206,11 +206,6 @@ const textOf = (content: Buffer | undefined): string =>
  */
 const MAX_DESCRIBED_BODY_BYTES = 768 * 1024;
 
-const describedPartPaths = (bodyPart: Description["bodyPart"]): string[] => {
-	const part = renderablePart(bodyPart);
-	return part ? [part.partPath] : [];
-};
-
 /**
  * What `describedText` needs of storage, when it is there already. It only reads,
  * under the config of the caller, so it can start beside the check that the message
@@ -221,21 +216,18 @@ export const textAtHand = async (
 	accountConfigId: string,
 	listedIn: string | undefined,
 	{ message: [message], bodyPart }: Description,
-): ReturnType<typeof readPartsAtHand> => {
+): ReturnType<typeof readPartAtHand> => {
 	if (listedIn === undefined || !message.bodyStorageKey) return undefined;
 	const accountId = await client.mailbox.resolveAccountId(listedIn);
 	if (accountId === null) return undefined;
-	return readPartsAtHand(
-		client.storage,
-		{
-			accountConfigId,
-			accountId,
-			messageId: message.messageId,
-			bodyParts: bodyPart,
-			maxBytes: MAX_DESCRIBED_BODY_BYTES,
-		},
-		describedPartPaths(bodyPart),
-	);
+	return readPartAtHand(client.storage, {
+		accountConfigId,
+		accountId,
+		messageId: message.messageId,
+		bodyParts: bodyPart,
+		partPath: renderablePart(bodyPart)?.partPath,
+		maxBytes: MAX_DESCRIBED_BODY_BYTES,
+	});
 };
 
 /**
@@ -259,7 +251,7 @@ export const describedText = async (
 			accountConfigId,
 			accountId,
 			message,
-			describedPartPaths(bodyPart),
+			part ? [part.partPath] : [],
 			MAX_DESCRIBED_BODY_BYTES,
 		));
 	if (!part) return { state: "None" };
