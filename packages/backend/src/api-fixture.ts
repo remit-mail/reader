@@ -20,6 +20,7 @@ export const lambdaHandler = (
 	createApiEventHandler(serveApi({ handlers, publicHandlers }), {
 		config,
 		localIdentity,
+		sessionPerson: async () => null,
 		client,
 		peopleDirectory: async () => null,
 		connectedApps: async () => null,

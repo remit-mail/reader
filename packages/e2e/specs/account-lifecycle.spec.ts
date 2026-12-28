@@ -64,15 +64,19 @@ const accountCard = (page: Page, email: string): Locator =>
 		.last();
 
 /** Walks through the wizard, up to the step that shows the first sync. */
-const addAccount = async (page: Page, imapUser: string): Promise<void> => {
+const addAccount = async (
+	page: Page,
+	imapUser: string,
+	hasProviders: boolean,
+): Promise<void> => {
 	const next = page.getByRole("button", { name: "Continue", exact: true });
 	await page.goto("/settings/accounts");
 	await page.getByRole("button", { name: "Add account" }).click();
-	// A server without any provider offers IMAP here, under another label.
-	await page
-		.getByRole("button", { name: /^(another mail account|IMAP)/i })
-		.click();
-	await page.getByRole("button", { name: /^Continue( with IMAP)?$/ }).click();
+	// Without any provider there is nothing to choose.
+	if (hasProviders) {
+		await page.getByRole("button", { name: /^another mail provider/i }).click();
+		await next.click();
+	}
 	await page.getByLabel("Email address").fill(imapUser);
 	await next.click();
 	for (const [server, { host, port }] of [
@@ -156,7 +160,8 @@ test.describe("An account from its first day to its last", () => {
 				response.url().endsWith("/sync/status") &&
 				(await response.json()).syncPhase === "complete",
 		);
-		await addAccount(page, imapUser);
+		const { signInProviders } = await api.getConfig();
+		await addAccount(page, imapUser, signInProviders.length > 0);
 		await synced;
 		await page.getByRole("button", { name: "Go to inbox" }).click();
 		await page.getByRole("button", { name: "Back to mail" }).click();

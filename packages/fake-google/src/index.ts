@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { CONTROL_PATH, connectFakeGoogle, type FakeGoogle } from "./client.js";
 import { ApiError, SignInError } from "./errors.js";
 import { Google } from "./google.js";
-import type { Failure, SeenRequest } from "./types.js";
+import type { Failure, MailStore, SeenRequest } from "./types.js";
 
 export * from "./client.js";
 
@@ -68,12 +68,18 @@ export const startFakeGoogle = async ({
 		id: "fake-google.apps.googleusercontent.com",
 		secret: "fake-google-secret",
 	},
+	imapPort = 0,
+	smtpPort = 0,
+	mailStore,
 }: {
 	port?: number;
 	host?: string;
 	client?: { id: string; secret: string };
+	imapPort?: number;
+	smtpPort?: number;
+	mailStore?: MailStore;
 } = {}): Promise<RunningFakeGoogle> => {
-	const google = new Google(client);
+	const google = new Google(client, mailStore);
 	const requests: SeenRequest[] = [];
 	const controls = { ...google.controls, requests: () => requests };
 
@@ -132,7 +138,7 @@ export const startFakeGoogle = async ({
 		server.once("error", reject);
 		server.listen(port, host, resolve);
 	});
-	await google.mail.listen(host);
+	await google.mail.listen(host, { imap: imapPort, smtp: smtpPort });
 	const { port: bound } = server.address() as AddressInfo;
 	const origin = `http://127.0.0.1:${bound}`;
 	return {

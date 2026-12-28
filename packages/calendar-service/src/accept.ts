@@ -13,8 +13,8 @@ import {
 	RecurrenceScope,
 } from "@remit/domain-enums";
 import ICAL from "ical.js";
-import { isConnected } from "./connected.js";
 import type { CalendarResult } from "./errors.js";
+import { kindOf } from "./kinds.js";
 import {
 	type ParsedCalendar,
 	parseCalendar,
@@ -245,12 +245,12 @@ export const acceptCalendarSuggestion = async (
 		input.accountConfigId,
 		input.calendarId,
 	);
-	const existing = isConnected(collection)
-		? null
-		: await store.repos.calendarObject.findByUid(
+	const existing = kindOf(collection).takesMail
+		? await store.repos.calendarObject.findByUid(
 				input.calendarId,
 				input.suggestion.icalUid,
-			);
+			)
+		: null;
 
 	const cancelledDate = await cancelledDateOf(input.suggestion.icalData);
 

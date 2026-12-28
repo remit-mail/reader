@@ -95,6 +95,7 @@ const connect = (
 	};
 
 	const callCalendar = googleCaller(overrides.calendarApi);
+	const reader = googleCalendarReader(callCalendar);
 	const imap = overrides.imapServer ?? IMAP_SERVER;
 
 	return {
@@ -150,8 +151,9 @@ const connect = (
 			sameMailbox: sameGoogleMailbox,
 		},
 		calendar: {
-			...googleCalendarReader(callCalendar),
-			...googleCalendarWriter(callCalendar),
+			listCalendars: reader.listCalendars,
+			readChanges: reader.readChanges,
+			...googleCalendarWriter(reader, callCalendar),
 			...googleCalendarReports(callCalendar),
 		},
 		mailServer: {

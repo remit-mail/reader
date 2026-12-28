@@ -3,6 +3,7 @@ import type {
 	IAccountConfigRepository,
 	IAccountExportRequestRepository,
 	IAccountRepository,
+	IAccountSettingRepository,
 	IAddressRepository,
 	IEnvelopeRepository,
 	IMailboxLockRepository,
@@ -22,6 +23,7 @@ export interface CascadeEntity {
 export interface CascadeServices {
 	accountConfigService: IAccountConfigRepository;
 	accountService: IAccountRepository;
+	accountSettingService: IAccountSettingRepository;
 	addressService: IAddressRepository;
 	mailboxService: IMailboxRepository;
 	messageService: IMessageRepository;
@@ -37,6 +39,7 @@ export type CascadeRepositories = Pick<
 	RemitClient,
 	| "accountConfig"
 	| "account"
+	| "accountSetting"
 	| "address"
 	| "mailbox"
 	| "message"
@@ -53,6 +56,7 @@ export const cascadeServicesOf = (
 ): CascadeServices => ({
 	accountConfigService: client.accountConfig,
 	accountService: client.account,
+	accountSettingService: client.accountSetting,
 	addressService: client.address,
 	mailboxService: client.mailbox,
 	messageService: client.message,

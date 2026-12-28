@@ -12,42 +12,39 @@ import type {
 	MailboxItem,
 	UpdateAccountInput,
 } from "@remit/data-ports";
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import { isSyncStopped } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import {
 	ConnectionState,
 	MailboxSyncStatus,
 	SyncPhase,
-	SyncWarningStage,
 } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
+	CHANGE_LOST_MS,
 	MailboxQueueService,
 	MailboxSyncService,
+	MailConnectionError,
 	type MailCredentials,
 	type RemitRootDeps,
+	readSyncChoice,
 	reconcileRemitFolders,
 	shownConnection,
 	standardMailboxManagement,
-	TEXT_IS_LATE_AFTER_MS,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
-	stopWhenRemoved,
+	stopWhenOff,
 } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
-import type {
-	SyncMailboxesEvent,
-	SyncMessageBodyEvent,
-	SyncMessagesEvent,
-} from "../events.js";
+import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -56,17 +53,16 @@ import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 import { emitMailboxResync } from "./message-move.js";
+import { askForOldTexts } from "./old-texts.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
-
-/** A line of read and star changes this long doesn't happen, so the job is lost. */
-const FLAG_CHANGE_LOST_MS = 24 * 60 * 60 * 1000;
 
 type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 
 export const syncMailboxes = async (
 	event: SyncMailboxesEvent,
 	ctx: ProcessContext,
+	receiveCount = 1,
 ): Promise<void> => {
 	const { client, log, queues } = ctx;
 	const {
@@ -107,7 +103,7 @@ export const syncMailboxes = async (
 		return;
 	}
 
-	const stop = stopWhenRemoved(accountService, account);
+	const stop = stopWhenOff(accountService, account);
 	const folderQueue = new MailboxQueueService({
 		mailboxService,
 		messageService: client.message,
@@ -162,15 +158,21 @@ export const syncMailboxes = async (
 					ctx.config,
 					stop,
 				);
-				await askForMissingTexts(ctx, account, stop);
+				await askForOldTexts(ctx, accountId);
 			} catch (err) {
-				if (err instanceof AccountRemovedError) throw err;
-				const message = err instanceof Error ? err.message : String(err);
-				await accountService.update(accountId, {
-					syncPhase: SyncPhase.error,
-					syncRequestedAt: event.timestamp,
-					lastError: message,
-				});
+				if (isSyncStopped(err)) throw err;
+				// The queue tries a failed round again, and that often works, so a first
+				// failure is not in the status yet. A refused password is refused again.
+				const isRefused =
+					err instanceof MailConnectionError && err.kind === "auth";
+				if (receiveCount > 1 || isRefused) {
+					const message = err instanceof Error ? err.message : String(err);
+					await accountService.update(accountId, {
+						syncPhase: SyncPhase.error,
+						syncRequestedAt: event.timestamp,
+						lastError: message,
+					});
+				}
 				throw err;
 			}
 		},
@@ -224,10 +226,12 @@ const syncMailboxesForAccount = async (
 			syncRequestedAt: event.timestamp,
 		});
 
+		const { limit } = await readSyncChoice(client.accountSetting, account);
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
 			log,
+			limit && ((mailboxId) => client.message.countUnread(mailboxId)),
 		);
 
 		return mailboxSyncService.syncMailboxes(
@@ -418,62 +422,13 @@ const putBackLostFlagChanges = async (
 ): Promise<void> => {
 	const waiting = await client.flagPush.listByAccountId(account.accountId);
 	const lost = waiting.filter(
-		({ createdAt }) => createdAt < Date.now() - FLAG_CHANGE_LOST_MS,
+		({ createdAt }) => createdAt < Date.now() - CHANGE_LOST_MS,
 	);
 	if (lost.length === 0) return;
 
 	log.warn({ count: lost.length }, "Putting back flag changes without a job");
 	for (const change of lost) await client.flagQueue.putBack(change);
 	await tellChangeUndone(client, account);
-};
-
-/**
- * Ask once more for the texts that are still missing long after their mail came in.
- * The job that came with such a mail is over. The warning is started over before the
- * job is sent. A warning that began that late and has a failed round says that this
- * mail was asked for, whatever other jobs failed on it. The round does it rather than
- * message sync, because an unchanged folder skips message sync.
- */
-const askForMissingTexts = async (
-	ctx: ProcessContext,
-	{ accountConfigId, accountId }: AccountItem,
-	stop: () => Promise<void>,
-): Promise<void> => {
-	const { client, config, log } = ctx;
-	const mails = await client.message.listWithoutText(
-		{ accountConfigId, accountId },
-		{ lateAfterMs: TEXT_IS_LATE_AFTER_MS, limit: config.bodyBatchSize },
-	);
-	if (mails.length === 0) return;
-
-	log.info(
-		{ accountId, count: mails.length },
-		"Found mail that is still without its text; asking for it once more",
-	);
-	await stop();
-	await client.syncWarning.claimRetry(
-		mails.map(({ mailboxId, uidValidity, uid }) => ({
-			accountConfigId,
-			accountId,
-			mailboxId,
-			uidValidity,
-			uid,
-			stage: SyncWarningStage.Body,
-		})),
-		Date.now() - TEXT_IS_LATE_AFTER_MS,
-	);
-	const emit = emitFrom(ctx);
-	for (const mailboxId of new Set(mails.map((mail) => mail.mailboxId))) {
-		const inFolder = mails.filter((mail) => mail.mailboxId === mailboxId);
-		const event: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
-			type: "SYNC_MESSAGE_BODY",
-			accountId,
-			mailboxId,
-			messageIds: inFolder.map(({ messageId }) => messageId),
-			messages: inFolder.map(({ messageId, uid }) => ({ messageId, uid })),
-		};
-		await emit(event);
-	}
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

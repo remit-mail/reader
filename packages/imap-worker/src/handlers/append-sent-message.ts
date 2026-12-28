@@ -13,6 +13,7 @@ import { OutboxAttachmentUnavailableError } from "@remit/mailbox-service/outbox-
 import {
 	type IImapConnection,
 	MailConnectionError,
+	RefusedForNowError,
 } from "@remit/mailbox-service/types";
 import {
 	buildMailMessage,
@@ -320,7 +321,12 @@ export const handleAppendSentMessage = async (
 			// The budget still binds after a landed APPEND, though no longer to
 			// hold off a duplicate: the recorded uid does that, and the retries
 			// the budget allows re-drive the delete alone.
-			if (receiveCount < config.attempts.appendSent) throw error;
+			if (
+				error instanceof RefusedForNowError ||
+				receiveCount < config.attempts.appendSent
+			) {
+				throw error;
+			}
 			return error;
 		},
 	);

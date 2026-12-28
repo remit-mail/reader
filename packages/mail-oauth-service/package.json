@@ -35,8 +35,8 @@
 		"test": "npm run test:typecheck && npm run test:run"
 	},
 	"dependencies": {
-		"@remit/domain-enums": "*",
-		"@remit/logger": "*"
+		"@remit/domain-enums": ">=0.0.0",
+		"@remit/logger": ">=0.0.0"
 	},
 	"license": "MIT",
 	"publishConfig": {

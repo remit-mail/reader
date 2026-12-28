@@ -317,6 +317,11 @@ model Account {
 // API Response Models
 // ============================================
 
+@doc("How much mail an account syncs: 0 for all of it, 1 to 600 for the mail of the last months.")
+@minValue(0)
+@maxValue(600)
+scalar SyncMonths extends int32;
+
 @doc("Sync trigger response")
 model SyncTriggerResponse {
   @doc("Whether sync was triggered successfully")
@@ -434,9 +439,6 @@ model AccountSignIn {
   grantedServices: AccountService[];
 
   outsideClassification: OutsideClassification;
-
-  @doc("How many calendar changes are on their way to the provider. `listAccountOpenChanges` says which.")
-  openChanges: int32;
 }
 
 @doc("Account configuration response")
@@ -502,6 +504,9 @@ model AccountResponse {
 
   @doc("Per-account appointment of each canonical role (Inbox, Drafts, Sent, Archive, Junk, Trash, All, Flagged) to at most one mailbox (RFC 032 exclusive-folder-appointment, issue #976). Always carries one entry per CanonicalMailboxRole member; an entry's `mailboxId` is a persisted user choice when set, or a server-proposed detection result when the user hasn't appointed that role yet. Write with PUT /accounts/{accountId}/folder-roles/{role}.")
   folderAppointments: FolderAppointment[];
+
+  @doc("How many months of mail this account syncs. 0 is all of it. With a limit, the unread number of a folder counts the mail in Remit, and its total stays that of the mail server.")
+  syncMonths: SyncMonths;
 
   @doc("The sign-in with a provider. Absent when the account never signed in with one.")
   signIn?: AccountSignIn;
@@ -618,6 +623,9 @@ model CreateAccountInput {
   @doc("SMTP password if different from IMAP")
   @secret
   smtpPassword?: string;
+
+  @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it, and so is leaving it out. Older mail stays on the mail server.")
+  syncMonths?: SyncMonths;
 }
 
 @doc("Input for updating an existing account")
@@ -672,6 +680,9 @@ model UpdateAccountInput {
 
   @doc("What the account is for: mail, a calendar or both. This replaces what it was. Refused when empty, for anything but `Mail` on an account that never signed in with a provider, and for a service that you gave no permission for at the provider. Signing in again in the app can add that one.")
   syncedServices?: AccountService[];
+
+  @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it. Remit then stops fetching older mail, also while it still reads the account for the first time. Older mail stays on the mail server, and a larger number or 0 fetches it.")
+  syncMonths?: SyncMonths;
 
   @doc("Plain text email signature")
   signaturePlainText?: string;

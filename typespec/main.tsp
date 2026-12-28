@@ -46,24 +46,10 @@ namespace RemitApi {
     @extension("x-remit-scope", "account")
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
     @delete
-    op deleteMe(
-      @doc("Has no effect: calendar changes that are still on their way are erased with or without it.")
-      @query(#{ explode: true })
-      changesConfirmation?: string,
-
-      @body body: DeleteMeInput,
-    ):
+    op deleteMe(@body body: DeleteMeInput):
       | DeleteAccountConfigResponse
       | ValidationError
-      | OpenChangesConflict
       | UnauthorizedError;
-
-    @doc("List the calendar changes of all mail accounts of the current user that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the user deletes themselves. Ask the user with this list, then hand its `confirmation` to `deleteMe`. Changes nothing.")
-    @extension("x-remit-scope", "calendar")
-    @notTool("It belongs to deleting yourself, which stays on the screen.")
-    @get
-    @route("/open-changes")
-    op listMyOpenChanges(): AccountOpenChangesResponse | UnauthorizedError;
 
     @doc("List senders you often have mail with who aren't VIP yet, at most 10. The ones with the most mail and answers come first (`replyCount` + `inboundCount`), and then the ones who wrote last (`lastInboundAt`).")
     @extension("x-remit-scope", "mail:read")
@@ -878,7 +864,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off. Refused (400 `series_has_changed_dates`) when you save again with the same `eventId` after a change with the `scope` `Following`. Change the event with `updateCalendarEvent` then.")
+    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off.")
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")
     @toolOpenWorld(true)
@@ -923,7 +909,7 @@ namespace RemitApi {
 
       A change that says what the event has already mails no guest again. It only queues the mails about the event that were never sent.
 
-      In a connected calendar `change.state` is `Pending` until the provider has the change. When the change can't be put on its way, nothing is saved and the answer is 500, so you can send the same request again. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
+      In a connected calendar the change still has to go to the provider, and the list of calendar changes has it until it is there. After a 500, look in that list before you send the request again. A change that is in it is saved, and goes out by itself. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
 
       In an event with `organizedElsewhere`, a change of the title, description, place, time, repeat rule or guests is refused (400 `not_organizer`). Your own answer goes through.
       """)
@@ -1019,29 +1005,8 @@ namespace RemitApi {
     op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
   }
 
-  @route("/calendar-events/{calendarObjectId}/change")
-  namespace CalendarEventChangeOperations {
-    @doc("Do something with a change in a connected calendar that was put back. `Mine` sends your version again, and `Theirs` only takes the change off the list. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the change of the event is no longer the one in `changeId`, or is on its way.")
-    @extension("x-remit-scope", "calendar")
-    @commandName("events changes resolve")
-    @toolEffect(ToolEffect.Destroy)
-    @post
-    op resolveCalendarChange(
-      @path calendarObjectId: UUID,
-      @body input: ResolveCalendarChangeInput,
-    ):
-      | CalendarEventResponse
-      | CalendarNoContent
-      | ValidationError
-      | NotFoundError
-      | ConflictError
-      | UnauthorizedError;
-  }
-
   @route("/calendar-notifications/{provider}")
   namespace CalendarNotificationOperations {
-    // The exact path of a provider goes into `PUBLIC_ROUTES` in
-    // packages/apisix/src/route-table.ts, as for the callback of a sign-in.
     @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
     @extension("x-remit-scope", "calendar")
     @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
@@ -1376,6 +1341,9 @@ namespace RemitApi {
 
     @doc("The account to add the sign-in to. Another mailbox is refused.")
     accountId?: UUID;
+
+    @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it. It is saved before the first mail is read. Left out, it changes nothing.")
+    syncMonths?: SyncMonths;
   }
 
   model OAuthStartResponse {
@@ -1424,19 +1392,6 @@ namespace RemitApi {
       | NotFoundError;
   }
 
-  @route("/accounts/{accountId}/open-changes")
-  namespace AccountOpenChangeOperations {
-    @doc("List the calendar changes of an account that may not have reached the provider, also those in a calendar that is turned off. They are erased for good when the account goes, or its sign-in. Ask the user with this list, then hand its `confirmation` to `disconnectSignIn` or `deleteAccount`. Changes nothing.")
-    @extension("x-remit-scope", "calendar")
-    @extension("x-remit-tool", "delete_account disconnect_sign_in")
-    @commandName("accounts open-changes")
-    @get
-    op listAccountOpenChanges(@path accountId: UUID):
-      | AccountOpenChangesResponse
-      | NotFoundError
-      | UnauthorizedError;
-  }
-
   @route("/accounts/{accountId}/sign-in")
   namespace AccountSignInOperations {
     @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, with the changes that have not reached the provider, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
@@ -1444,17 +1399,9 @@ namespace RemitApi {
     @commandName("accounts remove-sign-in")
     @toolEffect(ToolEffect.Destroy)
     @delete
-    op disconnectSignIn(
-      @path accountId: UUID,
-
-      @doc("The `confirmation` of the `listAccountOpenChanges` answer the user saw. It can be anything: changes that are still on their way are erased in any case. A program with a token always has to send it, or the answer is 400. `remit` fills it in itself.")
-      @extension("x-remit-token-required", true)
-      @query(#{ explode: true })
-      confirmation?: string,
-    ):
+    op disconnectSignIn(@path accountId: UUID):
       | AccountResponse
       | ValidationError
-      | OpenChangesConflict
       | NotFoundError
       | UnauthorizedError;
   }
@@ -1492,14 +1439,9 @@ namespace RemitApi {
       @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
-
-      @doc("Has no effect: calendar changes that are still on their way are erased with or without it.")
-      @query(#{ explode: true })
-      changesConfirmation?: string,
     ):
       | DeleteAccountResponse
       | ValidationError
-      | OpenChangesConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -2183,7 +2125,7 @@ namespace RemitApi {
     @doc("""
       Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. When it cancels one date of a series, only that date is taken out. The organizer gets no mail.
 
-      When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, `change` says how that stands. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider doesn't have it, or Remit can't pass the answer on, `change` is `Refused` with the reason and `answersIn` is absent. Accept it again to put it in another calendar.
+      When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, the list of calendar changes has the answer. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider refuses the answer, that list says why and `answersIn` is absent. Accept it again to put it in another calendar.
 
       Accepting a suggestion again gives the same event, not a second one.
 
@@ -2238,7 +2180,7 @@ namespace RemitApi {
     @doc("""
       Take the answer to a suggested event back, and remove the event it added. The suggestion is `Pending` again, also when you had declined it or put it aside. When you had changed the event from one occurrence on, the later part is removed too. The event stays when the answer to another suggestion still uses it. A filter that `muteSender` made stays, and you can delete it with your other filters. No mail is sent. A suggestion that is `Pending` already stays as it is.
 
-      An event in a connected calendar is never removed. Only your answer on it is taken back, as a `change` that goes to the provider, and the provider can tell the organizer. An answer that hadn't reached the provider yet is simply gone.
+      An event in a connected calendar is never removed. Only your answer on it is taken back, as a change that goes to the provider, and the provider can tell the organizer. An answer that hadn't reached the provider yet is simply gone.
 
       Refused (400) for a suggestion that a newer one replaced (`Superseded`), for a cancellation (`Cancel`), and when the event was cancelled since (`answerOvertakenBy` is `Cancellation`). Refused (409 `change_open`) when taking the answer back has to wait for another open change of the event in a connected calendar.
       """)

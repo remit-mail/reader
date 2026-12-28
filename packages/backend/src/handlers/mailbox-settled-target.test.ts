@@ -90,9 +90,6 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		label: { listByAccountConfig: async () => [] },
 		providers: testApiConfig().providers,
 		accountConfig: { get: async () => [] },
-		calendarStore: {
-			repos: { calendarChange: { countByAccount: async () => new Map() } },
-		},
 		labelMailbox: { listByLabel: async () => [] },
 		organizeJobRequest: {
 			create: async (input: Record<string, unknown>) => ({

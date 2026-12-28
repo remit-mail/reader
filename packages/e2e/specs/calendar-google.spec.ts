@@ -53,10 +53,15 @@ test.describe("A calendar at Google", () => {
 					calendarId === calendar?.calendarId && summary === title,
 			);
 		};
+		const changesAre = async (state: "Pending" | "PutBack"): Promise<boolean> =>
+			(await api.listOpenCalendarChanges()).some(
+				({ change }) => change.state === state,
+			);
 		const arrived = async (title: string): Promise<CalendarEventInstance> => {
 			const found = await waitFor(
-				() => eventOf(title),
-				(event) => event !== undefined && event.change === undefined,
+				async () =>
+					(await changesAre("Pending")) ? undefined : eventOf(title),
+				(event) => event !== undefined,
 				{ ...SOON, what: `"${title}" without a change under way` },
 			);
 			if (!found) throw new Error("unreachable: waited for it");
@@ -96,20 +101,14 @@ test.describe("A calendar at Google", () => {
 			summary: "Planning for summer",
 		});
 		await google.slowDown(0);
-		const [putBack] = await waitFor(
-			() => api.listOpenCalendarChanges(),
-			(changes) => changes.some(({ change }) => change.state !== "Pending"),
+		await waitFor(
+			() => changesAre("PutBack"),
+			(isPutBack) => isPutBack,
 			{ ...SOON, what: "the change to be put back" },
 		);
-		expect(putBack?.change).toMatchObject({
-			state: "Conflict",
-			atProvider: true,
-		});
+		await arrived("Planning for summer");
 		expect(await titlesAtGoogle(email)).toContain("Planning for summer");
-		await api.resolveCalendarChange(putBack?.calendarObjectId ?? "", {
-			changeId: putBack?.change.changeId ?? "",
-			keep: "Mine",
-		});
+		await rename("Planning for summer", "Planning for autumn");
 		await arrived("Planning for autumn");
 		expect(await titlesAtGoogle(email)).toContain("Planning for autumn");
 
@@ -126,7 +125,7 @@ test.describe("A calendar at Google", () => {
 			(event) => event !== undefined,
 			{ ...SOON, what: "the event as Google has it" },
 		);
-		expect(back?.change?.state).toBe("Unconfirmed");
+		expect(await changesAre("PutBack")).toBe(true);
 		expect((await eventOf("Lunch"))?.summary).toBe("Lunch");
 
 		const again = await signInAtGoogle(api, email);

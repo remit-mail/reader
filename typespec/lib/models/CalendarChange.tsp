@@ -6,19 +6,10 @@ import "../scalars/string.tsp";
 
 namespace RemitImap;
 
-@doc("One write that may be on its way to the provider. Stored before the request leaves.")
+@doc("The mark on a change that left for the provider. Stored before the request leaves, so a lost answer never sends it twice.")
 model CalendarChangeAttempt {
-  @doc("Goes on the event at the provider, so a later read shows if this write landed.")
-  writeId: UUID;
-
-  @doc("The provider's version that this write replaces. Empty for a new event.")
-  version: String1024;
-
-  @doc("What this write says. It becomes the new `baseIcalData` once it landed. Empty for a delete.")
-  icalData: string;
-
-  @doc("Whether more than one copy may have left. Then a refusal of one copy doesn't say that none landed.")
-  sentAgain: boolean;
+  @doc("The change that left. A newer edit can be in the row by then.")
+  changeId: UUID;
 }
 
 @doc("One change a person made to an event of a connected calendar, until the provider has it. One that was put back stays to say so, until the next edit of the event.")
@@ -74,15 +65,15 @@ model CalendarChange {
   @visibility(Lifecycle.Read)
   state: CalendarChangeState = CalendarChangeState.Pending;
 
-  @doc("The part as the person saw it before the change. Empty for a new event.")
+  @doc("The part that the change starts from. Empty for a new event.")
   @visibility(Lifecycle.Read)
   baseIcalData: string = "";
 
-  @doc("The part as the person left it. Empty for a delete.")
+  @doc("The whole event as the provider has it. Empty when the provider has none. What the person left is in the event itself, and here once the change was put back.")
   @visibility(Lifecycle.Read)
   icalData: string = "";
 
-  @doc("Absent when no write is on its way.")
+  @doc("Absent when no write is on its way. It stays on a change that the provider refused.")
   @visibility(Lifecycle.Read)
   attempt?: CalendarChangeAttempt;
 

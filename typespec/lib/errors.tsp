@@ -220,13 +220,6 @@ model DeleteMessagesConflict is FolderRoleConflict;
 model EmptyTrashConflict is FolderRoleConflict;
 
 @doc("""
-  The same flat 409 body. Nothing was removed.
-  
-  `code: "open_changes"` — an older server had calendar changes that the request didn't confirm. This one never answers it: a removal takes such changes with it. No `details`.
-  """)
-model OpenChangesConflict is ConflictError;
-
-@doc("""
   The same flat 409 body, with the two codes this endpoint can answer with.
   
   `code: "message_text_pending"` — the server does not hold the text of the message yet. The same request succeeds once it does. `details` carries `messageId`.

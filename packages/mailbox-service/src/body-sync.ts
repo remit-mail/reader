@@ -29,7 +29,7 @@ import {
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
-	AccountRemovedError,
+	isSyncStopped,
 	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
@@ -118,6 +118,7 @@ import {
 	type IImapConnection,
 	MailConnectionError,
 	MailCutOffError,
+	RefusedForNowError,
 } from "./types.js";
 
 /**
@@ -127,11 +128,23 @@ import {
 const BUDGET_UNIT_BYTES = 64 * 1024;
 
 /**
- * How long after a mail came in its text still counts as coming with it. An account
- * sync asks again for a text that is missing after this. The person can have seen the
- * mail by then, so it stays in the folder where it is and keeps its read state.
+ * How long after a mail came in its text still counts as coming with it. The person
+ * can have seen the mail after this, so it stays in the folder where it is and keeps
+ * its read state.
  */
 export const TEXT_IS_LATE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether the mail server had a mail long before `readAt`, the time up to which its
+ * folder is known. Its text can wait for that of new mail. The day in between is room
+ * for a mail server with another clock, and lets the mail of today go first in a
+ * folder that is read for the first time. It asks for the date of the mail and not
+ * for that of its row, because old mail that is moved into a folder gets a new row.
+ */
+export const isOldMail = (
+	{ internalDate }: Pick<MessageItem, "internalDate">,
+	readAt: number,
+): boolean => internalDate < readAt - TEXT_IS_LATE_AFTER_MS;
 
 type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 
@@ -263,6 +276,18 @@ export interface BodySyncFolder
 	fullPath: string;
 	uidValidity: number;
 	placement: FolderPlacement;
+	/**
+	 * Mail that arrived in this folder before this moment isn't new mail when its text
+	 * comes in now: the folder is read again, for example because a person chose more
+	 * months of mail. Remit then only stores it, with its labels. A folder that was made
+	 * later is read for the first time.
+	 */
+	readAgainFrom?: number;
+	/**
+	 * Mail with this UID or a higher one came in since the round before. It is new,
+	 * also when a person chose before Remit could read it.
+	 */
+	newFromUid?: number;
 }
 
 export interface PlacementConfig {
@@ -325,9 +350,12 @@ export interface CalendarSuggestionConfig {
 interface Arrival {
 	placement: FolderPlacement;
 	internalDate: number;
-	folderSynced: boolean;
+	/** The checks for new mail leave out what a folder held when it was first read. */
+	isChecked: boolean;
 	folderCreatedAt: number;
 	textIsLate: boolean;
+	/** See {@link BodySyncFolder.readAgainFrom}. */
+	isReadAgain: boolean;
 }
 
 /**
@@ -342,15 +370,25 @@ const folderSynced = (folder: BodySyncFolder): boolean =>
 	(folder.initialSyncCompletedAt ?? 0) > 0;
 
 const arrivalOf = (
-	message: Pick<MessageItem, "internalDate" | "createdAt">,
+	message: Pick<MessageItem, "internalDate" | "createdAt" | "uid">,
 	folder: BodySyncFolder,
-): Arrival => ({
-	placement: folder.placement,
-	internalDate: message.internalDate,
-	folderSynced: folderSynced(folder),
-	folderCreatedAt: folder.createdAt,
-	textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
-});
+): Arrival => {
+	const { internalDate, uid } = message;
+	const { createdAt, readAgainFrom = 0, newFromUid = Infinity } = folder;
+	const isReadAgain =
+		createdAt < readAgainFrom &&
+		internalDate < readAgainFrom &&
+		uid < newFromUid;
+	return {
+		placement: folder.placement,
+		internalDate,
+		isChecked:
+			!isReadAgain && (folderSynced(folder) || internalDate > createdAt),
+		folderCreatedAt: createdAt,
+		textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
+		isReadAgain,
+	};
+};
 
 const arrivalIn = (
 	arrivals: ReadonlyMap<string, Arrival>,
@@ -411,8 +449,8 @@ type StoreOutcome =
 	| { kind: "CutOff"; error: unknown }
 	| { kind: "Quarantined" }
 	| { kind: "Failed"; error: unknown }
-	/** A person removed the account, so the batch ends. */
-	| { kind: "Removed"; error: AccountRemovedError };
+	/** The person removed the account or switched its mail off, so the batch ends. */
+	| { kind: "Off"; error: Error };
 
 interface MailLocation {
 	accountId: string;
@@ -443,7 +481,7 @@ export class BodySyncService {
 		private readonly unsubscribeConfig?: UnsubscribeConfig,
 		private readonly calendarConfig?: CalendarSuggestionConfig,
 		private readonly classifierConfig?: ClassifierConfig,
-		/** Throws once the person has removed the account. Asked before the rows change. */
+		/** Throws once the account is removed or its mail is off. Asked before the rows change. */
 		private readonly stopWhenRemoved?: () => Promise<void>,
 	) {
 		this.log = logger ?? noopLogger;
@@ -563,8 +601,11 @@ export class BodySyncService {
 				return opened;
 			})
 			.catch(async (error: unknown) => {
-				// A paused folder is no failure of its mails.
-				if (!(error instanceof MailboxCursorPausedError)) {
+				// A paused folder is no failure of its mails, and neither is a refusal for now.
+				if (
+					!(error instanceof MailboxCursorPausedError) &&
+					!(error instanceof RefusedForNowError)
+				) {
 					await this.settleWarnings(location, [...pending.keys()], synced);
 				}
 				throw error;
@@ -590,18 +631,21 @@ export class BodySyncService {
 		const stream: {
 			lost: boolean;
 			refused: boolean;
-			removed: AccountRemovedError | null;
-		} = { lost: false, refused: false, removed: null };
+			off: Error | null;
+		} = { lost: false, refused: false, off: null };
 		const budgetUnits = Math.max(
 			1,
 			Math.floor(bytesInFlight / BUDGET_UNIT_BYTES),
 		);
 		const budget = new Semaphore(budgetUnits);
 
+		const faults: unknown[] = [];
+
 		// A dropped connection leaves every not-yet-yielded UID in `pending`; they
 		// fall through to failedMessageIds and re-enqueue.
 		const loseConnection = (error: unknown): null => {
 			stream.lost = true;
+			if (error instanceof RefusedForNowError) faults.unshift(error);
 			log.error?.(
 				{ error: (error as Error).message, remainingCount: pending.size },
 				"Connection lost, aborting batch",
@@ -610,7 +654,7 @@ export class BodySyncService {
 		};
 
 		// The FETCH stays one command on the one connection, read in order; no
-		// row is pulled after the account is gone.
+		// row is pulled after the account is off.
 		async function* fetchedBodies(): AsyncGenerator<{
 			uid: number;
 			messageId: string;
@@ -633,7 +677,7 @@ export class BodySyncService {
 				const { uid, source } = step.value;
 				const messageId = pending.get(uid);
 				if (!messageId) continue;
-				if (stream.removed) {
+				if (stream.off) {
 					await rows.return(undefined);
 					return;
 				}
@@ -656,7 +700,7 @@ export class BodySyncService {
 				lookups,
 				location,
 			);
-			if (outcome.kind === "Removed") stream.removed = outcome.error;
+			if (outcome.kind === "Off") stream.off = outcome.error;
 			return { uid, messageId, outcome };
 		};
 
@@ -674,13 +718,11 @@ export class BodySyncService {
 			{ concurrency },
 		);
 
-		const faults: unknown[] = [];
-
 		// The large mails, and those that a refused FETCH left out.
 		const asked = new Set(stored.map(({ uid }) => uid));
 		for (const [uid, messageId] of pending) {
 			if (asked.has(uid) || !(large.has(uid) || stream.refused)) continue;
-			if (stream.removed || stream.lost) break;
+			if (stream.off || stream.lost) break;
 			const body = await connection
 				.openMessageBody(uid)
 				.catch((error: unknown) => {
@@ -704,7 +746,7 @@ export class BodySyncService {
 			}
 		}
 
-		if (stream.removed) throw stream.removed;
+		if (stream.off) throw stream.off;
 
 		const syncedMessageIds: string[] = [];
 		const failedUids: number[] = [];
@@ -877,7 +919,7 @@ export class BodySyncService {
 		if (stored.kind !== "Failed") return stored;
 
 		const { error } = stored;
-		if (error instanceof AccountRemovedError) return { kind: "Removed", error };
+		if (isSyncStopped(error)) return { kind: "Off", error };
 		if (error instanceof MailCutOffError || isConnectionDrop(error)) {
 			this.log.info(
 				{ messageId, accountId, error: (error as Error).message },
@@ -1057,7 +1099,7 @@ export class BodySyncService {
 			);
 
 		const spamVerdict =
-			arrival.folderSynced || arrival.placement === FromPlacement.Junk
+			arrival.isChecked || arrival.placement === FromPlacement.Junk
 				? await decideSpamVerdict(
 						this.spamConfig,
 						this.addressService,
@@ -1109,9 +1151,10 @@ export class BodySyncService {
 			decidedRow.bodyStorageKey,
 		);
 
+		const staysAsItIs = arrival.textIsLate || arrival.isReadAgain;
 		let filterMove: MessageFilterMove | undefined;
 		let filterMoved = false;
-		if (filterDecision.move && !arrival.textIsLate) {
+		if (filterDecision.move && !staysAsItIs) {
 			const destinationMailboxId = filterDecision.move.destinationMailboxId;
 			// Capture the source mailbox BEFORE the move rewrites mailboxId, so the
 			// auto-moved badge can name where the filter took the message from and
@@ -1185,7 +1228,7 @@ export class BodySyncService {
 							roles: await lookups.roleMailboxes(),
 							sender: await senderPlacement(),
 							move: !filterDecision.move,
-							textIsLate: arrival.textIsLate,
+							textIsLate: staysAsItIs,
 							junkExit: {
 								state:
 									arrival.internalDate <= arrival.folderCreatedAt
@@ -1210,7 +1253,7 @@ export class BodySyncService {
 		// mark-as-read goes through — idempotent on a retry (flipFlag no-ops when
 		// the message is already \Seen), so a failure here safely re-fires on the
 		// next attempt rather than being lost behind the bodyStorageKey skip guard.
-		if (!arrival.textIsLate) {
+		if (!staysAsItIs) {
 			await this.applyUnsubscribedAutoRead(
 				messageId,
 				accountId,
@@ -1258,7 +1301,7 @@ export class BodySyncService {
 		);
 
 		// The mail is stored, so the next try skips it and can't count either.
-		if (!keptFromJunk) {
+		if (!keptFromJunk && !arrival.isReadAgain) {
 			await this.countSender(
 				lookups,
 				storedMessage,
@@ -1553,7 +1596,7 @@ export class BodySyncService {
 		senderPlacement: () => Promise<SenderPlacement>,
 	): Promise<ClassifierDecision> {
 		const { classifierConfig } = this;
-		if (!classifierConfig || !arrival.folderSynced || userRuleApplies) {
+		if (!classifierConfig || !arrival.isChecked || userRuleApplies) {
 			return NO_CLASSIFIER_DECISION;
 		}
 		const gate = await lookups.classifierGate();

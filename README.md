@@ -87,13 +87,19 @@ people who don't know the code. A new major version is a tag made by hand:
 A merge to `main` also publishes the npm packages:
 semantic-release reads the conventional commits that touched each package
 since its last `<name>@<version>` tag, then publishes and tags the next version.
+Only the packages that changed are published. No commit touches a generated
+package, so that one is published when it differs from the version on npm.
+Packages ask for each other with `>=` the newest version, so a host that installs
+the newest of each gets one copy of each.
 A merge during a Publish is fine: that Publish finishes its own commit, and the
 newest merge waits for it and publishes everything after it.
 
 When a Publish breaks off halfway, a rerun does not repair it: the version that
-failed already has its tag, so the rerun skips it. Merge a `fix:` change in
-`packages/data-ports`, which releases it and everything that depends on it again.
-When the package that failed does not depend on `data-ports`, change that one too.
+failed already has its tag, so the rerun skips it. Merge a `fix:` change in the
+package that failed. Its next version also fits the packages that ask for the
+version that failed. A generated package needs no change, because the next Publish
+sees that npm does not have it. The packages that were still to come have no tag
+yet, so the next Publish releases them too.
 A rerun fails and releases nothing once a newer merge has published.
 
 ```

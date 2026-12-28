@@ -30,6 +30,6 @@
 	},
 	"dependencies": {
 		"@aws-sdk/client-kms": "^3.1090.0",
-		"@remit/logger": "*"
+		"@remit/logger": ">=0.0.0"
 	}
 }

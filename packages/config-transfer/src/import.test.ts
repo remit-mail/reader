@@ -80,6 +80,8 @@ const OAUTH_INBOX_ID = "mbx-oauth-inbox";
 
 interface Store {
 	settings: Map<string, AccountSettingItem>;
+	/** The accounts whose folders were asked to be read again. */
+	readAgain: string[][];
 	mailboxes: MailboxItem[];
 	labels: LabelItem[];
 	addresses: AddressItem[];
@@ -109,6 +111,7 @@ const openSql = (): Store["sql"] => {
 
 const emptyStore = (): Store => ({
 	settings: new Map(),
+	readAgain: [],
 	mailboxes: [],
 	labels: [],
 	addresses: [],
@@ -123,6 +126,7 @@ const storeFromFixture = async (fixture: ConfigFixture): Promise<Store> => {
 		settings: new Map(
 			fixture.settings.map((setting) => [setting.name, setting] as const),
 		),
+		readAgain: [],
 		mailboxes: [...fixture.mailboxes],
 		labels: [...fixture.labels],
 		addresses: [...fixture.addresses],
@@ -182,6 +186,8 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 		},
 		accountSetting: {
 			listByAccountConfig: async () => [...store.settings.values()],
+			getMany: async (_: readonly string[], names: readonly string[]) =>
+				names.flatMap((name) => store.settings.get(name) ?? []),
 			upsert: async (input: {
 				name: string;
 				value: AccountSettingItem["value"];
@@ -200,6 +206,9 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 		mailbox: {
 			listAllByAccount: async (accountId: string) =>
 				store.mailboxes.filter((mailbox) => mailbox.accountId === accountId),
+			readAgain: async (accountId: string, from: string) => {
+				store.readAgain.push([accountId, from]);
+			},
 			resolveAccountId: async (mailboxId: string) =>
 				store.mailboxes.find((mailbox) => mailbox.mailboxId === mailboxId)
 					?.accountId ?? null,
@@ -1683,6 +1692,29 @@ test("the configuration row is created when the database holds none, and named f
 			.value,
 		"<p>Matthijs</p>",
 	);
+});
+
+test("how far back an account reads comes in, and a file without it changes nothing", async () => {
+	const document = await exportSource();
+	const [account, ...others] = document.accounts;
+	assert.ok(account);
+	const withMonths = (syncMonths: number) => ({
+		...document,
+		accounts: [{ ...account, syncMonths }, ...others],
+	});
+	const store = emptyStore();
+	const months = () =>
+		store.settings.get(`AccountSyncMonths#${account.accountId}`)?.value.value;
+
+	await apply(store, withMonths(12));
+	await apply(store, document, "merge");
+	assert.equal(months(), 12);
+	await apply(store, withMonths(0), "merge");
+	assert.equal(months(), 0);
+	assert.deepEqual(store.readAgain, [
+		[account.accountId, "News"],
+		[account.accountId, "NewestDown"],
+	]);
 });
 
 test("a second import of the same file over the same configuration changes nothing new", async () => {

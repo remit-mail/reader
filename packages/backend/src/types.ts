@@ -155,7 +155,7 @@ export type CalendarEventDetailOperationIds = MatchPrefix<
 >;
 
 export type CalendarChangeOperationIds = MatchPrefix<
-	"CalendarChangeOperations_" | "CalendarEventChangeOperations_",
+	"CalendarChangeOperations_",
 	OperationIds
 >;
 
@@ -217,11 +217,6 @@ export type CalendarSuggestionOperationIds = MatchPrefix<
 
 export type MessageCalendarSuggestionOperationIds = MatchPrefix<
 	"MessageCalendarSuggestionOperations_",
-	OperationIds
->;
-
-export type AccountOpenChangeOperationIds = MatchPrefix<
-	"AccountOpenChangeOperations_",
 	OperationIds
 >;
 

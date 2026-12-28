@@ -9,6 +9,7 @@ import {
 } from "@remit/account-worker/process";
 import type { MailboxItem } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
+import { AccountService } from "@remit/domain-enums";
 import {
 	createSqliteCascadeDeleter,
 	NODE_SQLITE_LIMITS,
@@ -251,6 +252,14 @@ const removals: [string, (w: World) => Promise<void>][] = [
 		async (w) => {
 			await removeAndCleanUp(w);
 			await importAgain(w);
+		},
+	],
+	[
+		"has its mail switched off",
+		async (w) => {
+			await w.client.account.update(w.account.accountId, {
+				syncedServices: [AccountService.Calendar],
+			});
 		},
 	],
 ];
