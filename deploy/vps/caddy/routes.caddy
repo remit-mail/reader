@@ -94,6 +94,8 @@
 	#                   attachment upload authorized by the signature in its own URL)
 	#   the MCP connector's paths -> mcp, while its compose profile is on
 	#   everything else -> the web static server (the SPA and its assets)
+	# A page here that is not the SPA is also in
+	# packages/web/navigation-denylist.json, or the service worker opens the app.
 
 	# Also where the connector has an address of its own: this document says so.
 	@mcp_metadata {

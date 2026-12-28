@@ -298,12 +298,12 @@ auth and CORS origins all derive from it, and its scheme has to match the mode.
 | `acme` | Public Let's Encrypt. Ports 80/443 must be reachable from the internet and the host must resolve in public DNS. | `https://mail.example.com` |
 | `tunnel` | TLS terminates at Cloudflare. An outbound-only agent on the box holds the connection open: no public IP, no port forward, no inbound firewall rule. | `https://mail.example.com` |
 
-The mode also decides whether the app can be installed to a phone's home
-screen. Installing needs a secure context, which `acme`, `tunnel` and
-`tailscale` give you. Under `TLS_MODE=off` the browser offers no install option
-at all, and `internal` offers one only on a device where Caddy's root CA is
-installed and trusted — on iOS that means both importing the profile and
-enabling it under Certificate Trust Settings.
+The mode also decides whether a browser can install the app and keep mail for
+reading without a connection. Both need a secure context, which `acme`, `tunnel`
+and `tailscale` give you. Under `TLS_MODE=off` the app offers neither, and
+`internal` offers them only on a device where Caddy's root CA is installed and
+trusted — on iOS that means both importing the profile and enabling it under
+Certificate Trust Settings.
 
 To make the `internal`-mode browser warning go away, trust Caddy's root CA on
 each client. Caddy keeps it on the `caddy_data` volume; export it into the
@@ -412,6 +412,9 @@ stack has to be up for it; `remit update --check` says so when it is not.
 The updater also checks the manifest on its own, once at startup and every six
 hours after. Override the cadence with `REMIT_UPDATE_CHECK_INTERVAL` (seconds);
 the check only reports and never installs.
+
+A tab that is open during an update moves to the new version by itself. A tab with
+a half-written mail does so once that mail is closed or sent.
 
 An update takes the instance offline for a few minutes. Caddy stays up
 throughout and serves 502s. Wherever the volume holds a database it is atomic,
