@@ -1,6 +1,7 @@
 import { constants } from "node:buffer";
 import type { Readable } from "node:stream";
 import type {
+	BodyPartItem,
 	IEnvelopeRepository,
 	IMailboxRepository,
 	IMessageRepository,
@@ -14,6 +15,7 @@ import {
 	MATERIALIZED_SENTINEL_V4_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
+import { materializedSentinelOf } from "./body-part-mapper.js";
 import { isMessageBodySyncBroken } from "./body-sync-terminal.js";
 
 /**
@@ -173,6 +175,44 @@ interface StoredMessage {
 	>;
 	logger: MaterializeLogger;
 }
+
+/**
+ * What `readStoredParts` answers for one part, or for none, of a message that storage
+ * holds in full, and undefined when something is missing. It repairs nothing and asks for nothing, so a
+ * caller may start it before it knows whether the person may read the message.
+ */
+export const readPartAtHand = async (
+	storage: Pick<StorageService, "bodyPartExists" | "retrieveBodyPartWithin">,
+	{
+		accountConfigId,
+		accountId,
+		messageId,
+		bodyParts,
+		partPath,
+		maxBytes,
+	}: {
+		accountConfigId: string;
+		accountId: string;
+		messageId: string;
+		bodyParts: readonly BodyPartItem[];
+		partPath: string | undefined;
+		maxBytes: number;
+	},
+): Promise<Exclude<StoredParts, NotStored> | undefined> => {
+	const message = [accountConfigId, accountId, messageId] as const;
+	const [isStored, part] = await Promise.all([
+		storage.bodyPartExists(
+			...message,
+			materializedSentinelOf(bodyParts).partPath,
+		),
+		partPath === undefined
+			? undefined
+			: storage.retrieveBodyPartWithin(...message, partPath, maxBytes),
+	]);
+	if (!isStored || part?.state === "Missing") return undefined;
+	if (part?.state === "TooLarge") return { state: "TooLarge" };
+	return { state: "Ready", contents: part ? [part.content] : [] };
+};
 
 type MissingPart = { state: "Missing"; partPath: string };
 

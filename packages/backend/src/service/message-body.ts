@@ -22,6 +22,7 @@ import {
 	MailConnectionError,
 	openStoredPart,
 	type PartFilter,
+	readPartAtHand,
 	readStoredParts,
 	readSyncChoice,
 	resolveFolderPlacement,
@@ -206,25 +207,53 @@ const textOf = (content: Buffer | undefined): string =>
 const MAX_DESCRIBED_BODY_BYTES = 768 * 1024;
 
 /**
+ * What `describedText` needs of storage, when it is there already. It only reads,
+ * under the config of the caller, so it can start beside the check that the message
+ * is theirs. Its answer is for after that check.
+ */
+export const textAtHand = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	listedIn: string | undefined,
+	{ message: [message], bodyPart }: Description,
+): ReturnType<typeof readPartAtHand> => {
+	if (listedIn === undefined || !message.bodyStorageKey) return undefined;
+	const accountId = await client.mailbox.resolveAccountId(listedIn);
+	if (accountId === null) return undefined;
+	return readPartAtHand(client.storage, {
+		accountConfigId,
+		accountId,
+		messageId: message.messageId,
+		bodyParts: bodyPart,
+		partPath: renderablePart(bodyPart)?.partPath,
+		maxBytes: MAX_DESCRIBED_BODY_BYTES,
+	});
+};
+
+/**
  * The text a description carries, undefined when it is over the limit. The
  * stored size decides, because the pictures inside a mail are part of its stored
- * HTML and `sizeOctets` leaves them out.
+ * HTML and `sizeOctets` leaves them out. What is not `atHand` is fetched and
+ * repaired here.
  */
 export const describedText = async (
 	client: BodyClient,
 	accountConfigId: string,
 	accountId: string,
 	{ message: [message], bodyPart }: Description,
+	atHand: ReturnType<typeof textAtHand>,
 ): Promise<DescribeMessageResponse["body"]> => {
 	const part = renderablePart(bodyPart);
-	const read = await readParts(
-		client,
-		accountConfigId,
-		accountId,
-		message,
-		part ? [part.partPath] : [],
-		MAX_DESCRIBED_BODY_BYTES,
-	);
+	const read =
+		(await atHand) ??
+		(await readParts(
+			client,
+			accountConfigId,
+			accountId,
+			message,
+			part ? [part.partPath] : [],
+			MAX_DESCRIBED_BODY_BYTES,
+		));
 	if (!part) return { state: "None" };
 	const { partPath } = part;
 	switch (read.state) {

@@ -1,4 +1,5 @@
 import type {
+	AccountSettingItem,
 	IAccountSettingRepository,
 	IMailboxSpecialUseRepository,
 	ThreadMessageItem,
@@ -45,17 +46,22 @@ export const messageLinker =
 			trashMailboxIds.find((id) => id === row.mailboxId),
 		);
 
-/** The link of one message, or none while it is in no conversation. */
+/**
+ * The link of one message, or none while it is in no conversation. `settings` are
+ * those of the config of `row`, for a caller that asked for them already.
+ */
 export const linkOfMessage = async (
 	client: MessageLinkClient,
 	publicOrigin: string,
 	accountId: string,
 	row: ThreadMessageItem | null,
+	settings?: Promise<AccountSettingItem[]>,
 ): Promise<{ link?: string }> => {
 	if (!row) return {};
 	const trashMailboxIds = await client.mailboxSpecialUse.findTrashMailboxIds(
 		[accountId],
-		await client.accountSetting.listByAccountConfig(row.accountConfigId),
+		await (settings ??
+			client.accountSetting.listByAccountConfig(row.accountConfigId)),
 	);
 	return { link: messageLinker(publicOrigin, trashMailboxIds)(row) };
 };
