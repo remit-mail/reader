@@ -31,6 +31,15 @@ A move by hand, a move to Trash, a move by a filter and an undo are all the same
 - **When the server moves the mail, Remit stores the new place.** When the server refuses, or gives no answer, Remit shows the mail where the server has it and says "Not moved". It also reads both folders again, because a mail can have moved without an answer.
 - **Once the server has answered, the job ends.** So one mail that can't move holds up no other mail.
 
+## Changing many mails at once
+
+A person can move, mark or delete every mail with the same properties. One job does that, and it has no limit on the number of mails.
+
+- **The job covers the mail that was counted.** The question shows the number, and mail that arrives after the count stays as it is.
+- **The job goes page by page.** The next page waits behind the changes of the one before it, in the same queue. So a big job goes as fast as the mail server does, and other work gets its turn in between.
+- **A refusal ends the job.** No next page starts, and Remit says so once. What was done stays done.
+- **A delete like this only moves mail to Trash.** It leaves out mail that is in Trash already, and never erases.
+
 ## Erasing mail
 
 Nobody can bring back a mail that was erased. That's why Remit checks here.

@@ -416,7 +416,6 @@ export type UpdateOrganizeJobRequestInput = Partial<
 		| "failedCount"
 		| "errorMessage"
 		| "nextPosition"
-		| "remainingCount"
 	>
 >;
 

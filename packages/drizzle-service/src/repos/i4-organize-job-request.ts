@@ -126,8 +126,6 @@ export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 			updates.errorMessage = input.errorMessage;
 		if (input.nextPosition !== undefined)
 			updates.nextPosition = input.nextPosition;
-		if (input.remainingCount !== undefined)
-			updates.remainingCount = input.remainingCount;
 
 		const [row] = await this.db
 			.update(organizeJobRequestTable)
