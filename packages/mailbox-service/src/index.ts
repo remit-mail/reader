@@ -33,6 +33,7 @@ export {
 	type ConnectionGetter,
 	extractSnippet,
 	type FetchBodyResult,
+	isOldMail,
 	type PlacementConfig,
 	type QuarantineConfig,
 	type SyncBodiesResult,

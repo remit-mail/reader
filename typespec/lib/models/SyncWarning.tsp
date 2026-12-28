@@ -15,11 +15,10 @@ namespace RemitImap;
   syncs. Whether a row is retrying or has given up is derived from `stage` and
   `attempts`, never stored.
   
-  An account sync asks once more for a text that stayed missing, and a copy of all
-  mail asks for each text that is missing. Both start the row over before they ask,
-  at zero `attempts` and a new `createdAt`, unless it is still being retried. A row
-  that began long after its mail came in, and has a failed round, tells the account
-  sync that it asked.
+  An account sync asks for a text that stayed missing, and a copy of all mail asks
+  for each text that is missing. Both start the row over before they ask, at zero
+  `attempts` and a new `createdAt`, unless it is still being retried. The account
+  sync leaves a text alone for a day after a row with a failed round began.
   """)
 @entity("syncWarning", "remit")
 @doc("Get one warning by identity. `syncWarningId` is derived from (accountId, mailboxId, uidValidity, uid, stage), so a repeated failure raises `attempts` on the same row.")

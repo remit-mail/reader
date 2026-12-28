@@ -127,11 +127,23 @@ import {
 const BUDGET_UNIT_BYTES = 64 * 1024;
 
 /**
- * How long after a mail came in its text still counts as coming with it. An account
- * sync asks again for a text that is missing after this. The person can have seen the
- * mail by then, so it stays in the folder where it is and keeps its read state.
+ * How long after a mail came in its text still counts as coming with it. The person
+ * can have seen the mail after this, so it stays in the folder where it is and keeps
+ * its read state.
  */
 export const TEXT_IS_LATE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether the mail server had a mail long before `readAt`, the time up to which its
+ * folder is known. Its text can wait for that of new mail. The day in between is room
+ * for a mail server with another clock, and lets the mail of today go first in a
+ * folder that is read for the first time. It asks for the date of the mail and not
+ * for that of its row, because old mail that is moved into a folder gets a new row.
+ */
+export const isOldMail = (
+	{ internalDate }: Pick<MessageItem, "internalDate">,
+	readAt: number,
+): boolean => internalDate < readAt - TEXT_IS_LATE_AFTER_MS;
 
 type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 
@@ -325,7 +337,8 @@ export interface CalendarSuggestionConfig {
 interface Arrival {
 	placement: FolderPlacement;
 	internalDate: number;
-	folderSynced: boolean;
+	/** The checks for new mail leave out what a folder held when it was first read. */
+	isChecked: boolean;
 	folderCreatedAt: number;
 	textIsLate: boolean;
 }
@@ -347,7 +360,7 @@ const arrivalOf = (
 ): Arrival => ({
 	placement: folder.placement,
 	internalDate: message.internalDate,
-	folderSynced: folderSynced(folder),
+	isChecked: folderSynced(folder) || message.internalDate > folder.createdAt,
 	folderCreatedAt: folder.createdAt,
 	textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
 });
@@ -1057,7 +1070,7 @@ export class BodySyncService {
 			);
 
 		const spamVerdict =
-			arrival.folderSynced || arrival.placement === FromPlacement.Junk
+			arrival.isChecked || arrival.placement === FromPlacement.Junk
 				? await decideSpamVerdict(
 						this.spamConfig,
 						this.addressService,
@@ -1553,7 +1566,7 @@ export class BodySyncService {
 		senderPlacement: () => Promise<SenderPlacement>,
 	): Promise<ClassifierDecision> {
 		const { classifierConfig } = this;
-		if (!classifierConfig || !arrival.folderSynced || userRuleApplies) {
+		if (!classifierConfig || !arrival.isChecked || userRuleApplies) {
 			return NO_CLASSIFIER_DECISION;
 		}
 		const gate = await lookups.classifierGate();

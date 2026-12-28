@@ -165,6 +165,8 @@ const noopLogger: SyncLogger = {
 export interface SyncedMessage {
 	messageId: string;
 	uid: number;
+	/** When the mail server got it. */
+	internalDate: number;
 }
 
 /**
@@ -1123,10 +1125,11 @@ export class MessageSyncService {
 		known: "Rewrite" | "FlagsOnly",
 	): Promise<BatchOutcome> {
 		const { uid } = msg;
+		const internalDate = msg.internalDate.getTime();
 		const here = { mailboxId: round.mailbox.mailboxId, uid };
 		const landed = (messageId: string, saved: boolean): BatchOutcome => {
 			if (!saved) return { kind: "waiting", uid };
-			const rows = [{ messageId, uid }];
+			const rows = [{ messageId, uid, internalDate }];
 			return { kind: "saved", uid, rows, bodyless: rows, isUnqueued: true };
 		};
 
@@ -1184,10 +1187,10 @@ export class MessageSyncService {
 							waiting = true;
 							continue;
 						}
-						written.push({ messageId, uid });
+						written.push({ messageId, uid, internalDate });
 					}
 					if (row.bodyStorageKey) continue;
-					bodyless.push({ messageId, uid });
+					bodyless.push({ messageId, uid, internalDate });
 					if (!listed || row.updatedAt > round.mailbox.lastMessageSyncAt) {
 						isUnqueued = true;
 					}

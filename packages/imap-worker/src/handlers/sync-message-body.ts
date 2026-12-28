@@ -4,6 +4,7 @@ import {
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
+	isOldMail,
 	MailboxCursorPausedError,
 	PlacementMoveService,
 	QuarantineService,
@@ -20,6 +21,7 @@ import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { emitMailboxResync } from "./message-move.js";
+import { askForOldTexts, endOldTextsJob } from "./old-texts.js";
 
 /**
  * The ordered message ids to sync, plus a uid lookup when the event carried the
@@ -69,19 +71,37 @@ export const syncMessageBody = async (
 	ctx: ProcessContext,
 	receiveCount: number,
 ): Promise<void> => {
+	if (!event.isOldMail) return fetchTexts(event, ctx, receiveCount);
+
+	await fetchTexts(event, ctx, receiveCount).catch(async (error: unknown) => {
+		// The queue has no more tries, so the next account sync goes on.
+		if (receiveCount >= ctx.config.attempts.body) {
+			await endOldTextsJob(ctx, event);
+		}
+		throw error;
+	});
+	await endOldTextsJob(ctx, event);
+	await askForOldTexts(ctx, event.accountId, event.messageIds);
+};
+
+const fetchTexts = async (
+	event: SyncMessageBodyEvent,
+	ctx: ProcessContext,
+	receiveCount: number,
+): Promise<void> => {
 	const { log, queues, pool, metrics, config } = ctx;
 	const { accountId, mailboxId } = event;
 
 	// Prefer the messageId+uid pairs when present (one ranged FETCH, no
 	// per-message UID lookup); fall back to the legacy id-only list otherwise.
-	const { messageIds, force } = resolveBatch(event);
+	const { messageIds: askedIds, force } = resolveBatch(event);
 
 	log.info(
 		{
 			event: event.type,
 			accountId,
 			mailboxId,
-			messageCount: messageIds.length,
+			messageCount: askedIds.length,
 			hasUids: event.messages !== undefined,
 			force,
 			receiveCount,
@@ -179,6 +199,24 @@ export const syncMessageBody = async (
 				);
 				return;
 			}
+
+			// A job can hold old mail, and fetching it here would keep the new mail of
+			// every account waiting. A first read that is under way during an update has
+			// queued such jobs, and a copy of all mail queues them too.
+			const old = new Set(
+				event.isOldMail || force
+					? []
+					: (await messageService.get(askedIds))
+							.filter(
+								(message) =>
+									!message.bodyStorageKey &&
+									isOldMail(message, mailbox.createdAt),
+							)
+							.map(({ messageId }) => messageId),
+			);
+			const messageIds = askedIds.filter((messageId) => !old.has(messageId));
+			if (old.size > 0) await askForOldTexts(ctx, accountId);
+			if (messageIds.length === 0) return;
 
 			const borrowed = pool.borrow(account, credentials);
 
