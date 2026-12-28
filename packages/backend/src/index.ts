@@ -29,7 +29,6 @@ export const handleApiEvent = createApiEventHandler(
 		localIdentity: localIdentityFromEnv(process.env),
 		sessionPerson: async () => null,
 		client: getClient,
-		peopleDirectory: async () => null,
 		connectedApps: async () => null,
 	},
 );
