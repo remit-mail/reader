@@ -43,13 +43,19 @@ test.describe("Subscribing to a calendar feed", () => {
 		await form
 			.getByLabel("Calendar address")
 			.fill(`${webFromStack}/feeds/calendar/${feedToken}.ics`);
+		const answered = page.waitForResponse(
+			(response) =>
+				response.url().endsWith("/calendars") &&
+				response.request().method() === "POST",
+		);
 		await form.getByRole("button", { name: "Subscribe" }).click();
 
+		expect(await (await answered).json()).toMatchObject({
+			code: "invalid_subscription_url",
+			details: { reason: "address_refused" },
+		});
 		await expect(form.getByRole("alert")).toContainText(
 			"The calendar was not added.",
-		);
-		await expect(form.getByRole("alert")).toContainText(
-			"That isn't the web address of a calendar.",
 		);
 		expect(
 			(await api.listCalendars()).some(
