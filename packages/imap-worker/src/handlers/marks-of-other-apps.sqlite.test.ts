@@ -1,6 +1,7 @@
 /** A mark that a person sets in another mail app shows in Remit, also where the server has no change counter. */
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { after, before as beforeAll, describe, it } from "node:test";
+import type { MailboxItem } from "@remit/data-ports";
 import { composeSettingName } from "@remit/data-ports/account-settings";
 import { AccountSettingName, MessageSystemFlag } from "@remit/domain-enums";
 import type { ProcessContext } from "../context.js";
@@ -12,7 +13,7 @@ import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
-before(async () => {
+beforeAll(async () => {
 	store = await openStore();
 });
 
@@ -60,6 +61,45 @@ const pushMarks = async (w: World): Promise<void> => {
 		await handleFlagPush(event as FlagPushEvent, w.ctx(), 1);
 	}
 };
+
+/** The same port, with something that happens just before the first call of `method`. */
+const before = <T extends object>(
+	port: T,
+	method: keyof T,
+	happens: () => Promise<void>,
+): T => {
+	let hasHappened = false;
+	return new Proxy(port, {
+		get: (target, key) => {
+			const member = Reflect.get(target, key);
+			if (typeof member !== "function") return member;
+			return async (...args: unknown[]) => {
+				if (key === method && !hasHappened) {
+					hasHappened = true;
+					await happens();
+				}
+				return Reflect.apply(member, target, args);
+			};
+		},
+	});
+};
+
+/** One round of the folder. */
+const syncWith = (
+	w: World,
+	{ mailboxId }: MailboxItem,
+	client: ProcessContext["client"],
+): Promise<void> =>
+	syncMessages(
+		{
+			type: "SYNC_MESSAGES",
+			eventId: "round",
+			timestamp: Date.now(),
+			accountId: w.account.accountId,
+			mailboxId,
+		},
+		w.ctx({ client }),
+	);
 
 const withoutCounter = async () => {
 	const w = await store.world();
@@ -167,46 +207,31 @@ describe("a server without a change counter", () => {
 		assert.deepEqual(w.imap.flagsOf("INBOX", message.uid), ["\\Seen"]);
 	});
 
+	it("doesn't undo a mark that the server took after the round read the flags", async () => {
+		const { w, inbox, message } = await withoutCounter();
+		await setMarks(w, message.messageId, { isRead: true });
+		const { client } = w;
+		const flagPush = before(client.flagPush, "find", () => pushMarks(w));
+
+		await syncWith(w, inbox, { ...client, flagPush });
+
+		assert.equal((await shown(w, message.messageId)).isRead, true);
+	});
+
 	it("doesn't undo a mark that the person set and the server took after the round read the flags", async () => {
 		const { w, inbox, message } = await withoutCounter();
 		const { messageId, uid } = message;
 		w.imap.store("INBOX", [uid], ["\\Flagged"]);
 		const { client } = w;
-		let isMarked = false;
-		const saveServerFlags: typeof client.message.saveServerFlags = async (
-			write,
-		) => {
-			if (!isMarked) {
-				isMarked = true;
-				await setMarks(w, messageId, { isRead: true });
-				await pushMarks(w);
-			}
-			return client.message.saveServerFlags(write);
-		};
-		const messages = new Proxy(client.message, {
-			get: (target, key) => {
-				if (key === "saveServerFlags") return saveServerFlags;
-				const member = Reflect.get(target, key);
-				return typeof member === "function" ? member.bind(target) : member;
-			},
+		const messages = before(client.message, "saveServerFlags", async () => {
+			await setMarks(w, messageId, { isRead: true });
+			await pushMarks(w);
 		});
-		await syncMessages(
-			{
-				type: "SYNC_MESSAGES",
-				eventId: "round",
-				timestamp: Date.now(),
-				accountId: w.account.accountId,
-				mailboxId: inbox.mailboxId,
-			},
-			w.ctx({
-				client: { ...client, message: messages },
-			} as Partial<ProcessContext>),
-		);
 
-		assert.ok(isMarked);
+		await syncWith(w, inbox, { ...client, message: messages });
+
 		const { isRead, flags } = await shown(w, messageId);
 		assert.deepEqual({ isRead, flags }, { isRead: true, flags: ["\\Seen"] });
-
 		await syncFolders(w);
 		assert.deepEqual(await shown(w, messageId), {
 			isRead: true,
