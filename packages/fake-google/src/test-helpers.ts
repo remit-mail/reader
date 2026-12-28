@@ -22,8 +22,10 @@ export const WEEKLY = {
 	recurrence: ["RRULE:FREQ=WEEKLY;COUNT=4"],
 };
 
-export const started = async (): Promise<RunningFakeGoogle> => {
-	const google = await startFakeGoogle();
+export const started = async (
+	options?: Parameters<typeof startFakeGoogle>[0],
+): Promise<RunningFakeGoogle> => {
+	const google = await startFakeGoogle(options);
 	after(() => google.close());
 	return google;
 };

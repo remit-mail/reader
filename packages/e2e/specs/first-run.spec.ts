@@ -43,7 +43,7 @@ test.describe("First run", () => {
 			page.getByRole("heading", { name: /which account do you want to add/i }),
 		).toBeVisible({ timeout: 10_000 });
 
-		await page.getByRole("button", { name: /^another mail account/i }).click();
+		await page.getByRole("button", { name: /^another mail provider/i }).click();
 		await page.getByRole("button", { name: "Continue", exact: true }).click();
 		await expect(
 			page.getByRole("heading", { name: /what's the email address/i }),

@@ -31,6 +31,7 @@ import {
 	mailFinderFor,
 	OtherMailMarkedError,
 	REFUSED_SYNC_STATUS,
+	RefusedForNowError,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -893,7 +894,10 @@ export const handleMessageDelete = async (
 						return;
 					}
 
-					if (receiveCount < config.attempts.messageDelete) {
+					if (
+						error instanceof RefusedForNowError ||
+						receiveCount < config.attempts.messageDelete
+					) {
 						// Transient failure — connections drop. No alarm; redelivery
 						// retries, and `failed` marks the row unsettled meanwhile. It is
 						// not a terminal signal: only the resolver below settles anything.

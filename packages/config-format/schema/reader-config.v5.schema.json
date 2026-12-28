@@ -263,6 +263,11 @@
 							"minLength": 1
 						}
 					},
+					"syncMonths": {
+						"type": "integer",
+						"minimum": 0,
+						"maximum": 600
+					},
 					"signature": {
 						"type": "object",
 						"properties": {

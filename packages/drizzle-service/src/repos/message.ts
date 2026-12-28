@@ -21,12 +21,14 @@ import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import {
 	CalendarSuggestionState,
 	MailboxSyncStatus,
+	MessageSystemFlag,
 	SyncWarningStage,
 } from "@remit/domain-enums";
 import {
 	and,
 	asc,
 	type Column,
+	count,
 	desc,
 	eq,
 	exists,
@@ -44,7 +46,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
+import { union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -1014,6 +1016,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				mailboxPath: mailboxTable.fullPath,
 				uidValidity: mailboxTable.uidValidity,
 				uid: messageTable.uid,
+				internalDate: messageTable.internalDate,
 				status: messageTable.status,
 				bodyStorageKey: messageTable.bodyStorageKey,
 			})
@@ -1084,6 +1087,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		}: Parameters<IMessageRepository["listWithoutText"]>[0],
 		{
 			lateAfterMs,
+			ownJobLostAfterMs,
+			gotSince,
 			limit,
 		}: Parameters<IMessageRepository["listWithoutText"]>[1],
 	): ReturnType<IMessageRepository["listWithoutText"]> {
@@ -1097,35 +1102,19 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			})
 			.from(quarantineTable)
 			.where(eq(quarantineTable.accountConfigId, accountConfigId));
-		const warned = alias(messageTable, "warned");
-		const notAskedNow = this.db
+		const failedToday = this.db
 			.select({
 				mailboxId: syncWarningTable.mailboxId,
 				uidValidity: syncWarningTable.uidValidity,
 				uid: syncWarningTable.uid,
 			})
 			.from(syncWarningTable)
-			.innerJoin(
-				warned,
-				and(
-					eq(warned.mailboxId, syncWarningTable.mailboxId),
-					eq(warned.uid, syncWarningTable.uid),
-				),
-			)
 			.where(
 				and(
 					eq(syncWarningTable.accountConfigId, accountConfigId),
 					eq(syncWarningTable.stage, SyncWarningStage.Body),
-					or(
-						gte(syncWarningTable.createdAt, before),
-						and(
-							gt(syncWarningTable.attempts, 0),
-							gte(
-								syncWarningTable.createdAt,
-								sql`${warned.createdAt} + ${lateAfterMs}`,
-							),
-						),
-					),
+					gt(syncWarningTable.attempts, 0),
+					gte(syncWarningTable.createdAt, before),
 				),
 			);
 		// The CROSS JOIN keeps SQLite starting at the mail without a text. It would
@@ -1136,6 +1125,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				mailboxId: messageTable.mailboxId,
 				uidValidity: mailboxTable.uidValidity,
 				uid: messageTable.uid,
+				createdAt: messageTable.createdAt,
 			})
 			.from(messageTable)
 			.crossJoin(mailboxTable)
@@ -1144,14 +1134,20 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					isNull(messageTable.bodyStorageKey),
 					eq(messageTable.status, "active"),
 					gt(messageTable.uid, 0),
-					lt(messageTable.createdAt, before),
+					or(
+						lt(messageTable.internalDate, before),
+						lt(messageTable.createdAt, Date.now() - ownJobLostAfterMs),
+					),
+					gotSince === undefined
+						? undefined
+						: gte(messageTable.internalDate, gotSince),
 					eq(mailboxTable.mailboxId, messageTable.mailboxId),
 					eq(mailboxTable.accountId, accountId),
 					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
 					eq(mailboxTable.cursorState, "normal"),
 					eq(mailboxTable.statusRefused, false),
 					sql`${uidOnServer} not in ${setAside}`,
-					sql`${uidOnServer} not in ${notAskedNow}`,
+					sql`${uidOnServer} not in ${failedToday}`,
 				),
 			)
 			.limit(limit);
@@ -1321,6 +1317,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				messageId: messageTable.messageId,
 				mailboxId: messageTable.mailboxId,
 				uid: messageTable.uid,
+				internalDate: messageTable.internalDate,
 				status: messageTable.status,
 				syncStatus: messageTable.syncStatus,
 				abandonedMutation: messageTable.abandonedMutation,
@@ -1335,6 +1332,29 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			)
 			.orderBy(desc(messageTable.uid), desc(sql`${messageTable}.rowid`))
 			.limit(limit);
+	}
+
+	async countUnread(mailboxId: string): Promise<number> {
+		const read = this.db
+			.select({ messageId: messageFlagTable.messageId })
+			.from(messageFlagTable)
+			.where(
+				and(
+					eq(messageFlagTable.messageId, messageTable.messageId),
+					eq(messageFlagTable.flagName, MessageSystemFlag.Seen),
+				),
+			);
+		const [counted] = await this.db
+			.select({ unread: count() })
+			.from(messageTable)
+			.where(
+				and(
+					standsIn(mailboxId),
+					eq(messageTable.status, "active"),
+					notExists(read),
+				),
+			);
+		return counted?.unread ?? 0;
 	}
 
 	async listIdentityCandidates(

@@ -3,12 +3,13 @@ import type {
 	IMailboxRepository,
 	MailboxLease,
 } from "@remit/data-ports";
-import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
+import { isSyncStopped, LostLeaseError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus, SyncPhase } from "@remit/domain-enums";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
+	isOldMail,
 	MailboxCursorPausedError,
 	MailConnectionError,
 	type SyncedMessage,
@@ -27,6 +28,7 @@ import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { removeDeparted, removeGoneFolder } from "./departed-mail.js";
+import { askForOldTexts } from "./old-texts.js";
 
 const EVENT_EMIT_CONCURRENCY = 10;
 
@@ -45,6 +47,7 @@ export const batchSyncedMessages = (
 export const syncMessages = async (
 	event: SyncMessagesEvent,
 	ctx: ProcessContext,
+	receiveCount = 1,
 ): Promise<void> => {
 	const { log, pool } = ctx;
 	log.info(
@@ -166,10 +169,10 @@ export const syncMessages = async (
 							},
 						);
 					} catch (err) {
-						// Auth failures are handled by the wrapper, and the stop of a
-						// removed account by the processor — rethrow untouched.
+						// Auth failures are handled by the wrapper, and the stop of an
+						// account that is off by the processor — rethrow untouched.
 						if (
-							err instanceof AccountRemovedError ||
+							isSyncStopped(err) ||
 							err instanceof RefreshTokenError ||
 							(err instanceof MailConnectionError && err.kind === "auth")
 						) {
@@ -229,13 +232,15 @@ export const syncMessages = async (
 							);
 							return;
 						}
-						// Record the terminal error phase before crashing (let-it-crash:
-						// record state, then rethrow so the event is retried/DLQ'd).
-						const message = err instanceof Error ? err.message : String(err);
-						await accountService.update(event.accountId, {
-							syncPhase: SyncPhase.error,
-							lastError: message,
-						});
+						// Rethrown, so the queue tries again. That often works, so the status
+						// says `error` only from the second failure on.
+						if (receiveCount > 1) {
+							const message = err instanceof Error ? err.message : String(err);
+							await accountService.update(event.accountId, {
+								syncPhase: SyncPhase.error,
+								lastError: message,
+							});
+						}
 						throw err;
 					}
 				},
@@ -299,11 +304,23 @@ const syncMailboxMessages = async (
 	// Each event carries messageId+uid pairs so the consumer issues one ranged
 	// FETCH per batch without re-resolving UIDs. messageIds stays populated for
 	// backward compat.
+	//
+	// Only new mail gets its jobs here. All accounts share the queue, and the old mail
+	// of one folder can fill it for hours.
+	const readAt = Math.max(
+		mailbox.createdAt,
+		mailbox.initialSyncCompletedAt ?? 0,
+	);
 	const queueBodies = async (messages: SyncedMessage[]): Promise<void> => {
 		if (messages.length === 0) return;
-		const batches = batchSyncedMessages(messages, config.bodyBatchSize);
+		const recent = messages.filter((message) => !isOldMail(message, readAt));
+		const batches = batchSyncedMessages(recent, config.bodyBatchSize);
 		log.info(
-			{ count: messages.length, batches: batches.length },
+			{
+				count: recent.length,
+				batches: batches.length,
+				old: messages.length - recent.length,
+			},
 			"Emitting SYNC_MESSAGE_BODY events",
 		);
 		await pMap(
@@ -315,11 +332,17 @@ const syncMailboxMessages = async (
 					mailboxId,
 					messageIds: batch.map((m) => m.messageId),
 					messages: batch.map((m) => ({ messageId: m.messageId, uid: m.uid })),
+					...(mailbox.highWaterMarkUid > 0 && {
+						newFromUid: mailbox.highWaterMarkUid + 1,
+					}),
 				};
 				return emit(bodyEvent);
 			},
 			{ concurrency: EVENT_EMIT_CONCURRENCY },
 		);
+		if (recent.length < messages.length) {
+			await askForOldTexts(ctx, account.accountId);
+		}
 		// The cursor moves next. A round that lost its lease while it waited for the
 		// queue must not write over the cursor of the round that took over.
 		await lease.renew();

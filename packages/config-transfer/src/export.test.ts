@@ -78,6 +78,14 @@ const fullFixture = (): ConfigFixture => ({
 			kind: "String",
 			value: "<p>Matthijs</p>",
 		}),
+		makeSetting(`AccountSyncMonths#${PASSWORD_ACCOUNT_ID}`, {
+			kind: "Number",
+			value: 6,
+		}),
+		makeSetting(`AccountSyncMonths#${OAUTH_ACCOUNT_ID}`, {
+			kind: "Number",
+			value: 0,
+		}),
 		makeSetting(`AccountMuted#${OAUTH_ACCOUNT_ID}`, {
 			kind: "MutedFlag",
 			value: { value: true, setAt: 1750000000000, setBy: "web-client" },
@@ -306,11 +314,13 @@ test("per-account settings land on the account that holds them", async () => {
 		html: "<p>Matthijs</p>",
 	});
 	assert.equal(password?.muted, null);
+	assert.equal(password?.syncMonths, 6);
 
 	assert.equal(oauth?.displayName, "");
 	assert.deepEqual(oauth?.composeLanguages, []);
 	assert.deepEqual(oauth?.signature, { plainText: "", html: "" });
 	assert.equal(oauth?.muted?.value, true);
+	assert.ok(oauth && !("syncMonths" in oauth));
 });
 
 test("a pinned folder lands on each account that holds it, and nowhere else", async () => {

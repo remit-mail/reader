@@ -1,25 +1,32 @@
-import { isNotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError, isSyncStopped } from "@remit/data-ports/errors";
 import {
 	BodySyncService,
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
+	isOldMail,
 	MailboxCursorPausedError,
 	PlacementMoveService,
 	QuarantineService,
+	readSyncChoice,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
 	SyncWarningService,
 	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
-import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
+import {
+	isAccountDeleted,
+	isMailSyncDisabled,
+	stopWhenOff,
+} from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { emitMailboxResync } from "./message-move.js";
+import { askForOldTexts, endOldTextsJob } from "./old-texts.js";
 
 /**
  * The ordered message ids to sync, plus a uid lookup when the event carried the
@@ -69,19 +76,37 @@ export const syncMessageBody = async (
 	ctx: ProcessContext,
 	receiveCount: number,
 ): Promise<void> => {
+	if (!event.isOldMail) return fetchTexts(event, ctx, receiveCount);
+
+	await fetchTexts(event, ctx, receiveCount).catch(async (error: unknown) => {
+		// The queue doesn't try this job again, so the next account sync goes on.
+		if (receiveCount >= ctx.config.attempts.body || isSyncStopped(error)) {
+			await endOldTextsJob(ctx, event);
+		}
+		throw error;
+	});
+	await endOldTextsJob(ctx, event);
+	await askForOldTexts(ctx, event.accountId, event.messageIds);
+};
+
+const fetchTexts = async (
+	event: SyncMessageBodyEvent,
+	ctx: ProcessContext,
+	receiveCount: number,
+): Promise<void> => {
 	const { log, queues, pool, metrics, config } = ctx;
 	const { accountId, mailboxId } = event;
 
 	// Prefer the messageId+uid pairs when present (one ranged FETCH, no
 	// per-message UID lookup); fall back to the legacy id-only list otherwise.
-	const { messageIds, force } = resolveBatch(event);
+	const { messageIds: askedIds, force } = resolveBatch(event);
 
 	log.info(
 		{
 			event: event.type,
 			accountId,
 			mailboxId,
-			messageCount: messageIds.length,
+			messageCount: askedIds.length,
 			hasUids: event.messages !== undefined,
 			force,
 			receiveCount,
@@ -121,11 +146,11 @@ export const syncMessageBody = async (
 		throw new Error(`Account ${accountId} not found`);
 	}
 
-	if (isAccountDeleted(account, log)) {
+	if (isAccountDeleted(account, log) || isMailSyncDisabled(account, log)) {
 		return;
 	}
 
-	const stop = stopWhenRemoved(accountService, account);
+	const stop = stopWhenOff(accountService, account);
 	const storage = storageUntilRemoved(files, accountService, stop);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
@@ -179,6 +204,34 @@ export const syncMessageBody = async (
 				);
 				return;
 			}
+
+			// A job can hold old mail, and fetching it here would keep the new mail of
+			// every account waiting. A first read that is under way during an update has
+			// queued such jobs, and a copy of all mail queues them too.
+			const { limit, chosenAt } = await readSyncChoice(
+				accountSettingService,
+				account,
+			);
+			const missing = force
+				? []
+				: (await messageService.get(askedIds)).filter(
+						({ bodyStorageKey }) => !bodyStorageKey,
+					);
+			const old = event.isOldMail
+				? []
+				: missing.filter((message) => isOldMail(message, mailbox.createdAt));
+			// The person can have chosen a limit after this job was asked for.
+			const tooOld = missing.filter(
+				({ internalDate }) => internalDate < (limit?.tooOldBefore ?? 0),
+			);
+			const leftOut = new Set(
+				[...old, ...tooOld].map(({ messageId }) => messageId),
+			);
+			const messageIds = askedIds.filter(
+				(messageId) => !leftOut.has(messageId),
+			);
+			if (old.length > 0) await askForOldTexts(ctx, accountId);
+			if (messageIds.length === 0) return;
 
 			const borrowed = pool.borrow(account, credentials);
 
@@ -276,6 +329,8 @@ export const syncMessageBody = async (
 					accountId,
 					mailbox.mailboxId,
 				),
+				readAgainFrom: chosenAt,
+				newFromUid: event.newFromUid,
 			};
 
 			await (async () => {

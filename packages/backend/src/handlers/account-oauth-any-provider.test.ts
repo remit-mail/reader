@@ -348,6 +348,43 @@ describe("a provider that only the host knows", () => {
 		assert.equal(await shown(), undefined);
 	});
 
+	it("keeps how far back the account reads its mail through the sign-in", async () => {
+		const sub = randomUUID();
+		const shown = async () => {
+			const response = await request(sub, "GET", "/config");
+			const { accounts } = JSON.parse(
+				response.body,
+			) as ConfigDescriptionResponse;
+			return accounts.map(({ syncMonths }) => syncMonths);
+		};
+		await signIn(sub, { services: [Mail], syncMonths: 6 });
+		assert.deepEqual(await shown(), [6]);
+		// Signing in again without a choice changes nothing.
+		await signIn(sub, { services: [Mail] });
+		assert.deepEqual(await shown(), [6]);
+
+		const { accountId } = await onlyAccount(sub);
+		const save = (body: unknown) =>
+			request(sub, "PATCH", `/accounts/${accountId}`, body);
+		for (const syncMonths of [-1, 601, 1.5, "3", null]) {
+			assert.equal((await save({ syncMonths })).statusCode, 400);
+			const start = await request(
+				sub,
+				"POST",
+				"/accounts/oauth/example/start",
+				{
+					syncMonths,
+				},
+			);
+			assert.equal(start.statusCode, 400);
+		}
+		assert.equal((await save({ displayName: "Mine" })).statusCode, 200);
+		assert.deepEqual(await shown(), [6]);
+		const saved = await save({ syncMonths: 0 });
+		assert.equal((JSON.parse(saved.body) as AccountResponse).syncMonths, 0);
+		assert.deepEqual(await shown(), [0]);
+	});
+
 	it("answers 404 to a start without a client, listed or not", async () => {
 		for (const key of ["clientless", "unknown"]) {
 			const response = await request(

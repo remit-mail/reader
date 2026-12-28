@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
-import { PlacementMoveService } from "@remit/mailbox-service";
+import { CHANGE_LOST_MS, PlacementMoveService } from "@remit/mailbox-service";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { FlagPushEvent, PlacementMovePushEvent } from "../events.js";
 import {
@@ -213,7 +213,10 @@ describe("a read or star change", () => {
 	it("goes back by a sync round when its job got lost", async (t) => {
 		await arrange();
 		await read();
-		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 86_400_001 });
+		t.mock.timers.enable({
+			apis: ["Date"],
+			now: Date.now() + CHANGE_LOST_MS + 1,
+		});
 
 		await syncMailboxes(
 			{

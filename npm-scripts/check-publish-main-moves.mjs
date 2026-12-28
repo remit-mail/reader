@@ -1,6 +1,7 @@
 // Releases four small packages with the real semantic-release, from a
-// repository on disk, while main moves on after the first one. It needs the
-// installed tools, so the publish dry run starts it and not test:scripts.
+// repository on disk, while main moves on after the first one. Only the packages
+// a commit touched are released. It needs the installed tools, so the publish dry
+// run starts it and not test:scripts.
 //
 // semantic-release is a copy, changed by the script publish.yml runs. An
 // update that the script no longer fits therefore fails in its own pull request.
@@ -11,6 +12,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -27,8 +29,8 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const COPIED = ["semantic-release", "@anolilab"];
 const PACKAGES = {
 	a: {},
-	b: { "@t/a": "1.0.0" },
-	c: { "@t/b": "1.0.0" },
+	b: { "@t/a": ">=1.0.0" },
+	c: { "@t/b": ">=1.0.0" },
 	d: {},
 };
 
@@ -68,7 +70,7 @@ await multiSemanticRelease(
 		repositoryUrl: process.env.REMOTE,
 	},
 	{ cwd: process.cwd(), env: process.env },
-	{ branches: ["main"], deps: { bump: "override" } },
+	{ branches: ["main"], deps: { bump: "override", prefix: ">=", release: "" } },
 );
 `;
 
@@ -138,12 +140,15 @@ const setUp = (name) => {
 			);
 			return { status, output: stdout + stderr };
 		},
-		merge: `cd ${person} && touch packages/d/two && git add . && git commit --quiet -m "fix: change d again" && git push --quiet origin HEAD:main`,
+		merge: `cd ${person} && touch packages/b/one packages/d/two && git add . && git commit --quiet -m "fix: change b and d" && git push --quiet origin HEAD:main`,
 		refusePushes: `git -C ${runner} config url.file://${dir}/gone.git.pushInsteadOf file://${remote}`,
 		pull: () => {
 			git(runner, "checkout", "--quiet", "--", ".");
 			git(runner, "pull", "--quiet");
 		},
+		dependencies: (id) =>
+			JSON.parse(readFileSync(join(runner, "packages", id, "package.json")))
+				.dependencies,
 		released: () =>
 			git(remote, "tag", "--list")
 				.split("\n")
@@ -151,17 +156,22 @@ const setUp = (name) => {
 	};
 };
 
-it("releases every package when main moves on, and the next run the rest", () => {
-	const { publish, merge, pull, released } = setUp("finishes");
+it("releases what changed when main moves on, and the next run the rest", () => {
+	const { publish, merge, pull, dependencies, released } = setUp("finishes");
 	const first = publish(merge);
 	assert.equal(first.status, 0, first.output);
-	const all = ["@t/a@1.0.1", "@t/b@1.0.1", "@t/c@1.0.1", "@t/d@1.0.1"];
-	assert.deepEqual(released(), all);
+	assert.deepEqual(released(), ["@t/a@1.0.1", "@t/d@1.0.1"]);
 
 	pull();
 	const next = publish("");
 	assert.equal(next.status, 0, next.output);
-	assert.deepEqual(released(), [...all, "@t/d@1.0.2"]);
+	assert.deepEqual(released(), [
+		"@t/a@1.0.1",
+		"@t/b@1.0.1",
+		"@t/d@1.0.1",
+		"@t/d@1.0.2",
+	]);
+	assert.deepEqual(dependencies("b"), { "@t/a": ">=1.0.1" });
 });
 
 it("fails when a push is refused for another reason", () => {

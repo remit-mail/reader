@@ -17,8 +17,10 @@ import {
 	guardConnectionCursor,
 	isBeingErased,
 	isCursorRebuildNeeded,
+	isEmptiedLater,
 	MailboxCursorPausedError,
 	REFUSED_SYNC_STATUS,
+	RefusedForNowError,
 	recognisedUids,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
@@ -159,6 +161,26 @@ export const handleEmptyTrash = async (
 			return undefined;
 		}
 		return holdAgainstMoves(messageService, message, trashMailboxId);
+	};
+
+	/** Says on the marked rows that this erase still comes: `isEmptiedLater`. */
+	const markForLater = async (): Promise<void> => {
+		for (const row of await messageService.listAllByMailbox(trashMailboxId)) {
+			if (row.status !== MessageStatus.deleting || isEmptiedLater(row)) {
+				continue;
+			}
+			await messageService.transitionPlacement(
+				row.messageId,
+				{
+					status: MessageStatus.deleting,
+					syncStatus: MessageSyncStatus.pending,
+					abandonedMutation: MessageMutation.none,
+					mailboxId: trashMailboxId,
+					uid: row.uid,
+				},
+				{ syncStatus: MessageSyncStatus.failed },
+			);
+		}
 	};
 
 	const abandonEmptyTrash = async (
@@ -414,6 +436,7 @@ export const handleEmptyTrash = async (
 						);
 						return;
 					}
+					if (error instanceof RefusedForNowError) await markForLater();
 					throw error;
 				})
 				.finally(() => scope.release());

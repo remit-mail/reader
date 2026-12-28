@@ -247,6 +247,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 				body,
 				groupId: params.get("MessageGroupId") ?? undefined,
 				deduplicationId: params.get("MessageDeduplicationId") ?? undefined,
+				delaySeconds: Number(params.get("DelaySeconds") ?? 0),
 			});
 			return {
 				status: 200,

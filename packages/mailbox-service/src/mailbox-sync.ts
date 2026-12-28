@@ -118,8 +118,11 @@ export interface MailboxSyncLogger {
 	error(obj: Record<string, unknown>, msg: string): void;
 }
 
-/** No job of a folder change takes this long, so one that waits longer has no job. */
-const CHANGE_LOST_MS = 60 * 60 * 1000;
+/**
+ * A folder, read or star change that waits longer has no job any more. Its job can wait
+ * for more than a day while the mail server refuses for now.
+ */
+export const CHANGE_LOST_MS = 2 * 24 * 60 * 60 * 1000;
 
 /**
  * Service for synchronizing mailbox metadata between IMAP and the data backend.
@@ -136,6 +139,11 @@ export class MailboxSyncService {
 		mailboxService: IMailboxRepository,
 		specialUseService: IMailboxSpecialUseRepository,
 		logger: MailboxSyncLogger,
+		/**
+		 * The unread mails that Remit has of a folder. Supplied for an account that
+		 * doesn't read all its mail: the server also counts the mail it leaves out.
+		 */
+		private countUnread?: (mailboxId: string) => Promise<number>,
 	) {
 		this.mailboxService = mailboxService;
 		this.specialUseService = specialUseService;
@@ -527,7 +535,7 @@ export class MailboxSyncService {
 			uidNext: 1,
 			highestModseq: "0",
 			messageCount: status.messages,
-			unseenCount: status.unseen,
+			unseenCount: this.countUnread ? 0 : status.unseen,
 			// Message sync counts these, with the folder open.
 			deletedCount: 0,
 			totalSize: 0,
@@ -628,11 +636,15 @@ export class MailboxSyncService {
 			);
 		}
 
+		const unseenCount = this.countUnread
+			? await this.countUnread(existing.mailboxId)
+			: status.unseen;
+
 		// Check if anything actually changed
 		const hasChanges =
 			existing.uidValidity !== status.uidValidity ||
 			existing.messageCount !== status.messages ||
-			existing.unseenCount !== status.unseen ||
+			existing.unseenCount !== unseenCount ||
 			existing.statusRefused ||
 			specialUseChanged;
 		const unsynced = hasChanges || isBehindServer(existing, status);
@@ -656,8 +668,8 @@ export class MailboxSyncService {
 			changes.push(
 				`messageCount: ${existing.messageCount} -> ${status.messages}`,
 			);
-		if (existing.unseenCount !== status.unseen)
-			changes.push(`unseenCount: ${existing.unseenCount} -> ${status.unseen}`);
+		if (existing.unseenCount !== unseenCount)
+			changes.push(`unseenCount: ${existing.unseenCount} -> ${unseenCount}`);
 		if (existing.statusRefused) changes.push("statusRefused: true -> false");
 		if (specialUseChanged)
 			changes.push(
@@ -684,7 +696,7 @@ export class MailboxSyncService {
 			// them over every change message sync had not yet applied.
 			// `deletedCount` is absent too: only message sync counts it.
 			messageCount: status.messages,
-			unseenCount: status.unseen,
+			unseenCount,
 			specialUse: parsed.specialUse,
 			statusRefused: false,
 		};

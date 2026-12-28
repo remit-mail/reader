@@ -44,6 +44,7 @@ import {
 	hasStoredCredential,
 	ownedAccount,
 	resolveConnectionCredentials,
+	saveSyncMonths,
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
@@ -170,8 +171,9 @@ export const appointFolderRoleFor = async (
 export const triggerAccountSyncSafe = async (
 	client: RemitClient<"sync">,
 	accountId: string,
+	explicitRequest = false,
 ): Promise<void> => {
-	// Best-effort: account creation must still return 200 even if the sync
+	// Best-effort: the request must still return 200 even if the sync
 	// enqueue fails. fireAndForget catches and logs every rejection loudly with
 	// the alertable structured fields and never rejects, so a failure here (SQS
 	// unreachable in smoke/e2e, an IAM/SQS misconfig in prod) cannot leak an
@@ -181,13 +183,14 @@ export const triggerAccountSyncSafe = async (
 			const { eventId } = await triggerAccountSync({
 				queue: client.queues.sync,
 				accountId,
+				explicitRequest,
 			});
-			// biome-ignore lint/plugin/no-logger-info: sync-triggered-for-new-account is an audit-grade signal
-			logger.info({ accountId, eventId }, "Sync triggered for new account");
+			// biome-ignore lint/plugin/no-logger-info: sync-triggered is an audit-grade signal
+			logger.info({ accountId, eventId }, "Sync triggered");
 		},
 		{
-			source: "account_create",
-			message: "Failed to enqueue SYNC_MAILBOXES for new account (best-effort)",
+			source: "account_sync",
+			message: "Failed to enqueue SYNC_MAILBOXES (best-effort)",
 			ids: { accountId },
 		},
 	);
@@ -420,6 +423,10 @@ export const createAccountFor = async (
 		);
 	}
 
+	if (input.syncMonths !== undefined) {
+		await saveSyncMonths(client, newAccount, input.syncMonths);
+	}
+
 	await triggerAccountSyncSafe(client, newAccount.accountId);
 
 	return accountResponseFor(client, newAccount);
@@ -613,7 +620,8 @@ type AccountSettingField =
 	| "signaturePlainText"
 	| "signatureHtml"
 	| "outsideClassification"
-	| "outsideClassificationBaseUrl";
+	| "outsideClassificationBaseUrl"
+	| "syncMonths";
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
@@ -672,7 +680,20 @@ export const updateAccountFor = async (
 	if (answer) await accountSetting.upsertOfAccount(existing, answer);
 	if (input.password || input.smtpPassword)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
-	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
+	const isNewChoice =
+		input.syncMonths !== undefined &&
+		(await saveSyncMonths(client, existing, input.syncMonths));
+	// Also when mail goes off: that sync ends the progress of a round that stopped.
+	const isMailSwitched =
+		existing.syncedServices.includes(AccountService.Mail) !==
+		updated.syncedServices.includes(AccountService.Mail);
+	if (getsMissingPassword || isNewChoice || isMailSwitched) {
+		await triggerAccountSyncSafe(
+			client,
+			accountId,
+			isNewChoice || isMailSwitched,
+		);
+	}
 
 	// Display name and the mute flag live in per-account AccountSetting rows
 	// (RFC 032), not on the account entity. Display name upserts when supplied;

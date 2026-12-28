@@ -34,9 +34,9 @@ export interface ConfigImportRepositories {
 	>;
 	accountSetting: Pick<
 		IAccountSettingRepository,
-		"listByAccountConfig" | "upsert" | "upsertOfAccount"
+		"listByAccountConfig" | "getMany" | "upsert" | "upsertOfAccount"
 	>;
-	mailbox: Pick<IMailboxRepository, "listAllByAccount">;
+	mailbox: Pick<IMailboxRepository, "listAllByAccount" | "readAgain">;
 	label: Pick<ILabelRepository, "listByAccountConfig" | "upsertByName">;
 	filter: Pick<
 		IFilterRepository,

@@ -16,7 +16,9 @@ import {
 	isMailboxRefusedUpstream,
 	type MailboxManagementEvent,
 	MoveBrokenOffError,
+	RefusedForNowError,
 	type RenamedFolder,
+	readSyncChoice,
 	renameOnServer,
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
@@ -92,6 +94,7 @@ export const processMailboxManagement = async (
 			mailboxes: client.mailbox,
 			messages: client.message,
 			account,
+			limit: (await readSyncChoice(client.accountSetting, account)).limit,
 		};
 		if (type === "MAILBOX_CREATE") {
 			return createOnServer(deps, folder, event.subscribe);
@@ -137,7 +140,12 @@ export const processMailboxManagement = async (
 				error instanceof FolderChangeRefusedError ||
 				error instanceof ExpungeRefusedError ||
 				error instanceof MoveBrokenOffError;
-			if (!isRefused && receiveCount < (await deliveryLimit())) throw error;
+			if (
+				error instanceof RefusedForNowError ||
+				(!isRefused && receiveCount < (await deliveryLimit()))
+			) {
+				throw error;
+			}
 			log.error({ ...context, isRefused, error }, "Folder change failed");
 			await fail(upstreamFailureReason(error));
 		},
