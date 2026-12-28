@@ -23,10 +23,10 @@ import type {
  *
  * - `Gone`: the server showed the mail of this row, Remit erased it, and no other
  *   folder on the mail server holds it. Its labels and its invitations go too.
- * - `MayReturn`: it left its place, and another folder can still hold it. Sync
- *   then lists it again under the same id, so its labels and the answers to its
- *   invitations stay. An invitation nobody answered goes: reading the mail again
- *   brings it back.
+ * - `MayReturn`: it left its place and another folder can still hold it, or Remit lets
+ *   go of its copy. Sync can then list it again under the same id, so its labels and
+ *   the answers to its invitations stay. An invitation nobody answered goes: reading
+ *   the mail again brings it back.
  */
 export type RemovedMail = "Gone" | "MayReturn";
 
@@ -109,6 +109,21 @@ export interface IMessageRepository {
 		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid">>,
 		mail: RemovedMail,
 	): Promise<void>;
+	/**
+	 * Forget the copy of up to `limit` mails of this folder that the mail server keeps:
+	 * those that it got before `before`, or any without it. Mail with a change that
+	 * still waits stays, and so does mail that changed after `unchangedSince`.
+	 * Labels and answers to invitations stay stored, and come back with the mail.
+	 * Resolves with how many went, and 0 means that nothing may go now.
+	 */
+	letGo(
+		mailboxId: string,
+		limit: number,
+		unchangedSince: number,
+		before?: number,
+	): Promise<number>;
+	/** Whether {@link letGo} finds a mail that may go now. */
+	hasMailToLetGo(mailboxId: string, before?: number): Promise<boolean>;
 	/** Rows in this folder with one of these UIDs. */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
@@ -134,6 +149,11 @@ export interface IMessageRepository {
 		sentDates: number[],
 		messageIds: string[],
 	): Promise<IdentityCandidate[]>;
+	/** Those of these ids that labels or invitations are stored under, with or without a row. */
+	idsWithTraces(
+		accountConfigId: string,
+		messageIds: readonly string[],
+	): Promise<Set<string>>;
 	/** Active rows of a Junk folder from `fromEmail` that nothing has placed (no spam report, no user move, no Remit move), highest uid first. */
 	listSenderJunk(
 		junkMailboxId: string,

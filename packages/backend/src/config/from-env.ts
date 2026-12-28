@@ -73,8 +73,10 @@ export const configFromEnv = (env: NodeJS.ProcessEnv): ApiConfig => {
 			: "Disabled",
 		updateControlDir:
 			optional(env, "REMIT_UPDATE_CONTROL_DIR") ?? DEFAULT_UPDATE_CONTROL_DIR,
+		// Written out, because the bundle of an image puts its commit in the place
+		// of exactly this text (npm-scripts/docker-bundle.mjs).
 		commit:
-			optional(env, "REMIT_WORKER_SHA") ?? optional(env, "GITHUB_SHA") ?? "dev",
+			process.env.REMIT_WORKER_SHA || optional(env, "GITHUB_SHA") || "dev",
 		responseValidation: env.STAGE_NAME === "dev" ? "Log" : "Skip",
 		// The other half is for the rest of the server.
 		textMemoryBytes: getHeapStatistics().heap_size_limit / 2,

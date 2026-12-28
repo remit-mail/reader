@@ -236,34 +236,46 @@ export const resolveSighting = (
  *
  * A mail takes the id its Message-ID derives, by which replies and sent mail
  * find their parent, unless a row holds it already. Any other mail is named
- * after the folder and UID it was first seen at. A row that kept that name
- * after leaving the folder is the same mail, and what is still here is its copy.
+ * after the folder and UID it was first seen at, and so is a second copy that
+ * comes back to labels or answers under that name (`keptIds`). A row that kept
+ * that name after leaving the folder is the same mail, and what is still here is
+ * its copy.
  */
 export const newRowIds = (
 	accountId: string,
 	mailbox: { mailboxId: string; uidValidity: number },
 	mails: readonly SightedMail[],
 	takenIds: Iterable<string>,
+	keptIds: ReadonlySet<string> = new Set(),
 ): Map<number, string> => {
 	const taken = new Set(takenIds);
 	const ids = new Map<number, string>();
 	for (const mail of mails) {
 		const canonical = canonicalRowId(accountId, mail);
+		const sighted = sightedRowId(accountId, mailbox, mail.uid);
 		let id =
-			canonical !== undefined && !taken.has(canonical)
+			canonical !== undefined && !taken.has(canonical) && !keptIds.has(sighted)
 				? canonical
-				: deriveSightedMessageId(
-						accountId,
-						mailbox.mailboxId,
-						mailbox.uidValidity,
-						mail.uid,
-					);
+				: sighted;
 		while (taken.has(id)) id = deriveCopyMessageId(id, mailbox.mailboxId);
 		taken.add(id);
 		ids.set(mail.uid, id);
 	}
 	return ids;
 };
+
+/** The id of a mail that is named after the folder and UID it was first seen at. */
+export const sightedRowId = (
+	accountId: string,
+	mailbox: { mailboxId: string; uidValidity: number },
+	uid: number,
+): string =>
+	deriveSightedMessageId(
+		accountId,
+		mailbox.mailboxId,
+		mailbox.uidValidity,
+		uid,
+	);
 
 /** The id a mail's own Message-ID derives; none for a mail without a usable one. */
 export const canonicalRowId = (

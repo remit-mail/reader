@@ -11,8 +11,10 @@ import {
 	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
 	isOldMail,
+	letGoOfMail,
 	MailboxCursorPausedError,
 	MailConnectionError,
+	readSyncChoice,
 	type SyncedMessage,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
@@ -30,6 +32,7 @@ import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { removeDeparted, removeGoneFolder } from "./departed-mail.js";
+import { emitMailboxResync } from "./emit-resync.js";
 import { askForOldTexts } from "./old-texts.js";
 
 const EVENT_EMIT_CONCURRENCY = 10;
@@ -283,6 +286,37 @@ const isUnlistedNow = async (
 };
 
 /**
+ * Lets go of Remit's copy of mail that is too old for the account. The mail server
+ * keeps it.
+ *
+ * @returns Whether there can be more
+ */
+const letGoOfOlderMail = async (
+	{ client, log }: ProcessContext,
+	account: AccountItem,
+	mailboxId: string,
+	lease: MailboxLease,
+	startedAt: number,
+): Promise<boolean> => {
+	const { limit } = await readSyncChoice(client.accountSetting, account);
+	if (!limit) return false;
+	const { letGo, hasMore } = await letGoOfMail(
+		client.message,
+		lease,
+		mailboxId,
+		startedAt,
+		limit.tooOldBefore,
+	);
+	if (letGo === 0) return false;
+	log.info({ mailboxId, letGo, hasMore }, "Let go of the copy of older mail");
+	// The round counted the unread mail before this mail went.
+	await client.mailbox.update(account.accountId, mailboxId, {
+		unseenCount: await client.message.countUnread(mailboxId),
+	});
+	return hasMore;
+};
+
+/**
  * Sync one batch of messages for a mailbox. Runs under the mailbox lock.
  */
 const syncMailboxMessages = async (
@@ -293,6 +327,7 @@ const syncMailboxMessages = async (
 	ctx: ProcessContext,
 	onConnected: () => void,
 ): Promise<void> => {
+	const startedAt = Date.now();
 	const { log, metrics, config } = ctx;
 	const { account: accountService, mailbox: mailboxService } = ctx.client;
 	const emit = emitFrom(ctx);
@@ -421,6 +456,11 @@ const syncMailboxMessages = async (
 			missed: event.missed,
 		};
 		await emit(nextSyncEvent);
+		return;
+	}
+
+	if (await letGoOfOlderMail(ctx, account, mailboxId, lease, startedAt)) {
+		await emitMailboxResync(emit, { accountId: event.accountId, mailboxId });
 		return;
 	}
 

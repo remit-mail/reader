@@ -37,12 +37,13 @@ const buildEvent = (
 const APP = "https://mail.example.com";
 
 const KIM = { sub: "person-1", email: "kim@example.com" };
+const SESSION = { ...KIM, expiresAt: 1_800_000_000_000 };
 
 const NO_BYPASS: SelfHost = {
 	localIdentity: { kind: "anonymous" },
 	publicOrigin: APP,
 	sessionPerson: async (headers) =>
-		headers.get("cookie") === "session=kim" ? KIM : null,
+		headers.get("cookie") === "session=kim" ? SESSION : null,
 };
 
 afterEach(() => {
@@ -110,7 +111,7 @@ test("a session cookie is the person it belongs to, for a read and for a write f
 	const kim = {
 		kind: "user",
 		accountConfigId: deriveAccountConfigId(KIM.sub),
-		...KIM,
+		...SESSION,
 	};
 
 	assert.deepEqual(await withSession("GET"), kim);

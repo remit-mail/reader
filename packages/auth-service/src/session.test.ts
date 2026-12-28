@@ -67,6 +67,7 @@ test("a session cookie gives its person, and a changed one or none gives nobody"
 			file.sqlite.prepare("SELECT id FROM auth_user").get() as { id: string }
 		).id,
 		email: EMAIL,
+		expiresAt: (endOfSession() as { expires_at: number }).expires_at * 1000,
 	});
 	assert.equal(await emailOf(auth, cookie.replace("=", "=x")), undefined);
 	assert.equal(await emailOf(auth, ""), undefined);

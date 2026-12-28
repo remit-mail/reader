@@ -2,10 +2,12 @@ import { runWithAdapter } from "@better-auth/core/context";
 import { isAPIError } from "better-auth/api";
 import type { Auth } from "./auth.js";
 
-/** A person as the claims of their token state them. */
+/** A person as the claims of their token state them, and the end of their session. */
 export interface SessionPerson {
 	sub: string;
 	email: string;
+	/** In milliseconds. */
+	expiresAt: number;
 }
 
 /**
@@ -30,5 +32,11 @@ export const personOfSession = async (
 		if (isAPIError(error) && error.statusCode === 403) return null;
 		throw error;
 	});
-	return session && { sub: session.user.id, email: session.user.email };
+	return (
+		session && {
+			sub: session.user.id,
+			email: session.user.email,
+			expiresAt: session.session.expiresAt.getTime(),
+		}
+	);
 };

@@ -7,6 +7,7 @@ import {
 	newRowIds,
 	resolveSighting,
 	type SightedMail,
+	sightedRowId,
 } from "./mail-identity.js";
 
 const SENT = 1_700_000_000_000;
@@ -210,6 +211,13 @@ describe("the ids of new rows", () => {
 
 		assert.equal(first, again);
 		assert.equal(new Set([canonical, first, copy]).size, 3);
+	});
+
+	it("gives a second copy its own id again when its labels are stored under it", () => {
+		const own = sightedRowId("account", FOLDER, 9);
+		const [first] = newRowIds("account", FOLDER, [mail()], [], new Set([own]));
+
+		assert.deepEqual(first, [9, own]);
 	});
 
 	it("tells mails without a Message-ID apart by folder, UIDVALIDITY and UID", () => {
