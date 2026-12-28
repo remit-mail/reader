@@ -4,6 +4,7 @@ import { handlers } from "@remit/backend/handlers";
 import {
 	filterRuleFromClauses,
 	type IMailboxRepository,
+	type IMessageRepository,
 	type MailboxItem,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
@@ -18,6 +19,7 @@ import type { MailboxManagementEvent } from "@remit/mailbox-service";
 import type { ProcessContext } from "../context.js";
 import type { SyncMailboxesEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import { handleFlagPush } from "./flag-push.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
@@ -187,16 +189,14 @@ for (const condstore of [true, false]) {
 			while ((await rowsIn(w, inbox)).length < 6) await runJob(w);
 			const listed = await uidsIn(w, inbox);
 			assert.deepEqual(listed, [...mails.older.slice(-2), ...mails.newer]);
-			const alsoListed = await uidsIn(w, archive);
-			assert.ok(alsoListed.length < 9);
 			assert.deepEqual(await uidsWithText(w, inbox), []);
 
 			await choose(w, 3);
 			await runJobs(w);
 
-			assert.deepEqual(await uidsIn(w, inbox), listed);
+			assert.deepEqual(await uidsIn(w, inbox), mails.newer);
 			assert.deepEqual(await uidsWithText(w, inbox), mails.newer);
-			assert.deepEqual(await uidsIn(w, archive), alsoListed);
+			assert.deepEqual(await uidsIn(w, archive), archived.newer);
 			assert.deepEqual(await uidsWithText(w, archive), archived.newer);
 			assert.equal((await folderNow(w, inbox)).messageCount, 12);
 			await accountSync(w);
@@ -239,9 +239,10 @@ describe("a limit saved while the job for old mail stands still", () => {
 			const newer = deliverMails(w, "INBOX", 0, 5).newer;
 			await accountSync(w);
 			await listAll();
+			assert.deepEqual(await uidsIn(w, inbox), [...older, ...newer]);
 			await choose(w, 3);
 			await listAll();
-			assert.deepEqual(await uidsIn(w, inbox), [...older, ...newer]);
+			assert.deepEqual(await uidsIn(w, inbox), newer);
 			assert.deepEqual(await uidsWithText(w, inbox), []);
 			assert.equal(waiting("SYNC_MESSAGE_BODY"), 1);
 
@@ -267,7 +268,6 @@ describe("a limit saved while mail is off", () => {
 		const { newer } = deliverMails(w, "INBOX", 8, 4);
 		await accountSync(w);
 		while ((await rowsIn(w, inbox)).length < 6) await runJob(w);
-		const listed = await uidsIn(w, inbox);
 
 		await w.client.account.update(accountId, {
 			syncedServices: [AccountService.Calendar],
@@ -283,7 +283,7 @@ describe("a limit saved while mail is off", () => {
 		});
 		await accountSync(w);
 		await runJobs(w);
-		assert.deepEqual(await uidsIn(w, inbox), listed);
+		assert.deepEqual(await uidsIn(w, inbox), newer);
 		assert.deepEqual(await uidsWithText(w, inbox), newer);
 	});
 });
@@ -432,7 +432,20 @@ describe("mail that a longer limit brings in", () => {
 	});
 });
 
-describe("older mail that Remit already has", () => {
+/** Marks mails with a star that waits for its job. */
+const star = async (w: World, mails: readonly { messageId: string }[]) => {
+	const { accountConfigId, accountId } = w.account;
+	for (const { messageId } of mails) {
+		await w.client.flagQueue.updateFlags(
+			accountConfigId,
+			messageId,
+			accountId,
+			{ isStarred: true },
+		);
+	}
+};
+
+describe("older mail that Remit still has, because a star waits", () => {
 	/** Remit has the last two of four older mails. */
 	const arrange = async () => {
 		const w = await store.world();
@@ -442,6 +455,7 @@ describe("older mail that Remit already has", () => {
 		await accountSync(w);
 		await runJob(w);
 		while ((await rowsIn(w, inbox)).length === 0) await runJob(w);
+		await star(w, (await rowsIn(w, inbox)).slice(0, 2));
 		await choose(w, 3);
 		await runJobs(w);
 		assert.deepEqual(await uidsIn(w, inbox), [...older.slice(-2), ...newer]);
@@ -482,6 +496,183 @@ describe("older mail that Remit already has", () => {
 
 		assert.deepEqual(await idsOf(w, archive), [moved.messageId]);
 		assert.ok(!(await uidsIn(w, inbox)).includes(older[2] ?? 0));
+	});
+});
+
+describe("letting go of the copy of older mail", () => {
+	const arrange = async (older: number, newer: number) => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const mails = deliverMails(w, "INBOX", older, newer);
+		await accountSync(w);
+		await runJobs(w);
+		assert.deepEqual(await uidsWithText(w, inbox), [
+			...mails.older,
+			...mails.newer,
+		]);
+		return { w, inbox, mails };
+	};
+
+	it("keeps the labels, which come back with the mail when somebody chooses all mail", async () => {
+		const { w, inbox, mails } = await arrange(4, 2);
+		const { accountConfigId } = w.account;
+		const before = await rowsIn(w, inbox);
+		const [labelled] = before;
+		assert.ok(labelled?.bodyStorageKey);
+		const { labelId } = await w.client.label.create({
+			accountConfigId,
+			name: "Keep",
+			color: "blue",
+		} as never);
+		await w.client.messageLabel.apply({
+			messageId: labelled.messageId,
+			labelId,
+			accountConfigId,
+		});
+		const hasFile = () =>
+			w.client.storage.retrieve(labelled.bodyStorageKey as string).then(
+				() => true,
+				() => false,
+			);
+		assert.equal(await hasFile(), true);
+
+		await choose(w, 3);
+		await runJobs(w);
+
+		assert.deepEqual(await uidsIn(w, inbox), mails.newer);
+		assert.equal((await folderNow(w, inbox)).unseenCount, 2);
+		assert.deepEqual(await w.threadRows(labelled.messageId), []);
+		assert.equal(await hasFile(), false);
+		await accountSync(w);
+		assert.equal(await runJobs(w), 0);
+
+		await choose(w, 0);
+		await runJobs(w);
+
+		const ids = (rows: { messageId: string }[]) =>
+			rows.map(({ messageId }) => messageId);
+		assert.deepEqual(ids(await rowsIn(w, inbox)), ids(before));
+		assert.equal((await uidsWithText(w, inbox)).length, 6);
+		assert.deepEqual(
+			(await w.client.messageLabel.listByMessageId(labelled.messageId)).map(
+				(label) => label.labelId,
+			),
+			[labelId],
+		);
+		assert.equal((await folderNow(w, inbox)).unseenCount, 6);
+		assertOnlyRead(w);
+		assert.deepEqual(w.imap.uids("INBOX"), [...mails.older, ...mails.newer]);
+	});
+
+	it("leaves mail with a waiting change until the server has that change", async () => {
+		const { w, inbox, mails } = await arrange(5, 1);
+		const { accountId } = w.account;
+		const work = await w.folder("Work");
+		const [starred, moved, erased] = await rowsIn(w, inbox);
+		assert.ok(starred && moved && erased);
+		await star(w, [starred]);
+		await w.client.moveMails(accountId, [moved.messageId], {
+			to: work.mailboxId,
+		});
+		await w.client.trash.erase(accountId, [erased.messageId]);
+
+		await choose(w, 3);
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), [
+			...mails.older.slice(0, 3),
+			...mails.newer,
+		]);
+		assertOnlyRead(w);
+
+		await w.runChanges();
+		const [change] = w.queued().filter(({ type }) => type === "FLAG_PUSH");
+		await handleFlagPush(change as never, w.ctx(), 1);
+		await accountSync(w);
+		await runJobs(w);
+
+		assert.deepEqual(await uidsIn(w, inbox), mails.newer);
+		assert.deepEqual(await uidsIn(w, work), []);
+		assert.equal(w.imap.uids("Work").length, 1);
+		const [first, , , ...rest] = mails.older;
+		assert.deepEqual(w.imap.uids("INBOX"), [first, ...rest, ...mails.newer]);
+		assert.ok(w.imap.messages("INBOX")[0]?.flags.includes("\\Flagged"));
+	});
+
+	it("takes mail that got too old, when nothing else is new in its folder", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const { w, inbox } = await arrange(0, 3);
+		await choose(w, 1);
+		await runJobs(w);
+		assert.equal((await rowsIn(w, inbox)).length, 3);
+
+		t.mock.timers.tick(40 * DAY_MS);
+		await accountSync(w);
+		await runJobs(w);
+
+		assert.deepEqual(await uidsIn(w, inbox), []);
+		await accountSync(w);
+		assert.equal(await runJobs(w), 0);
+		assertOnlyRead(w);
+	});
+
+	it("goes on in another job when there is more", async () => {
+		const { w, inbox, mails } = await arrange(5, 1);
+		let isFirst = true;
+		const message: IMessageRepository = Object.create(w.client.message, {
+			letGo: {
+				value: async (...ask: Parameters<IMessageRepository["letGo"]>) => {
+					const [mailboxId, , before] = ask;
+					const went = await w.client.message.letGo(mailboxId, 2, before);
+					// As many as one job takes.
+					const all = isFirst ? 1000 : went;
+					isFirst = false;
+					return all;
+				},
+			},
+		});
+		const ctx = smallBatches(w, { ...w.client, message });
+		await choose(w, 3);
+		while (isFirst) await runJob(w, ctx);
+		assert.equal((await rowsIn(w, inbox)).length, 4);
+		assert.equal(
+			w.queued().filter(({ type }) => type === "SYNC_MESSAGES").length,
+			1,
+		);
+
+		while (await runJob(w, ctx));
+
+		assert.deepEqual(await uidsIn(w, inbox), mails.newer);
+		assert.equal(
+			(await w.client.account.get(w.account.accountId)).syncPhase,
+			"complete",
+		);
+	});
+
+	it("brings all mail back when somebody chooses that meanwhile", async () => {
+		const { w, inbox, mails } = await arrange(5, 1);
+		let isChosen = false;
+		const message: IMessageRepository = Object.create(w.client.message, {
+			letGo: {
+				value: async (...ask: Parameters<IMessageRepository["letGo"]>) => {
+					if (!isChosen) {
+						isChosen = true;
+						await choose(w, 0);
+					}
+					return w.client.message.letGo(...ask);
+				},
+			},
+		});
+		const ctx = smallBatches(w, { ...w.client, message });
+		await choose(w, 3);
+		while (!isChosen) await runJob(w, ctx);
+		assert.deepEqual(await uidsIn(w, inbox), mails.newer);
+
+		await runJobs(w);
+
+		assert.deepEqual(await uidsWithText(w, inbox), [
+			...mails.older,
+			...mails.newer,
+		]);
 	});
 });
 

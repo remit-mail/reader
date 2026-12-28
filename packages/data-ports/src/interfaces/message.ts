@@ -109,6 +109,15 @@ export interface IMessageRepository {
 		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid">>,
 		mail: RemovedMail,
 	): Promise<void>;
+	/**
+	 * Forget the copy of up to `limit` mails of this folder that the mail server keeps:
+	 * those that it got before `before`, or any without it. Mail with a change that
+	 * still waits stays. Labels and answers to invitations stay stored, and come back
+	 * with the mail. Resolves with how many went, and 0 means that nothing may go now.
+	 */
+	letGo(mailboxId: string, limit: number, before?: number): Promise<number>;
+	/** Whether {@link letGo} finds a mail that may go now. */
+	hasMailToLetGo(mailboxId: string, before?: number): Promise<boolean>;
 	/** Rows in this folder with one of these UIDs. */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**

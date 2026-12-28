@@ -201,6 +201,7 @@ export {
 	type RemitRootDeps,
 	reconcileRemitFolders,
 } from "./label-folders.js";
+export { letGoOfMail } from "./let-go.js";
 export { listedFolderOf } from "./listed-folder.js";
 export { couldBeSameMail } from "./mail-identity.js";
 export {

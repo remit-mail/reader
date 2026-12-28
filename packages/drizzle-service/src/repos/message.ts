@@ -355,6 +355,22 @@ const MAIL_ERASE_BATCH_SIZE = 500;
  */
 const isWaiting = sql`${messageTable.status} IN ('moving', 'deleting')`;
 
+/**
+ * Mail whose copy may go, because no change of it waits for the mail server: no move
+ * or erase, and no read, star or spam mark.
+ */
+const mayGo = (db: Pick<RepositoryDb, "select">, before: number | undefined) =>
+	and(
+		before === undefined ? undefined : lt(messageTable.internalDate, before),
+		sql`not (${isWaiting})`,
+		notExists(
+			db
+				.select({ one: sql`1` })
+				.from(messageFlagPushTable)
+				.where(eq(messageFlagPushTable.messageId, messageTable.messageId)),
+		),
+	);
+
 const waitsUnlessIn = (mailboxId: string): SQL =>
 	sql`case when ${messageTable.mailboxId} = ${mailboxId} then 'active' else 'moving' end`;
 
@@ -797,6 +813,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageIds: readonly string[],
 		mail: RemovedMail,
 		guard?: SubtreeGuard,
+		alsoRemove: SqliteBatchItem[] = [],
 	): Promise<number> {
 		let removedCount = 0;
 		for (const batch of chunk(messageIds, MAIL_DELETE_BATCH_SIZE)) {
@@ -808,6 +825,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
+				...alsoRemove,
 				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
@@ -1114,6 +1132,72 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				(column) => inArray(column, standing),
 			);
 		}
+	}
+
+	async letGo(
+		mailboxId: string,
+		limit: number,
+		before?: number,
+	): Promise<number> {
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.mailboxId, mailboxId), mayGo(this.db, before)))
+			.limit(Math.min(limit, MAIL_DELETE_BATCH_SIZE));
+		const messageIds = rows.map(({ messageId }) => messageId);
+		if (messageIds.length === 0) return 0;
+
+		// Asked again by the delete itself: a change can start after the read above. The
+		// plus keeps SQLite off the index that has all mail of the folder.
+		const going = and(
+			inList(messageTable.messageId, messageIds),
+			sql`+${messageTable.mailboxId} = ${mailboxId}`,
+			mayGo(this.db, before),
+		);
+		const goingIds = this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(going);
+		const uidsOnServer = this.db
+			.select({
+				accountConfigId: threadMessageTable.accountConfigId,
+				mailboxId: messageTable.mailboxId,
+				uidValidity: mailboxTable.uidValidity,
+				uid: messageTable.uid,
+			})
+			.from(messageTable)
+			.innerJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.innerJoin(
+				mailboxTable,
+				eq(mailboxTable.mailboxId, messageTable.mailboxId),
+			)
+			.where(going);
+		const faultsOf = (
+			table: typeof syncWarningTable | typeof quarantineTable,
+		) =>
+			this.db
+				.delete(table)
+				.where(
+					sql`(${table.accountConfigId}, ${table.mailboxId}, ${table.uidValidity}, ${table.uid}) in ${uidsOnServer}`,
+				);
+		return this.removeMessages(
+			messageIds,
+			"MayReturn",
+			(column) => inArray(column, goingIds),
+			[faultsOf(syncWarningTable), faultsOf(quarantineTable)],
+		);
+	}
+
+	async hasMailToLetGo(mailboxId: string, before?: number): Promise<boolean> {
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.mailboxId, mailboxId), mayGo(this.db, before)))
+			.limit(1);
+		return rows.length > 0;
 	}
 
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {

@@ -139,11 +139,13 @@ export class MailboxSyncService {
 		mailboxService: IMailboxRepository,
 		specialUseService: IMailboxSpecialUseRepository,
 		logger: MailboxSyncLogger,
-		/**
-		 * The unread mails that Remit has of a folder. Supplied for an account that
-		 * doesn't read all its mail: the server also counts the mail it leaves out.
-		 */
-		private countUnread?: (mailboxId: string) => Promise<number>,
+		/** Supplied for an account that doesn't read all its mail. */
+		private copy?: {
+			/** The unread mails that Remit has. The server also counts what it leaves out. */
+			countUnread: (mailboxId: string) => Promise<number>;
+			/** Whether Remit has mail that is too old now. The folder's round lets go of it. */
+			hasMailToLetGo: (mailboxId: string) => Promise<boolean>;
+		},
 	) {
 		this.mailboxService = mailboxService;
 		this.specialUseService = specialUseService;
@@ -529,7 +531,7 @@ export class MailboxSyncService {
 			uidNext: 1,
 			highestModseq: "0",
 			messageCount: status.messages,
-			unseenCount: this.countUnread ? 0 : status.unseen,
+			unseenCount: this.copy ? 0 : status.unseen,
 			// Message sync counts these, with the folder open.
 			deletedCount: 0,
 			totalSize: 0,
@@ -630,8 +632,8 @@ export class MailboxSyncService {
 			);
 		}
 
-		const unseenCount = this.countUnread
-			? await this.countUnread(existing.mailboxId)
+		const unseenCount = this.copy
+			? await this.copy.countUnread(existing.mailboxId)
 			: status.unseen;
 
 		// Check if anything actually changed
@@ -641,7 +643,10 @@ export class MailboxSyncService {
 			existing.unseenCount !== unseenCount ||
 			existing.statusRefused ||
 			specialUseChanged;
-		const unsynced = hasChanges || isBehindServer(existing, status);
+		const unsynced =
+			hasChanges ||
+			isBehindServer(existing, status) ||
+			((await this.copy?.hasMailToLetGo(existing.mailboxId)) ?? false);
 
 		if (!unsynced) {
 			await this.mailboxService.stampUnchanged(existing, askedAt);

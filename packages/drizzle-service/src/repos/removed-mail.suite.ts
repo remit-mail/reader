@@ -5,9 +5,14 @@ import type {
 	CreateMessageInput,
 	RemovedMail,
 } from "@remit/data-ports";
-import { CalendarSuggestionState } from "@remit/domain-enums";
+import {
+	CalendarSuggestionState,
+	MessageSystemFlag,
+	SyncWarningStage,
+} from "@remit/domain-enums";
 import type { SqliteStores } from "../databases.js";
 import { randomId } from "../id.js";
+import { messageSearchTextTable } from "../schema/message-data.js";
 import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
@@ -164,13 +169,13 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			});
 		}
 
-		test("a folder that goes leaves the traces of the mail that still stood in it", async () => {
+		const folder = async (fullPath: string): Promise<string> => {
 			await savedAccount(stores.app.db, "account");
 			const created = await repos.mailbox.create({
 				accountId: "account",
 				namespacePrefix: "",
 				hierarchyDelimiter: "/",
-				fullPath: "Old",
+				fullPath,
 				uidValidity: 1,
 				uidNext: 1,
 				highestModseq: "0",
@@ -184,7 +189,11 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				statusRefused: false,
 			});
 			assert.equal(created.outcome, "Created");
-			const { mailboxId } = created.mailbox;
+			return created.mailbox.mailboxId;
+		};
+
+		test("a folder that goes leaves the traces of the mail that still stood in it", async () => {
+			const mailboxId = await folder("Old");
 			const left = await mailIn(mailboxId, 2);
 			await repos.mailbox.deleteMailboxWithMail("account", mailboxId);
 
@@ -193,6 +202,199 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				labels: 1,
 				invitations: [Accepted],
 			});
+		});
+
+		const isThere = async (messageId: string) =>
+			(await repos.message.get([messageId])).length > 0;
+
+		const wait = (messageId: string, mailboxId: string, flagName: string) =>
+			repos.flagPush.put({
+				messageId,
+				flagName,
+				accountId: "account",
+				accountConfigId,
+				mailboxId,
+				operation: "add",
+			});
+
+		test("letting go takes the mail from before a date, and keeps its labels and answers", async () => {
+			const mailboxId = await folder("Limited");
+			const older = await mailIn(mailboxId, 1, undefined, { internalDate: 9 });
+			const atTheDate = await mailIn(mailboxId, 2, undefined, {
+				internalDate: 10,
+			});
+			const elsewhere = await mailIn(await folder("Other"), 1);
+			assert.equal(await repos.message.hasMailToLetGo(mailboxId, 10), true);
+
+			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 1);
+
+			assert.equal(await isThere(older), false);
+			assert.deepEqual(
+				await repos.threadMessage.findAllByMessageId(accountConfigId, older),
+				[],
+			);
+			assert.deepEqual(await leftOf(older), {
+				labels: 1,
+				invitations: [Accepted],
+			});
+			assert.ok((await isThere(atTheDate)) && (await isThere(elsewhere)));
+			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 0);
+			assert.equal(await repos.message.hasMailToLetGo(mailboxId, 10), false);
+		});
+
+		test("letting go without a date takes all mail of the folder, in batches", async () => {
+			const mailboxId = await folder("Off");
+			await mailIn(mailboxId, 0);
+			await mailIn(mailboxId, 2, undefined, { internalDate: Date.now() });
+			const hidden = await mailIn(mailboxId, 3);
+			await repos.message.hide(mailboxId, [hidden]);
+			const [place] = await repos.message.placesOf([hidden]);
+			assert.ok(place);
+			// The server no longer had it, so nothing waits any more.
+			await repos.message.leaveToRounds(place);
+
+			assert.equal(await repos.message.letGo(mailboxId, 2), 2);
+			assert.equal(await repos.message.letGo(mailboxId, 2), 1);
+
+			assert.deepEqual(await repos.message.listAllByMailbox(mailboxId), []);
+		});
+
+		test("mail with a change that waits stays until that is done", async () => {
+			const mailboxId = await folder("Busy");
+			const target = await folder("Target");
+			const moving = await mailIn(mailboxId, 1);
+			await repos.message.listIn(moving, mailboxId, target);
+			const erasing = await mailIn(mailboxId, 2);
+			await repos.message.hide(mailboxId, [erasing]);
+			const read = await mailIn(mailboxId, 3);
+			const starred = await mailIn(mailboxId, 4);
+			const changes = [
+				await wait(read, mailboxId, MessageSystemFlag.Seen),
+				await wait(starred, mailboxId, MessageSystemFlag.Flagged),
+			];
+
+			for (const before of [10, undefined]) {
+				assert.equal(await repos.message.letGo(mailboxId, 100, before), 0);
+				assert.equal(
+					await repos.message.hasMailToLetGo(mailboxId, before),
+					false,
+				);
+			}
+			for (const messageId of [moving, erasing, read, starred]) {
+				assert.deepEqual(await leftOf(messageId), EVERYTHING);
+			}
+
+			await repos.message.saveMoved(
+				moving,
+				{ mailboxId, uid: 1 },
+				{ mailboxId: target, uid: 1 },
+			);
+			await repos.message.listBack(erasing, mailboxId, "delete");
+			for (const change of changes) await repos.flagPush.delete(change);
+
+			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 3);
+			assert.equal(await repos.message.letGo(target, 100, 10), 1);
+		});
+
+		for (const change of ["move", "erase", "star"]) {
+			test(`a ${change} that starts right before the commit keeps its mail whole`, async () => {
+				const mailboxId = await folder(`Late ${change}`);
+				const target = await folder(`Late target ${change}`);
+				const changed = await mailIn(mailboxId, 1);
+				await repos.message.setSearchText(changed, "words");
+				const beside = await mailIn(mailboxId, 2);
+				const warning = {
+					accountConfigId,
+					accountId: "account",
+					mailboxId,
+					uidValidity: 1,
+					uid: 1,
+					stage: SyncWarningStage.Body,
+				};
+				await repos.syncWarning.recordFailures([warning]);
+				beforeCommit = async () => {
+					if (change === "move") {
+						await repos.message.listIn(changed, mailboxId, target);
+					}
+					if (change === "erase") {
+						await repos.message.hide(mailboxId, [changed]);
+					}
+					if (change === "star") {
+						await wait(changed, mailboxId, MessageSystemFlag.Flagged);
+					}
+				};
+
+				assert.equal(await repos.message.letGo(mailboxId, 100, 10), 1);
+
+				assert.equal(await isThere(beside), false);
+				assert.equal(await isThere(changed), true);
+				assert.deepEqual(await leftOf(changed), EVERYTHING);
+				const listings = await repos.threadMessage.findAllByMessageId(
+					accountConfigId,
+					changed,
+				);
+				assert.equal(listings.length, 1);
+				const texts = await stores.mail.db
+					.select()
+					.from(messageSearchTextTable);
+				assert.ok(texts.some(({ messageId }) => messageId === changed));
+				const warnings = await repos.syncWarning.listByMailboxId(mailboxId);
+				assert.equal(warnings.length, 1);
+			});
+		}
+
+		test("the warnings and the quarantine of the mail go too, those of other mail stay", async () => {
+			const mailboxId = await folder("Broken");
+			const other = await folder("Also broken");
+			await mailIn(mailboxId, 1);
+			await mailIn(mailboxId, 2, undefined, { internalDate: 10 });
+			await mailIn(other, 1);
+			const places = [
+				{ mailboxId, uid: 1 },
+				{ mailboxId, uid: 2 },
+				{ mailboxId: other, uid: 1 },
+			];
+			for (const place of places) {
+				const key = {
+					...place,
+					accountConfigId,
+					accountId: "account",
+					uidValidity: 1,
+				};
+				await repos.syncWarning.recordFailures([
+					{ ...key, stage: SyncWarningStage.Body },
+				]);
+				await repos.quarantine.upsert({
+					...key,
+					mailboxPath: "Broken",
+					quarantinedAt: place.uid,
+					attempts: 1,
+					failureStage: "BodyParse",
+					failureCode: "UnreadableBody",
+					failureMessage: "no",
+					workerVersion: "test",
+					structure: [],
+				});
+			}
+
+			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 1);
+
+			const placeOf = ({
+				mailboxId,
+				uid,
+			}: {
+				mailboxId: string;
+				uid: number;
+			}) => `${mailboxId} ${uid}`;
+			const left = places.slice(1).map(placeOf).sort();
+			const warnings = [
+				...(await repos.syncWarning.listByMailboxId(mailboxId)),
+				...(await repos.syncWarning.listByMailboxId(other)),
+			];
+			assert.deepEqual(warnings.map(placeOf).sort(), left);
+			const setAside =
+				await repos.quarantine.listByAccountConfigId(accountConfigId);
+			assert.deepEqual(setAside.map(placeOf).sort(), left);
 		});
 	});
 };
