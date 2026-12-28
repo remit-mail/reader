@@ -66,6 +66,8 @@ const handleEvent = async (
 			return handleMoveMail(event, ctx, receiveCount);
 		case "ERASE_MAIL":
 			return handleEraseMail(event, ctx, receiveCount);
+		case "ORGANIZE_NEXT":
+			return ctx.client.queues.accountFanout.send({ body: event.job });
 		case "FLAG_PUSH":
 			return handleFlagPush(event, ctx, receiveCount);
 		case "APPEND_SENT_MESSAGE":

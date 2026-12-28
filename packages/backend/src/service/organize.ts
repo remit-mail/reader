@@ -9,12 +9,18 @@ import {
 	filterRuleFromClauses,
 	filterRuleLeaves,
 	filterRuleTestsClassification,
+	isListPosition,
 	type MessageItem,
 	type OrganizeJobRequestItem,
 	type SentDateRange,
 } from "@remit/data-ports";
 import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
-import { FilterDisabledReason, FilterState } from "@remit/domain-enums";
+import { trashMailboxAt } from "@remit/data-ports/folder-role";
+import {
+	FilterDisabledReason,
+	FilterState,
+	MessageSystemFlag,
+} from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
 	evaluateRule,
@@ -25,6 +31,7 @@ import {
 	ownedAccount,
 	type PreparedFilters,
 	type RuleNarrowing,
+	requireTrashMailbox,
 	ruleNarrowing,
 	sentDateRange,
 	settleSideBySide,
@@ -34,13 +41,16 @@ import type { RemitClient } from "./data-client.js";
 import { unwrap } from "./refusal.js";
 
 /**
- * Hard cap on both the previewed and the applied set. A back-apply is a
- * data-heavy corpus pass (remit-data-heavy: frugal), bounded by counting
- * MATCHES as it pages a store-side narrowed listing, and the final match set
- * never exceeds this. It bounds the answer, never the corpus the question is
- * asked of (#459).
+ * How many matches one page holds. A selection has no largest size: a preview and a
+ * job both read it page by page, to its end.
  */
-export const ORGANIZE_MATCH_LIMIT = 500;
+export const ORGANIZE_PAGE_SIZE = 500;
+
+/** As `actionLabelId`: marks as read instead of putting a label on. */
+const MARK_AS_READ = MessageSystemFlag.Seen;
+
+/** As `actionMailboxId` of a request: the Trash folder of its account. */
+const TRASH = "\\Trash";
 
 /**
  * The predicate + action for one back-apply pass — the OrganizeInput fields,
@@ -53,16 +63,102 @@ export interface OrganizePredicate extends SentDateRange {
 	actionMailboxId: string;
 }
 
-export const predicateFromInput = (
+/**
+ * What a request asks for. `\\Trash` becomes the folder itself: a preview counts without
+ * one, and a job is refused, so that the person can appoint it.
+ */
+export const predicateFromInput = async (
+	client: Pick<RemitClient, "mailboxSpecialUse">,
+	accountId: string,
 	input: OrganizeInput,
-): OrganizePredicate => ({
-	rule: filterRuleFromClauses({
-		matchOperator: input.matchOperator,
-		literalClauses: input.literalClauses,
-	}),
-	actionLabelId: input.actionLabelId,
-	actionMailboxId: input.actionMailboxId,
-});
+	mode: "preview" | "job",
+): Promise<OrganizePredicate> => {
+	const trashFolder = async (): Promise<string> => {
+		const role = await client.mailboxSpecialUse.resolveTrashRole(accountId);
+		if (mode === "job") {
+			return requireTrashMailbox(role, "resolved", accountId).mailboxId;
+		}
+		const trash = trashMailboxAt(role, "resolved");
+		return trash.allowed ? trash.mailbox.mailboxId : FILTER_NO_ACTION;
+	};
+	return {
+		rule: filterRuleFromClauses({
+			matchOperator: input.matchOperator,
+			literalClauses: input.literalClauses,
+		}),
+		actionLabelId: input.actionLabelId,
+		actionMailboxId:
+			input.actionMailboxId === TRASH
+				? await trashFolder()
+				: input.actionMailboxId,
+	};
+};
+
+/**
+ * Which mail a person counted, as the preview hands it out in `startPosition`: the mail
+ * of one account that Remit had at `until`, from the list position `after` on.
+ */
+export interface OrganizeSelection {
+	accountId: string;
+	until: number;
+	after: string;
+}
+
+export const START_POSITION_MALFORMED =
+	"startPosition is not one that a preview of this account returned.";
+
+export const writeSelection = (selection: OrganizeSelection): string =>
+	btoa(JSON.stringify(selection));
+
+const parsedSelection = (token: string): Partial<OrganizeSelection> => {
+	try {
+		return Object(JSON.parse(atob(token)));
+	} catch {
+		return {};
+	}
+};
+
+const readSelection = (token: string): OrganizeSelection | null => {
+	const { accountId, until, after } = parsedSelection(token);
+	return typeof accountId === "string" &&
+		typeof until === "number" &&
+		(after === "" || (typeof after === "string" && isListPosition(after)))
+		? { accountId, until, after }
+		: null;
+};
+
+/** The selection a request is about, or without one the mail that is there now. */
+export const selectionFor = (
+	accountId: string,
+	{ startPosition }: OrganizeInput,
+): OrganizeSelection => {
+	if (!startPosition) return { accountId, until: Date.now(), after: "" };
+	const selection = readSelection(startPosition);
+	if (selection?.accountId !== accountId) {
+		throw new BadRequestError(START_POSITION_MALFORMED);
+	}
+	return selection;
+};
+
+/**
+ * The folders whose mail a rule looks at: those of the account, and not the one the mail
+ * goes to. A label still has to reach the mail that is there already.
+ */
+const accountScope = async (
+	client: Pick<RemitClient, "mailbox">,
+	accountId: string,
+	{ actionLabelId, actionMailboxId }: OrganizePredicate,
+): Promise<OrganizeMatchScope> => {
+	const mailboxes = await client.mailbox.listAllByAccount(accountId);
+	const skipped =
+		actionLabelId === FILTER_NO_ACTION ? actionMailboxId : undefined;
+	return {
+		kind: "Account",
+		mailboxIds: mailboxes
+			.map(({ mailboxId }) => mailboxId)
+			.filter((mailboxId) => mailboxId !== skipped),
+	};
+};
 
 export const previewOrganizeFor = async (
 	client: RemitClient<never>,
@@ -78,16 +174,31 @@ export const previewOrganizeFor = async (
 			"Preview takes a rule, not a saved filter. Run the filter to apply it.",
 		);
 	}
-	const result = await matchOrganize(
+	const selection = selectionFor(accountId, input);
+	const predicate = await predicateFromInput(
+		client,
+		accountId,
+		input,
+		"preview",
+	);
+	const page = await matchOrganize(
 		buildOrganizeMatchDeps(client),
 		accountConfigId,
-		predicateFromInput(input),
-		ORGANIZE_MATCH_LIMIT,
+		predicate,
+		{
+			scope: await accountScope(client, accountId, predicate),
+			until: selection.until,
+			startPosition: selection.after,
+		},
 	);
-	if (result.rejected) throw new BadRequestError(result.rejected.message);
+	if (page.rejected) throw new BadRequestError(page.rejected.message);
 	return {
-		matchedCount: result.messageIds.length,
-		messageIds: result.messageIds,
+		matchedCount: page.messageIds.length,
+		messageIds: page.messageIds,
+		startPosition: writeSelection(selection),
+		nextPosition:
+			page.nextPosition &&
+			writeSelection({ ...selection, after: page.nextPosition }),
 	};
 };
 
@@ -118,13 +229,36 @@ export const predicateFromJob = (
 	};
 };
 
-/** The folders a snapshot job runs over: its source folder, or every folder. */
-export const scopeFromJob = (
-	job: Pick<OrganizeJobRequestItem, "sourceMailboxId">,
-): OrganizeMatchScope =>
-	job.sourceMailboxId === FILTER_NO_ACTION
-		? WHOLE_CORPUS
-		: { kind: "SourceFolder", mailboxId: job.sourceMailboxId };
+export interface OrganizePass {
+	scope: OrganizeMatchScope;
+	/** Epoch milliseconds. Mail that Remit got later is left alone. */
+	until: number;
+	/** Where a page starts, or empty for the newest message. */
+	startPosition: string;
+	limit?: number;
+}
+
+/** What a snapshot job goes over: its source folder, or what the person counted. */
+export const passOfJob = async (
+	client: Pick<RemitClient, "mailbox">,
+	job: OrganizeJobRequestItem,
+	predicate: OrganizePredicate,
+): Promise<OrganizePass> => {
+	if (job.sourceMailboxId !== FILTER_NO_ACTION) {
+		return {
+			scope: { kind: "SourceFolder", mailboxIds: [job.sourceMailboxId] },
+			until: job.createdAt,
+			startPosition: job.nextPosition,
+		};
+	}
+	const selection = readSelection(job.startPosition);
+	if (!selection) throw new Error(START_POSITION_MALFORMED);
+	return {
+		scope: await accountScope(client, selection.accountId, predicate),
+		until: selection.until,
+		startPosition: job.nextPosition || selection.after,
+	};
+};
 
 /**
  * One corpus message projected onto the fields a literal clause matches
@@ -135,6 +269,8 @@ export interface OrganizeCandidate {
 	message: FilterMessage;
 	/** Where the listing resumes right after this row. */
 	position: string;
+	/** When Remit got it, in epoch milliseconds. */
+	createdAt: number;
 }
 
 /**
@@ -152,40 +288,17 @@ export interface OrganizeCandidateQuery extends RuleNarrowing, SentDateRange {
 	readsClassifierScores: boolean;
 	limit: number;
 	continuationToken?: string;
-	mailboxIds?: readonly string[];
-}
-
-/** What to count, from which position on. */
-export interface OrganizeCountQuery extends RuleNarrowing, SentDateRange {
-	position: string;
-	mailboxIds?: readonly string[];
+	mailboxIds: readonly string[];
 }
 
 /**
- * Where a pass looks and which standing filter it runs for. A filter
- * back-apply narrows the corpus to the inbox and matches a body-content clause
- * on the stored preview; an "all like these" pass reads every folder, or the
- * one source folder its job names.
+ * Where a pass looks. A filter runs over the inboxes and matches a body-content clause
+ * on the stored preview, and a folder is swept whole by a rule with no tests.
  */
-export type OrganizeMatchScope =
-	| { kind: "Corpus" }
-	| { kind: "Filter"; filterId: string; mailboxIds: readonly string[] }
-	| { kind: "SourceFolder"; mailboxId: string };
-
-export const WHOLE_CORPUS: OrganizeMatchScope = { kind: "Corpus" };
-
-const scopeMailboxIds = (
-	scope: OrganizeMatchScope,
-): readonly string[] | undefined => {
-	switch (scope.kind) {
-		case "Filter":
-			return scope.mailboxIds;
-		case "SourceFolder":
-			return [scope.mailboxId];
-		default:
-			return undefined;
-	}
-};
+export interface OrganizeMatchScope {
+	kind: "Account" | "Filter" | "SourceFolder";
+	mailboxIds: readonly string[];
+}
 
 export interface OrganizeMatchDeps {
 	/**
@@ -198,15 +311,6 @@ export interface OrganizeMatchDeps {
 		accountConfigId: string,
 		query: OrganizeCandidateQuery,
 	) => Promise<OrganizeCandidatePage>;
-	/**
-	 * How many rows the same listing holds after a position, counted by the
-	 * store: exact for a folder sweep, an upper bound for a rule the rows are
-	 * still refined by.
-	 */
-	countAccountFilterMessages: (
-		accountConfigId: string,
-		query: OrganizeCountQuery,
-	) => Promise<number>;
 }
 
 /**
@@ -225,17 +329,11 @@ export interface OrganizeRejection {
 	message: string;
 }
 
-/**
- * The matched ids, the store position right after the row that filled the
- * cap, and how many rows of the selection the store holds past it: exact for
- * a folder sweep, an upper bound for a rule. Both are empty when the pass
- * reached the end of the selection.
- */
+/** One page of matches, and where the next one starts: empty on the last page. */
 export interface OrganizeMatched {
 	rejected: null;
 	messageIds: string[];
 	nextPosition: string;
-	remainingCount: number;
 }
 
 /** The predicate was refused: nothing matched, and nothing may be applied. */
@@ -293,80 +391,54 @@ const isFolderSweep = (
 const FOLDER_SWEEP: RuleNarrowing = { terms: [], operator: "and" };
 
 /**
- * The store selects on the clause terms, this refines what it returned and
- * stops at `limit` MATCHES, starting at `startPosition`. Serves
- * `From`/`Subject` clauses at full fidelity from the core thread rows;
- * body-content (`HasWords`) clauses are refused before this runs (see
- * {@link bodyContentRejection}).
- *
- * The terms are a narrowing, not the verdict, so every page is still run
- * through the rule — and paging
- * continues until the cap fills or the store runs out, which is what makes the
- * bound a bound on results rather than on the newest `limit` rows (#459).
- * The row that fills the cap names where a continuing batch starts, so it
- * neither repeats a message this one returned nor skips one this one never
- * read. Deduped by message id, so a row a page repeats is one match. The same
- * mail filed in two folders is two rows, except on a Gmail account, which keeps
- * one row per message; each row is its own match, because each is a placement to act on.
+ * One page of matches. The store selects on the clause terms and this refines what it
+ * returned, so it reads on until the page is full or the store runs out, and a rule
+ * reaches old mail too (#459). After a full page the next one starts, and that one can
+ * turn out empty.
  */
 const matchLiteral = async (
 	deps: OrganizeMatchDeps,
 	accountConfigId: string,
 	predicate: OrganizePredicate,
-	limit: number,
-	scope: OrganizeMatchScope,
-	startPosition: string,
+	{ scope, until, startPosition, limit = ORGANIZE_PAGE_SIZE }: OrganizePass,
 ): Promise<Omit<OrganizeMatched, "rejected">> => {
-	const finished = { nextPosition: "", remainingCount: 0 };
 	const { getDomain } = await import("tldts");
 	const sweep = isFolderSweep(predicate.rule, scope);
 	const narrowing = sweep
 		? FOLDER_SWEEP
 		: ruleNarrowing(predicate.rule, getDomain);
-	if (!narrowing) return { messageIds: [], ...finished };
-	const selection = {
-		...narrowing,
-		mailboxIds: scopeMailboxIds(scope),
-		sentAfter: predicate.sentAfter,
-		sentBefore: predicate.sentBefore,
-	};
+	if (!narrowing) return { messageIds: [], nextPosition: "" };
 
-	const matched: string[] = [];
-	const seen = new Set<string>();
+	const matched = new Set<string>();
 	let continuationToken: string | undefined = startPosition || undefined;
 	do {
 		const page = await deps.listAccountFilterMessages(accountConfigId, {
-			...selection,
+			...narrowing,
+			mailboxIds: scope.mailboxIds,
+			sentAfter: predicate.sentAfter,
+			sentBefore: predicate.sentBefore,
 			readsClassifierScores: filterRuleTestsClassification(predicate.rule),
 			limit,
 			continuationToken,
 		});
-		for (const { messageId, message, position } of page.items) {
-			if (seen.has(messageId)) continue;
-			seen.add(messageId);
+		for (const { messageId, message, position, createdAt } of page.items) {
+			if (createdAt > until) continue;
 			if (!sweep && !evaluateRule(predicate.rule, message, getDomain)) {
 				continue;
 			}
-			matched.push(messageId);
-			if (matched.length < limit) continue;
-			const remainingCount = await deps.countAccountFilterMessages(
-				accountConfigId,
-				{ ...selection, position },
-			);
-			return {
-				messageIds: matched,
-				nextPosition: remainingCount > 0 ? position : "",
-				remainingCount,
-			};
+			matched.add(messageId);
+			if (matched.size === limit) {
+				return { messageIds: [...matched], nextPosition: position };
+			}
 		}
 		continuationToken = page.continuationToken;
 	} while (continuationToken);
-	return { messageIds: matched, ...finished };
+	return { messageIds: [...matched], nextPosition: "" };
 };
 
 /**
- * The matcher shared by preview and apply — the previewed set equals the applied
- * set for the same input. Read-only. Returns the matching message ids, bounded.
+ * The matcher shared by preview and apply, so a job changes what the preview counted.
+ * Read-only.
  *
  * - An ad-hoc predicate with no clause matches nothing: a run-now request
  *   carries none, and an empty predicate must never sweep the whole mailbox.
@@ -379,28 +451,20 @@ export const matchOrganize = async (
 	deps: OrganizeMatchDeps,
 	accountConfigId: string,
 	predicate: OrganizePredicate,
-	limit: number = ORGANIZE_MATCH_LIMIT,
-	scope: OrganizeMatchScope = WHOLE_CORPUS,
-	startPosition = "",
+	pass: OrganizePass,
 ): Promise<OrganizeMatchResult> => {
 	const rejection =
-		scope.kind === "Filter" ? null : organizePredicateRejection(predicate);
+		pass.scope.kind === "Filter" ? null : organizePredicateRejection(predicate);
 	if (rejection) return { rejected: rejection };
-	const batch = await matchLiteral(
-		deps,
-		accountConfigId,
-		predicate,
-		limit,
-		scope,
-		startPosition,
-	);
-	return { rejected: null, ...batch };
+	return {
+		rejected: null,
+		...(await matchLiteral(deps, accountConfigId, predicate, pass)),
+	};
 };
 
 /**
- * The corpus read for a back-apply: one page of the account's messages,
- * newest-first across every mailbox, with the clause terms evaluated in the
- * query.
+ * The corpus read for a back-apply: one page of the messages in these folders,
+ * newest first, with the clause terms evaluated in the query.
  *
  * `From`/`Subject`/`listId` come from the row verbatim (full fidelity), so a
  * `From`, `Subject`, `FromDomain` or `ListId` clause matches here exactly as it
@@ -439,6 +503,7 @@ const listAccountFilterMessagesFromClient =
 			items: page.items.map((row) => ({
 				messageId: row.messageId,
 				position: row.position,
+				createdAt: row.createdAt,
 				message: {
 					from: row.fromEmail ?? "",
 					fromName: row.fromName ?? "",
@@ -457,15 +522,6 @@ export const buildOrganizeMatchDeps = (
 	client: RemitClient<never>,
 ): OrganizeMatchDeps => ({
 	listAccountFilterMessages: listAccountFilterMessagesFromClient(client),
-	countAccountFilterMessages: (accountConfigId, query) =>
-		client.threadMessage.countByFieldTerms(accountConfigId, query.terms, {
-			operator: query.operator,
-			excludeDeleted: true,
-			mailboxIds: query.mailboxIds,
-			sentAfter: query.sentAfter,
-			sentBefore: query.sentBefore,
-			position: query.position,
-		}),
 });
 
 export interface ApplyOrganizeResult {
@@ -473,13 +529,16 @@ export interface ApplyOrganizeResult {
 	failed: number;
 	/** Why each failed message failed, as the job reports it. */
 	failures: string[];
+	/** The account whose mail server has to follow, when there is one. */
+	queuedFor?: string;
 }
 
 /**
- * Applies the action to every matched mail: an idempotent label with no
- * `appliedByFilterId`, as if a person had put it there (RFC 034 Decision 3.3), and
- * the move. A mail that can't have its label is counted as failed and stays where
- * it is, and the pass goes on.
+ * Applies the action to every matched mail: the label or the read mark, and then the
+ * move. The label has no `appliedByFilterId`, as if a person had put it there (RFC 034
+ * Decision 3.3). A mail that can't have its label is counted as failed and stays where
+ * it is, and the pass goes on. A folder of another account is not this action's to fill:
+ * that mail is skipped, label and all, as if it had not matched.
  *
  * Every requested move happens. A standing filter acts when a mail is first seen and
  * when the person presses "run rules now", and holds no claim on it afterwards
@@ -492,18 +551,25 @@ export const applyOrganize = async (
 	{ actionLabelId, actionMailboxId }: OrganizePredicate,
 ): Promise<ApplyOrganizeResult> => {
 	const result: ApplyOrganizeResult = { applied: 0, failed: 0, failures: [] };
+	const moves = actionMailboxId !== FILTER_NO_ACTION && actionMailboxId !== "";
+	const marksRead = actionLabelId === MARK_AS_READ;
 
-	/** Resolves with the mails that have the label. */
-	const label = async (mails: readonly string[]): Promise<string[]> => {
+	/** Resolves with the mails that have the label, or the read mark. */
+	const label = async (
+		accountId: string,
+		mails: readonly string[],
+	): Promise<string[]> => {
 		if (actionLabelId === FILTER_NO_ACTION || actionLabelId === "") {
 			return [...mails];
 		}
-		const ended = await settleSideBySide(mails, (messageId) =>
-			client.messageLabel.apply({
-				messageId,
-				labelId: actionLabelId,
-				accountConfigId,
-			}),
+		const ended = await settleSideBySide<string, unknown>(mails, (messageId) =>
+			marksRead
+				? client.flagQueue.markAsRead(accountConfigId, messageId, accountId)
+				: client.messageLabel.apply({
+						messageId,
+						labelId: actionLabelId,
+						accountConfigId,
+					}),
 		);
 		return ended.flatMap((end, index) => {
 			const messageId = mails[index];
@@ -520,28 +586,28 @@ export const applyOrganize = async (
 		});
 	};
 
-	if (actionMailboxId === FILTER_NO_ACTION || actionMailboxId === "") {
-		result.applied = (await label(messageIds)).length;
-		return result;
-	}
-
-	const accountId = await client.mailbox.resolveAccountId(actionMailboxId);
-	if (!accountId) {
+	const folderAccountId = moves
+		? await client.mailbox.resolveAccountId(actionMailboxId)
+		: undefined;
+	if (folderAccountId === null) {
 		throw new Error(`The folder ${actionMailboxId} no longer exists`);
 	}
 	const places = await client.message.placesOf(messageIds);
 	for (const [from, mails] of Map.groupBy(places, (mail) => mail.listedIn)) {
-		// A folder of another account is not this action's to fill: that mail is
-		// skipped, label and all, as if it had not matched.
-		if ((await client.mailbox.resolveAccountId(from)) !== accountId) continue;
-		// The label goes first. A job that is cut off runs again, and by then it
-		// no longer finds a mail that has left the folder it looks in.
-		const labelled = await label(mails.map(({ messageId }) => messageId));
-		const moved = await client.moveMails(accountId, labelled, {
-			to: actionMailboxId,
-			from,
-		});
-		result.applied += moved.length;
+		const accountId = await client.mailbox.resolveAccountId(from);
+		if (!accountId || accountId !== (folderAccountId ?? accountId)) continue;
+		if (moves || marksRead) result.queuedFor = accountId;
+		const labelled = await label(
+			accountId,
+			mails.map(({ messageId }) => messageId),
+		);
+		const done = moves
+			? await client.moveMails(accountId, labelled, {
+					to: actionMailboxId,
+					from,
+				})
+			: labelled;
+		result.applied += done.length;
 	}
 	return result;
 };
@@ -638,14 +704,11 @@ const filterMessageOf = async (
 	};
 };
 
-export interface FilterBackApplyResult {
+/** What one page of a job did. */
+export interface OrganizedPage extends ApplyOrganizeResult {
 	rejected: null;
 	matched: number;
-	applied: number;
-	failed: number;
-	failures: string[];
 	nextPosition: string;
-	remainingCount: number;
 }
 
 export interface FilterBackApplyDeps {
@@ -654,7 +717,7 @@ export interface FilterBackApplyDeps {
 }
 
 /**
- * Run one standing filter over the inbox as if each matching message had just
+ * Run one page of a standing filter over the inbox as if each matching message had just
  * arrived. Every message the matcher returns is a match: its label always
  * applies, being additive. The index-time {@link FilterPipeline} only orders
  * the exclusive move, so the move is skipped where it names another active
@@ -665,10 +728,16 @@ export interface FilterBackApplyDeps {
  */
 export const backApplyFilter = async (
 	deps: FilterBackApplyDeps,
-	accountConfigId: string,
-	filterId: string,
-	startPosition = "",
-): Promise<FilterBackApplyResult | OrganizeMatchRejected> => {
+	{
+		accountConfigId,
+		filterId,
+		createdAt,
+		nextPosition,
+	}: Pick<
+		OrganizeJobRequestItem,
+		"accountConfigId" | "filterId" | "createdAt" | "nextPosition"
+	>,
+): Promise<OrganizedPage | OrganizeMatchRejected> => {
 	const { client, matchDeps } = deps;
 	const loaded = await loadFilter(client, accountConfigId, filterId);
 	if (loaded.rejected) return loaded;
@@ -682,25 +751,15 @@ export const backApplyFilter = async (
 	const pipeline = new FilterPipeline(config, logger);
 
 	const mailboxIds = await inboxMailboxIds(client, accountConfigId);
-	const nothing: FilterBackApplyResult = {
-		rejected: null,
-		matched: 0,
-		applied: 0,
-		failed: 0,
-		failures: [],
-		nextPosition: "",
-		remainingCount: 0,
-	};
-	if (mailboxIds.length === 0) return nothing;
-
-	const scope: OrganizeMatchScope = { kind: "Filter", filterId, mailboxIds };
 	const match = await matchOrganize(
 		matchDeps,
 		accountConfigId,
 		loaded.predicate,
-		ORGANIZE_MATCH_LIMIT,
-		scope,
-		startPosition,
+		{
+			scope: { kind: "Filter", mailboxIds },
+			until: createdAt,
+			startPosition: nextPosition,
+		},
 	);
 	if (match.rejected) return match;
 
@@ -716,11 +775,13 @@ export const backApplyFilter = async (
 		});
 		return rejectFilter("FolderMissing", FOLDER_MISSING_MESSAGE);
 	}
-	const result: FilterBackApplyResult = {
-		...nothing,
+	const result: OrganizedPage = {
+		rejected: null,
 		matched: match.messageIds.length,
+		applied: 0,
+		failed: 0,
+		failures: [],
 		nextPosition: match.nextPosition,
-		remainingCount: match.remainingCount,
 	};
 	const active = await client.filter.listByAccountAndState(
 		accountConfigId,
@@ -775,6 +836,7 @@ export const backApplyFilter = async (
 		result.applied += outcome.applied;
 		result.failed += outcome.failed;
 		result.failures.push(...outcome.failures);
+		result.queuedFor ??= outcome.queuedFor;
 	}
 	// A mail that could not be looked at fails the job once the others are done.
 	outcomesOf(folders);

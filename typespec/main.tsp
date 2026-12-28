@@ -643,7 +643,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize")
   namespace OrganizeOperations {
-    @doc("Move or label every message that matches, once, at most 500 in one call. It makes no filter, so new mail is left alone. It answers at once with an `organizeJobId`, and does the work after that. The status of the job (`getOrganizeJob`) gives its `state` and its counts, how many messages are left in `remainingCount`, and the `nextPosition` to go on from in a next call.")
+    @doc("Move, label or mark as read every message of the account that matches, once. It makes no filter, so new mail is left alone. It answers at once with an `organizeJobId`, and does the work after that. The status of the job (`getOrganizeJob`) gives its `state` and its counts. A job that fails says why and stops there. What was done stays done.")
     @extension("x-remit-scope", "mail:rules")
     @extension("x-remit-tool", "apply_filter")
     @commandName("organize start")
@@ -656,7 +656,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("List the messages that the same input would move or label, and change nothing. It lists at most 500, and always starts at the first match, also with a `startPosition`. A saved filter can't be previewed: with a `filterId` it is refused (400).")
+    @doc("List the messages that the same input would change, and change nothing. It answers in pages of at most 500, and `nextPosition` gives the next one. A message that is in the folder already is left out. A saved filter can't be previewed: with a `filterId` it is refused (400).")
     @extension("x-remit-scope", "mail:read")
     @commandName("organize preview")
     @toolEffect(ToolEffect.Read)
@@ -671,7 +671,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize/{organizeJobId}")
   namespace OrganizeJobDetailOperations {
-    @doc("Show how far a job that moves or labels mail is. It says how many messages matched, how many were changed and how many failed, how many still match after these, and the `nextPosition` to go on from. The job is done when `state` is `Complete` or `Failed`.")
+    @doc("Show how far a job that changes many messages is. It says how many messages matched so far, how many were changed and how many failed. The job is done when `state` is `Complete` or `Failed`.")
     @extension("x-remit-scope", "mail:rules")
     @commandName("organize status")
     @get

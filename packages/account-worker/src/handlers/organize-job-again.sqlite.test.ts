@@ -58,7 +58,7 @@ describe("an organize job that runs again", () => {
 						...store,
 						queues: { sync: queue.fifo },
 						moveMails: moverFor(store, queue),
-					} as unknown as RemitClient<"sync">,
+					} as unknown as RemitClient,
 				},
 			);
 		const listedIn = async (): Promise<string[]> => {

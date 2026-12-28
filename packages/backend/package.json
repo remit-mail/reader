@@ -91,6 +91,10 @@
       "types": "./src/service/organize.ts",
       "default": "./src/service/organize.ts"
     },
+    "./sync-operations": {
+      "types": "./src/service/sync-operations.ts",
+      "default": "./src/service/sync-operations.ts"
+    },
     "./sender-category": {
       "types": "./src/service/sender-category.ts",
       "default": "./src/service/sender-category.ts"
@@ -279,6 +283,10 @@
       "./organize": {
         "types": "./dist/src/service/organize.d.ts",
         "default": "./dist/src/service/organize.js"
+      },
+      "./sync-operations": {
+        "types": "./dist/src/service/sync-operations.d.ts",
+        "default": "./dist/src/service/sync-operations.js"
       },
       "./sender-category": {
         "types": "./dist/src/service/sender-category.d.ts",

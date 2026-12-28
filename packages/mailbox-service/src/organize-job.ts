@@ -28,10 +28,7 @@ export type OrganizeJobPredicate = Pick<
 >;
 
 export type OrganizeJobRequest = OrganizeJobOwner &
-	(
-		| { predicate: OrganizeJobPredicate }
-		| { filterId: string; startPosition: string }
-	);
+	({ predicate: OrganizeJobPredicate } | { filterId: string });
 
 export interface OrganizeJobLogger {
 	info(obj: Record<string, unknown>, msg: string): void;
@@ -58,7 +55,7 @@ const jobColumns = (
 			sourceMailboxId: FILTER_NO_ACTION,
 			sentAfter: FILTER_NO_ACTION,
 			sentBefore: FILTER_NO_ACTION,
-			startPosition: request.startPosition,
+			startPosition: "",
 		};
 	}
 	return { filterId: FILTER_NO_ACTION, ...request.predicate };

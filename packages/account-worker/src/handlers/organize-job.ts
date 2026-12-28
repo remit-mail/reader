@@ -5,163 +5,150 @@ import {
 	buildOrganizeMatchDeps,
 	isFilterJob,
 	matchOrganize,
-	ORGANIZE_MATCH_LIMIT,
+	type OrganizedPage,
 	type OrganizeMatchDeps,
-	type OrganizeRejection,
+	type OrganizeMatchRejected,
+	passOfJob,
 	predicateFromJob,
-	scopeFromJob,
 } from "@remit/backend/organize";
+import { changeUndoneAt } from "@remit/backend/sync-operations";
+import type { OrganizeJobRequestItem } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import type { OrganizeJobEvent } from "../events.js";
 
 export interface ProcessOrganizeJobDeps {
-	client: RemitClient<"sync">;
+	client: RemitClient<"sync" | "accountFanout">;
 	matchDeps?: OrganizeMatchDeps;
-	matchLimit?: number;
+	pageSize?: number;
 }
 
-interface OrganizeOutcome {
-	rejected: OrganizeRejection | null;
-	matched: number;
-	applied: number;
-	failed: number;
-	failures: string[];
-	nextPosition: string;
-	remainingCount: number;
-}
-
-const rejectedOutcome = (rejected: OrganizeRejection): OrganizeOutcome => ({
-	rejected,
-	matched: 0,
-	applied: 0,
-	failed: 0,
-	failures: [],
-	nextPosition: "",
-	remainingCount: 0,
-});
+const STOPPED =
+	"Remit stopped while this was running. What was done stays done.";
+const REFUSED =
+	"The mail server refused a change, so Remit stopped. What was done stays done.";
 
 /**
- * The "all like these" pass: the predicate snapshotted on the row, over its
- * source folder or every folder, every requested move applied (reader #497).
- * It starts at the position the request named and reports where the
- * selection continues past its own cap.
+ * One page of the "all like these" pass: the predicate snapshotted on the row, over its
+ * source folder or its account, every requested move applied (reader #497).
  */
 const runSnapshot = async (
 	client: RemitClient<"sync">,
 	matchDeps: OrganizeMatchDeps,
-	job: Awaited<ReturnType<RemitClient["organizeJobRequest"]["get"]>>,
-	matchLimit: number,
-): Promise<OrganizeOutcome> => {
+	job: OrganizeJobRequestItem,
+	limit: number | undefined,
+): Promise<OrganizedPage | OrganizeMatchRejected> => {
 	const predicate = predicateFromJob(job);
-	const scope = scopeFromJob(job);
-	const match = await matchOrganize(
-		matchDeps,
-		job.accountConfigId,
-		predicate,
-		matchLimit,
-		scope,
-		job.startPosition,
-	);
-	if (match.rejected) return rejectedOutcome(match.rejected);
-	const { applied, failed, failures } = await applyOrganize(
+	const match = await matchOrganize(matchDeps, job.accountConfigId, predicate, {
+		...(await passOfJob(client, job, predicate)),
+		limit,
+	});
+	if (match.rejected) return match;
+	const result = await applyOrganize(
 		client,
 		job.accountConfigId,
 		match.messageIds,
 		predicate,
 	);
 	return {
+		...result,
 		rejected: null,
 		matched: match.messageIds.length,
-		applied,
-		failed,
-		failures,
 		nextPosition: match.nextPosition,
-		remainingCount: match.remainingCount,
 	};
 };
 
+/** The next page goes behind the changes of this one, when a mail server has to follow. */
+const sendNext = async (
+	{ queues }: ProcessOrganizeJobDeps["client"],
+	job: OrganizeJobEvent,
+): Promise<void> => {
+	if (!job.accountId) return queues.accountFanout.send({ body: job });
+	const eventId = crypto.randomUUID();
+	await queues.sync.send({
+		body: {
+			type: "ORGANIZE_NEXT",
+			accountId: job.accountId,
+			eventId,
+			timestamp: Date.now(),
+			job,
+		},
+		groupId: job.accountId,
+		deduplicationId: eventId,
+	});
+};
+
 /**
- * Run a back-apply job (RFC 034, #1278): an "all like these" pass matches the
+ * Run one page of a back-apply job (RFC 034, #1278): an "all like these" pass matches the
  * corpus against the job's snapshotted predicate; a filter job (#1354) runs the
- * named standing filter over the inbox with index-time move precedence. Either
- * applies the action to every match in one pass, then records the counts. Mirrors the export job's lifecycle —
- * Running, then Complete/Failed — on the same fanout seam.
+ * named standing filter over the inbox with index-time move precedence. The row waits as
+ * Pending between two pages, and is Complete after the last one.
  *
  * Reuses the shared matcher (so the applied set equals what preview returned)
  * and the idempotent apply plumbing; `appliedByFilterId` is never written and no
- * Filter row is ever created. Both back-apply actions run here: the
- * additive label upsert and the exclusive folder move.
+ * Filter row is ever created.
  *
- * It runs once. Whatever stops it fails the row, which says why, and the person can
- * ask for the rest again.
+ * Every page runs once. Whatever stops it fails the row, which says why, and the person
+ * can ask for the rest again. So does a change that the mail server refused.
  */
 export const processOrganizeJob = async (
 	event: OrganizeJobEvent,
 	log: Logger,
 	deps: ProcessOrganizeJobDeps,
 ): Promise<void> => {
-	const { accountConfigId, organizeJobId } = event;
+	const { accountConfigId, organizeJobId, position = "", accountId } = event;
 	const { client } = deps;
+	const fail = (errorMessage: string) =>
+		client.organizeJobRequest.update(organizeJobId, {
+			state: "Failed",
+			nextPosition: "",
+			errorMessage,
+		});
 
 	const job = await client.organizeJobRequest.get(organizeJobId);
-	if (job.state === "Running") {
-		await client.organizeJobRequest.update(organizeJobId, {
-			state: "Failed",
-			errorMessage:
-				"Remit stopped while this was running. What was done stays done.",
-		});
+	if (job.state === "Complete" || job.state === "Failed") return;
+	// Whoever had this event before stopped during its page, or before it sent the next.
+	const isThisPage = position === job.nextPosition;
+	if (isThisPage === (job.state === "Running")) {
+		await fail(STOPPED);
+		return;
 	}
-	if (job.state !== "Pending") return;
+	if (!isThisPage) return;
 	await client.organizeJobRequest.update(organizeJobId, { state: "Running" });
 	log.info(
-		{ accountConfigId, organizeJobId },
-		"Organize back-apply processing started",
+		{ accountConfigId, organizeJobId, position },
+		"Organize back-apply page started",
 	);
 
 	const run = async (): Promise<void> => {
+		const undoneAt = accountId
+			? await changeUndoneAt(client, accountConfigId, accountId)
+			: undefined;
+		if (undoneAt !== undefined && undoneAt >= job.createdAt) {
+			await fail(REFUSED);
+			return;
+		}
 		const matchDeps = deps.matchDeps ?? buildOrganizeMatchDeps(client);
-		const outcome = isFilterJob(job)
-			? await backApplyFilter(
-					{ client, matchDeps },
-					accountConfigId,
-					job.filterId,
-					job.startPosition,
-				).then((result) =>
-					result.rejected ? rejectedOutcome(result.rejected) : result,
-				)
-			: await runSnapshot(
-					client,
-					matchDeps,
-					job,
-					deps.matchLimit ?? ORGANIZE_MATCH_LIMIT,
-				);
+		const page = isFilterJob(job)
+			? await backApplyFilter({ client, matchDeps }, job)
+			: await runSnapshot(client, matchDeps, job, deps.pageSize);
 
-		if (outcome.rejected) {
-			await client.organizeJobRequest.update(organizeJobId, {
-				state: "Failed",
-				matchedCount: 0,
-				appliedCount: 0,
-				failedCount: 0,
-				remainingCount: 0,
-				nextPosition: "",
-				errorMessage: outcome.rejected.message,
-			});
+		if (page.rejected) {
+			await fail(page.rejected.message);
 			log.warn(
-				{ accountConfigId, organizeJobId, reason: outcome.rejected.reason },
+				{ accountConfigId, organizeJobId, reason: page.rejected.reason },
 				"Organize back-apply refused the job's rule",
 			);
 			return;
 		}
 
-		const { matched, applied, failed, failures, remainingCount } = outcome;
+		const { matched, applied, failed, failures, nextPosition } = page;
 		await client.organizeJobRequest.update(organizeJobId, {
-			state: "Complete",
-			matchedCount: matched,
-			appliedCount: applied,
-			failedCount: failed,
-			remainingCount,
-			nextPosition: outcome.nextPosition,
-			errorMessage: failures[0] ?? "",
+			state: nextPosition ? "Pending" : "Complete",
+			matchedCount: job.matchedCount + matched,
+			appliedCount: job.appliedCount + applied,
+			failedCount: job.failedCount + failed,
+			nextPosition,
+			errorMessage: job.errorMessage || (failures[0] ?? ""),
 		});
 		log.info(
 			{
@@ -171,16 +158,21 @@ export const processOrganizeJob = async (
 				matched,
 				applied,
 				failed,
-				remainingCount,
+				nextPosition,
 			},
-			"Organize back-apply complete",
+			"Organize back-apply page complete",
 		);
+		if (!nextPosition) return;
+		await sendNext(client, {
+			type: "OrganizeJob",
+			accountConfigId,
+			organizeJobId,
+			position: nextPosition,
+			accountId: page.queuedFor,
+		});
 	};
 	await run().catch(async (error: unknown) => {
-		await client.organizeJobRequest.update(organizeJobId, {
-			state: "Failed",
-			errorMessage: error instanceof Error ? error.message : String(error),
-		});
+		await fail(error instanceof Error ? error.message : String(error));
 		log.error(
 			{ accountConfigId, organizeJobId, error },
 			"Organize back-apply failed",

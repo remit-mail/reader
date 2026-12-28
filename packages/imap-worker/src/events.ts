@@ -7,6 +7,7 @@ import type {
 import type {
 	EraseMailEvent,
 	MoveMailEvent,
+	OrganizeNextEvent,
 } from "@remit/data-ports/mutation-events";
 import type { MailboxManagementEvent } from "@remit/mailbox-service";
 
@@ -133,7 +134,10 @@ export type WorkerEvent =
 	| CalendarJobEvent
 	| DeleteAccountObjectsEvent;
 
-export type MessageManagementEvent = MoveMailEvent | EraseMailEvent;
+export type MessageManagementEvent =
+	| MoveMailEvent
+	| EraseMailEvent
+	| OrganizeNextEvent;
 
 export type ImapEvent =
 	| SyncMailboxesEvent

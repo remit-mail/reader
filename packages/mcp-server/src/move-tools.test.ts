@@ -3,10 +3,11 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { processOrganizeJob } from "@remit/account-worker/organize-job";
 import { MCP_RULES_SCOPE } from "@remit/auth-service/scopes";
-import { filterRuleFromClauses, type MailboxItem } from "@remit/data-ports";
+import type { MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { MailboxSpecialUse, MessageStatus } from "@remit/domain-enums";
 import { processMailboxManagement } from "@remit/imap-worker/mailbox-management";
+import { processEvent } from "@remit/imap-worker/process";
 import {
 	openStore,
 	type World,
@@ -14,7 +15,6 @@ import {
 import { noopLogger } from "@remit/logger";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
 import type { McpDeps } from "./deps.js";
-import { encodeMoveCursor } from "./move-cursor.js";
 import { createMcpHandler } from "./server.js";
 import { testApi } from "./test-rule-deps.js";
 
@@ -232,64 +232,30 @@ describe("rescan_messages", () => {
 });
 
 describe("move_folder_messages", () => {
-	const BATCH = 2;
+	const PAGE = 2;
 	const MESSAGES = 7;
-	const BATCH_DELAY_MS = 100;
-
-	interface SelectionReport {
-		organizeJobId: string;
-		state: string;
-		batches: number;
-		appliedCount: number;
-		remainingCount?: number;
-		cursor?: string;
-	}
 
 	interface MoveReport {
-		jobs: SelectionReport[];
-		continue?: string;
+		jobs: Array<{ organizeJobId: string; state: string }>;
+		stillMoving?: string;
 	}
 
 	let archive: MailboxItem;
 	let time: number;
-	let due: Array<{ at: number; run: () => Promise<void> }>;
 
-	const runDue = async (): Promise<void> => {
-		for (;;) {
-			const next = due.find(({ at }) => at <= time);
-			if (!next) return;
-			due.splice(due.indexOf(next), 1);
-			await next.run();
+	/** Runs what the queue holds, one job at a time, as a self-hosted server does. */
+	const runNext = async (): Promise<boolean> => {
+		const next = mine.queue.sent.shift();
+		if (!next) return false;
+		if (next.body.type === "OrganizeJob") {
+			await processOrganizeJob(next.body as never, noopLogger, {
+				client: mine.client,
+				pageSize: PAGE,
+			});
+		} else {
+			await processEvent(next.body as never, mine.ctx(), 1);
 		}
-	};
-
-	const clock = {
-		now: () => time,
-		sleep: async (ms: number) => {
-			time += ms;
-			await runDue();
-		},
-		finishAll: async () => {
-			time = Math.max(time, ...due.map(({ at }) => at));
-			await runDue();
-		},
-	};
-
-	const runOrganizeJobs = (delayMs: number): void => {
-		mine.queue.answer(async () => {
-			const last = mine.queued().at(-1);
-			if (last?.type !== "OrganizeJob") return {};
-			const run = async () => {
-				await processOrganizeJob(
-					last as unknown as Parameters<typeof processOrganizeJob>[0],
-					noopLogger,
-					{ client: mine.client, matchLimit: BATCH },
-				);
-			};
-			if (delayMs === 0) await run();
-			else due.push({ at: time + delayMs, run });
-			return {};
-		});
+		return true;
 	};
 
 	const inFolder = async (mailbox: MailboxItem): Promise<number> =>
@@ -303,17 +269,20 @@ describe("move_folder_messages", () => {
 
 	beforeEach(async () => {
 		time = 0;
-		due = [];
 		deps.moves = {
 			budgetMs: 250,
 			pollIntervalMs: 10,
-			sleep: clock.sleep,
-			now: clock.now,
+			now: () => time,
+			sleep: async (ms: number) => {
+				time += ms;
+				await runNext();
+			},
 		};
 		archive = await mine.folder("Archive");
 		for (let seeded = 0; seeded < MESSAGES; seeded += 1) {
 			await mine.message(receipts);
 		}
+		mine.queue.sent.length = 0;
 	});
 
 	const moveReceipts = async (): Promise<MoveReport> =>
@@ -323,117 +292,34 @@ describe("move_folder_messages", () => {
 			mailboxId: archive.mailboxId,
 		})) as unknown as MoveReport;
 
-	const job = (report: MoveReport): Omit<SelectionReport, "organizeJobId"> => {
-		const { organizeJobId: _, ...rest } = report.jobs[0];
-		return rest;
-	};
+	it("moves a folder in one job, page by page to its end", async () => {
+		const report = await moveReceipts();
 
-	it("runs capped batches back to back until nothing is left", async () => {
-		runOrganizeJobs(0);
+		const [{ organizeJobId: _, ...job }] = report.jobs;
+		assert.deepEqual(job, {
+			accountId: mine.account.accountId,
+			sourceMailboxId: receipts.mailboxId,
+			state: "Complete",
+			appliedCount: MESSAGES,
+			failedCount: 0,
+		});
+		assert.equal(report.stillMoving, undefined);
+		assert.equal(await inFolder(receipts), 0);
+		assert.equal(await inFolder(archive), MESSAGES);
+	});
+
+	it("returns when its time is up, and the job goes on by itself", async () => {
+		deps.moves.budgetMs = 20;
 
 		const report = await moveReceipts();
 
-		assert.deepEqual(job(report), {
-			accountId: mine.account.accountId,
-			sourceMailboxId: receipts.mailboxId,
-			state: "Complete",
-			batches: 4,
-			appliedCount: MESSAGES,
-			failedCount: 0,
-			remainingCount: 0,
-			cursor: "",
+		assert.ok(report.stillMoving);
+		while (await runNext());
+		const job = await callToolJson("get_organize_job", {
+			organizeJobId: report.jobs[0].organizeJobId,
 		});
-		assert.equal(report.continue, undefined);
-		assert.equal(await inFolder(receipts), 0);
+		assert.equal(job.state, "Complete");
+		assert.equal(job.appliedCount, MESSAGES);
 		assert.equal(await inFolder(archive), MESSAGES);
-	});
-
-	it("returns at its budget and continues from the cursor", async () => {
-		runOrganizeJobs(BATCH_DELAY_MS);
-
-		const first = await moveReceipts();
-
-		assert.equal(time, 250, "returns when the budget is spent");
-		assert.deepEqual(job(first), {
-			accountId: mine.account.accountId,
-			sourceMailboxId: receipts.mailboxId,
-			state: "Pending",
-			batches: 3,
-			appliedCount: 4,
-			failedCount: 0,
-		});
-		assert.ok(first.continue);
-
-		await clock.finishAll();
-		const third = (await callToolJson("get_organize_job", {
-			organizeJobId: first.jobs[0].organizeJobId,
-		})) as unknown as SelectionReport;
-		assert.equal(third.appliedCount, 2);
-		assert.equal(third.remainingCount, 1);
-		assert.equal(await inFolder(receipts), 1);
-		assert.ok(third.cursor);
-
-		const last = (await callToolJson("move_folder_messages", {
-			cursor: third.cursor,
-		})) as unknown as MoveReport;
-
-		assert.deepEqual(job(last), {
-			accountId: mine.account.accountId,
-			sourceMailboxId: receipts.mailboxId,
-			state: "Complete",
-			batches: 1,
-			appliedCount: 1,
-			failedCount: 0,
-			remainingCount: 0,
-			cursor: "",
-		});
-		assert.equal(await inFolder(receipts), 0);
-		assert.equal(await inFolder(archive), MESSAGES);
-	});
-
-	it("refuses a cursor sent with a selection", async () => {
-		const result = await callTool("move_folder_messages", {
-			cursor: "anything",
-			trash: true,
-		});
-
-		assert.equal(result.isError, true);
-		assert.match(result.content[0].text, /Send cursor alone/);
-	});
-
-	it("refuses a cursor it never handed out", async () => {
-		const result = await callTool("move_folder_messages", {
-			cursor: "not-a-cursor",
-		});
-
-		assert.equal(result.isError, true);
-		assert.match(result.content[0].text, /not one move_folder_messages/);
-	});
-
-	it("refuses a cursor naming another user's folders and moves nothing", async () => {
-		const theirs = await store.world(deriveAccountConfigId("someone-else"));
-		const theirInbox = await theirs.folder("INBOX");
-		const theirArchive = await theirs.folder("Archive");
-		const forged = encodeMoveCursor({
-			accountId: theirs.account.accountId,
-			sourceMailboxId: theirInbox.mailboxId,
-			actionMailboxId: theirArchive.mailboxId,
-			actionLabelId: "None",
-			rule: filterRuleFromClauses({
-				matchOperator: "And",
-				literalClauses: [],
-			}),
-			sentAfter: "None",
-			sentBefore: "None",
-			startPosition: "position",
-		});
-
-		const result = await callTool("move_folder_messages", { cursor: forged });
-
-		assert.equal(result.isError, true);
-		assert.deepEqual(
-			mine.queued().filter((event) => event.type === "OrganizeJob"),
-			[],
-		);
 	});
 });

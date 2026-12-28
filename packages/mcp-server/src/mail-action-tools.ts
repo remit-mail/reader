@@ -88,7 +88,7 @@ export const registerMailActionReadTools = (
 		"preview_organize",
 		{
 			description:
-				"Preview the messages an organize rule would change without applying it.",
+				"Preview the messages an organize rule would change without applying it, one page at a time. Send nextPosition as startPosition for the next page, until it is empty.",
 			annotations: READ_ONLY,
 			inputSchema: { accountId, ...OrganizeInputSchema.shape },
 		},

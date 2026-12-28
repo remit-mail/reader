@@ -7,6 +7,7 @@ import type { CalendarJobEvent } from "@remit/data-ports/calendar-events";
 import type {
 	EraseMailEvent,
 	MoveMailEvent,
+	OrganizeNextEvent,
 } from "@remit/data-ports/mutation-events";
 import type {
 	FlagPushEvent,
@@ -21,7 +22,8 @@ export type SyncQueueEvent =
 	| FlagPushEvent
 	| MailboxManagementEvent
 	| MoveMailEvent
-	| EraseMailEvent;
+	| EraseMailEvent
+	| OrganizeNextEvent;
 
 export type CalendarQueue = Pick<QueueProducer<CalendarJobEvent>, "send">;
 
