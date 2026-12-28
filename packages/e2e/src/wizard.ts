@@ -82,6 +82,16 @@ export const commitButton = (page: Page, label: string): Locator =>
 	page.getByRole("button", { name: label, exact: true });
 
 /**
+ * Save a rule once its matches are counted. Until then the app holds the save back,
+ * and the button carries the reason as its description.
+ */
+export const saveRule = async (page: Page, label: string): Promise<void> => {
+	const button = commitButton(page, label);
+	await expect(button).toHaveAccessibleDescription("", { timeout: 20_000 });
+	await button.click();
+};
+
+/**
  * A run that covered everything closes the wizard by itself. One that failed or
  * left mail behind stays open and says so.
  */

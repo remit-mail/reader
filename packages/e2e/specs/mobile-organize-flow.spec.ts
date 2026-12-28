@@ -32,6 +32,7 @@ import {
 	expectRunFinished,
 	pickFolder,
 	pickMatchDoor,
+	saveRule,
 	wizardContinue,
 	wizardStep,
 } from "../src/wizard.js";
@@ -268,7 +269,7 @@ test.describe("Organize through the selection wizard", () => {
 			await page.getByLabel("Rule name").fill(tag);
 			await advanceTo(page, "Review");
 
-			await commitButton(page, "Save until then").click();
+			await saveRule(page, "Save until then");
 			await expectRunFinished(page);
 
 			expect(creates).toHaveLength(1);
@@ -341,7 +342,7 @@ test.describe("Organize through the selection wizard", () => {
 			await page.getByLabel("Rule name").fill(tag);
 			await advanceTo(page, "Review");
 
-			await commitButton(page, "Save rule").click();
+			await saveRule(page, "Save rule");
 			await expect(page.getByText("Saving rule…")).toBeVisible({
 				timeout: 20_000,
 			});

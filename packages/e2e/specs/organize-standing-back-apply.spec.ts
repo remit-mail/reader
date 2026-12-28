@@ -41,10 +41,10 @@ import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
 	advanceTo,
 	barOrganize,
-	commitButton,
 	createFolderInPicker,
 	expectBlockedReason,
 	pickMatchDoor,
+	saveRule,
 	wizardContinue,
 	wizardStep,
 } from "../src/wizard.js";
@@ -205,7 +205,7 @@ test.describe("Standing filter back-applies over existing mail", () => {
 			await page.getByLabel("Rule name").fill(RULE_NAME);
 			await advanceTo(page, "Review");
 
-			await commitButton(page, "Save rule").click();
+			await saveRule(page, "Save rule");
 
 			// The save enters the back-apply — the state the standing scope used to
 			// skip — rather than landing straight on a bare "Filter saved".
