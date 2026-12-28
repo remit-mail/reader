@@ -234,6 +234,50 @@ describe("runQueuePoller", () => {
 		assert.deepEqual(heartbeats, ["remit-test", "remit-test-2"]);
 	});
 
+	it("keeps the hold on a message for as long as its handler runs", async () => {
+		const renewed = Promise.withResolvers<unknown>();
+		const sendMock = mock.method(
+			SQSClient.prototype,
+			"send",
+			// biome-ignore lint/suspicious/noExplicitAny: minimal SDK command shape, not worth typing per-command here
+			async function (this: SQSClient, command: any) {
+				if (command.constructor.name === "ReceiveMessageCommand") {
+					process.emit("SIGWINCH", "SIGWINCH");
+					return { Messages: [buildMessage("m1")] };
+				}
+				if (command.constructor.name === "ChangeMessageVisibilityCommand") {
+					renewed.resolve(command.input);
+				}
+				return {};
+			},
+		);
+
+		try {
+			await runQueuePoller({
+				targets: [
+					{
+						queueUrl: QUEUE_URL,
+						handler: async () => {
+							await renewed.promise;
+						},
+						functionName: "test-fn",
+						visibilityTimeoutSeconds: 0.03,
+					},
+				],
+				log: buildLog(),
+				signals: ["SIGWINCH"],
+			});
+		} finally {
+			sendMock.mock.restore();
+		}
+
+		assert.deepEqual(await renewed.promise, {
+			QueueUrl: QUEUE_URL,
+			ReceiptHandle: "receipt-m1",
+			VisibilityTimeout: 0.03,
+		});
+	});
+
 	it("keeps polling and logs when a heartbeat write fails", async () => {
 		let receiveCalls = 0;
 		const log = buildLog();

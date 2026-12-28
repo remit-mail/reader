@@ -243,6 +243,9 @@ describe("one way to move a mail", () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
 		await s.move(m, s.archive);
+		s.w.imap.justBefore.set("MOVE INBOX 1 Archive", () => {
+			s.w.imap.drops += 1;
+		});
 		s.w.imap.failNext.MOVE = new RefusedForNowError("LIMIT");
 		await s.settle();
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");

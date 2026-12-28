@@ -206,6 +206,28 @@ describe("a server without a change counter", () => {
 		assert.deepEqual(rounds(w), []);
 	});
 
+	it("shows a mark in the same sync when the connection drops during the look", async () => {
+		const { w, message } = await withoutCounter();
+		let isRead = false;
+		for (const [verb, detail] of [
+			["SEARCH", '["UNSEEN"]'],
+			["SEARCH", '["FLAGGED"]'],
+			["FETCH", `${message.uid} FLAGS`],
+		] as const) {
+			isRead = !isRead;
+			w.imap.store("INBOX", [message.uid], isRead ? ["\\Seen"] : []);
+			const { drops } = w.imap;
+			w.imap.justBefore.set(`${verb} INBOX ${detail}`, () => {
+				w.imap.dropNext.add(verb);
+			});
+
+			await syncFolders(w);
+
+			assert.equal(w.imap.drops, drops + 1, detail);
+			assert.equal((await shown(w, message.messageId)).isRead, isRead, detail);
+		}
+	});
+
 	it("doesn't undo a mark of the person that still waits, and the rest comes in", async () => {
 		const { w, message, beside } = await withoutCounter();
 		await setMarks(w, message.messageId, { isRead: true });
