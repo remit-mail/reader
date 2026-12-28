@@ -3,10 +3,12 @@ import {
 	type IssuedToken,
 	type ProviderPlugin,
 	parseJwtClaims,
+	RefreshTokenError,
 	requestToken,
 	requireClient,
 	type ServerAddress,
 	type SignInClient,
+	type SignInGrant,
 } from "@remit/mail-oauth-service";
 import { classifyMicrosoftError } from "./errors.js";
 import { MICROSOFT_LOOK } from "./look.js";
@@ -35,19 +37,47 @@ const SMTP_SERVER: ServerAddress = {
 	startTls: true,
 };
 
+/**
+ * Microsoft gives personal accounts another one than organisations:
+ * https://support.microsoft.com/en-us/office/pop-imap-and-smtp-settings-for-outlook-com-d088b986-291d-42b8-9564-9c414e2aa040
+ */
+const PERSONAL_SMTP_SERVER: ServerAddress = {
+	...SMTP_SERVER,
+	host: "smtp-mail.outlook.com",
+};
+
+/** The `tid` of every personal account. */
+const PERSONAL_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
 /** What a host puts in Microsoft's place, to run against a stand-in. */
 export interface MicrosoftOverrides {
+	authorizationEndpoint?: string;
 	tokenEndpoint?: string;
 	imapServer?: ServerAddress;
 	smtpServer?: ServerAddress;
 }
 
-// The access tokens for Outlook's IMAP and SMTP are opaque, so only the ID token
-// says who signed in.
-const emailOf = ({ idToken }: IssuedToken): string => {
-	const claims = parseJwtClaims(idToken ?? "");
-	const email = claims?.preferred_username ?? claims?.email ?? claims?.upn;
-	return typeof email === "string" ? email : "";
+/**
+ * The access token for Outlook's IMAP and SMTP is opaque, so only the ID token
+ * says who signed in. The `oid` stays when an address changes. The user name can
+ * be something else than an address, so `email` goes first:
+ * https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference
+ */
+const personOf = ({
+	idToken = "",
+}: IssuedToken): Pick<SignInGrant, "providerAccountId" | "email" | "smtp"> => {
+	const claims = parseJwtClaims(idToken);
+	// Without an id the address would say who somebody is, and an address can go
+	// to another person.
+	if (!claims?.oid) {
+		throw new RefreshTokenError({ kind: "transient", code: "no_account_id" });
+	}
+	const { oid, tid, email, preferred_username: userName } = claims;
+	return {
+		providerAccountId: String(oid),
+		email: String(email ?? userName ?? ""),
+		...(tid === PERSONAL_TENANT && { smtp: PERSONAL_SMTP_SERVER }),
+	};
 };
 
 const connect = (
@@ -76,13 +106,17 @@ const connect = (
 		signIn: {
 			authorizationUrl: ({ state, email }) => {
 				const { clientId, redirectUri } = requireClient(client);
-				const url = new URL(AUTHORIZATION_ENDPOINT);
+				const url = new URL(
+					overrides.authorizationEndpoint ?? AUTHORIZATION_ENDPOINT,
+				);
 				url.searchParams.set("client_id", clientId);
 				url.searchParams.set("response_type", "code");
 				url.searchParams.set("scope", MICROSOFT_SCOPES);
 				url.searchParams.set("redirect_uri", redirectUri);
 				url.searchParams.set("state", state);
 				if (email) url.searchParams.set("login_hint", email);
+				// Otherwise whoever is signed in at Microsoft already goes in unasked.
+				else url.searchParams.set("prompt", "select_account");
 				return url.toString();
 			},
 			redeem: async (code) => {
@@ -92,8 +126,8 @@ const connect = (
 					redirect_uri: requireClient(client).redirectUri,
 				});
 				return {
-					providerAccountId: "",
-					email: emailOf(issued),
+					...personOf(issued),
+					...(overrides.smtpServer && { smtp: overrides.smtpServer }),
 					refreshToken: issued.refreshToken,
 					grantedScopes: givenScopes(issued.scope),
 				};
@@ -125,9 +159,13 @@ const connect = (
 		mail: {
 			imap: overrides.imapServer ?? IMAP_SERVER,
 			smtp: overrides.smtpServer ?? SMTP_SERVER,
-			// Exchange files one too, unless an admin turned that off for the
-			// mailbox. Without remit's own copy such a mail would be in no folder.
-			savesSentCopy: false,
+			// https://learn.microsoft.com/en-us/troubleshoot/exchange/send-emails/smtp-submission-improvements
+			// An administrator can switch it off for a mailbox, and then doesn't want
+			// a copy:
+			// https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/set-mailbox
+			savesSentCopy: true,
+			// https://learn.microsoft.com/en-us/answers/questions/1421147/how-to-prevent-ms365-smtp-server-to-override-the-o
+			sentCopyIdHeader: "X-Microsoft-Original-Message-ID",
 		},
 	};
 };

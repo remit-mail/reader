@@ -161,7 +161,7 @@ model Account {
   @visibility(Lifecycle.Read)
   provider: String64 = "";
 
-  @doc("The provider's own id of the person's account, which stays the same when the address changes. Empty for Microsoft and for an account that never signed in.")
+  @doc("The provider's own id of the person's account, which stays the same when the address changes. Empty for an account that never signed in.")
   @visibility(Lifecycle.Read)
   providerAccountId: String256 = "";
 

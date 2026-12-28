@@ -6,10 +6,12 @@ const MAIL_SCOPES = [
 	"https://outlook.office.com/SMTP.Send",
 ];
 
+/** Without `profile` the ID token has no `oid`. */
 export const MICROSOFT_SCOPES = [
 	...MAIL_SCOPES,
 	"offline_access",
 	"openid",
+	"profile",
 	"email",
 ].join(" ");
 

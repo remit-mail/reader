@@ -244,27 +244,31 @@ const NO_MAIL_SERVERS = {
 	imapStartTls: false,
 };
 
-const mailServersOf = ({ mail }: AccountProvider) =>
-	mail && {
+const mailServersOf = (
+	{ mail }: AccountProvider,
+	{ smtp = mail?.smtp }: SignInGrant,
+) =>
+	mail &&
+	smtp && {
 		imapHost: mail.imap.host,
 		imapPort: mail.imap.port,
 		imapTls: mail.imap.tls,
 		imapStartTls: mail.imap.startTls,
-		smtpHost: mail.smtp.host,
-		smtpPort: mail.smtp.port,
-		smtpTls: mail.smtp.tls,
-		smtpStartTls: mail.smtp.startTls,
+		smtpHost: smtp.host,
+		smtpPort: smtp.port,
+		smtpTls: smtp.tls,
+		smtpStartTls: smtp.startTls,
 	};
 
 /** The servers and the login that take the place of those of an app password. */
-const mailLoginOf = (provider: AccountProvider, email: string) => {
-	const mailServers = mailServersOf(provider);
+const mailLoginOf = (provider: AccountProvider, person: SignInGrant) => {
+	const mailServers = mailServersOf(provider, person);
 	if (!mailServers) {
 		throw new Error(`Nobody can sign in for mail with ${provider.name}`);
 	}
 	return {
 		...mailServers,
-		username: email,
+		username: person.email,
 		smtpUsername: "",
 		smtpEnabled: true,
 	};
@@ -280,20 +284,20 @@ type UsableGrant = SignInGrant & { refreshToken: string };
 const checkMailLogins = async (
 	{ mailTransports }: RemitClient<never>,
 	provider: AccountProvider,
-	{ email, refreshToken }: UsableGrant,
+	person: UsableGrant,
 ): Promise<string | undefined> => {
 	const token = await provider.signIn.refresh(
-		refreshToken,
+		person.refreshToken,
 		AccountService.Mail,
 	);
 	const { accessToken } = token;
 	const result = await testMailLogins(
 		mailTransports,
-		mailLoginOf(provider, email),
+		mailLoginOf(provider, person),
 		{ kind: "accessToken", accessToken },
 	);
 	if (result.imapSuccess && result.smtpSuccess) {
-		return token.refreshToken ?? refreshToken;
+		return token.refreshToken ?? person.refreshToken;
 	}
 	logger.warn(
 		{
@@ -313,8 +317,9 @@ const storeSignIn = async (
 	provider: AccountProvider,
 	{ account: existing, movesMail }: Extract<Target, { kind: "Account" }>,
 	services: AccountServiceName[],
-	{ email, providerAccountId, refreshToken, grantedScopes }: UsableGrant,
+	person: UsableGrant,
 ): Promise<AccountItem> => {
+	const { email, providerAccountId, refreshToken, grantedScopes } = person;
 	const signIn = {
 		providerAccountId,
 		grantedScopes,
@@ -324,7 +329,7 @@ const storeSignIn = async (
 		),
 		oauthTokenUpdatedAt: Date.now(),
 	};
-	const mailServers = mailServersOf(provider);
+	const mailServers = mailServersOf(provider, person);
 
 	if (!existing) {
 		return client.account.create({
@@ -352,7 +357,7 @@ const storeSignIn = async (
 				...signIn,
 				authType: AccountAuthType.Oauth,
 				provider: provider.key,
-				...mailLoginOf(provider, email),
+				...mailLoginOf(provider, person),
 				syncedServices,
 				connectionState: ConnectionState.NotAuthenticated,
 			},

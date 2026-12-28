@@ -22,7 +22,7 @@ export class SignInError extends ProviderError {
 			error: this.code,
 			error_description: `AADSTS${this.number}: ${this.message}`,
 			error_codes: [this.number],
-			timestamp: new Date().toISOString().replace("T", " ").slice(0, 20),
+			timestamp: `${new Date().toISOString().replace("T", " ").slice(0, 19)}Z`,
 			trace_id: randomUUID(),
 			correlation_id: randomUUID(),
 		};

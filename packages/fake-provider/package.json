@@ -13,6 +13,10 @@
 		"./client": {
 			"types": "./src/client.ts",
 			"default": "./src/client.ts"
+		},
+		"./test-helpers/talk": {
+			"types": "./src/test-helpers/talk.ts",
+			"default": "./src/test-helpers/talk.ts"
 		}
 	},
 	"packManifest": {

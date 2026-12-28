@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { type AddressInfo, connect, createServer } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import { after, describe, it } from "node:test";
+import { talkTo, xoauth2 } from "@remit/fake-provider/test-helpers/talk";
 import {
 	askSignIn,
 	PERMISSIONS,
@@ -20,23 +21,9 @@ const signedInFor = async (
 	const back = await askSignIn(google, { scope: permissions.join(" ") });
 	const { body } = await redeem(google, back.get("code"));
 	const servers = await google.mailServers();
-	/** Says everything at once, and answers all that the server said. */
 	const talk = (server: "imap" | "smtp", said: string[]): Promise<string> =>
-		new Promise((resolve, reject) => {
-			let heard = "";
-			connect(servers[server].port, "127.0.0.1")
-				.setEncoding("latin1")
-				.on("data", (piece) => {
-					heard += piece;
-				})
-				.on("error", reject)
-				.on("close", () => resolve(heard))
-				.write(`${said.join("\r\n")}\r\n`, "latin1");
-		});
-	const login = (user = PERSON) =>
-		Buffer.from(
-			`user=${user}\x01auth=Bearer ${body.access_token}\x01\x01`,
-		).toString("base64");
+		talkTo(servers[server], said);
+	const login = (user = PERSON) => xoauth2(user, body.access_token);
 	return { google, talk, login };
 };
 

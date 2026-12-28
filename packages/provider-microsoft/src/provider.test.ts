@@ -9,7 +9,7 @@ import { microsoftPlugin } from "./index.js";
 
 const IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All";
 const SMTP = "https://outlook.office.com/SMTP.Send";
-const SESSION = "offline_access openid email";
+const SESSION = "offline_access openid profile email";
 
 const client: SignInClient = {
 	clientId: "client-id",
@@ -66,13 +66,16 @@ describe("Microsoft's sign-in page", () => {
 		});
 	});
 
-	test("gets no hint without an address", () => {
-		const url = signIn.authorizationUrl({
-			state: "signed-state",
-			services: [AccountService.Mail],
-		});
+	test("asks who signs in when remit doesn't know", () => {
+		const { searchParams } = new URL(
+			signIn.authorizationUrl({
+				state: "signed-state",
+				services: [AccountService.Mail],
+			}),
+		);
 
-		assert.equal(new URL(url).searchParams.has("login_hint"), false);
+		assert.equal(searchParams.get("prompt"), "select_account");
+		assert.equal(searchParams.has("login_hint"), false);
 	});
 });
 
@@ -81,7 +84,7 @@ describe("redeeming a code at Microsoft", () => {
 		answers = [
 			issued({
 				refresh_token: "first",
-				id_token: idToken({ preferred_username: "person@example.com" }),
+				id_token: idToken({ oid: "person-1", email: "person@example.com" }),
 				scope: `${IMAP} ${SMTP} openid`,
 			}),
 		];
@@ -102,7 +105,7 @@ describe("redeeming a code at Microsoft", () => {
 			],
 		);
 		assert.deepEqual(grant, {
-			providerAccountId: "",
+			providerAccountId: "person-1",
 			email: "person@example.com",
 			refreshToken: "first",
 			grantedScopes: [IMAP, SMTP],
@@ -110,20 +113,53 @@ describe("redeeming a code at Microsoft", () => {
 	});
 
 	for (const [name, claims, email] of [
-		["the user name", { preferred_username: "a@example.com" }, "a@example.com"],
-		["the email", { email: "b@example.com" }, "b@example.com"],
-		["the upn", { upn: "c@example.com" }, "c@example.com"],
+		[
+			"the email, when the user name is another one",
+			{ email: "a@example.com", preferred_username: "ada" },
+			"a@example.com",
+		],
+		[
+			"the user name, when there is no email",
+			{ preferred_username: "b@example.com" },
+			"b@example.com",
+		],
 		["nothing", {}, ""],
 	] as const) {
-		test(`reads the address from ${name} in the ID token`, async () => {
-			answers = [issued({ id_token: idToken(claims) })];
+		test(`reads the address from ${name}`, async () => {
+			answers = [issued({ id_token: idToken({ oid: "person-1", ...claims }) })];
 
-			assert.equal(
-				(await signIn.redeem("code", [AccountService.Mail])).email,
-				email,
-			);
+			assert.equal((await signIn.redeem("code", client.services)).email, email);
 		});
 	}
+
+	test("sends the mail of a personal account over Outlook.com's own server", async () => {
+		answers = [
+			issued({
+				id_token: idToken({
+					oid: "person-1",
+					tid: "9188040d-6c67-4c5b-b112-36a304b66dad",
+				}),
+			}),
+		];
+
+		const { smtp } = await signIn.redeem("code", client.services);
+
+		assert.deepEqual(smtp, {
+			host: "smtp-mail.outlook.com",
+			port: 587,
+			tls: false,
+			startTls: true,
+		});
+	});
+
+	test("goes no further when Microsoft doesn't say who it is", async () => {
+		answers = [issued({ id_token: idToken({ email: "person@example.com" }) })];
+
+		await assert.rejects(
+			signIn.redeem("code", client.services),
+			new RefreshTokenError({ kind: "transient", code: "no_account_id" }),
+		);
+	});
 });
 
 describe("refreshing a token at Microsoft", () => {
@@ -156,13 +192,11 @@ describe("refreshing a token at Microsoft", () => {
 
 	for (const [status, body, kind] of [
 		[400, { error: "invalid_grant", error_codes: [70008] }, "reauth-required"],
-		[400, { error: "invalid_grant", error_codes: [70011] }, "reauth-required"],
-		[400, { error: "some_error", error_codes: [70008] }, "reauth-required"],
+		[400, { error: "interaction_required" }, "reauth-required"],
 		[400, { error: "invalid_scope", error_codes: [70011] }, "config"],
 		[401, { error: "invalid_client" }, "config"],
 		[429, { error: "too_many_requests" }, "transient"],
-		[503, { error: "server_error" }, "transient"],
-		[400, { error: "some_error" }, "transient"],
+		[400, { error: "some_error", error_codes: [70008] }, "transient"],
 	] as const) {
 		test(`reads ${status} ${JSON.stringify(body)} as ${kind}`, async () => {
 			answers = [Response.json(body, { status })];
@@ -209,8 +243,10 @@ describe("Microsoft without a client", () => {
 });
 
 test("a host can put a stand-in in Microsoft's place", async () => {
+	const page = "http://127.0.0.1:1234/authorize";
 	const server = { host: "imap.test", port: 143, tls: false, startTls: false };
 	const provider = microsoftPlugin.connect(client, {
+		authorizationEndpoint: page,
 		tokenEndpoint: "http://127.0.0.1:1234/token",
 		imapServer: server,
 		smtpServer: server,
@@ -220,6 +256,11 @@ test("a host can put a stand-in in Microsoft's place", async () => {
 	await provider.signIn.refresh("stored", AccountService.Mail);
 
 	assert.equal(sent[0].url, "http://127.0.0.1:1234/token");
+	assert.ok(
+		provider.signIn
+			.authorizationUrl({ state: "state", services: client.services })
+			.startsWith(`${page}?`),
+	);
 	assert.deepEqual(provider.mail?.imap, server);
 	assert.deepEqual(provider.mail?.smtp, server);
 });
