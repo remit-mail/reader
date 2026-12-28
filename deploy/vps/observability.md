@@ -305,7 +305,7 @@ delivered that many times, then quarantined in the DLQ. A worker holds a job for
 5 minutes, so a failed one is tried again 5 and 10 minutes after the first time.
 A round that fetches mail (`remit-mailboxes.fifo` and `remit-messages.fifo`) is
 over when it fails, because the next round does its work. Such a job comes back
-only when the worker stopped in the middle of it, within 1 minute. `remit update`
+only when the worker stopped in the middle of it, within 2 minutes. `remit update`
 installs the release's `queues.json` and starts the queue on it, so a changed
 limit is live after the update.
 

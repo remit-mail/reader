@@ -265,7 +265,8 @@ services:
   # poll, plus slack. The per-record ceiling is 300 s for all three, from a
   # different bound in each case — imapflow's default socket timeout per
   # command, nodemailer's `socketTimeout` per send, and for account-worker no
-  # bound of its own, only the same number. So 420 s
+  # bound of its own, only the same number. A mail server that goes silent again
+  # when imap-worker reconnects holds a loop for longer, and is reported. So 420 s
   # everywhere, and a rise in any one of those bounds moves only its own
   # service. Marked unhealthy after three consecutive failing checks: about nine
   # minutes after a loop stops.

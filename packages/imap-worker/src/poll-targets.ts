@@ -7,7 +7,8 @@ import { handler } from "./index.js";
 const ACCOUNTS_AT_A_TIME = 4;
 
 // When the worker dies during a job, the later jobs of that account wait this long.
-const HOLD_SECONDS = 60;
+// Longer than its lock on a folder (60 seconds), or the job would find that and skip.
+const HOLD_SECONDS = 120;
 
 export const pollTargets: readonly QueuePollerTarget[] = [
 	{
