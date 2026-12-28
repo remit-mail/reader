@@ -12,7 +12,7 @@ import type {
 	MailboxItem,
 	UpdateAccountInput,
 } from "@remit/data-ports";
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import { isSyncStopped } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import {
 	ConnectionState,
@@ -28,6 +28,7 @@ import {
 	MailConnectionError,
 	type MailCredentials,
 	type RemitRootDeps,
+	readSyncChoice,
 	reconcileRemitFolders,
 	shownConnection,
 	standardMailboxManagement,
@@ -37,7 +38,7 @@ import {
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
-	stopWhenRemoved,
+	stopWhenOff,
 } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ConnectionPool } from "../connection-pool.js";
@@ -102,7 +103,7 @@ export const syncMailboxes = async (
 		return;
 	}
 
-	const stop = stopWhenRemoved(accountService, account);
+	const stop = stopWhenOff(accountService, account);
 	const folderQueue = new MailboxQueueService({
 		mailboxService,
 		messageService: client.message,
@@ -159,7 +160,7 @@ export const syncMailboxes = async (
 				);
 				await askForOldTexts(ctx, accountId);
 			} catch (err) {
-				if (err instanceof AccountRemovedError) throw err;
+				if (isSyncStopped(err)) throw err;
 				// The queue tries a failed round again, and that often works, so a first
 				// failure is not in the status yet. A refused password is refused again.
 				const isRefused =
@@ -225,10 +226,12 @@ const syncMailboxesForAccount = async (
 			syncRequestedAt: event.timestamp,
 		});
 
+		const { limit } = await readSyncChoice(client.accountSetting, account);
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
 			log,
+			limit && ((mailboxId) => client.message.countUnread(mailboxId)),
 		);
 
 		return mailboxSyncService.syncMailboxes(

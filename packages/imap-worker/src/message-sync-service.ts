@@ -2,9 +2,10 @@ import type { AccountItem } from "@remit/data-ports";
 import {
 	type IImapConnection,
 	MessageSyncService,
+	readSyncChoice,
 	SyncWarningService,
 } from "@remit/mailbox-service";
-import { stopWhenRemoved } from "./account-check.js";
+import { stopWhenOff } from "./account-check.js";
 import type { ProcessContext } from "./context.js";
 
 export const messageSyncServiceFor = (
@@ -21,8 +22,9 @@ export const messageSyncServiceFor = (
 		client.threadMessage,
 		new SyncWarningService(client.syncWarning),
 		client.storage,
-		stopWhenRemoved(client.account, account),
+		stopWhenOff(client.account, account),
 		log,
 		client.flagPush,
 		client.messageFlag,
+		async () => (await readSyncChoice(client.accountSetting, account)).limit,
 	);

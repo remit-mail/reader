@@ -1,4 +1,4 @@
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import { isSyncStopped } from "@remit/data-ports/errors";
 import { RefusedForNowError } from "@remit/mailbox-service";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { TriedBefore, WorkerEvent } from "./events.js";
@@ -44,10 +44,10 @@ export const processEvent = async (
 			if (error instanceof RefusedForNowError) {
 				return runLater(event, ctx, error);
 			}
-			if (!(error instanceof AccountRemovedError)) throw error;
+			if (!isSyncStopped(error)) throw error;
 			ctx.log.warn(
 				{ accountId: event.accountId, eventType: event.type },
-				"Stopped a sync: its account was removed while it ran",
+				"Stopped a sync: its account was removed or its mail was switched off",
 			);
 		},
 	);

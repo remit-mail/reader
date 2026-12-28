@@ -3,7 +3,7 @@ import type {
 	IMailboxRepository,
 	MailboxLease,
 } from "@remit/data-ports";
-import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
+import { isSyncStopped, LostLeaseError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus, SyncPhase } from "@remit/domain-enums";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
@@ -169,10 +169,10 @@ export const syncMessages = async (
 							},
 						);
 					} catch (err) {
-						// Auth failures are handled by the wrapper, and the stop of a
-						// removed account by the processor — rethrow untouched.
+						// Auth failures are handled by the wrapper, and the stop of an
+						// account that is off by the processor — rethrow untouched.
 						if (
-							err instanceof AccountRemovedError ||
+							isSyncStopped(err) ||
 							err instanceof RefreshTokenError ||
 							(err instanceof MailConnectionError && err.kind === "auth")
 						) {
@@ -332,6 +332,9 @@ const syncMailboxMessages = async (
 					mailboxId,
 					messageIds: batch.map((m) => m.messageId),
 					messages: batch.map((m) => ({ messageId: m.messageId, uid: m.uid })),
+					...(mailbox.highWaterMarkUid > 0 && {
+						newFromUid: mailbox.highWaterMarkUid + 1,
+					}),
 				};
 				return emit(bodyEvent);
 			},

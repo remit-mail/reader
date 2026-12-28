@@ -118,10 +118,11 @@ test("listWithoutText gives the mail of the account that can be asked for now", 
 		workerVersion: "test",
 		structure: [],
 	});
-	const listed = () =>
+	const listed = (gotSince?: number) =>
 		repos.message.listWithoutText(ACCOUNT, {
 			lateAfterMs: DAY_MS,
 			ownJobLostAfterMs: DAY_MS,
+			gotSince,
 			limit: 10,
 		});
 
@@ -129,6 +130,8 @@ test("listWithoutText gives the mail of the account that can be asked for now", 
 		(await listed()).map(({ createdAt, ...mail }) => mail),
 		[{ messageId: wanted, mailboxId: inbox, uidValidity: 7, uid: 1 }],
 	);
+	assert.equal((await listed(1)).length, 1);
+	assert.deepEqual(await listed(2), []);
 
 	const warning = {
 		...ACCOUNT,

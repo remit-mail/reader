@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it, type TestContext } from "node:test";
-import { filterRuleFromClauses, type MailboxItem } from "@remit/data-ports";
 import {
+	type AccountItem,
+	filterRuleFromClauses,
+	type MailboxItem,
+} from "@remit/data-ports";
+import {
+	AccountService,
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterScope,
@@ -12,7 +17,9 @@ import type {
 	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
+	WorkerEvent,
 } from "../events.js";
+import { processEvent } from "../processor.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
@@ -423,12 +430,72 @@ describe("the job for old mail", () => {
 		await runTextJobs(w);
 		assert.deepEqual(await withoutText(w, inbox), []);
 	});
+});
 
-	it("is the last one when the person turned mail off", async () => {
-		const { w, inbox } = await firstRead();
-		await w.client.account.update(w.account.accountId, { syncedServices: [] });
+describe("switching mail off during a first read", () => {
+	const switchTo = (w: World, service: AccountItem["syncedServices"][number]) =>
+		w.client.account.update(w.account.accountId, { syncedServices: [service] });
 
-		assert.equal((await runTextJobs(w)).length, 1);
-		assert.equal((await withoutText(w, inbox)).length, 3);
+	const run = (w: World, job: WorkerEvent, ctx = smallBatches(w)) =>
+		processEvent(job, ctx, 1, async () => 3);
+
+	const firstRead = async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		deliverOld(w, "INBOX", 9);
+		await listOnce(w, inbox.mailboxId);
+		const job = takeTextJob(w);
+		assert.ok(job?.isOldMail);
+		return { w, inbox, job };
+	};
+
+	const readOn = async (w: World, inbox: MailboxItem) => {
+		await switchTo(w, AccountService.Mail);
+		await accountSync(w);
+		await listAll(w, inbox.mailboxId);
+		await runTextJobs(w);
+		const uids = (await w.client.message.listAllByMailbox(inbox.mailboxId)).map(
+			({ uid }) => uid,
+		);
+		assert.equal(uids.length, 9);
+		assert.deepEqual(await withoutText(w, inbox), []);
+	};
+
+	it("ends the jobs that wait without asking the mail server, and on goes on", async () => {
+		const { w, inbox, job } = await firstRead();
+		const waiting = w.queue.sent.splice(0).map(({ body }) => body);
+		await switchTo(w, AccountService.Calendar);
+		const asked = w.imap.log.length;
+
+		for (const body of [job, ...waiting]) await run(w, body as WorkerEvent);
+
+		assert.equal(w.imap.log.length, asked);
+		assert.deepEqual(w.queued(), []);
+		await readOn(w, inbox);
+	});
+
+	it("ends the job for old texts that runs, and on goes on", async () => {
+		const { w, inbox, job } = await firstRead();
+		w.queue.sent.length = 0;
+		const missing = await withoutText(w, inbox);
+		const { storage } = w.client;
+		const client = {
+			...w.client,
+			storage: {
+				...storage,
+				storeMessageBody: async (
+					mail: Parameters<typeof storage.storeMessageBody>[0],
+				) => {
+					await switchTo(w, AccountService.Calendar);
+					return storage.storeMessageBody(mail);
+				},
+			},
+		};
+
+		await run(w, job, smallBatches(w, client));
+
+		assert.deepEqual(await withoutText(w, inbox), missing);
+		assert.deepEqual(w.queued(), []);
+		await readOn(w, inbox);
 	});
 });

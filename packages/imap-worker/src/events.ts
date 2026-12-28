@@ -89,6 +89,8 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	 * leaves its old mail to that one. When the job is done, it asks for the next.
 	 */
 	isOldMail?: true;
+	/** See `BodySyncFolder`. A job that can't tell what is new leaves it out. */
+	newFromUid?: number;
 }
 
 /**

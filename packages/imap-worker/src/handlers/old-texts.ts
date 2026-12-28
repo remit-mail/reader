@@ -1,11 +1,11 @@
 import { SyncWarningStage } from "@remit/domain-enums";
-import { TEXT_IS_LATE_AFTER_MS } from "@remit/mailbox-service";
+import { readSyncChoice, TEXT_IS_LATE_AFTER_MS } from "@remit/mailbox-service";
 import {
 	isAccountDeleted,
 	isAccountReauthRequired,
 	isMailSyncDisabled,
 	isUnsyncableHost,
-	stopWhenRemoved,
+	stopWhenOff,
 } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
@@ -35,6 +35,8 @@ const isAskedFor = async (
  *
  * `done` is the mail of the job that asks. When some of it is still without its text,
  * nothing says why, and the next account sync asks for it.
+ *
+ * Mail that is too old for the account gets no text, unless somebody opens it.
  */
 export const askForOldTexts = async (
 	ctx: ProcessContext,
@@ -54,11 +56,13 @@ export const askForOldTexts = async (
 		return;
 	}
 	const { accountConfigId } = account;
+	const { limit } = await readSyncChoice(client.accountSetting, account);
 	const missing = await client.message.listWithoutText(
 		{ accountConfigId, accountId },
 		{
 			lateAfterMs: TEXT_IS_LATE_AFTER_MS,
 			ownJobLostAfterMs: TEXT_JOB_LOST_SECONDS * 1000,
+			gotSince: limit?.tooOldBefore,
 			limit: config.bodyBatchSize,
 		},
 	);
@@ -69,7 +73,7 @@ export const askForOldTexts = async (
 
 	const { mailboxId } = first;
 	const mails = missing.filter((mail) => mail.mailboxId === mailboxId);
-	await stopWhenRemoved(client.account, account)();
+	await stopWhenOff(client.account, account)();
 	const isFirst = await client.mailboxLock.tryAcquireLock(
 		mailboxId,
 		OLD_TEXTS_PENDING,

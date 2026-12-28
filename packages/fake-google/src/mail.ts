@@ -1,7 +1,7 @@
-import { type AddressInfo, createServer, type Socket } from "node:net";
+import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { ApiError } from "./errors.js";
 import type { SignIn } from "./sign-in.js";
-import type { MailServers, SentMail } from "./types.js";
+import type { MailServers, MailStore, SentMail } from "./types.js";
 
 const MAIL_SCOPES = ["https://mail.google.com/"];
 const SENT = "[Gmail]/Sent Mail";
@@ -17,6 +17,25 @@ const linesOf = async function* (socket: Socket): AsyncGenerator<string> {
 		held = lines.pop() ?? "";
 		yield* lines;
 	}
+};
+
+/** The next line that starts like this. */
+const lineOf = async (
+	lines: AsyncGenerator<string>,
+	start: string,
+): Promise<string> => {
+	for (;;) {
+		const { value, done } = await lines.next();
+		if (done) throw new Error("The mail store hung up");
+		if (value.startsWith(start)) return value;
+	}
+};
+
+const passOn = async (
+	lines: AsyncGenerator<string>,
+	say: (line: string) => void,
+): Promise<void> => {
+	for await (const line of lines) say(line);
 };
 
 const headerOf = (content: string, name: string): string | undefined =>
@@ -37,7 +56,10 @@ export class Mail {
 		smtp: this.#serverFor((socket) => this.#smtp(socket)),
 	};
 
-	constructor(private readonly signIn: SignIn) {}
+	constructor(
+		private readonly signIn: SignIn,
+		private readonly store?: MailStore,
+	) {}
 
 	addresses(): MailServers {
 		const addressOf = (server: keyof MailServers) => ({
@@ -49,9 +71,15 @@ export class Mail {
 		return { imap: addressOf("imap"), smtp: addressOf("smtp") };
 	}
 
-	async listen(host: string): Promise<void> {
-		for (const server of Object.values(this.#servers)) {
-			await new Promise<void>((resolve) => server.listen(0, host, resolve));
+	async listen(
+		host: string,
+		ports: Record<keyof MailServers, number>,
+	): Promise<void> {
+		for (const name of ["imap", "smtp"] as const) {
+			await new Promise<void>((resolve, reject) => {
+				const server = this.#servers[name].once("error", reject);
+				server.listen(ports[name], host, resolve);
+			});
 		}
 	}
 
@@ -94,6 +122,32 @@ export class Mail {
 		}
 	}
 
+	/** A session of this person at the store. */
+	async #atStore({ host, port = 143, password }: MailStore, account: string) {
+		const socket = connect(port, host);
+		this.#sockets.add(socket);
+		socket.once("close", () => this.#sockets.delete(socket));
+		const answers = linesOf(socket);
+		const send = (line: string) => socket.write(`${line}\r\n`, BYTES);
+		send(`login LOGIN "${account}" "${password}"`);
+		const answer = await lineOf(answers, "login ");
+		if (!answer.startsWith("login OK")) throw new Error(answer);
+		return { answers, send, hangUp: () => socket.destroySoon() };
+	}
+
+	async #fileInStore(
+		store: MailStore,
+		{ account, content }: SentMail,
+	): Promise<void> {
+		const { answers, send, hangUp } = await this.#atStore(store, account);
+		send(`file APPEND Sent (\\Seen) {${content.length}}`);
+		await lineOf(answers, "+");
+		send(content);
+		const answer = await lineOf(answers, "file ");
+		hangUp();
+		if (!answer.startsWith("file OK")) throw new Error(answer);
+	}
+
 	async #imap(socket: Socket): Promise<void> {
 		const say = (line: string) => socket.write(`${line}\r\n`, BYTES);
 		const lines = linesOf(socket);
@@ -114,6 +168,15 @@ export class Mail {
 					say(`+ ${REFUSED}`);
 					await lines.next();
 					say(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials`);
+				} else if (this.store) {
+					const store = await this.#atStore(this.store, account);
+					done();
+					socket.once("close", store.hangUp);
+					await Promise.all([
+						passOn(lines, store.send),
+						passOn(store.answers, say).finally(() => socket.destroySoon()),
+					]);
+					return;
 				} else done();
 			} else if (command === "LOGOUT") {
 				say("* BYE");
@@ -199,7 +262,9 @@ export class Mail {
 					"Received: from remit.example by smtp.gmail.com with ESMTPSA\r\n",
 					...mail,
 				].join("");
-				this.sent.push({ account, to, content });
+				const sent = { account, to, content };
+				if (this.store) await this.#fileInStore(this.store, sent);
+				this.sent.push(sent);
 				say("250 2.0.0 OK");
 			} else say(`502 5.5.1 The stand-in doesn't cover ${line}`);
 		}

@@ -1,4 +1,4 @@
-import { isNotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError, isSyncStopped } from "@remit/data-ports/errors";
 import {
 	BodySyncService,
 	guardConnectionCursor,
@@ -8,13 +8,18 @@ import {
 	MailboxCursorPausedError,
 	PlacementMoveService,
 	QuarantineService,
+	readSyncChoice,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
 	SyncWarningService,
 	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
-import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
+import {
+	isAccountDeleted,
+	isMailSyncDisabled,
+	stopWhenOff,
+} from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
@@ -74,8 +79,8 @@ export const syncMessageBody = async (
 	if (!event.isOldMail) return fetchTexts(event, ctx, receiveCount);
 
 	await fetchTexts(event, ctx, receiveCount).catch(async (error: unknown) => {
-		// The queue has no more tries, so the next account sync goes on.
-		if (receiveCount >= ctx.config.attempts.body) {
+		// The queue doesn't try this job again, so the next account sync goes on.
+		if (receiveCount >= ctx.config.attempts.body || isSyncStopped(error)) {
 			await endOldTextsJob(ctx, event);
 		}
 		throw error;
@@ -141,11 +146,11 @@ const fetchTexts = async (
 		throw new Error(`Account ${accountId} not found`);
 	}
 
-	if (isAccountDeleted(account, log)) {
+	if (isAccountDeleted(account, log) || isMailSyncDisabled(account, log)) {
 		return;
 	}
 
-	const stop = stopWhenRemoved(accountService, account);
+	const stop = stopWhenOff(accountService, account);
 	const storage = storageUntilRemoved(files, accountService, stop);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
@@ -203,19 +208,29 @@ const fetchTexts = async (
 			// A job can hold old mail, and fetching it here would keep the new mail of
 			// every account waiting. A first read that is under way during an update has
 			// queued such jobs, and a copy of all mail queues them too.
-			const old = new Set(
-				event.isOldMail || force
-					? []
-					: (await messageService.get(askedIds))
-							.filter(
-								(message) =>
-									!message.bodyStorageKey &&
-									isOldMail(message, mailbox.createdAt),
-							)
-							.map(({ messageId }) => messageId),
+			const { limit, chosenAt } = await readSyncChoice(
+				accountSettingService,
+				account,
 			);
-			const messageIds = askedIds.filter((messageId) => !old.has(messageId));
-			if (old.size > 0) await askForOldTexts(ctx, accountId);
+			const missing = force
+				? []
+				: (await messageService.get(askedIds)).filter(
+						({ bodyStorageKey }) => !bodyStorageKey,
+					);
+			const old = event.isOldMail
+				? []
+				: missing.filter((message) => isOldMail(message, mailbox.createdAt));
+			// The person can have chosen a limit after this job was asked for.
+			const tooOld = missing.filter(
+				({ internalDate }) => internalDate < (limit?.tooOldBefore ?? 0),
+			);
+			const leftOut = new Set(
+				[...old, ...tooOld].map(({ messageId }) => messageId),
+			);
+			const messageIds = askedIds.filter(
+				(messageId) => !leftOut.has(messageId),
+			);
+			if (old.length > 0) await askForOldTexts(ctx, accountId);
 			if (messageIds.length === 0) return;
 
 			const borrowed = pool.borrow(account, credentials);
@@ -314,6 +329,8 @@ const fetchTexts = async (
 					accountId,
 					mailbox.mailboxId,
 				),
+				readAgainFrom: chosenAt,
+				newFromUid: event.newFromUid,
 			};
 
 			await (async () => {

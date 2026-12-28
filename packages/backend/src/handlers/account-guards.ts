@@ -263,6 +263,7 @@ export const toAccountResponse = (
 	signaturePlainText: signature.plainText,
 	signatureHtml: signature.html,
 	composeLanguages: overrides.composeLanguages,
+	syncMonths: overrides.syncMonths ?? 0,
 	isActive: account.isActive,
 	...shownConnection(account),
 	lastConnectedAt: account.lastConnectedAt,

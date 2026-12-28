@@ -91,11 +91,17 @@ export interface IMessageRepository {
 	 * Leaves out mail that is quarantined, and mail with a failed round whose Body
 	 * warning is newer than `lateAfterMs`.
 	 * Mail that the server got within `lateAfterMs` has a job of its own, so it is left
-	 * out until its row is older than `ownJobLostAfterMs`.
+	 * out until its row is older than `ownJobLostAfterMs`. Mail that the server got
+	 * before `gotSince` is never asked for.
 	 */
 	listWithoutText(
 		account: { accountConfigId: string; accountId: string },
-		options: { lateAfterMs: number; ownJobLostAfterMs: number; limit: number },
+		options: {
+			lateAfterMs: number;
+			ownJobLostAfterMs: number;
+			gotSince?: number;
+			limit: number;
+		},
 	): Promise<MailWithoutText[]>;
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is
@@ -147,6 +153,8 @@ export interface IMessageRepository {
 		uids: readonly number[],
 		limit: number,
 	): Promise<RowPlacement[]>;
+	/** How many active rows of this folder the server had as unread when it was last asked. */
+	countUnread(mailboxId: string): Promise<number>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
 	 * one of these ids whatever their Date, so one read also says which ids are

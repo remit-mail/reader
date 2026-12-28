@@ -1864,8 +1864,6 @@ describe("discovery is the manifest and only the manifest", () => {
 		const wrapper = readFileSync(REMIT, "utf8");
 		for (const probe of [
 			/docker\s+manifest/,
-			/docker\s+image\s+ls/,
-			/docker\s+images/,
 			/--filter\s+reference/,
 			/\/v2\/[^\s"']*\/tags/,
 		]) {
@@ -3456,6 +3454,79 @@ describe("an update at a shell replaces the updater", () => {
 		assert.equal(result.status, 0, result.stderr);
 		assert.match(result.stderr, /updater.*could not be replaced.*restart'/);
 	});
+});
+
+describe("remit update — the images of older versions", () => {
+	const image = (tag, name = "backend") =>
+		`ghcr.io/remit-mail/reader/${name}:${tag}`;
+	const FOREIGN = [
+		"ghcr.io/other/backend:v0.9.0",
+		"postgres:17",
+		image("my-build"),
+		image("<none>"),
+	];
+
+	function boxWith(tags, scenario = {}, options = {}) {
+		const box = sandbox({ scenario: { probe: "ok", ...scenario }, ...options });
+		const seeded = [
+			...tags.map((tag) => image(tag)),
+			image("v0.8.0", "dropped-since"),
+			...FOREIGN,
+		];
+		writeFileSync(join(box.fake, "images"), `${seeded.join("\n")}\n`);
+		const images = () =>
+			readFileSync(join(box.fake, "images"), "utf8").split("\n");
+		return {
+			...box,
+			images,
+			versions: () => [
+				...new Set(
+					images()
+						.filter((i) => i.startsWith("ghcr.io/remit-mail/reader/"))
+						.map((i) => i.split(":")[1])
+						.filter((tag) => tag === "latest" || tag.startsWith("v")),
+				),
+			],
+		};
+	}
+
+	for (const operatorShell of [true, false]) {
+		it(`keeps the running version and the one before, ${operatorShell ? "at a shell" : "in the updater"}`, () => {
+			const box = boxWith(
+				["latest", "v0.9.0", "v1.0.0"],
+				{},
+				{ operatorShell },
+			);
+			for (const tag of ["v1.5.0", "v1.6.0", "v1.7.0"]) {
+				assert.equal(box.run(["update", "--tag", tag]).status, 0);
+			}
+			assert.deepEqual(box.versions(), ["v1.6.0", "v1.7.0"]);
+			for (const other of FOREIGN) assert.ok(box.images().includes(other));
+		});
+	}
+
+	const OLD = ["v0.9.0", "v1.0.0"];
+	for (const [what, scenario, args, env] of [
+		["it is the one already running", {}, ["--tag", "v1.0.0"]],
+		["it goes back", { probe: "fail", probe2: "ok" }],
+		["a second Remit is there", { other_volumes: "remit-two_message_storage" }],
+		["a container uses the old one", { used_images: image("v0.9.0") }],
+		["a helper runs on the old one", {}, [], image("v0.9.0")],
+		["docker removes nothing", { image_rm: "fail" }],
+	]) {
+		it(`keeps every version when ${what}`, () => {
+			const box = boxWith(OLD, scenario);
+			box.run(
+				["update", ...(args ?? [])],
+				env ? { REMIT_UPDATE_HELPER_IMAGE: env } : {},
+			);
+			assert.equal(
+				box.stateJson().run.outcome,
+				scenario.probe ? "rolledBack" : "succeeded",
+			);
+			for (const tag of OLD) assert.ok(box.versions().includes(tag));
+		});
+	}
 });
 
 // reader#1048: the pruner ran inside commit_run under `set -eu`, ahead of both

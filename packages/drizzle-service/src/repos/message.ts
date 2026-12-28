@@ -21,12 +21,14 @@ import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import {
 	CalendarSuggestionState,
 	MailboxSyncStatus,
+	MessageSystemFlag,
 	SyncWarningStage,
 } from "@remit/domain-enums";
 import {
 	and,
 	asc,
 	type Column,
+	count,
 	desc,
 	eq,
 	exists,
@@ -1014,6 +1016,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				mailboxPath: mailboxTable.fullPath,
 				uidValidity: mailboxTable.uidValidity,
 				uid: messageTable.uid,
+				internalDate: messageTable.internalDate,
 				status: messageTable.status,
 				bodyStorageKey: messageTable.bodyStorageKey,
 			})
@@ -1085,6 +1088,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		{
 			lateAfterMs,
 			ownJobLostAfterMs,
+			gotSince,
 			limit,
 		}: Parameters<IMessageRepository["listWithoutText"]>[1],
 	): ReturnType<IMessageRepository["listWithoutText"]> {
@@ -1134,6 +1138,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						lt(messageTable.internalDate, before),
 						lt(messageTable.createdAt, Date.now() - ownJobLostAfterMs),
 					),
+					gotSince === undefined
+						? undefined
+						: gte(messageTable.internalDate, gotSince),
 					eq(mailboxTable.mailboxId, messageTable.mailboxId),
 					eq(mailboxTable.accountId, accountId),
 					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
@@ -1310,6 +1317,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				messageId: messageTable.messageId,
 				mailboxId: messageTable.mailboxId,
 				uid: messageTable.uid,
+				internalDate: messageTable.internalDate,
 				status: messageTable.status,
 				syncStatus: messageTable.syncStatus,
 				abandonedMutation: messageTable.abandonedMutation,
@@ -1324,6 +1332,29 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			)
 			.orderBy(desc(messageTable.uid), desc(sql`${messageTable}.rowid`))
 			.limit(limit);
+	}
+
+	async countUnread(mailboxId: string): Promise<number> {
+		const read = this.db
+			.select({ messageId: messageFlagTable.messageId })
+			.from(messageFlagTable)
+			.where(
+				and(
+					eq(messageFlagTable.messageId, messageTable.messageId),
+					eq(messageFlagTable.flagName, MessageSystemFlag.Seen),
+				),
+			);
+		const [counted] = await this.db
+			.select({ unread: count() })
+			.from(messageTable)
+			.where(
+				and(
+					standsIn(mailboxId),
+					eq(messageTable.status, "active"),
+					notExists(read),
+				),
+			);
+		return counted?.unread ?? 0;
 	}
 
 	async listIdentityCandidates(

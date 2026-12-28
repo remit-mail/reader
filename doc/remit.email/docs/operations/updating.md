@@ -23,6 +23,8 @@ An update takes the instance offline while it runs; Caddy stays up and serves 50
 6. The gate: migrations exited 0, every recreated service is healthy, and `/health` answers three times in a row, within 300 seconds.
 7. On a pass, the held-back services start. On a failure, the updater puts the databases and the earlier version back, and the gate runs again.
 
+After an update that worked, only the images of the running version and of the one before it stay on the server. With a second Remit on the same server, every image stays.
+
 `remit status` reports the running version and the last run's outcome. The check also reports both schema versions, the running one and the target's, so you know before installing whether this update migrates the database.
 
 ## When it goes wrong

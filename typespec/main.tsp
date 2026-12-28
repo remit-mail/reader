@@ -1376,6 +1376,9 @@ namespace RemitApi {
 
     @doc("The account to add the sign-in to. Another mailbox is refused.")
     accountId?: UUID;
+
+    @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it. It is saved before the first mail is read. Left out, it changes nothing.")
+    syncMonths?: SyncMonths;
   }
 
   model OAuthStartResponse {
