@@ -133,14 +133,20 @@ const syncCalendarList = async (
 	}
 };
 
-/** Queues every pending change of a calendar again, because its job can be lost. */
+/** A job has given up on a change by then, unless it was lost. */
+const JOB_IS_LOST_MS = 10 * 60 * 1000;
+
+/** Queues the pending changes of a calendar again whose job was lost. */
 const queuePendingChanges = async (
 	event: SyncCalendarEvent,
 	{ client }: ProcessContext,
 ): Promise<void> => {
 	const push = pushCalendarChange(client.queues.calendar);
 	for (const change of await pendingChangesOf(client, event)) {
-		if (change.calendarId === event.calendarId) await push(change);
+		if (change.calendarId !== event.calendarId) continue;
+		if (change.updatedAt > Date.now() - JOB_IS_LOST_MS) continue;
+		const { changeId } = change.attempt ?? change;
+		await push({ ...change, changeId });
 	}
 };
 
@@ -202,9 +208,8 @@ const syncOneCalendar = async (
 		// Before the read, so no change falls between the two.
 		await askForReports(calendar, ctx, signIn, token);
 	}
-	let followsFullRead = false;
 	while (calendar) {
-		const { remoteCalendarId, syncCursor } = calendar;
+		const { remoteCalendarId } = calendar;
 		const outcome = await readConnectedCalendar(
 			{
 				store: ctx.client.calendarStore,
@@ -219,14 +224,10 @@ const syncOneCalendar = async (
 				// Whoever asked waits for a read at or past that moment, which came
 				// from another clock that may run ahead of this one.
 				now: Math.max(Date.now(), event.timestamp),
-				followsFullRead,
 			},
 			calendar,
 		);
-		const isDone = outcome === "Done";
-		// Once more after a full read, for what changed or was left alone meanwhile.
-		if (isDone && (followsFullRead || syncCursor !== "")) return;
-		followsFullRead ||= isDone;
+		if (outcome === "Done") return;
 		calendar = await findEnabled();
 	}
 };

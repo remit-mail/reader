@@ -14,7 +14,7 @@ import type {
 } from "@remit/data-ports";
 import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
-import { AccountService, CalendarSource } from "@remit/domain-enums";
+import { AccountService } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import type {
 	AccountProvider,
@@ -45,8 +45,8 @@ const subscribedIn = (
 	calendars: readonly CalendarCollectionItem[],
 ): CalendarCollectionItem[] =>
 	calendars.filter(
-		({ source, subscriptionEnabled }) =>
-			source === CalendarSource.Subscribed && subscriptionEnabled,
+		({ subscriptionUrl, subscriptionEnabled }) =>
+			subscriptionUrl !== "" && subscriptionEnabled,
 	);
 
 /** The calendars among these that came with an account's sign-in. */
@@ -54,11 +54,7 @@ export const connectedTo = (
 	accountId: string,
 	calendars: readonly CalendarCollectionItem[],
 ): CalendarCollectionItem[] =>
-	calendars.filter(
-		(calendar) =>
-			calendar.source === CalendarSource.Connected &&
-			calendar.accountId === accountId,
-	);
+	calendars.filter((calendar) => calendar.accountId === accountId);
 
 /**
  * The accounts whose calendars somebody can look at. One without any calendar is

@@ -125,7 +125,7 @@ const account = (): Promise<AccountItem> =>
 	w.client.account.get(w.account.accountId);
 
 const signInState = async () =>
-	toAccountSignIn(await account(), [listed], 0, {
+	toAccountSignIn(await account(), [listed], {
 		settings: [],
 		baseUrl: undefined,
 	})?.state;
@@ -237,7 +237,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 		assert.equal(ended.oauthRefreshTokenHash, undefined);
 		assert.equal(ended.connectionState, before.connectionState);
 		assert.deepEqual(ended.syncedServices, before.syncedServices);
-		assert.deepEqual(await changes(), ["Unconfirmed"]);
+		assert.deepEqual(await changes(), ["PutBack"]);
 		assert.deepEqual(await written(), []);
 
 		const inbox = await w.folder("INBOX");

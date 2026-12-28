@@ -22,7 +22,6 @@ export const lambdaHandler = (
 		localIdentity,
 		sessionPerson: async () => null,
 		client,
-		peopleDirectory: async () => null,
 		connectedApps: async () => null,
 	});
 

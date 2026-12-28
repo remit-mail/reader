@@ -186,8 +186,7 @@ Usage: $PROG <command> [args]
                        session, revokes every session and MCP connection, and
                        stops calendar feeds. Mail and settings are untouched.
   sign-up on|off       Whether anyone who reaches this server can create an
-                       account. Turn it off once everyone has signed up; the
-                       People page in Settings appears then.
+                       account. Turn it off once everyone has signed up.
   people enable <email>
                        Let a disabled account sign in again.
   people reset <email> Print a single-use password reset link for an account.
@@ -4324,7 +4323,7 @@ cmd_sign_up() {
 	_su_value=$(switch_value sign-up "$@") || exit 1
 	set_switch sign-up SELF_SIGN_UP_ENABLED "$_su_value"
 	if [ "$1" = "off" ]; then
-		printf "Sign-up is off. Only existing accounts sign in, and the People page is in Settings. Turn it back on with '%s sign-up on'.\n" "$PROG"
+		printf "Sign-up is off. Only existing accounts sign in. Turn it back on with '%s sign-up on'.\n" "$PROG"
 	else
 		printf "Sign-up is on. Anyone who reaches this server can create an account. Turn it off with '%s sign-up off'.\n" "$PROG"
 	fi

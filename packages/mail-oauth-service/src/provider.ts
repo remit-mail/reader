@@ -81,24 +81,14 @@ export interface AccountProvider {
 			calendarId: string,
 			cursor: string,
 		): AsyncIterable<RemoteChange>;
-		/** Null when the provider has no such part. */
-		readPart(
-			token: string,
-			at: PartAddress,
-		): Promise<RemotePart | UnreadablePart | null>;
 		/**
-		 * Looks in the person's own calendar. Also finds an invitation the provider
-		 * hides until it is answered.
+		 * Brings one part of an event from what the person started from to what they
+		 * left. It takes a moment, so only a job calls it.
+		 *
+		 * It changes nothing when somebody was there first. An error means that the
+		 * provider did nothing. Only `AnswerLostError` leaves that open.
 		 */
-		findInvitation(
-			token: string,
-			icalUid: string,
-			recurrenceId: string,
-		): Promise<RemotePart | UnreadablePart | null>;
-		/** The `writtenBy` that a part had when the calendar store kept this text of it. */
-		writtenByOf(icalData: string): RemotePart["writtenBy"];
-		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
-		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
+		save(token: string, change: RemoteSave): Promise<RemoteSaveResult>;
 		/**
 		 * Asks the provider to call an address at every change in a calendar. Null
 		 * when it can't do that for this one.
@@ -209,13 +199,6 @@ export interface RemotePart {
 	icalData: string;
 	/** Guards a write: the provider refuses one that names an older version. */
 	version: string;
-	/** When it last changed, by the provider's clock. Left out when that isn't known. */
-	changedAt?: number;
-	/**
-	 * The id of the last write of each `writer` that landed on this part. On a
-	 * shared calendar several people can use remit.
-	 */
-	writtenBy: Readonly<Record<string, string>>;
 	/** The provider's own copy. The core never looks inside or stores it. */
 	original: unknown;
 }
@@ -236,55 +219,33 @@ export type RemoteChange =
 	/** Comes last too, maybe after some parts. The whole calendar has to be read. */
 	| { kind: "CursorExpired" };
 
-/** A field a person changed. Each guest counts as one of its own. */
-export type EventField =
-	| {
-			kind:
-				| "Summary"
-				| "Description"
-				| "Location"
-				| "Start"
-				| "End"
-				| "RecurrenceRule"
-				| "Status"
-				| "Transparency";
-	  }
-	| { kind: "Guest"; email: string };
-
-/** Goes on the event, beside those of other writers. */
-export interface WriteSignature {
-	writer: string;
-	writeId: string;
+/** What a person did to one part of an event. */
+export interface RemoteSave {
+	/**
+	 * Without an `eventId` it is the answer to an invitation that Remit has no
+	 * event of. The provider looks that up by the UID in the text.
+	 */
+	at: PartAddress;
+	/** What the person started from. Empty for a new event. */
+	was: string;
+	/** What they left. Empty for a delete. */
+	icalData: string;
+	/** An earlier try got no answer. Then this one only looks, and sends nothing. */
+	sentBefore: boolean;
 }
 
-export type RemoteWrite = WriteSignature &
+export type RemoteSaveResult =
+	/** What the provider has now. Null when it has no such event or date. */
+	| { kind: "Saved"; part: RemotePart | null }
 	/**
-	 * Leaves the guests out: they follow in a `Save`, which has a version. The
-	 * `eventId` has the same form for every provider: 32 hex digits. When a
-	 * deleted event still holds it, that is `deleted`, and the new event takes its
-	 * place. `Gone` then means that the provider can't do that.
+	 * Why the provider keeps its own version, in words a person can read. `part` is
+	 * that version when it was read, and null when the provider has none.
 	 */
-	(
-		| {
-				kind: "Create";
-				at: PartAddress;
-				icalData: string;
-				deleted: RemotePart | null;
-		  }
-		| {
-				kind: "Save";
-				read: RemotePart;
-				icalData: string;
-				changed: EventField[];
-		  }
-		/** Leaves its id on the event too, so a delete that somebody undid still shows. */
-		| { kind: "Delete"; read: RemotePart }
-	);
+	| { kind: "Refused"; reason: string; part?: RemotePart | null };
 
-export type RemoteWriteResult =
-	| { kind: "Written"; part: RemotePart }
-	| { kind: "AlreadyThere" }
-	| { kind: "Stale" }
-	/** The part isn't there any more. A delete that lands gives this too. */
-	| { kind: "Gone" }
-	| { kind: "Refused"; reason: string };
+/** The provider didn't answer a request that can have done its work. */
+export class AnswerLostError extends Error {
+	constructor(cause: unknown) {
+		super("the provider didn't answer", { cause });
+	}
+}

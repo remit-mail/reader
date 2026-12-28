@@ -4,7 +4,6 @@ import {
 	toUtcIso,
 } from "@remit/calendar-service";
 import type {
-	AccountProvider,
 	PartAddress,
 	RemoteCalendar,
 	RemoteChange,
@@ -74,7 +73,6 @@ const CANCELLED_FIELDS = [
 	"status",
 	"recurringEventId",
 	"originalStartTime",
-	"extendedProperties",
 	"updated",
 ];
 
@@ -161,12 +159,7 @@ const originalStartsOf = (
  * The reading half of Google's calendar part. A call that Google refuses throws
  * `GoogleError`.
  */
-export const googleCalendarReader = (
-	call = googleCaller(),
-): Pick<
-	NonNullable<AccountProvider["calendar"]>,
-	"listCalendars" | "readChanges" | "readPart" | "findInvitation"
-> => {
+export const googleCalendarReader = (call = googleCaller()) => {
 	/** Every page asks with the same parameters, because Google wants that. */
 	async function* pages<T extends Page>(
 		token: string,
@@ -304,43 +297,25 @@ export const googleCalendarReader = (
 		return null;
 	};
 
+	/** The event of an invitation, also when Google hides it until it is answered. */
 	const findInvitation = async (
 		token: string,
 		icalUid: string,
-		recurrenceId: string,
 	): Promise<RemotePart | UnreadablePart | null> => {
 		// Its real id, because the translation needs that.
 		const { id: calendarId } = await call<{ id: string }>(token, {
 			path: [...CALENDARS, "primary"],
 		});
-		const calendar = { calendarId, timeZone: "" };
-		const events: ListedEvent[] = [];
-		for await (const page of pages<EventPage>(token, eventsOf(calendarId), {
-			iCalUID: icalUid,
-			showHiddenInvitations: "true",
-		})) {
-			calendar.timeZone = page.timeZone;
-			events.push(...page.items);
+		const query = { iCalUID: icalUid, showHiddenInvitations: "true" };
+		const list = pages<EventPage>(token, eventsOf(calendarId), query);
+		for await (const { items, timeZone } of list) {
+			const whole = items.find((event) => event.recurringEventId === undefined);
+			if (whole) return readEvent(whole, { calendarId, timeZone });
 		}
-		const whole = events.find(
-			({ recurringEventId }) => recurringEventId === undefined,
-		);
-		if (recurrenceId === "") return whole ? readEvent(whole, calendar) : null;
-		if (whole?.recurrence) {
-			return readPart(token, { calendarId, eventId: whole.id, recurrenceId });
-		}
-		let unreadable: UnreadablePart | null = null;
-		for (const event of events) {
-			const date = await readEvent(event, calendar, event.recurringEventId);
-			if (date.state === "Unreadable") {
-				// Its series isn't here, so the address is its own.
-				unreadable = { ...date, at: { ...date.at, eventId: event.id } };
-			} else if (date.at.recurrenceId === recurrenceId) {
-				return readEvent(event, calendar);
-			}
-		}
-		return unreadable;
+		return null;
 	};
 
 	return { listCalendars, readChanges, readPart, findInvitation };
 };
+
+export type GoogleReader = ReturnType<typeof googleCalendarReader>;

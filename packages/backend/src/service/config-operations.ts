@@ -91,9 +91,6 @@ export const getConfigFor = async (
 	const importsRead = startRead(
 		client.configImport.listByAccountConfig(accountConfigId),
 	);
-	const openChangesRead = startRead(
-		client.calendarStore.repos.calendarChange.countByAccount(accountConfigId),
-	);
 	const providersRead = startRead(client.providers());
 	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
@@ -143,7 +140,6 @@ export const getConfigFor = async (
 	// read rather than a route of its own, so nothing has to poll for it.
 	const pendingImport = pendingImportOf(await importsRead);
 
-	const openChanges = await openChangesRead;
 	const baseUrl = serviceAddressOf(resolveClassification(allSettings));
 	return {
 		accountConfig: toAccountConfigResponse(accountConfig),
@@ -159,7 +155,7 @@ export const getConfigFor = async (
 					appointmentsByAccount.get(acc.accountId) ?? new Map(),
 					mailboxesByAccount.get(acc.accountId) ?? [],
 				),
-				toAccountSignIn(acc, listed, openChanges.get(acc.accountId) ?? 0, {
+				toAccountSignIn(acc, listed, {
 					settings: allSettings,
 					baseUrl,
 				}),
