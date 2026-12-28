@@ -78,7 +78,8 @@ test.describe("An account at Microsoft", () => {
 
 		await signIn(page);
 
-		await page.waitForURL("**/mail**", { timeout: 30_000 });
+		// With a calendar the app opens that.
+		await page.waitForURL("**/calendar/**", { timeout: 30_000 });
 		const [account, ...more] = await accountsAtMicrosoft();
 		expect(more).toEqual([]);
 		expect(account?.syncedServices).toEqual(["Mail", "Calendar"]);
@@ -141,7 +142,7 @@ test.describe("An account at Microsoft", () => {
 
 		await signIn(page);
 
-		await page.waitForURL("**/mail**", { timeout: 30_000 });
+		await page.waitForURL("**/calendar/**", { timeout: 30_000 });
 		expect(
 			(await accountsAtMicrosoft()).map(({ accountId }) => accountId),
 		).toEqual([before.accountId]);
