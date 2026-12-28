@@ -7,7 +7,7 @@
 
 import { Readable, type Transform } from "node:stream";
 import { MessageSystemFlag } from "@remit/domain-enums";
-import type { ImapFlow, StatusQuery } from "imapflow";
+import type { ImapFlow, StatusObject, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { extractListId } from "./filters/list-id.js";
 import { statusOrThrow } from "./mailbox-status.js";
@@ -25,6 +25,7 @@ import type {
 	ImapMailboxStatus,
 	ImapMessage,
 	ImapNamespaces,
+	ImapStatusReply,
 	MailboxStatusRead,
 	MailCredentials,
 	UidSet,
@@ -206,6 +207,24 @@ interface ImapExec {
 interface ImapReader {
 	streamer: Transform;
 }
+
+const SYNC_STATUS = {
+	messages: true,
+	recent: true,
+	unseen: true,
+	uidNext: true,
+	uidValidity: true,
+	highestModseq: true,
+} satisfies StatusQuery;
+
+const toStatusReply = (status: StatusObject): ImapStatusReply => ({
+	messages: status.messages ?? 0,
+	recent: status.recent ?? 0,
+	unseen: status.unseen ?? 0,
+	uidNext: status.uidNext ?? 0,
+	uidValidity: Number(status.uidValidity ?? 0),
+	highestModseq: (status.highestModseq ?? 0n).toString(),
+});
 
 const boundAddressLists = (client: ImapFlow, bound: AddressListBound): void => {
 	const { streamer } = client as unknown as ImapReader;
@@ -1554,27 +1573,45 @@ export class ImapFlowConnection {
 	readMailboxStatus = async (
 		mailboxPath: string,
 	): Promise<MailboxStatusRead> => {
-		const status = await this.queryStatus(mailboxPath, {
-			messages: true,
-			recent: true,
-			unseen: true,
-			uidNext: true,
-			uidValidity: true,
-			highestModseq: true,
-		});
+		const status = await this.queryStatus(mailboxPath, SYNC_STATUS);
 		if (status === false) return { outcome: "Refused" };
+		return { outcome: "Read", status: toStatusReply(status) };
+	};
 
-		return {
-			outcome: "Read",
-			status: {
-				messages: status.messages ?? 0,
-				recent: status.recent ?? 0,
-				unseen: status.unseen ?? 0,
-				uidNext: status.uidNext ?? 0,
-				uidValidity: Number(status.uidValidity ?? 0),
-				highestModseq: (status.highestModseq ?? 0n).toString(),
-			},
-		};
+	readListedStatuses = async (): Promise<Map<string, ImapStatusReply>> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client) {
+			throw new Error("Not connected to IMAP server");
+		}
+
+		const { capabilities } = client;
+		if (!capabilities.has("LIST-STATUS")) return new Map();
+		const hasModseq =
+			capabilities.has("CONDSTORE") || capabilities.has("QRESYNC");
+
+		const statuses = new Map<string, ImapStatusReply>();
+		for (const { path, status } of await client.list({
+			statusQuery: SYNC_STATUS,
+		})) {
+			// As in `queryStatus`: the answer for the open folder can be old.
+			if (path === this.currentMailbox) continue;
+			// The server leaves out what it can't read, and a value that is
+			// missing would read as 0.
+			if (
+				!status ||
+				status.messages === undefined ||
+				status.unseen === undefined ||
+				status.uidNext === undefined ||
+				status.uidValidity === undefined ||
+				(hasModseq && status.highestModseq === undefined)
+			) {
+				continue;
+			}
+			statuses.set(path, toStatusReply(status));
+		}
+		return statuses;
 	};
 
 	/**

@@ -506,6 +506,13 @@ export interface IImapConnection {
 	 * several folders at once, so this opens none and leaves `deletedCount` out.
 	 */
 	readMailboxStatus(mailboxPath: string): Promise<MailboxStatusRead>;
+	/**
+	 * The status of the folders, by path, all from one command (LIST-STATUS, RFC
+	 * 5819). Empty on a server without it. A folder that is missing here can be
+	 * there all the same: only `readMailboxStatus` tells whether it was refused or
+	 * is gone.
+	 */
+	readListedStatuses(): Promise<Map<string, ImapStatusReply>>;
 	/** Read which folder the path names, for a caller about to delete it. */
 	readFolderIdentity(mailboxPath: string): Promise<FolderIdentityRead>;
 	/**

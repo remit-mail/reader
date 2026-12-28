@@ -695,6 +695,69 @@ describe("ImapFlowConnection.getMailboxStatus", () => {
 	});
 });
 
+describe("ImapFlowConnection.readListedStatuses", () => {
+	const status = {
+		messages: 3,
+		recent: 0,
+		unseen: 1,
+		uidNext: 9,
+		uidValidity: 7n,
+		highestModseq: 12n,
+	};
+	const without = (key: keyof typeof status) => ({
+		...status,
+		[key]: undefined,
+	});
+	const listing = (capabilities: string[], listed: unknown[]) =>
+		buildConnectionWithClient({
+			usable: true,
+			capabilities: new Map(capabilities.map((name) => [name, true])),
+			mailbox: false,
+			mailboxOpen: async (path: string) => fakeMailbox(path, 3),
+			list: async () => listed,
+		});
+
+	it("gives only complete answers, and none for the open folder", async () => {
+		const connection = listing(
+			["LIST-STATUS", "CONDSTORE"],
+			[
+				{ path: "INBOX", status },
+				{ path: "Open", status },
+				{ path: "Refused" },
+				{ path: "Failed", status: false },
+				{ path: "No count", status: without("messages") },
+				{ path: "No unread", status: without("unseen") },
+				{ path: "No next UID", status: without("uidNext") },
+				{ path: "No UIDVALIDITY", status: without("uidValidity") },
+				{ path: "No counter", status: without("highestModseq") },
+			],
+		);
+		await connection.openBox("Open");
+
+		assert.deepEqual(
+			[...(await connection.readListedStatuses())],
+			[["INBOX", { ...status, uidValidity: 7, highestModseq: "12" }]],
+		);
+	});
+
+	it("takes an answer without a change counter from a server that has none", async () => {
+		const connection = listing(
+			["LIST-STATUS"],
+			[{ path: "INBOX", status: without("highestModseq") }],
+		);
+
+		const statuses = await connection.readListedStatuses();
+
+		assert.equal(statuses.get("INBOX")?.highestModseq, "0");
+	});
+
+	it("asks nothing of a server without LIST-STATUS", async () => {
+		const connection = listing(["CONDSTORE"], [{ path: "INBOX", status }]);
+
+		assert.equal((await connection.readListedStatuses()).size, 0);
+	});
+});
+
 describe("ImapFlowConnection.readFolderIdentity", () => {
 	const answers = [
 		{
