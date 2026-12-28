@@ -1,6 +1,5 @@
 import type {
 	AccountExportRequestResponse,
-	AccountOpenChangesResponse,
 	CreateExportResponse,
 	DeleteAccountConfigResponse,
 	DeleteMeInput,
@@ -16,7 +15,6 @@ import {
 	listQuarantineFor,
 	listVipSuggestionsFor,
 } from "../service/me-operations.js";
-import { listAllOpenChangesFor } from "../service/open-changes.js";
 import type { QueueName } from "../service/queues.js";
 import type {
 	HandlerContext,
@@ -75,11 +73,6 @@ export const MeOperations = {
 			message: "Account deletion initiated",
 		};
 	},
-	MeOperations_listMyOpenChanges: async (
-		_context: Context,
-		ctx: HandlerContext,
-	): Promise<AccountOpenChangesResponse> =>
-		listAllOpenChangesFor(ctx.client, ctx.identity.accountConfigId),
 	MeOperations_createExport: async (
 		_context: Context,
 		ctx: HandlerContext<"accountFanout">,

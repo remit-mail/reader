@@ -6,10 +6,10 @@ import type {
 import {
 	CALENDAR_WORK,
 	type CalendarFeedFetcher,
+	type CalendarKind,
 	CalendarWork,
-	DEFAULT_CALENDAR_URL_SEGMENT,
-	isConnected,
 	isResolvableZone,
+	kindOf,
 	prepareCalendarObject,
 	provisionDefaultCalendar,
 	provisionTaskCalendar,
@@ -38,11 +38,7 @@ import {
 	ensureAccountConfig,
 } from "@remit/data-ports/account-config";
 import { normalizeCalendarUrlSegment } from "@remit/data-ports/id";
-import {
-	AccountService,
-	CalendarComponentSet,
-	CalendarSource,
-} from "@remit/domain-enums";
+import { CalendarComponentSet, CalendarSource } from "@remit/domain-enums";
 import { defaultErrorCode } from "../error.js";
 import {
 	requestCalendarRefresh,
@@ -239,19 +235,17 @@ export const findCalendarFor = async (
 export const turnedOnOf = (
 	accounts: readonly AccountItem[],
 	collections: CalendarCollectionItem[],
-): CalendarCollectionItem[] => {
-	const syncing = new Set(
-		accounts
-			.filter(({ syncedServices }) =>
-				syncedServices.includes(AccountService.Calendar),
-			)
-			.map(({ accountId }) => accountId),
-	);
-	return collections.filter(
-		(collection) =>
-			!isConnected(collection) ||
-			(collection.subscriptionEnabled && syncing.has(collection.accountId)),
-	);
+): CalendarCollectionItem[] =>
+	collections.filter((one) => kindOf(one).isOn(one, accounts));
+
+export const refuseStep = (
+	calendar: CalendarCollectionItem,
+	step: keyof CalendarKind["refuses"],
+): CalendarOutcome<never> | null => {
+	const refusal = kindOf(calendar).refuses[step];
+	return refusal
+		? refuseCalendar(refusal.code, `"${calendar.displayName}" ${refusal.why}`)
+		: null;
 };
 
 /**
@@ -265,8 +259,6 @@ export const findWritableCalendarFor = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 	calendarId: string,
-	/** Dropping a change writes nothing at the provider, so it needs no right to. */
-	{ alsoReadOnly = false } = {},
 ): Promise<CalendarOutcome<CalendarCollectionItem>> => {
 	const found = await findCalendarFor(deps, accountConfigId, calendarId);
 	if (!found.ok) return found;
@@ -276,17 +268,11 @@ export const findWritableCalendarFor = async (
 			`"${found.value.displayName}" holds tasks, so an event cannot be written into it`,
 		);
 	}
-	if (found.value.source === CalendarSource.Subscribed) {
+	const closedWhy = kindOf(found.value).closedWhy(found.value);
+	if (closedWhy) {
 		return refuseCalendar(
 			"ReadOnlyCalendar",
-			`"${found.value.displayName}" is subscribed to a feed and is read-only — change the event where the feed comes from`,
-		);
-	}
-	if (!isConnected(found.value)) return found;
-	if (found.value.readOnly && !alsoReadOnly) {
-		return refuseCalendar(
-			"ReadOnlyCalendar",
-			`you can look at "${found.value.displayName}", but not change it`,
+			`"${found.value.displayName}" ${closedWhy}`,
 		);
 	}
 	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
@@ -445,19 +431,8 @@ export const deleteCalendarFor = async (
 ): Promise<CalendarOutcome<null>> => {
 	const collection = await findCalendarFor(deps, accountConfigId, calendarId);
 	if (!collection.ok) return collection;
-	if (collection.value.source === CalendarSource.Default) {
-		return refuseCalendar(
-			"DefaultCalendarUndeletable",
-			`"${DEFAULT_CALENDAR_URL_SEGMENT}" is the calendar this account files events into and cannot be removed`,
-		);
-	}
-
-	if (collection.value.source === CalendarSource.Connected) {
-		return refuseCalendar(
-			"ConnectedCalendar",
-			`"${collection.value.displayName}" is a calendar of a connected account and cannot be removed — turn it off instead`,
-		);
-	}
+	const refused = refuseStep(collection.value, "Delete");
+	if (refused) return refused;
 
 	await deps.calendarStore.commit([
 		{ kind: "DeleteCollection", accountConfigId, calendarId },
@@ -505,37 +480,20 @@ export const updateCalendarFor = async (
 	if (!current.ok) return current;
 
 	const patch = pickCalendarUpdate(body);
-	if (
-		patch.subscriptionEnabled !== undefined &&
-		current.value.source !== CalendarSource.Subscribed &&
-		current.value.source !== CalendarSource.Connected
-	) {
-		return refuseCalendar(
-			"NotSubscribed",
-			`"${current.value.displayName}" is not subscribed to a feed, so there is no refresh to turn on or off`,
-		);
-	}
 	if (patch.timezone !== undefined) {
 		const timezone = readCollectionTimezone(patch.timezone);
 		if (!timezone.ok) return timezone;
 		patch.timezone = timezone.value;
 	}
-	// The next refresh reads the feed in full, whether it changed or not. The
-	// cursor of a connected calendar is its provider's, and stays.
-	if (
-		patch.subscriptionEnabled !== undefined &&
-		current.value.source === CalendarSource.Subscribed
-	) {
-		patch.syncCursor = "";
-	}
 	const rezone =
 		patch.timezone !== undefined && patch.timezone !== current.value.timezone;
-	if (rezone && isConnected(current.value)) {
-		return refuseCalendar(
-			"ConnectedCalendar",
-			`"${current.value.displayName}" is a calendar of a connected account, so its time zone is the one its provider gives it`,
-		);
-	}
+	const refused =
+		(patch.subscriptionEnabled !== undefined &&
+			refuseStep(current.value, "TurnOff")) ||
+		(rezone && refuseStep(current.value, "Rezone"));
+	if (refused) return refused;
+	// The next read brings all of it, whether it changed or not.
+	if (patch.subscriptionEnabled !== undefined) patch.syncCursor = "";
 
 	const { repos } = deps.calendarStore;
 	const rewrites: CalendarWrite[] = [];
@@ -658,7 +616,7 @@ export const CalendarDetailOperations: Record<
 				? notFound(updated.error.message)
 				: badRequest(updated.error);
 		}
-		if (body.subscriptionEnabled && isConnected(updated.value)) {
+		if (body.subscriptionEnabled && updated.value.accountId !== "") {
 			await requestCalendarSync(ctx.client.queues.calendar, {
 				accountId: updated.value.accountId,
 				accountConfigId,

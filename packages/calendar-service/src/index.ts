@@ -17,21 +17,12 @@ export {
 	readRecurrenceRule,
 } from "./build.js";
 export {
-	changedAtProvider,
-	compareEventVersions,
-	type EventVersions,
-	type FieldComparison,
-	type FieldOutcome,
-} from "./compare.js";
-export {
-	type ConnectedUndo,
-	calendarAsAccount,
-	describeChange,
-	isConnected,
-	organizedElsewhere,
+	atProvider,
+	eventWrite,
 	planConnectedEdit,
-	planConnectedUndo,
-	selfIn,
+	putAtProvider,
+	putChange,
+	type StoredEvent,
 } from "./connected.js";
 export { correctCalendarSuggestion } from "./correct.js";
 export type {
@@ -83,6 +74,13 @@ export {
 	shapeShortenedSeries,
 } from "./invitations.js";
 export {
+	type CalendarKind,
+	kindOf,
+	organizedElsewhere,
+	organizersOf,
+	selfIn,
+} from "./kinds.js";
+export {
 	type ParsedCalendar,
 	parseCalendar,
 	parseEventPart,
@@ -109,8 +107,6 @@ export {
 	keepEventDates,
 	type MergedEvent,
 	mergeEventParts,
-	withoutGuests,
-	withProviderFieldsOf,
 } from "./provider-event.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
@@ -136,12 +132,6 @@ export {
 	replyOvertakes,
 } from "./reply.js";
 export {
-	type ConnectedAnswer,
-	planConnectedAnswer,
-	shownPartOf,
-	versionOfPerson,
-} from "./resolve.js";
-export {
 	isAboutOneDate,
 	messageSubjectOf,
 	saysTheSame,
@@ -163,6 +153,7 @@ export {
 export {
 	applyScopedDelete,
 	applyScopedUpdate,
+	eventPartOf,
 	findOccurrence,
 	followingUidOf,
 	followingUidPrefix,

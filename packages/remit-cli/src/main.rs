@@ -19,10 +19,10 @@ mod tidy;
 mod upgrade;
 mod writing;
 
-use api::client::{ExportConfig, GetConfig, GetMailbox, ListAccountOpenChanges};
+use api::client::{ExportConfig, GetConfig, GetMailbox};
 use api::http::{Client, Error, Operation, Reply};
 use api::runtime::visible;
-use api::types::{AccountOpenChange, Uuid};
+use api::types::Uuid;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use clap_complete::Shell;
@@ -308,7 +308,7 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         let Some(confirmation) = confirmation(&session, command, arguments)? else {
             return run(arguments);
         };
-        let typed = with_confirmation(std::env::args_os(), command.name.len(), confirmation);
+        let typed = with_confirmation(std::env::args_os(), command.name.len(), &confirmation);
         let matches = self::command().get_matches_from(typed);
         let (_, arguments) = api::cli::find(&matches).expect("it is the same command");
         return run(arguments);
@@ -336,13 +336,13 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
 /// What the server wants to hear before it erases something for good. A person sees it above
 /// the question that the command asks, and `--force` only skips that question: when it is no
 /// longer right, the server refuses.
-/// A mail account can need a second one, for its open calendar changes.
 fn confirmation(
     session: &Session,
     command: &api::cli::Command,
     arguments: &ArgMatches,
-) -> Result<Option<Confirmation>, Failure> {
-    let value = |name| arguments.get_one::<Value>(name);
+) -> Result<Option<String>, Failure> {
+    // Not every command has each of these options.
+    let value = |name| arguments.try_get_one::<Value>(name).ok().flatten();
     let text = |name| value(name).and_then(Value::as_str).unwrap_or_default();
     let is_erasing = matches!(
         command.name,
@@ -354,7 +354,7 @@ fn confirmation(
     let is_folder = command.name[0] == "folders";
     let is_on = |permanent: Option<&Value>| permanent == Some(&Value::Bool(true));
     if is_folder && !is_on(value("permanent")) {
-        return Ok(Some(Confirmation::of("0".to_owned())));
+        return Ok(Some("0".to_owned()));
     }
     // Nobody can answer, so the command stops at its question by itself.
     if !arguments.get_flag("force") && !mail::can_ask() {
@@ -413,70 +413,24 @@ fn confirmation(
             let Some(account) = accounts.find(|account| account.account_id.0 == id) else {
                 return Err(format!("You have no mail account with the id {id}.").into());
             };
-            let is_open = account
-                .sign_in
-                .is_some_and(|sign_in| sign_in.open_changes > 0);
-            let open = is_open.then(|| {
-                let changes = wait(client.send(&ListAccountOpenChanges {
-                    account_id: Uuid(id.to_owned()),
-                }));
-                changes.map_err(|error| session.explain(error))
-            });
-            let open = open.transpose()?;
-            let lost = open
-                .as_ref()
-                .map_or_else(String::new, |open| lost(&open.items));
-            let changes = open.map(|open| open.confirmation);
             if command.name[1] == "remove-sign-in" {
                 eprintln!(
                     "This takes the sign-in off {}, and its connected calendars from remit. \
-                     The calendars at the provider and the mail stay.{lost}",
+                     The calendars at the provider and the mail stay.",
                     visible(&account.email)
                 );
-                let nothing = || "0".to_owned();
-                return Ok(Some(Confirmation::of(changes.unwrap_or_else(nothing))));
+                return Ok(None);
             }
             eprintln!(
                 "This removes {} from remit, and erases its drafts and the mail that waits to be \
-                 sent for good. The mail and the calendars at the provider stay.{lost}",
+                 sent for good. The mail and the calendars at the provider stay.",
                 visible(&account.email)
             );
-            // The server still checks the one that was typed.
-            let is_typed = value("changes-confirmation").is_some();
-            return Ok(Some(Confirmation {
-                what: account.email,
-                changes: changes.filter(|_| !is_typed),
-            }));
+            return Ok(Some(account.email));
         }
     };
     eprintln!("{what}");
-    Ok(Some(Confirmation::of(confirmation)))
-}
-
-struct Confirmation {
-    what: String,
-    /// For the calendar changes that go with a mail account.
-    changes: Option<String>,
-}
-
-impl Confirmation {
-    fn of(what: String) -> Self {
-        let changes = None;
-        Self { what, changes }
-    }
-}
-
-/// The calendar changes that go for good, below what else a removal does.
-fn lost(changes: &[AccountOpenChange]) -> String {
-    let lines = changes.iter().map(|change| {
-        let title = match visible(&change.summary.0) {
-            title if title.is_empty() => "(no title)".to_owned(),
-            title => title,
-        };
-        format!("\n  {}  {title}", visible(&change.start.0))
-    });
-    let lines: String = lines.collect();
-    format!("\nThese calendar changes may not have reached the provider, and are lost:{lines}")
+    Ok(Some(confirmation))
 }
 
 fn messages(count: impl std::fmt::Display) -> String {
@@ -490,14 +444,10 @@ fn messages(count: impl std::fmt::Display) -> String {
 fn with_confirmation(
     typed: impl Iterator<Item = OsString>,
     words: usize,
-    confirmation: Confirmation,
+    confirmation: &str,
 ) -> Vec<OsString> {
     let mut typed: Vec<_> = typed.collect();
-    let changes = confirmation.changes;
-    let changes = changes.map(|changes| format!("--changes-confirmation={changes}"));
-    let what = format!("--confirmation={}", confirmation.what);
-    let both = std::iter::once(what).chain(changes).map(OsString::from);
-    typed.splice(words + 1..words + 1, both);
+    typed.insert(words + 1, format!("--confirmation={confirmation}").into());
     typed
 }
 
@@ -730,16 +680,11 @@ mod tests {
         let id = "a".repeat(25);
         let typed = ["remit", "accounts", "delete", "--", id.as_str()];
         let typed = typed.iter().map(Into::into);
-        let confirmation = super::Confirmation {
-            what: "-o@remit.test".to_owned(),
-            changes: Some("2-ab".to_owned()),
-        };
-        let typed = super::with_confirmation(typed, 2, confirmation);
+        let typed = super::with_confirmation(typed, 2, "-o@remit.test");
         let matches = super::command().get_matches_from(typed);
         let (_, arguments) = super::api::cli::find(&matches).unwrap();
         for (name, value) in [
             ("confirmation", "-o@remit.test"),
-            ("changes-confirmation", "2-ab"),
             ("account-id", id.as_str()),
         ] {
             let found = arguments.get_one::<serde_json::Value>(name);

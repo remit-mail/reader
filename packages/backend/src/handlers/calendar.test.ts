@@ -1239,7 +1239,7 @@ describe("a subscribed calendar", () => {
 		assert.equal(resumed.value.subscriptionEnabled, true);
 	});
 
-	it("turns a connected calendar off and on, and keeps its cursor", async () => {
+	it("turns a connected calendar off and on, and reads it in full again", async () => {
 		const account = anAccount();
 		await ensureAccountConfig(client.accountConfig, account.accountConfigId);
 		const connected = await client.calendarCollection.createExclusive({
@@ -1265,7 +1265,7 @@ describe("a subscribed calendar", () => {
 			);
 			assert.ok(updated.ok);
 			assert.equal(updated.value.subscriptionEnabled, subscriptionEnabled);
-			assert.equal(updated.value.syncCursor, "from the provider");
+			assert.equal(updated.value.syncCursor, "");
 		}
 	});
 
