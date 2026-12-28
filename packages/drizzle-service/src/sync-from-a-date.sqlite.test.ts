@@ -84,10 +84,10 @@ test("a number of months becomes the day it meant when it was chosen", () => {
 });
 
 test("only accounts that can have lost mail to time read their folders again", () => {
-	const now = Date.now();
+	const now = Date.parse("2026-12-30T00:00:00Z");
 	const app = appWith([
-		["AccountSyncMonths#long-ago", months(12), now - 3 * DAY],
-		["AccountSyncMonths#today", months(12), now - DAY / 2],
+		["AccountSyncMonths#aged", months(12), now - DAY - 1],
+		["AccountSyncMonths#yesterday", months(12), now - DAY],
 		["AccountSyncMonths#all", months(0), now - 3 * DAY],
 	]);
 	const mail = openMemorySqlite();
@@ -113,9 +113,9 @@ test("only accounts that can have lost mail to time read their folders again", (
 			)
 			.run(...columns.map(({ name }) => values[name] ?? 0));
 	};
-	add("read", "long-ago", 8);
-	add("never read", "long-ago", 0);
-	add("today", "today", 8);
+	add("read", "aged", 8);
+	add("never read", "aged", 0);
+	add("yesterday", "yesterday", 8);
 	add("all", "all", 8);
 
 	readAgedMailAgain({ app, mail }, now);
@@ -130,7 +130,7 @@ test("only accounts that can have lost mail to time read their folders again", (
 		[
 			{ id: "read", next: 1, modseq: "0", lowest: 9, highest: 8 },
 			{ id: "never read", next: 1, modseq: "0", lowest: 0, highest: 0 },
-			{ id: "today", next: 9, modseq: "40", lowest: 2, highest: 8 },
+			{ id: "yesterday", next: 9, modseq: "40", lowest: 2, highest: 8 },
 			{ id: "all", next: 9, modseq: "40", lowest: 2, highest: 8 },
 		],
 	);

@@ -1352,7 +1352,7 @@ export class MessageSyncService {
 		const roles = await this.folderRolesFor(accountId, accountConfigId);
 		await this.stopWhenRemoved();
 		const outcome = await this.applySighting(
-			{ mailbox, accountId, accountConfigId, roles },
+			{ mailbox, accountId, accountConfigId, roles, choice: {} },
 			msg,
 			{ kind: "Moved", row },
 			"Rewrite",

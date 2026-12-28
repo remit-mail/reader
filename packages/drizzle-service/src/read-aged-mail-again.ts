@@ -9,7 +9,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * account are read once more from their newest mail down, as after an earlier day.
  *
  * It runs before that migration, which leaves no number behind, so it finds nothing
- * later on. A choice of the last day needs nothing: mail only went after two.
+ * later on. A choice of today or yesterday needs nothing: mail had two days of room, in
+ * whole days of UTC.
  */
 export const readAgedMailAgain = (
 	{ app, mail }: { app: SqliteHandle; mail: SqliteHandle },
@@ -25,7 +26,7 @@ export const readAgedMailAgain = (
 			WHERE name LIKE 'AccountSyncMonths#%' AND json_extract(value, '$.kind') = 'Number'
 				AND json_extract(value, '$.value') > 0 AND updated_at < ?`,
 		)
-		.all(now - DAY_MS) as { accountId: string }[];
+		.all(now - (now % DAY_MS) - DAY_MS) as { accountId: string }[];
 	if (chosen.length === 0) return;
 	mail.sqlite
 		.prepare(
