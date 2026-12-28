@@ -52,18 +52,23 @@ test("a number of months becomes the day it meant when it was chosen", () => {
 				.prepare(
 					"SELECT name, value, created_at AS createdAt, updated_at AS updatedAt FROM account_setting ORDER BY rowid",
 				)
-				.all() as { value: string }[]
+				.all() as { value: string; updatedAt: number }[]
 		).map((row) => ({ ...row, value: JSON.parse(row.value) }));
 
+	const before = Math.floor(Date.now() / 1000) * 1000;
 	applyMigration(app, "app", "20261228073328_sync_from_a_date");
+	const after = Date.now();
 
 	const day = (value: string) => ({ kind: "String", value });
-	assert.deepEqual(rows(), [
-		...cases.map(([at, , date], index) => ({
+	const migrated = rows();
+	const [{ updatedAt }] = migrated;
+	assert.ok(updatedAt >= before && updatedAt <= after);
+	assert.deepEqual(migrated, [
+		...cases.map(([, , date], index) => ({
 			name: `AccountSyncMonths#${index}`,
 			value: day(`${date}T00:00:00+14:00`),
 			createdAt: 7,
-			updatedAt: Date.parse(at),
+			updatedAt,
 		})),
 		{
 			name: "AccountSyncMonths#all",

@@ -480,6 +480,35 @@ describe("the update of an account that had a number of months", () => {
 		await runJobs(w);
 		assert.deepEqual(await uidsIn(w, inbox), [...firstDay, newer]);
 	});
+
+	it("leaves mail that comes back where it is, and files new mail", async (t) => {
+		// The migration takes the time of the database, and no test can set that.
+		const now = Date.now();
+		const chosenAt = now - 90 * DAY_MS;
+		t.mock.timers.enable({ apis: ["Date"], now: chosenAt });
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await fileInto(w, "Invoice", await w.folder("Receipts"));
+		t.mock.timers.setTime(now);
+		const agedOut = deliver(w, "INBOX", 70 * DAY_MS, "Invoice");
+		const known = deliver(w, "INBOX", 0);
+		await choose(w, daysAgo(31));
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), [known]);
+		t.mock.timers.setTime(chosenAt);
+		await chosenBefore(w, 1);
+		t.mock.timers.setTime(now);
+		deliver(w, "INBOX", 0, "Invoice");
+
+		update();
+		await w.client.mailbox.readAgain(w.account.accountId, "NewestDown");
+		await accountSync(w);
+		await runJobs(w);
+		await w.runChanges();
+
+		assert.deepEqual(await uidsIn(w, inbox), [agedOut, known]);
+		assert.deepEqual(w.imap.uids("INBOX"), [agedOut, known]);
+	});
 });
 
 describe("a choice while a batch runs", () => {
