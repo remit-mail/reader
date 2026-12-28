@@ -251,6 +251,33 @@ describe("the services an account syncs", () => {
 		]);
 	});
 
+	it("asks for a sync at once when mail goes off and when it goes on", async () => {
+		const { accountId } = await seedAccount(AccountAuthType.Oauth);
+		await accounts.update(accountId, {
+			provider: madeUpProvider().key,
+			grantedScopes: [AccountService.Mail, AccountService.Calendar],
+		});
+		const asked = async (syncedServices: string[]) => {
+			syncs.sent.length = 0;
+			assert.equal(
+				(await patchServices(accountId, syncedServices)).statusCode,
+				200,
+			);
+			return syncs.sent.map(({ body }) => [
+				body.type,
+				body.accountId,
+				body.explicitRequest,
+			]);
+		};
+		const sync = ["SYNC_MAILBOXES", accountId, true];
+
+		const both = [AccountService.Mail, AccountService.Calendar];
+		assert.deepEqual(await asked(both), []);
+		assert.deepEqual(await asked([AccountService.Calendar]), [sync]);
+		assert.deepEqual(await asked([AccountService.Calendar]), []);
+		assert.deepEqual(await asked(both), [sync]);
+	});
+
 	it("refuses an empty selection and points at deleting the account", async () => {
 		const account = await seedAccount(AccountAuthType.Oauth);
 

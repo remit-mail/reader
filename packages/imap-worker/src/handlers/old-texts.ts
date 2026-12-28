@@ -5,7 +5,7 @@ import {
 	isAccountReauthRequired,
 	isMailSyncDisabled,
 	isUnsyncableHost,
-	stopWhenRemoved,
+	stopWhenOff,
 } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
@@ -69,7 +69,7 @@ export const askForOldTexts = async (
 
 	const { mailboxId } = first;
 	const mails = missing.filter((mail) => mail.mailboxId === mailboxId);
-	await stopWhenRemoved(client.account, account)();
+	await stopWhenOff(client.account, account)();
 	const isFirst = await client.mailboxLock.tryAcquireLock(
 		mailboxId,
 		OLD_TEXTS_PENDING,

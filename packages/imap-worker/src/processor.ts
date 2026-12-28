@@ -1,4 +1,4 @@
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import { isSyncStopped } from "@remit/data-ports/errors";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
@@ -38,10 +38,10 @@ export const processEvent = async (
 	}
 	await handleEvent(event, ctx, receiveCount, deliveryLimit).catch(
 		(error: unknown) => {
-			if (!(error instanceof AccountRemovedError)) throw error;
+			if (!isSyncStopped(error)) throw error;
 			ctx.log.warn(
 				{ accountId: event.accountId, eventType: event.type },
-				"Stopped a sync: its account was removed while it ran",
+				"Stopped a sync: its account was removed or its mail was switched off",
 			);
 		},
 	);

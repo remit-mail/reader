@@ -1,4 +1,4 @@
-import { isNotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError, isSyncStopped } from "@remit/data-ports/errors";
 import {
 	BodySyncService,
 	guardConnectionCursor,
@@ -14,7 +14,11 @@ import {
 	storageUntilRemoved,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
-import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
+import {
+	isAccountDeleted,
+	isMailSyncDisabled,
+	stopWhenOff,
+} from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
@@ -74,8 +78,8 @@ export const syncMessageBody = async (
 	if (!event.isOldMail) return fetchTexts(event, ctx, receiveCount);
 
 	await fetchTexts(event, ctx, receiveCount).catch(async (error: unknown) => {
-		// The queue has no more tries, so the next account sync goes on.
-		if (receiveCount >= ctx.config.attempts.body) {
+		// The queue doesn't try this job again, so the next account sync goes on.
+		if (receiveCount >= ctx.config.attempts.body || isSyncStopped(error)) {
 			await endOldTextsJob(ctx, event);
 		}
 		throw error;
@@ -141,11 +145,11 @@ const fetchTexts = async (
 		throw new Error(`Account ${accountId} not found`);
 	}
 
-	if (isAccountDeleted(account, log)) {
+	if (isAccountDeleted(account, log) || isMailSyncDisabled(account, log)) {
 		return;
 	}
 
-	const stop = stopWhenRemoved(accountService, account);
+	const stop = stopWhenOff(accountService, account);
 	const storage = storageUntilRemoved(files, accountService, stop);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
