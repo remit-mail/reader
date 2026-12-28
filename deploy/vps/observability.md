@@ -308,38 +308,21 @@ On those two queues the later jobs of the account wait for it, so there a job
 that fails for the first time is tried again after 1 minute, and after that every
 5 minutes. `remit update` installs
 the release's `queues.json` and starts the queue on it, so a changed limit is
-live after the update. The first start of each release does the redrive below
-once for each of its DLQs, so work a fixed bug stranded gets another try with no
-command run. Whatever fails again stays in the DLQ
-until an operator looks at it or the next release.
+live after the update.
 
 `remit doctor` reports a non-empty dead-letter queue by name, across all of
 them, and exits non-zero. Per-queue depth, rather than the total, is
 `remit_queue_messages{queue,role}`.
 
-Once the cause is fixed, `remit redrive <dlq>` moves everything on that
-dead-letter queue back to the queue it came from, each message with a fresh
-retry budget; whatever fails again lands back on it. It redrives five:
+Nothing runs a dead letter again, and there is no command for it. Remit asks for
+mail, texts and calendars anew on its own. A change that a person made and that
+failed shows as failed in the app, and they make it again. So read what a dead
+letter says, fix the cause, and purge the queue: until then `remit doctor` stays
+degraded.
 
-| Dead-letter queue | Why a replay is safe |
-| --- | --- |
-| `remit-body-dlq` | A stored body is skipped, and a message that has left the folder is not fetched there. |
-| `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. A read of a calendar comes through here too. It starts from what is stored, and does nothing for a calendar that is gone or off. |
-| `remit-message-mgmt-dlq` | The copy of a sent mail is filed once, and a change of a calendar that has ended is not sent again. |
-| `remit-mailbox-mgmt-dlq` | A folder change re-reads the folder's row and does nothing once the folder no longer waits for it. |
-| `remit-mailboxes-dlq.fifo` | The same, and only the folder changes move: a create, rename or delete. |
-
-The other jobs on `remit-mailboxes-dlq.fifo` stay there. Remit starts folder
-syncs and the jobs for single mails anew on its own. A read or star change goes
-back to what the mail server has after an hour. A mail that was not erased is
-listed again, and the person asks for it again. So purge what is left with
-`PurgeQueue`, after the redrive.
-
-A create, rename or delete whose message is on one of the last two also ends by
-itself. A folder sync finishes a create or rename that did happen on the mail
-server. After an hour the folder shows that its change failed, and the person can
-ask again. Sending the message again then does nothing. A folder change that
-failed for good is on neither: the folder shows the reason.
+One kind needs a look before you purge it. `remit-account-fanout-dlq` and
+`remit-account-finalize-dlq` can hold the removal of an account, which nothing
+finishes by itself once it is there.
 
 `remit-smtp-dlq` empties itself: the smtp-worker reads it and settles each
 message in the Outbox, as not sent or as possibly delivered, and sends nothing.
@@ -347,14 +330,7 @@ A message it can't settle in three tries moves to `remit-smtp-dlq-dlq` and stays
 there, where `remit doctor` reports it. The limit on `remit-smtp-dlq` is 6,
 because the count goes on from the three deliveries on `remit-smtp`. The
 smtp-worker's log says why it failed, and until it is settled its mail can stay
-on "Sending…" or "Queued" in the Outbox. A redrive of either queue is refused,
-because a replay could deliver mail the user stopped expecting.
-`remit-messages-dlq.fifo` is refused too: the scheduler queues a fresh sync for
-every folder, so purge it with `PurgeQueue`.
-
-```bash
-remit redrive remit-body-dlq
-```
+on "Sending…" or "Queued" in the Outbox.
 
 To look at a message, discard one or purge a queue, use SQS directly:
 `ReceiveMessage` on the `-dlq` queue for the body, `DeleteMessage` to discard
