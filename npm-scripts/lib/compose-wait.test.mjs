@@ -71,6 +71,22 @@ const WAITED_STACKS = [
 		from: DEPLOY,
 		files: ["docker-compose.sqlite.yml"],
 	},
+	{
+		name: "the way to the testing stage (stage.yml)",
+		env: () =>
+			[
+				"HOST",
+				"ACCESS_CLIENT_ID",
+				"ACCESS_CLIENT_SECRET",
+				"IMAP_HOST",
+				"MAILPIT_HOST",
+			]
+				.map((key) => `STAGE_${key}=x`)
+				.join("\n"),
+		envFile: ".env",
+		from: join(ROOT, "packages/e2e/stage"),
+		files: ["docker-compose.yml"],
+	},
 ];
 
 // Where those live. Another `--wait` added anywhere fails the inventory
@@ -80,6 +96,7 @@ const WAIT_CALLERS = [
 	"npm-scripts/e2e-dev-up.sh",
 	"package.json",
 	"deploy/vps/remit",
+	".github/workflows/stage.yml",
 ];
 
 // Resolved in a sandbox holding the compose files and one env file, because

@@ -19,6 +19,7 @@ import type {
 	RemitImapUpdateCalendarEventInput,
 } from "@remit/api-http-client";
 import { baseUrl } from "./env.js";
+import { rememberLogin } from "./state.js";
 
 export interface Credentials {
 	email: string;
@@ -375,6 +376,7 @@ export const signUp = async (credentials: Credentials): Promise<string> => {
 			`sign-up failed: ${response.status} ${await response.text()}`,
 		);
 	}
+	rememberLogin(credentials.email, credentials.password);
 	return cookieHeader(response);
 };
 

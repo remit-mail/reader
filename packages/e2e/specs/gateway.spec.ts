@@ -91,17 +91,21 @@ test.describe("API gateway", () => {
 		api,
 		run,
 	}) => {
-		const response = await api.request(
-			"GET",
-			`/mailboxes/${run.inboxId}/threads`,
-		);
-		expect(response.status).toBe(200);
-
-		const body = (await response.json()) as { items?: { subject?: string }[] };
-		const subjects = (body.items ?? []).map((item) => item.subject);
-		for (const seeded of run.seededSubjects) {
-			expect(subjects).toContain(seeded);
-		}
+		const subjects = async () => {
+			const response = await api.request(
+				"GET",
+				`/mailboxes/${run.inboxId}/threads`,
+			);
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				items?: { subject?: string }[];
+			};
+			return (body.items ?? []).map((item) => item.subject);
+		};
+		// The first sync may still be busy.
+		await expect
+			.poll(subjects, { timeout: 30_000 })
+			.toEqual(expect.arrayContaining(run.seededSubjects));
 	});
 
 	// The same read against a mailbox this caller does not own must not return
