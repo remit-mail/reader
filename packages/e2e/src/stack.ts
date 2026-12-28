@@ -6,8 +6,7 @@
  * infer: whether the packaged edge is in front of the app.
  *
  *   "image"  the published-image stack (`npm run e2e`). Caddy terminates the
- *            request and APISIX sends it on to the backend. It runs the whole
- *            suite.
+ *            request and sends it on to the backend. It runs the whole suite.
  *   "dev"    the source-built stack (`npm run e2e:dev`). The browser talks to
  *            vite's preview server, whose proxy table mirrors the Caddy routing
  *            1:1, and which forwards to the backend directly. There is no edge

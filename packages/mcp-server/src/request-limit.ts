@@ -1,7 +1,7 @@
 import { readRequestBody } from "@modelcontextprotocol/sdk/server/requestBody.js";
 import type { McpRequestHandler } from "./server.js";
 
-// The same as on the app's own path, in packages/apisix/config.yaml.
+// The same as in the backend, packages/backend/dev-server/server.ts.
 export const REQUEST_MAX_BYTES = 10 * 1024 * 1024;
 
 /**

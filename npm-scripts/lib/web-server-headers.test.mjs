@@ -6,7 +6,13 @@
 // per composer.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -131,5 +137,19 @@ describe("asking for the MCP connector", () => {
 			assert.equal(response.status, 404);
 			assert.equal(response.headers.get("cache-control"), "no-store");
 		}
+	});
+});
+
+describe("an idle connection", () => {
+	it("stays open longer than Caddy keeps it", async () => {
+		const routes = readFileSync(
+			join(root, "deploy", "vps", "caddy", "routes.caddy"),
+			"utf8",
+		);
+		const caddy = routes.match(/^\s*keepalive (\d+)s$/m)?.[1];
+		const web = (await head("/"))
+			.get("keep-alive")
+			?.match(/timeout=(\d+)/)?.[1];
+		assert.ok(Number(caddy) < Number(web), `Caddy ${caddy}s, web ${web}s`);
 	});
 });

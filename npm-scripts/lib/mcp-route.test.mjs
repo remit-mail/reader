@@ -63,7 +63,7 @@ const MCP_ECHO = `:8080 {
 	respond "mcp|{http.request.header.X-Remit-Client-IP}|{http.request.header.Authorization}" 401
 }
 `;
-const APP_ECHO = `:9080, :8080 {
+const APP_ECHO = `:8080 {
 	respond "app" 200
 }
 `;
@@ -135,7 +135,7 @@ if (CR) {
 		run("network", "create", network);
 		for (const [name, aliases] of [
 			["mcp", ["mcp"]],
-			["app", ["apisix", "backend", "web"]],
+			["app", ["backend", "web"]],
 		]) {
 			const container = `${stamp}-${name}`;
 			run(

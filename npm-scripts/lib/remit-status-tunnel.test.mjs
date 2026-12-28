@@ -37,7 +37,7 @@ after(() => {
 // spending its timeout on a name that does not resolve.
 const ORIGIN = "https://127.0.0.1:1";
 
-const RUNNING = "queue backend caddy web apisix";
+const RUNNING = "queue backend caddy web";
 
 function sandbox({
 	mode = "tunnel",

@@ -70,12 +70,12 @@ mail itself, for `sync-warnings.spec.ts`. It works on both stacks: the source st
 says where its files are (`E2E_STORAGE_PATH`), and on the image stack it goes through
 the backend container. Nothing else in the suite reaches past the public surface.
 
-What the source stack does not have is the packaged edge: no Caddy, no APISIX.
+What the source stack does not have is the packaged edge: no Caddy.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.
 Specs that assert something ABOUT the edge therefore have nothing to assert
 against there, and are skipped by name — see `src/stack.ts`, and the annotation
-each skipped test carries in the report. Today that is `gateway.spec.ts`,
-`metrics-not-public.spec.ts`, and the four tests of `mcp-connector.spec.ts` that
+each skipped test carries in the report. Today that is
+`metrics-not-public.spec.ts` and the four tests of `mcp-connector.spec.ts` that
 switch the packaged connector on or off or look for it at the app's own address.
 On this stack the connector always runs, on a port of its own.
 

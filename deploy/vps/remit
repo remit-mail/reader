@@ -98,7 +98,9 @@ GATE_BUDGET_SECONDS="${REMIT_UPDATE_GATE_BUDGET:-300}"
 GATE_PROBE_INTERVAL="${REMIT_UPDATE_PROBE_INTERVAL:-2}"
 
 # Nothing is served and no worker runs between the stop and the verdict, so
-# nothing is written, sent, purged or indexed in the window. volume-init joins
+# nothing is written, sent, purged or indexed in the window. It is why `web` is
+# not in here: Caddy lets nothing through to the backend before `web` is up
+# (caddy/routes.caddy). volume-init joins
 # by depends_on whether or not it is named.
 GATE_SET="queue migrate backend"
 
@@ -651,24 +653,13 @@ apply() {
 		die "docker compose up failed (see above)"
 	fi
 	check_migrate
-	refresh_gateway
-}
-
-# The gateway keeps the address it looked up for the backend, and a container
-# that stops and starts can get another one while its old address goes to another
-# service. Compose restarts the gateway only when it makes the backend again, so
-# one that is older than the backend's last start is restarted here (reader#2069).
-refresh_gateway() {
-	if awk -v g="$(started_at apisix)" -v b="$(started_at backend)" 'BEGIN { exit !(g "" < b "") }'; then
-		compose restart apisix || die "the gateway could not be restarted (see above)"
-	fi
 }
 
 # Whether the app answers, asked the way Caddy asks it. Docker's word alone is
-# not enough: a gateway that was healthy stays so for ten failed checks.
+# not enough: a backend that was healthy stays so for ten failed checks.
 app_answers() {
-	compose up -d --no-deps --wait apisix &&
-		compose exec -T caddy wget -q -T 5 -O /dev/null http://apisix:9080/health
+	compose up -d --no-deps --wait backend web &&
+		compose exec -T caddy wget -q -T 5 -O /dev/null http://backend:8080/health
 }
 
 # A command that starts services would start them in the middle of an update, so
@@ -715,7 +706,7 @@ cmd_restart() {
 	if ! app_answers; then
 		report_profiles_gone
 		report_profiles_down
-		die "the services were started, but the app does not answer (see above). Look at '$PROG logs apisix' and '$PROG logs backend'."
+		die "the services were started, but the app does not answer (see above). Look at '$PROG logs backend' and '$PROG logs web'."
 	fi
 	report_serving
 	printf 'Configuration in %s/.env is live.\n' "$REMIT_DIR"
@@ -2565,14 +2556,15 @@ prune_images() {
 	_pi_old=""
 	for _pi in $_pi_all; do
 		_pi_tag=${_pi##*:}
-		case "$_pi_tag" in "$RUN_FROM" | "$RUN_TARGET") continue ;; esac
 		[ "$_pi_tag" = latest ] || version_valid "$_pi_tag" || continue
-		# The compose file no longer lists an image that a release dropped. On a
-		# fork, the path in front of the name can hold the owner's other programs.
-		case "$_pi" in
-		ghcr.io/remit-mail/reader/*) ;;
-		*) printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}" || continue ;;
-		esac
+		# The compose file no longer lists an image that a release dropped, so that
+		# one goes at once. On a fork, the path in front of the name can hold the
+		# owner's other programs.
+		if printf '%s\n' "$_pi_repos" | grep -qxF "${_pi%:*}"; then
+			case "$_pi_tag" in "$RUN_FROM" | "$RUN_TARGET") continue ;; esac
+		else
+			case "$_pi" in ghcr.io/remit-mail/reader/*) ;; *) continue ;; esac
+		fi
 		if printf '%s\n' "$HELPER_IMAGE" "$_pi_used" | grep -qxF "$_pi"; then continue; fi
 		_pi_old="$_pi_old $_pi"
 	done
@@ -2717,8 +2709,8 @@ gate_running() {
 }
 
 # Condition 3. Services without a healthcheck report none and pass; the
-# healthchecks that make this more than "the port answers" are on backend,
-# apisix and web.
+# healthchecks that make this more than "the port answers" are on queue and
+# backend.
 gate_healthy() {
 	for _svc in $GATE_SERVICES; do
 		_cid=$(service_cid "$_svc")
@@ -2738,8 +2730,8 @@ gate_healthy() {
 	return 0
 }
 
-# Condition 4. The backend directly: APISIX is held down for the whole window,
-# so there is nothing else to ask. Joining the backend's own network namespace
+# Condition 4. The backend directly: Caddy lets nothing through to it before the
+# web server is up, and that is held down for the whole window. Joining the backend's own network namespace
 # avoids having to know what the compose network is called, and fails by itself
 # when the backend has no container.
 #
@@ -2961,6 +2953,9 @@ start_gate_set() {
 # The gate has already spoken by the time this runs and its verdict stands: the
 # tag and the database are in place, and only the app plane is missing. So this
 # fails with what is missing in HELD_DOWN, and the caller says what to do.
+#
+# A service that this version no longer has goes here and not sooner, because an
+# update that fails starts it again.
 HELD_DOWN=""
 
 start_held_back() {
@@ -2969,7 +2964,7 @@ start_held_back() {
 	fi
 	RUN_SERVICES=$(known_services "$RUN_SERVICES")
 	# shellcheck disable=SC2086 # the recorded service list, split on purpose
-	compose up -d $RUN_SERVICES || true
+	compose up -d --remove-orphans $RUN_SERVICES || true
 	HELD_DOWN=$(stopped_among "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")")
 	[ -z "$HELD_DOWN" ] || return 1
 	profile_hold_write ""

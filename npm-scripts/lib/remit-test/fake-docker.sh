@@ -19,9 +19,7 @@
 #   migrate_blocks_up=yes|no  whether a failed migrate fails the `up` too
 #   migrate_starts=yes|no     whether `up -d` starts the migrate one-shot
 #   run_exit=N                exit code of the `compose run` one-shot
-#   gateway=ok|fail           whether the gateway answers. It never does while the
-#                             backend has started later than the gateway, which
-#                             then still calls the backend's old address
+#   app=ok|fail               whether the backend answers Caddy
 #   parse=ok|refused          whether docker accepts the `node -e` parse at all
 #   health=healthy|unhealthy  what the gate's healthchecks report
 #   health2=...               the same after a restore
@@ -477,7 +475,7 @@ compose_cmd() {
 		fi
 		# An unscoped stop skips services behind an inactive profile, which is
 		# what leaves the backup sidecar running and racing the restore.
-		for _s in $(val services "queue backend caddy web apisix"); do
+		for _s in $(val services "queue backend caddy web"); do
 			if [ "$_s" = "backup" ]; then continue; fi
 			if [ "$_all_profiles" = "0" ] && is_profile_service "$_s"; then continue; fi
 			rm -f "$S/up-$_s"
@@ -487,7 +485,7 @@ compose_cmd() {
 		exit 0
 		;;
 	down)
-		for _s in $(val services "queue backend caddy web apisix") migrate volume-init updater; do
+		for _s in $(val services "queue backend caddy web") migrate volume-init updater; do
 			if [ "$_all_profiles" = "0" ] && is_profile_service "$_s"; then continue; fi
 			rm -f "$S/up-$_s" "$S/cid-$_s"
 		done
@@ -517,7 +515,7 @@ compose_cmd() {
 		# Naming one on the command line enables its profile, so an explicit list
 		# starts what it names whatever the profile state.
 		if [ -z "$_svcs" ]; then
-			for _s in $(val services "queue backend caddy web apisix"); do
+			for _s in $(val services "queue backend caddy web"); do
 				if [ "$_all_profiles" = "0" ] && is_profile_service "$_s"; then continue; fi
 				_svcs="$_svcs $_s"
 			done
@@ -556,6 +554,13 @@ compose_cmd() {
 			fi
 			: >"$S/up-$_s"
 		done
+		case " $* " in
+		*" --remove-orphans "*)
+			for _s in $(container_services); do
+				is_known_service "$_s" || rm -f "$S/up-$_s" "$S/cid-$_s"
+			done
+			;;
+		esac
 		if [ "$_failed" = "1" ]; then exit 1; fi
 		if [ "${FAKE_REAL_DB:-0}" = "1" ]; then
 			case " $_svcs " in
@@ -786,11 +791,8 @@ compose_cmd() {
 			become_updater "$@"
 		fi
 		case " $* " in
-		*" http://apisix:9080/health "*)
-			_gw=$(cat "$S/started-apisix" 2>/dev/null || true)
-			_be=$(cat "$S/started-backend" 2>/dev/null || true)
-			if [ "$(val gateway ok)" = "fail" ] ||
-				[ "$(printf '%s\n%s\n' "$_gw" "$_be" | sort | tail -n 1)" != "$_gw" ]; then
+		*" http://backend:8080/health "*)
+			if [ "$(val app ok)" = "fail" ]; then
 				printf 'wget: server returned error: HTTP/1.1 502 Bad Gateway\n' >&2
 				exit 1
 			fi

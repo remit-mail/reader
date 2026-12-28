@@ -259,7 +259,7 @@ jobs:
   # container — and runs the black-box suite against it. It is the regression
   # gate: a spec that breaks does so on the commit that broke it.
   #
-  # This lane has no packaged edge, so the Caddy and APISIX assertions are
+  # This lane has no packaged edge, so the assertions about Caddy are
   # skipped by name here (packages/e2e/src/stack.ts); `npm run e2e` runs them
   # against the published images.
   #

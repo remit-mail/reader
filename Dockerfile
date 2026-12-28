@@ -6,13 +6,12 @@
 #   npm run docker:build -- backend
 #
 # (`docker build --target backend -t remit/backend .` works the same way for
-# apisix/web; the other targets share an
+# web; the other targets share an
 # ARG-parameterized install stage and need
 # `--build-arg SERVICE_NAME=backend` added when invoked directly instead of
 # through the npm script or docker-bake.hcl, both of which set it.)
 #
-# Roster (RFC 035 D1): apisix, backend, imap-worker, smtp-worker,
-# account-worker, web.
+# Roster (RFC 035 D1): backend, imap-worker, smtp-worker, account-worker, web.
 #
 # `npm run docker:build -- <target>` wraps this for local use; the Release
 # workflow (.github/workflows/release.yml) builds every target for a vX.Y.Z tag.
@@ -74,8 +73,8 @@ RUN sh docker/hunspell/build.sh
 FROM hunspell-wasm-${SPELLCHECK_ENGINE} AS hunspell-wasm
 
 ########################################################################
-# builder — npm ci, TypeSpec codegen (make), the web client, the generated
-# apisix route table, and one esbuild bundle per node-service entrypoint.
+# builder — npm ci, TypeSpec codegen (make), the web client, and one esbuild
+# bundle per node-service entrypoint.
 # Shared by every target below so the expensive steps run once.
 ########################################################################
 FROM docker.io/library/node:24 AS builder
@@ -109,7 +108,7 @@ ENV GITHUB_SHA=${GIT_SHA}
 # packages/web composes the published @remit/web-client with the better-auth
 # shell only — the self-host stack is a distributor and omits the Cognito shell
 # entirely. The client defaults to the same-origin "/api" base; Caddy proxies
-# /api and /content to apisix/backend, so no build-time API host is needed.
+# /api and /content to the backend, so no build-time API host is needed.
 # The list is what NOTICE.txt and the staged licence files describe, so it is
 # fixed here rather than at run time; an empty list builds a web client with no
 # spellchecker at all. Adding a tag also needs its row in the web client's
@@ -126,11 +125,6 @@ RUN npm run build -w packages/mcp-server
 # the server sends it with Content-Encoding: br, so what the browser receives
 # is the upstream source byte for byte.
 RUN node npm-scripts/compress-spellcheck.mjs packages/web/dist/spellcheck
-
-# Bakes the generated route table into the apisix image. backend:8080 is the
-# in-network service name/port every runtime target below also uses.
-RUN APISIX_BACKEND_HOST=backend APISIX_BACKEND_PORT=8080 \
-	node --import tsx packages/apisix/generate-config.ts
 
 # One esbuild bundle per service entrypoint — see npm-scripts/docker-bundle.mjs
 # for the recipe (ESM, minified, CJS-require banner) and the external/native
@@ -323,20 +317,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=5s --timeout=5s --retries=10 --start-period=30s \
 	CMD ["node", "-e", "require('http').get('http://127.0.0.1:8080/.well-known/oauth-protected-resource',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
 CMD ["node", "server.mjs"]
-
-########################################################################
-# apisix — stock image, generated route table baked in (RFC 035 D5 parity).
-########################################################################
-FROM docker.io/apache/apisix:3.13.0-debian AS apisix
-COPY --from=builder /app/packages/apisix/config.yaml /usr/local/apisix/conf/config.yaml
-COPY --from=builder /app/packages/apisix/apisix.yaml /usr/local/apisix/conf/apisix.yaml
-# The upstream image's docker-entrypoint.sh only trusts config.yaml's
-# etcd-less (data_plane/yaml) setup when this is set — without it, the
-# entrypoint ignores config.yaml's config_provider and always runs
-# `apisix init_etcd`, which retries against a nonexistent etcd and then
-# exits (crash-looping in compose, where the restart is fast enough for the
-# retries to actually run out).
-ENV APISIX_STAND_ALONE=true
 
 ########################################################################
 # web — static server for the vite dist/, no framework dependency.

@@ -422,7 +422,7 @@ export const login = (
 ): Promise<string> => signIn(credentials).then(fetchBearerToken);
 
 /**
- * What the client needs to keep talking to the gateway for a whole run: the
+ * What the client needs to keep talking to the API for a whole run: the
  * bearer it starts with, and the credentials to mint a new one when that bearer
  * expires. Both the shared `RunState` and an isolated run satisfy this shape.
  */
@@ -457,7 +457,7 @@ export class ApiClient {
 	}
 
 	/**
-	 * The gateway-verified bearer lives 15 minutes; a saturated run outlasts it,
+	 * The bearer lives 15 minutes; a saturated run outlasts it,
 	 * after which every request comes back 401. Re-mint once and replay — only a
 	 * 401 triggers this, so any other failure still surfaces on the first try.
 	 */
@@ -1420,7 +1420,7 @@ export const TEN_READS: WaitLimits = {
  * state is a poll, never a sleep.
  *
  * A failing read is a poll that did not succeed yet, not a verdict: a worker
- * restarting mid-run makes the gateway answer 502 for a moment, and giving up on
+ * restarting mid-run makes Caddy answer 502 for a moment, and giving up on
  * the first one would report that as the feature being broken. The last failure
  * is kept and reported if the deadline passes.
  *

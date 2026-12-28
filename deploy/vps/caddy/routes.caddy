@@ -7,7 +7,7 @@
 # place: `docker compose up -d` stops the old container and starts the new one,
 # and for the seconds in between the service name does not dial. Caddy stays up
 # across that swap (it is not itself replaced), so without a retry window it
-# turns each in-flight request into a 502 — the ~1s of "dial tcp: lookup apisix
+# turns each in-flight request into a 502 — the ~1s of "dial tcp: lookup backend
 # … server misbehaving" a routine redeploy dropped on background polls (#229,
 # #225). `lb_try_duration` holds each request at the proxy and re-dials every
 # `lb_try_interval` until the new container answers, so a routine redeploy
@@ -21,6 +21,25 @@
 	transport http {
 		# Below every upstream's own idle timeout (Caddy's default is 2m).
 		keepalive 10s
+	}
+}
+
+# The way to the backend, and only while the web server is up. An update first
+# starts the new backend alone, to test it, and puts the database back when that
+# fails (`remit`, GATE_SET). What a person stored in between would be lost, so
+# until the test has passed a request waits here. The question carries nothing of
+# the request itself, whose path can be a secret.
+(backend) {
+	reverse_proxy web:8080 {
+		import upstream
+		method GET
+		rewrite /health
+		header_up -*
+		@up status 200
+		handle_response @up
+	}
+	reverse_proxy backend:8080 {
+		import upstream
 	}
 }
 
@@ -52,10 +71,8 @@
 	# by default, so a client-supplied forwarded header never feeds it. This
 	# replaces any inbound copy of the header rather than appending to it.
 	#
-	# The address needs a header of its own because neither standard one survives
-	# the hop to the backend: apisix appends its own hop to X-Forwarded-For (the
-	# multi-hop value better-auth cannot resolve to one client) and overwrites
-	# X-Real-IP with the caddy container's address. Consumed by
+	# The address needs a header of its own because better-auth can't resolve a
+	# standard one that went through several proxies to one client. Consumed by
 	# packages/auth-service (CLIENT_IP_HEADER).
 	request_header X-Remit-Client-IP {client_ip}
 
@@ -64,21 +81,17 @@
 	header /reset-password/* Referrer-Policy no-referrer
 
 	# Routing mirrors the dev vite proxy 1:1 (packages/web/vite.config.ts):
-	#   /api/auth/*  -> apisix, path unchanged (better-auth's own routes)
-	#   /api/*       -> apisix, with the /api prefix stripped (business routes,
-	#                   matching the openapi-generated apisix route table, which
-	#                   has no /api prefix)
-	#   /feeds/calendar/* -> apisix, path unchanged. A calendar feed is polled by
+	#   /api/auth/*  -> backend, path unchanged (better-auth's own routes)
+	#   /api/*       -> backend, with the /api prefix stripped (business routes)
+	#   /feeds/calendar/* -> backend, path unchanged. A calendar feed is polled by
 	#                   Apple Calendar, Google Calendar and Thunderbird, which sign
 	#                   in to nothing: the address they were handed is the whole
 	#                   credential, so it is served where it was minted rather than
 	#                   under /api.
-	#   /content/*   -> backend directly, path unchanged (signed-URL content
-	#                   delivery; not part of the openapi surface, so
-	#                   it does not go through apisix's business routes)
-	#   /outbox-upload/* -> backend directly, path unchanged (the write-side twin:
-	#                   an attachment upload authorized by the signature in its own
-	#                   URL, and there is no openapi route for it to match)
+	#   /content/*   -> backend, path unchanged (signed-URL content delivery; not
+	#                   part of the openapi surface)
+	#   /outbox-upload/* -> backend, path unchanged (the write-side twin: an
+	#                   attachment upload authorized by the signature in its own URL)
 	#   the MCP connector's paths -> mcp, while its compose profile is on
 	#   everything else -> the web static server (the SPA and its assets)
 
@@ -99,41 +112,30 @@
 		import mcp_proxy
 	}
 
+	# The backend answers /metrics without a login, for the scraper inside. The
+	# star also takes the slash at the end, which the backend ignores.
+	@metrics path /metrics* /api/metrics*
+	route @metrics {
+		respond 404
+	}
+
+	# better-auth reads a body of any length. Every other route of the backend has
+	# a limit of its own.
 	route /api/auth/* {
-		reverse_proxy apisix:9080 {
-			import upstream
+		request_body {
+			max_size 10MiB
 		}
+		import backend
 	}
 
 	route /api/* {
 		uri strip_prefix /api
-		reverse_proxy apisix:9080 {
-			import upstream
-		}
+		import backend
 	}
 
-	route /feeds/calendar/* {
-		reverse_proxy apisix:9080 {
-			import upstream
-		}
-	}
-
-	route /content/* {
-		reverse_proxy backend:8080 {
-			import upstream
-		}
-	}
-
-	route /outbox-upload/* {
-		reverse_proxy backend:8080 {
-			import upstream
-		}
-	}
-
-	route /health {
-		reverse_proxy apisix:9080 {
-			import upstream
-		}
+	@backend path /feeds/calendar/* /content/* /outbox-upload/* /health
+	route @backend {
+		import backend
 	}
 
 	route {

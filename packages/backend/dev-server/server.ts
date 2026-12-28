@@ -58,7 +58,7 @@ const handler = withTelemetry(
 	}),
 );
 
-// The self-host relational backend runs better-auth behind the gateway; the
+// The self-host relational backend runs better-auth behind Caddy; the
 // AWS-local (DynamoDB) dev path runs neither. Everything gated on "not the
 // AWS-local path" keys off this.
 const isSelfHostBackend = process.env.DATA_BACKEND === "sqlite";
@@ -178,8 +178,6 @@ app.put(
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 
-app.get("/.well-known/appspecific/com.chrome.devtools.json", () => ({}));
-
 app.get("/health", async (_req: Request, res: Response) => {
 	const relationalStoreReachable = await checkRelationalStore();
 	if (!relationalStoreReachable) {
@@ -194,9 +192,8 @@ app.get("/health", async (_req: Request, res: Response) => {
 });
 
 // The scrape endpoint (standalone-observability D2), on the port this server
-// already serves on and never routed through Caddy — deploy/vps/caddy/routes.caddy
-// proxies /api/*, /content/* and /health, and everything else goes to the static
-// web server, so there is no path from the public origin to this route.
+// already serves on. Caddy refuses it on the public origin, also under /api
+// (deploy/vps/caddy/routes.caddy).
 //
 // The per-account sync age is a database read, so it is collected when a scrape
 // arrives rather than tracked as syncs complete. A read that fails fails the
@@ -224,10 +221,7 @@ app.get("/metrics", async (_req: Request, res: Response) => {
 
 // Swagger UI exposes the full API schema, so it must never be on the public
 // surface. On the self-host backends this server is the deployed backend
-// container; gate the docs to the AWS-local dev path only. The generated
-// OpenAPI document is still consumed programmatically by the APISIX edge via its
-// own mounted paths — this only removes the browsable UI from the deployed
-// surface.
+// container; gate the docs to the AWS-local dev path only.
 //
 // Dynamic import, not a static one: swagger-ui-express uses `__dirname` to
 // locate its bundled assets on disk, which esbuild only shims (not
