@@ -12,10 +12,9 @@
  * read back and find empty.
  *
  * The other way to make the APPEND impossible is to appoint a folder and delete
- * it off the server: what that produces is an APPEND the server refuses, which
- * is retried to the redrive budget a visibility timeout apart, so the row would
- * settle minutes later. Nothing here is refused; the account simply has no
- * folder, which is what #824 delivered mail into.
+ * it off the server: what that produces is an APPEND the server refuses. Nothing
+ * here is refused; the account simply has no folder, which is what #824 delivered
+ * mail into.
  *
  * The folder made behind the app's back marks the opening sync: once it is
  * listed, that sync has enumerated the folders. Deleting Sent before then would

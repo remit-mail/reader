@@ -151,6 +151,9 @@ export class FakeImapServer {
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
+	/** The connection drops at the next one of these. */
+	readonly dropNext = new Set<FakeImapVerb>();
+	drops = 0;
 	/** What another client does just before the server gets a command, once, by the line `log` has for it. */
 	readonly justBefore = new Map<string, () => void>();
 	/** UIDs the client library drops from the next FETCH, as it does a row without an INTERNALDATE. */
@@ -326,6 +329,10 @@ export class FakeImapServer {
 		const meanwhile = this.justBefore.get(command);
 		this.justBefore.delete(command);
 		meanwhile?.();
+		if (this.dropNext.delete(verb)) {
+			this.drops += 1;
+			throw new Error("Connection not available");
+		}
 		const failure = this.failNext[verb];
 		if (failure) {
 			delete this.failNext[verb];
@@ -368,14 +375,19 @@ export class FakeImapServer {
 
 export class FakeImapConnection implements IImapConnection {
 	readonly state: ImapConnectionState = "authenticated";
-	readonly isConnected = true;
 	private selected: string | null = null;
 	private selectedReadOnly = true;
 
 	readonly host: string;
+	private readonly drops: number;
 
 	constructor(private readonly server: FakeImapServer) {
 		this.host = server.host;
+		this.drops = server.drops;
+	}
+
+	get isConnected(): boolean {
+		return this.drops === this.server.drops;
 	}
 
 	private open(): Folder {

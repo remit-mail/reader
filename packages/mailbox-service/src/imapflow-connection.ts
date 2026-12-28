@@ -258,38 +258,20 @@ export class ImapFlowConnection {
 	}
 
 	/**
-	 * Connect to the IMAP server with retry logic.
-	 *
-	 * Retries up to 3 times with exponential backoff (1s, 2s, 4s) on connection errors.
-	 * A login that the server answered with a no is not retried, and neither is a
-	 * server without the STARTTLS that the account needs.
+	 * Connects, and tries once more at once when there is no answer. A login that the
+	 * server answered with a no is not tried again, and neither is a server without the
+	 * STARTTLS that the account needs.
 	 */
-	connect = async (): Promise<void> => {
-		const maxRetries = 3;
-		const baseDelayMs = 1000;
-
-		for (let attempt = 1; attempt <= maxRetries; attempt++) {
-			const failure = await this.connectOnce().then(
-				() => null,
-				(error: unknown) => error,
-			);
-			if (failure === null) {
-				return;
-			}
-			if (
-				failure instanceof LoginUnavailableError ||
-				failure instanceof RefusedForNowError ||
-				failure instanceof StartTlsMissingError ||
-				(failure instanceof MailConnectionError && failure.kind === "auth")
-			) {
-				throw failure;
-			}
-			if (attempt === maxRetries) {
-				throw failure;
-			}
-			await this.sleep(baseDelayMs * 2 ** (attempt - 1));
-		}
-	};
+	connect = (): Promise<void> =>
+		this.connectOnce().catch((error: unknown) => {
+			const isAnswer =
+				error instanceof LoginUnavailableError ||
+				error instanceof RefusedForNowError ||
+				error instanceof StartTlsMissingError ||
+				(error instanceof MailConnectionError && error.kind === "auth");
+			if (isAnswer) throw error;
+			return this.connectOnce();
+		});
 
 	/**
 	 * Connect once, without retrying. A failure is classified into a
@@ -413,12 +395,6 @@ export class ImapFlowConnection {
 		this._state = "disconnected";
 		this.currentMailbox = null;
 	};
-
-	/**
-	 * Sleep for a specified duration
-	 */
-	private sleep = (ms: number): Promise<void> =>
-		new Promise((resolve) => setTimeout(resolve, ms));
 
 	/**
 	 * Disconnect from the IMAP server

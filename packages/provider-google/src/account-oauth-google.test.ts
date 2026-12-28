@@ -1,7 +1,7 @@
 /** Connecting a Google account over the real routes, against the stand-in for Google. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, beforeEach, describe, it, mock } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import type {
 	AccountResponse,
 	ConfigDescriptionResponse,
@@ -51,8 +51,6 @@ let handler: ReturnType<typeof telemetryHandler>;
 let sub: string;
 let calendarJobs: RecordingQueue;
 let gmail: MailServers;
-/** The accounts whose mails that wait for a password were ordered. */
-let ordered: string[];
 
 const request = async (
 	httpMethod: string,
@@ -212,13 +210,6 @@ before(async () => {
 		async () => providers,
 	));
 	calendarJobs = recordingQueue();
-	mock.method(
-		client.outboxQueue,
-		"sendWaitingForPassword",
-		async (accountId: string) => {
-			ordered.push(accountId);
-		},
-	);
 	client = {
 		...client,
 		queues: { ...client.queues, calendar: calendarJobs },
@@ -235,7 +226,6 @@ before(async () => {
 beforeEach(() => {
 	sub = randomUUID();
 	calendarJobs.sent.length = 0;
-	ordered = [];
 });
 
 after(async () => {
@@ -269,7 +259,6 @@ describe("a person who signs in with Google", () => {
 		assert.equal(account.authType, AccountAuthType.Oauth);
 		assert.equal(account.providerAccountId, id);
 		assert.deepEqual(account.syncedServices, [Calendar]);
-		assert.deepEqual(ordered, []);
 		const tested = await request("POST", "/accounts/test-connection", {
 			accountId: account.accountId,
 			username: email,
@@ -743,7 +732,6 @@ describe("a Gmail account with an app password", () => {
 		assert.ok(account.oauthRefreshTokenHash);
 		assert.deepEqual(account.syncedServices, [Mail]);
 		assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
-		assert.deepEqual(ordered, [accountId]);
 	});
 
 	it("takes the calendar along, and moves for the picked account", async () => {
@@ -774,7 +762,6 @@ describe("a Gmail account with an app password", () => {
 				oauthError: "mail_login_failed",
 			});
 			assert.deepEqual(await onlyAccount(), before);
-			assert.deepEqual(ordered, []);
 		});
 	}
 

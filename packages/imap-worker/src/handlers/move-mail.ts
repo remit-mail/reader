@@ -1,31 +1,27 @@
 import type { AccountItem, MailPlace } from "@remit/data-ports";
 import {
 	guardConnectionCursor,
+	type IImapConnection,
 	isCursorRebuildNeeded,
 	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
-	MoveBrokenOffError,
-	RefusedForNowError,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
-import type { BorrowedConnection } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { MoveMailEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
-import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
-import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { makeChange } from "../make-change.js";
 import { emitMoveResync } from "./emit-resync.js";
 
 /**
  * - `Moved`: the server has the mail in the folder that lists it.
  * - `Left`: it is no longer in its folder, and the server didn't say where it is. The
  *   rounds of both folders find it, so its listing stays.
- * - `Waits`: the folder has to be read again first. That round sends the job again.
- * - `NotMoved`: it is still where it was.
+ * - `NotMoved`: it is still where it was, or its folder has to be read again first.
  */
-type Outcome = "Moved" | "Left" | "Waits" | "NotMoved";
+type Outcome = "Moved" | "Left" | "NotMoved";
 
 /** Where a mail is and where the person wants it, or nothing when it is there. */
 const waitingMove = async (
@@ -56,25 +52,15 @@ export const handleMoveMail = async (
 	const asked = await waitingMove(ctx, messageId);
 	if (!asked) return;
 
-	const scoped = async (credentials: Parameters<typeof ctx.pool.borrow>[1]) => {
-		const scope = ctx.pool.borrow(account, credentials);
-		await moveOn(ctx, account, messageId, scope).finally(() => scope.release());
-	};
-	const isSignedIn = await withOAuthLifecycle(
-		buildLifecycleDeps(ctx.client.secrets, ctx.client.account, ctx.oauth),
+	const isSignedIn = await makeChange(
+		ctx,
 		account,
-		ctx.log,
-		scoped,
-	).catch(async (error: unknown) => {
-		if (error instanceof RefusedForNowError) {
-			await ctx.client.message.keepWaiting([messageId]);
-			throw error;
-		}
-		const isFinal = error instanceof MoveBrokenOffError;
-		if (!isFinal && receiveCount < ctx.config.attempts.mailChange) throw error;
+		receiveCount,
+		(connection) => moveOn(ctx, account, messageId, connection),
+	).catch((error: unknown) => {
 		ctx.log.error(
 			{ alert: "mail_not_moved", accountId, messageId, error },
-			"The mail server did not answer to a move; the mail is listed where it was",
+			"A mail was not moved; it is listed where it was",
 		);
 		return false;
 	});
@@ -87,13 +73,12 @@ const moveOn = async (
 	ctx: ProcessContext,
 	account: AccountItem,
 	messageId: string,
-	scope: BorrowedConnection,
+	connection: IImapConnection,
 ): Promise<void> => {
 	// Read once the connection is ours: another job may have moved the mail meanwhile.
-	await scope.getConnection();
 	const place = await waitingMove(ctx, messageId);
 	if (!place) return;
-	const outcome = await moveOne(ctx, account, place, scope);
+	const outcome = await moveOne(ctx, account, place, connection);
 	if (outcome === "NotMoved") return listBack(ctx, account, place);
 	await emitMoveResync(emitFrom(ctx), {
 		accountId: account.accountId,
@@ -106,17 +91,17 @@ const moveOne = async (
 	{ client }: ProcessContext,
 	{ accountId, accountConfigId }: AccountItem,
 	place: MailPlace,
-	scope: BorrowedConnection,
+	opened: IImapConnection,
 ): Promise<Outcome> => {
 	const { messageId, mailboxId, uid, listedIn } = place;
 	const source = await findMailboxRow(client.mailbox, accountId, mailboxId);
 	const target = await findMailboxRow(client.mailbox, accountId, listedIn);
 	if (source.kind === "gone" || target.kind === "gone") return "NotMoved";
-	if (isCursorRebuildNeeded(source.mailbox.cursorState)) return "Waits";
+	if (isCursorRebuildNeeded(source.mailbox.cursorState)) return "NotMoved";
 	if (uid === 0) return "NotMoved";
 
 	const connection = guardConnectionCursor(
-		await scope.getConnection(),
+		opened,
 		{ mailboxService: client.mailbox },
 		accountId,
 		source.mailbox,
@@ -130,7 +115,7 @@ const moveOne = async (
 				throw error;
 			},
 		);
-	if (!isSameFolder) return "Waits";
+	if (!isSameFolder) return "NotMoved";
 
 	const { uidMap } = await connection.moveMessages(
 		[uid],

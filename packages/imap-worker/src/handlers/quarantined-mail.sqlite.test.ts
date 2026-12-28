@@ -84,10 +84,10 @@ describe("the raw file of a quarantined mail", () => {
 		const away = t.mock.method(w.client.storage, "deleteKeys", async () => {
 			throw new Error("storage is away");
 		});
-		await assert.rejects(handleEraseMail(event, w.ctx(), 1), /storage is away/);
+		await handleEraseMail(event, w.ctx(), 1);
 		away.mock.restore();
 
-		await handleEraseMail(event, w.ctx(), 2);
+		await w.syncQueued();
 		assert.equal(await w.row(erased.messageId), undefined);
 		assert.deepEqual(await w.threadRows(erased.messageId), []);
 	});
@@ -108,7 +108,6 @@ describe("the raw file of a quarantined mail", () => {
 			lastEvent<MailboxManagementEvent>(w, "MAILBOX_DELETE"),
 			w.ctx(),
 			1,
-			async () => 3,
 		);
 
 		assert.equal(await w.row(erased.messageId), undefined);

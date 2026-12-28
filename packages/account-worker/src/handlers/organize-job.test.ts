@@ -76,8 +76,7 @@ const jobClient = (
 
 /**
  * Matcher deps whose corpus read is a landmine: reaching it at all means the
- * predicate was not refused up front, and the thrown error stands in for the
- * infrastructure-class failure a retry exists for.
+ * predicate was not refused up front.
  */
 const explodingMatchDeps = (): OrganizeMatchDeps =>
 	({
@@ -107,19 +106,13 @@ describe("processOrganizeJob (reader #463)", () => {
 		assert.equal(failed?.failedCount, 0);
 	});
 
-	it("fails the job and propagates an infrastructure failure so the record retries", async () => {
+	it("fails the job on any other failure, and doesn't run it again", async () => {
 		const updates: Update[] = [];
 
-		await assert.rejects(
-			processOrganizeJob(event, noopLogger, {
-				client: jobClient(updates, [
-					{ field: "Subject", value: "reservation" },
-				]),
-				matchDeps: explodingMatchDeps(),
-			}),
-			/SQLITE_BUSY/,
-			"an SQS/DDB-class failure must stay loud so partial batch failure redelivers it",
-		);
+		await processOrganizeJob(event, noopLogger, {
+			client: jobClient(updates, [{ field: "Subject", value: "reservation" }]),
+			matchDeps: explodingMatchDeps(),
+		});
 
 		assert.deepEqual(
 			updates.map((u) => u.state),

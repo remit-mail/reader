@@ -22,7 +22,7 @@ import {
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
-	CHANGE_LOST_MS,
+	LOST_AFTER_MILLIS,
 	MailboxQueueService,
 	MailboxSyncService,
 	MailConnectionError,
@@ -459,7 +459,7 @@ const putBackLostFlagChanges = async (
 ): Promise<void> => {
 	const waiting = await client.flagPush.listByAccountId(account.accountId);
 	const lost = waiting.filter(
-		({ createdAt }) => createdAt < Date.now() - CHANGE_LOST_MS,
+		({ createdAt }) => createdAt < Date.now() - LOST_AFTER_MILLIS,
 	);
 	if (lost.length === 0) return;
 

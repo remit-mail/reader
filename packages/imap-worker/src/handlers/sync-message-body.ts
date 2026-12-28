@@ -7,6 +7,7 @@ import {
 	isOldMail,
 	MailboxCursorPausedError,
 	QuarantineService,
+	RefusedForNowError,
 	readSyncChoice,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
@@ -75,15 +76,28 @@ export const syncMessageBody = async (
 	ctx: ProcessContext,
 	receiveCount: number,
 ): Promise<void> => {
-	if (!event.isOldMail) return fetchTexts(event, ctx, receiveCount);
-
-	await fetchTexts(event, ctx, receiveCount).catch(async (error: unknown) => {
-		// The queue doesn't try this job again, so the next account sync goes on.
-		if (receiveCount >= ctx.config.attempts.body || isSyncStopped(error)) {
-			await endOldTextsJob(ctx, event);
-		}
-		throw error;
-	});
+	const { isOldMail, accountId } = event;
+	const isRefused = await fetchTexts(event, ctx, receiveCount).then(
+		() => false,
+		async (error: unknown) => {
+			// It says nothing about the mail. The next account sync asks again, for old
+			// mail once the lock of this job is an hour old.
+			if (error instanceof RefusedForNowError) {
+				ctx.log.warn(
+					{ accountId, error },
+					"The mail server gives no texts now",
+				);
+				return true;
+			}
+			// The queue doesn't try this job again, so the next account sync goes on.
+			const isLast = receiveCount >= ctx.config.attempts.body;
+			if (isOldMail && (isLast || isSyncStopped(error))) {
+				await endOldTextsJob(ctx, event);
+			}
+			throw error;
+		},
+	);
+	if (isRefused || !isOldMail) return;
 	await endOldTextsJob(ctx, event);
 	await askForOldTexts(ctx, event.accountId, event.messageIds);
 };
@@ -394,7 +408,7 @@ const fetchTexts = async (
 				}
 
 				// Acked only when no mail in the batch had a fault, refused mails
-				// included: a replay of the dead letter tries those again.
+				// included: otherwise `remit doctor` reports the dead letter.
 				if (fault) throw fault;
 			})()
 				.catch((error: unknown) => {

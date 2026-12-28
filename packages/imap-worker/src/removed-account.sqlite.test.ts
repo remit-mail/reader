@@ -26,7 +26,7 @@ describe("a job of a removed account", () => {
 		await w.client.account.delete(w.account.accountId);
 
 		await assert.doesNotReject(
-			processEvent(syncOf(w.account.accountId), w.ctx(), 1, async () => 3),
+			processEvent(syncOf(w.account.accountId), w.ctx(), 1),
 		);
 	});
 });

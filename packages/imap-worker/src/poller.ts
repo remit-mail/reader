@@ -1,13 +1,9 @@
 import { createLogger } from "@remit/logger";
-import {
-	queueNameFromEventSource,
-	startMetricsServer,
-} from "@remit/logger-lambda/metrics";
+import { startMetricsServer } from "@remit/logger-lambda/metrics";
 import { installNodeLogger } from "@remit/logger-lambda/node";
 import { runQueuePoller } from "@remit/sqs-client/poller";
 import { env } from "expect-env";
 import { handler } from "./index.js";
-import { deliveryLimitOf } from "./sqs-queues.js";
 
 installNodeLogger();
 
@@ -22,13 +18,6 @@ const log = createLogger();
 // answering when this server does not.
 startMetricsServer();
 
-// A folder change and a change to a connected calendar settle on their queue's
-// last delivery, so the queues that carry them are not received from
-// before their limit is known.
-const readLimitOf = (queueUrl: string) => async (): Promise<void> => {
-	await deliveryLimitOf(queueNameFromEventSource(queueUrl));
-};
-
 await runQueuePoller({
 	log,
 	targets: [
@@ -36,7 +25,6 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_MAILBOXES,
 			handler,
 			functionName: "imap-worker-mailboxes",
-			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MAILBOXES),
 			triesEarly: true,
 		},
 		{
@@ -62,13 +50,11 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_MAILBOX_MGMT,
 			handler,
 			functionName: "imap-worker-mailbox-mgmt",
-			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MAILBOX_MGMT),
 		},
 		{
 			queueUrl: env.SQS_QUEUE_URL_MESSAGE_MGMT,
 			handler,
 			functionName: "imap-worker-message-mgmt",
-			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MESSAGE_MGMT),
 		},
 	],
 });

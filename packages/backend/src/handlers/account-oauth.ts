@@ -31,7 +31,6 @@ import {
 import { type RawApiResponse, rawApiResponse } from "../response.js";
 import {
 	disconnectSignInFor,
-	sendWaitingForPasswordSafe,
 	triggerAccountSyncSafe,
 	triggerCalendarSyncSafe,
 } from "../service/account-operations.js";
@@ -84,10 +83,10 @@ export function getWebOrigin(origins: readonly string[]): string {
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
 export const oauthCallback: PublicOperationHandler<
-	"sync" | "calendar" | "smtp"
+	"sync" | "calendar"
 > = async (
 	context: Context,
-	ctx: PublicHandlerContext<"sync" | "calendar" | "smtp">,
+	ctx: PublicHandlerContext<"sync" | "calendar">,
 ): Promise<APIGatewayProxyResult> => {
 	const { provider, client } = await listedProviderOf(
 		context,
@@ -227,7 +226,6 @@ export const oauthCallback: PublicOperationHandler<
 		(await saveSyncFrom(ctx.client, account, syncFrom));
 	if (servicesOfSignIn(account, provider).includes(AccountService.Mail)) {
 		await triggerAccountSyncSafe(ctx.client, account.accountId, isNewChoice);
-		await sendWaitingForPasswordSafe(ctx.client, account.accountId);
 	}
 	await triggerCalendarSyncSafe(ctx.client, account);
 	return finish({ kind: "Connected", accountId: account.accountId, missing });

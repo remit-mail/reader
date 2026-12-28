@@ -127,7 +127,6 @@ export const openProviderMail = async (
 					tokenService: oauth(),
 					providers,
 					getSocket: directSmtpSocket,
-					maxAttempts: 3,
 					turns: new Map(),
 					recordSmtpFailure: () => {},
 				},

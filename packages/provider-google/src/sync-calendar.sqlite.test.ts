@@ -40,8 +40,7 @@ before(async () => {
 });
 after(() => store.close());
 
-const run = (job: SyncCalendarEvent) =>
-	processEvent(job, ctx, 1, async () => 3);
+const run = (job: SyncCalendarEvent) => processEvent(job, ctx, 1);
 
 const job = (calendarId?: string): SyncCalendarEvent => ({
 	type: "SYNC_CALENDAR",

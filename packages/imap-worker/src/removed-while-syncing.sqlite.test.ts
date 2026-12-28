@@ -120,23 +120,13 @@ const removeAndCleanUp = async (
 const importAgain = async (w: World): Promise<void> => {
 	const { createdAt: _, updatedAt: __, ...input } = w.account;
 	await w.client.account.create(input);
-	await processEvent(
-		jobOf(w, { type: "SYNC_MAILBOXES" }),
-		w.ctx(),
-		1,
-		async () => 3,
-	);
+	await processEvent(jobOf(w, { type: "SYNC_MAILBOXES" }), w.ctx(), 1);
 	const { accountId } = w.account;
 	for (const { mailboxId } of await w.client.mailbox.listAllByAccount(
 		accountId,
 	)) {
 		await w.sync(mailboxId);
-		await processEvent(
-			jobOf(w, await textJob(w, mailboxId)),
-			w.ctx(),
-			1,
-			async () => 3,
-		);
+		await processEvent(jobOf(w, await textJob(w, mailboxId)), w.ctx(), 1);
 	}
 };
 
@@ -190,12 +180,7 @@ const storedAfter = async (
 		atRemoval ??= remove().then(held);
 		await atRemoval;
 	};
-	await processEvent(
-		jobOf(w, event),
-		w.ctx(arrange(halfway)),
-		1,
-		async () => 3,
-	);
+	await processEvent(jobOf(w, event), w.ctx(arrange(halfway)), 1);
 	assert.ok(atRemoval, "the job never came to the point of the removal");
 	assert.deepEqual(
 		w.logs.filter(({ level }) => level === "error"),
@@ -501,12 +486,7 @@ const changedFolder = async (
 	const leaving = await w.message(folder);
 	await w.message(folder);
 	await w.unnamedMessage(folder);
-	await processEvent(
-		jobOf(w, await textJob(w, folder.mailboxId)),
-		w.ctx(),
-		1,
-		async () => 3,
-	);
+	await processEvent(jobOf(w, await textJob(w, folder.mailboxId)), w.ctx(), 1);
 	await w.message(folder);
 	const uid = w.imap.deliver(path, unnamedMail("a mail of another length"));
 	await w.sync(folder.mailboxId);
@@ -528,7 +508,6 @@ const changedFolder = async (
 		jobOf(w, { type: "SYNC_MAILBOXES", explicitRequest: true }),
 		w.ctx(),
 		1,
-		async () => 3,
 	);
 	return { messageId };
 };

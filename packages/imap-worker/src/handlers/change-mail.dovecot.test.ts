@@ -233,7 +233,7 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 			counts.twice += 1;
 			waiting.push({ ...job });
 		}
-		await processEvent(job.event, ctx, job.tries, async () => TRIES)
+		await processEvent(job.event, ctx, job.tries)
 			.catch((error: unknown) => {
 				if (job.tries >= TRIES && !isBusy) throw error;
 				const again = { event: job.event, tries: job.tries + 1 };
@@ -356,7 +356,7 @@ const run = async (seed: number, host: (typeof HOSTS)[number]) => {
 		isOpen = false;
 	});
 	await Promise.all(workers);
-	await endLostChanges(deps, accountId, FOLDERS.map(idOf), Date.now());
+	await endLostChanges(w.client.message, FOLDERS.map(idOf), Date.now());
 	while (await work());
 	for (let round = 0; round < 3; round += 1) {
 		for (const folder of FOLDERS)

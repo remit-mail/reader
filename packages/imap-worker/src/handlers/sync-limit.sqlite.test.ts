@@ -403,7 +403,7 @@ describe("mail around the first moment of the chosen day", () => {
 			{ permanent: true },
 		);
 		const job = w.queued().at(-1) as unknown as MailboxManagementEvent;
-		await processMailboxManagement(job, w.ctx(), 1, async () => 3);
+		await processMailboxManagement(job, w.ctx(), 1);
 
 		const { syncFailureReason } = await folderNow(w, work);
 		assert.match(syncFailureReason, /1 older message that Remit/);
@@ -873,7 +873,7 @@ describe("older mail that Remit doesn't show", () => {
 				request,
 			);
 			const job = w.queued().at(-1) as unknown as MailboxManagementEvent;
-			await processMailboxManagement(job, w.ctx(), 1, async () => 3);
+			await processMailboxManagement(job, w.ctx(), 1);
 
 			const { syncStatus, syncFailureReason } = await folderNow(w, folder);
 			assert.equal(syncStatus, "failed");

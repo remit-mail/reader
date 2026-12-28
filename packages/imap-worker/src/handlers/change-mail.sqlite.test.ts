@@ -7,14 +7,15 @@ import { openSqlite } from "@remit/drizzle-service/sqlite";
 import {
 	endLostChanges,
 	eraseMails,
+	LOST_AFTER_MILLIS,
 	MoveBrokenOffError,
 	type MovedMail,
 	moveMails,
-	sendWaitingMoves,
+	RefusedForNowError,
 } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { EraseMailEvent, MoveMailEvent } from "../events.js";
-import { endLostChangesOf, LOST_AFTER_MILLIS } from "../lost-changes.js";
+import { endLostChangesOf } from "../lost-changes.js";
 import {
 	mail,
 	openStore,
@@ -159,7 +160,7 @@ describe("one way to move a mail", () => {
 		const jobs = s.jobs();
 		assert.equal(jobs.length, 3);
 		for (const job of [...jobs].reverse()) await s.run(job);
-		for (const job of jobs) await s.run(job, 2);
+		for (const job of jobs) await s.run(job);
 		assert.equal(await s.place(m), "Trash/1 listed in Trash");
 		assert.equal(s.w.imap.commands("MOVE").length, 1);
 	});
@@ -196,21 +197,59 @@ describe("one way to move a mail", () => {
 		assert.equal(await s.notMade(m), "move");
 	});
 
-	it("tries again without an answer, and lists the mail where it is after the last try", async () => {
+	it("lists the mail where it is at once when there is no answer", async () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
 		await s.move(m, s.archive);
-		const [job] = s.jobs();
-		for (const attempt of [1, 2]) {
-			s.w.imap.failNext.MOVE = new Error("the connection closed");
-			await assert.rejects(s.run(job as Job, attempt));
-			assert.equal(await s.place(m), "INBOX/1 listed in Archive");
-		}
-		s.w.imap.failNext.MOVE = new Error("the connection closed");
-		await s.run(job as Job, 3);
+		s.w.imap.failNext.MOVE = new Error("the server took too long");
 		await s.settle();
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
 		assert.equal(await s.notMade(m), "move");
+		assert.equal(s.w.imap.commands("MOVE").length, 1);
+	});
+
+	it("tries once more at once when the connection drops, and no more", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await s.move(m, s.archive);
+		s.w.imap.dropNext.add("MOVE");
+		await s.settle();
+		assert.equal(await s.place(m), "Archive/1 listed in Archive");
+
+		await s.move(m, s.projects);
+		s.w.imap.dropNext.add("MOVE");
+		s.w.imap.failNext.MOVE = new Error("the server took too long");
+		await s.settle();
+		assert.equal(await s.place(m), "Archive/1 listed in Archive");
+		assert.equal(await s.notMade(m), "move");
+	});
+
+	it("isn't sent by a job that was cut off, and an erase isn't either", async () => {
+		const s = await setup();
+		const moved = await s.w.message(s.inbox);
+		const erased = await s.w.message(s.trash);
+		await s.move(moved, s.archive);
+		await s.erase(s.trash, erased);
+		for (const job of s.jobs()) await s.run(job, 2);
+		assert.equal(await s.place(moved), "INBOX/1 listed in INBOX");
+		assert.equal(await s.notMade(moved), "move");
+		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
+		assert.equal(await s.notMade(erased), "delete");
+		assert.deepEqual(s.w.imap.commands("MOVE"), []);
+		assert.deepEqual(s.w.imap.commands("EXPUNGE"), []);
+	});
+
+	it("ends at once when the server takes no more for now, and stays signed in", async () => {
+		const s = await setup();
+		const m = await s.w.message(s.inbox);
+		await s.move(m, s.archive);
+		s.w.imap.failNext.MOVE = new RefusedForNowError("LIMIT");
+		await s.settle();
+		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
+		assert.equal(await s.notMade(m), "move");
+		const { accountId, connectionState } = s.w.account;
+		const account = await s.w.client.account.get(accountId);
+		assert.equal(account.connectionState, connectionState);
 	});
 
 	it("finds a mail that the server moved without saying so, with its labels", async () => {
@@ -231,7 +270,7 @@ describe("one way to move a mail", () => {
 		const [job] = s.jobs();
 		s.w.imap.failNext.MOVE = new Error("the connection closed");
 		moveElsewhere(s, m, "INBOX", "Archive");
-		await s.run(job as Job, 3);
+		await s.run(job as Job);
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
 		await s.w.syncQueued();
 		assert.equal(await s.place(m), "Archive/1 listed in Archive");
@@ -358,7 +397,7 @@ describe("one way to erase mail", () => {
 		assert.equal(await s.place(m), "Trash/1 listed in nothing");
 		await s.w.sync(s.inbox.mailboxId);
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
-		await s.run(job as Job, 2);
+		await s.run(job as Job);
 		assert.deepEqual(s.w.imap.uids("INBOX"), [1]);
 	});
 
@@ -426,19 +465,20 @@ describe("one way to erase mail", () => {
 		assert.deepEqual(s.w.imap.uids("Trash"), [1, 2]);
 	});
 
-	it("lists the mail again when the server refuses, or gives no answer", async () => {
-		const s = await setup();
-		const m = await s.w.message(s.trash);
-		await s.erase(s.trash, m);
-		const [job] = s.jobs();
-		s.w.imap.failNext.EXPUNGE = imapError("NOPERM", "not allowed");
-		await assert.rejects(s.run(job as Job, 1));
-		assert.equal(await s.place(m), "Trash/1 listed in nothing");
-		s.w.imap.failNext.EXPUNGE = new Error("the connection closed");
-		await s.run(job as Job, 3);
-		assert.equal(await s.place(m), "Trash/1 listed in Trash");
-		assert.equal(await s.notMade(m), "delete");
-		assert.deepEqual(s.w.imap.uids("Trash"), [1]);
+	it("lists the mail again at once when the server refuses, or gives no answer", async () => {
+		for (const failure of [
+			imapError("NOPERM", "not allowed"),
+			new Error("the server took too long"),
+		]) {
+			const s = await setup();
+			const m = await s.w.message(s.trash);
+			await s.erase(s.trash, m);
+			s.w.imap.failNext.EXPUNGE = failure;
+			await s.settle();
+			assert.equal(await s.place(m), "Trash/1 listed in Trash");
+			assert.equal(await s.notMade(m), "delete");
+			assert.deepEqual(s.w.imap.uids("Trash"), [1]);
+		}
 	});
 
 	it("takes no mail along that another program marked", async () => {
@@ -461,7 +501,7 @@ describe("a server without MOVE", () => {
 		await s.move(m, s.archive);
 		const [job] = s.jobs();
 		s.w.imap.failNext.MOVE = new MoveBrokenOffError("INBOX", "Archive");
-		await s.run(job as Job, 1);
+		await s.run(job as Job);
 		assert.equal(await s.notMade(m), "move");
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
 	});
@@ -493,7 +533,7 @@ describe("a move that Remit decides", () => {
 		assert.equal(row?.placementDecidedAt, 7);
 		const [job] = s.jobs();
 		s.w.imap.failNext.MOVE = imapError("NOPERM", "not allowed");
-		await s.run(job as Job, 3);
+		await s.run(job as Job);
 		assert.equal((await s.w.row(m.messageId))?.movedByRemit, false);
 		assert.equal(await s.notMade(m), "move");
 	});
@@ -510,7 +550,7 @@ describe("a move that Remit decides", () => {
 });
 
 describe("a folder that has to be read again", () => {
-	it("lets a move wait, and sends it when the folder was read", async () => {
+	it("keeps its mail, and the move ends", async () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
 		await s.w.client.mailbox.update(s.w.account.accountId, s.inbox.mailboxId, {
@@ -518,50 +558,35 @@ describe("a folder that has to be read again", () => {
 		});
 		await s.move(m, s.projects);
 		for (const job of s.jobs()) await s.run(job);
-		assert.equal(await s.place(m), "INBOX/1 listed in Projects");
-		assert.equal(await s.notMade(m), "none");
-		await s.w.syncQueued();
-		await s.settle();
-		assert.equal(await s.place(m), "Projects/1 listed in Projects");
+		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
+		assert.equal(await s.notMade(m), "move");
 	});
 });
 
 describe("a change whose job was lost", () => {
-	const end = (s: Setup, since: number) => {
-		const { message, mailbox } = s.w.client;
-		return endLostChanges(
-			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
-				typeof endLostChanges
-			>[0],
-			s.w.account.accountId,
+	const end = (s: Setup, since: number) =>
+		endLostChanges(
+			s.w.client.message,
 			[s.inbox.mailboxId, s.trash.mailboxId],
 			since,
 		);
-	};
 
-	it("goes out again when it is a move, once for each time it waited", async () => {
+	it("ends, and the mail is listed where it is", async () => {
 		const s = await setup();
-		const m = await s.w.message(s.inbox);
-		await s.move(m, s.projects);
-		s.jobs();
-		await end(s, Date.now() - 60_000);
-		assert.deepEqual(s.jobs(), []);
-		await end(s, Date.now());
-		await s.settle();
-		assert.equal(await s.place(m), "Projects/1 listed in Projects");
-		await end(s, Date.now() + 1);
-		assert.deepEqual(s.jobs(), []);
-	});
-
-	it("shows a mail again when it is an erase", async () => {
-		const s = await setup();
-		const m = await s.w.message(s.trash);
-		await s.erase(s.trash, m);
-		s.jobs();
-		assert.equal(await end(s, Date.now()), 1);
-		assert.equal(await s.place(m), "Trash/1 listed in Trash");
-		assert.equal(await s.notMade(m), "delete");
-		assert.deepEqual(s.jobs(), []);
+		const moved = await s.w.message(s.inbox);
+		const erased = await s.w.message(s.trash);
+		await s.move(moved, s.projects);
+		await s.erase(s.trash, erased);
+		const jobs = s.jobs();
+		assert.equal(await end(s, Date.now() - 60_000), 0);
+		assert.equal(await end(s, Date.now()), 2);
+		assert.equal(await s.place(moved), "INBOX/1 listed in INBOX");
+		assert.equal(await s.notMade(moved), "move");
+		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
+		assert.equal(await s.notMade(erased), "delete");
+		for (const job of jobs) await s.run(job);
+		assert.deepEqual(s.w.imap.uids("INBOX"), [1]);
+		assert.deepEqual(s.w.imap.uids("Trash"), [1]);
 	});
 
 	it("erases no mail that is shown again while the job is at work", async () => {
@@ -580,28 +605,6 @@ describe("a change whose job was lost", () => {
 		assert.equal(await s.place(m), "Trash/1 listed in Trash");
 	});
 
-	it("keeps an erase waiting while a bulk job sends its moves again", async () => {
-		const s = await setup();
-		const erased = await s.w.message(s.trash);
-		const moved = await s.w.message(s.inbox);
-		await s.erase(s.trash, erased);
-		await s.move(moved, s.projects);
-		s.jobs();
-		const { message, mailbox } = s.w.client;
-		await sendWaitingMoves(
-			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
-				typeof sendWaitingMoves
-			>[0],
-			s.w.account.accountId,
-			[s.trash.mailboxId, s.inbox.mailboxId],
-		);
-		assert.equal(await s.place(erased), "Trash/1 listed in nothing");
-		assert.deepEqual(
-			s.jobs().map(({ type }) => type),
-			["MOVE_MAIL"],
-		);
-	});
-
 	it("is found by the scheduler after an hour, also in a folder that is gone", async () => {
 		const s = await setup();
 		const erased = await s.w.message(s.trash);
@@ -611,11 +614,7 @@ describe("a change whose job was lost", () => {
 		await s.w.client.mailbox.deleteOnceEmpty(s.projects);
 		s.jobs();
 		const check = (now: number) =>
-			endLostChangesOf(
-				{ client: s.w.client, queue: s.w.queue.fifo },
-				s.w.account,
-				now,
-			);
+			endLostChangesOf(s.w.client, s.w.account, now);
 
 		await check(Date.now());
 		assert.equal(await s.place(erased), "Trash/1 listed in nothing");
@@ -624,10 +623,7 @@ describe("a change whose job was lost", () => {
 		await check(Date.now() + LOST_AFTER_MILLIS);
 		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
 		assert.ok(await s.w.undoneAt());
-		assert.deepEqual(
-			s.jobs().map((job) => job.type === "MOVE_MAIL" && job.messageId),
-			[moved.messageId],
-		);
+		assert.equal(await s.notMade(moved), "move");
 	});
 
 	it("does not wait any more once it was taken back or answered", async () => {
@@ -704,7 +700,7 @@ describe("the update", () => {
 		database.close();
 	};
 
-	it("makes each move that waited, and no erase", async () => {
+	it("lists each mail that waited where it is", async () => {
 		const s = await setup();
 		addOldColumns();
 		const { w, inbox, archive, projects, trash } = s;
@@ -739,17 +735,18 @@ describe("the update", () => {
 			assert.ok(await isReadAgain(folder));
 			await w.sync(folder.mailboxId);
 		}
+		store.runMigration("mail", "20261228110000_end_changes_that_wait");
 		await s.settle();
 
-		assert.equal(await s.place(filed), "Projects/2 listed in Projects");
-		assert.equal(await s.place(cutOff), "Trash/2 listed in Trash");
+		assert.equal(await s.place(filed), "INBOX/1 listed in INBOX");
+		assert.equal(await s.place(cutOff), "INBOX/2 listed in INBOX");
 		assert.equal(await s.place(made), "Projects/1 listed in Projects");
 		assert.equal(await s.place(lost), "gone");
 		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
-		assert.equal(w.imap.commands("MOVE").length, 2);
-		assert.deepEqual(w.imap.uids("INBOX"), []);
+		assert.deepEqual(w.imap.commands("MOVE"), []);
+		assert.equal(await s.notMade(filed), "move");
+		assert.equal(await s.notMade(cutOff), "move");
 		for (const m of [filed, cutOff, made, erased]) {
-			assert.equal(await s.notMade(m), "none");
 			assert.equal((await w.row(m.messageId))?.status, "active");
 		}
 	});

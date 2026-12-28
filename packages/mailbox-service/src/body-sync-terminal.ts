@@ -123,8 +123,8 @@ const markMessageBodySyncFailed = async (
  *    operator investigates.
  *
  * Neither outcome re-enqueues. The caller acks the SQS message only when no mail
- * in the batch had a fault; otherwise it dead-letters, and a replay tries again
- * what failed.
+ * in the batch had a fault; otherwise it dead-letters, where `remit doctor`
+ * reports it.
  */
 export const resolveExhaustedBodySyncFailures = async (
 	deps: ResolveExhaustedBodySyncDeps,

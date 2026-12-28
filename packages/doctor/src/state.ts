@@ -48,8 +48,8 @@ export interface DoctorState {
 	readonly reasonRuns: Readonly<Partial<Record<ReasonCode, ReasonRun>>>;
 	/**
 	 * Dead-letter depth per queue that growth is measured against: the depth at
-	 * the last announcement, lowered whenever a queue drains below it, so a
-	 * replay that empties a queue makes its next failure news again.
+	 * the last announcement, lowered whenever a queue drains below it, so
+	 * emptying a queue makes its next failure news again.
 	 */
 	readonly firedDeadLetters: Readonly<Record<string, number>>;
 	readonly updatedAt: string | undefined;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
-import { CHANGE_LOST_MS } from "@remit/mailbox-service";
+import { LOST_AFTER_MILLIS } from "@remit/mailbox-service";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { FlagPushEvent } from "../events.js";
 import {
@@ -14,7 +14,6 @@ import { handleFlagPush } from "./flag-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 
 const SEEN = "\\Seen";
-const LAST_TRY = 3;
 
 let store: Awaited<ReturnType<typeof openStore>>;
 let w: World;
@@ -52,8 +51,7 @@ const read = async (): Promise<FlagPushEvent> => {
 	return lastJob("FLAG_PUSH");
 };
 
-const push = (job: FlagPushEvent, receiveCount = 1, ctx = w.ctx()) =>
-	handleFlagPush(job, ctx, receiveCount);
+const push = (job: FlagPushEvent, ctx = w.ctx()) => handleFlagPush(job, ctx, 1);
 
 const shown = async () => {
 	const { accountConfigId, accountId } = w.account;
@@ -110,14 +108,11 @@ describe("a read or star change", () => {
 		}
 	});
 
-	it("is tried again while the server is away, and goes back after the last try", async () => {
+	it("goes back at once while the server is away", async () => {
 		await arrange();
 		const job = await read();
-		const pool = away();
 
-		await assert.rejects(push(job, 1, w.ctx({ pool })), /ECONNREFUSED/);
-		assert.equal((await shown()).waiting, 1);
-		await push(job, LAST_TRY, w.ctx({ pool }));
+		await push(job, w.ctx({ pool: away() }));
 
 		assert.deepEqual(await shown(), asOnServer);
 	});
@@ -132,12 +127,21 @@ describe("a read or star change", () => {
 			await change({ isStarred: true });
 			await second();
 
-			await push(lastJob("FLAG_PUSH"), LAST_TRY, w.ctx({ pool: away() }));
+			await push(lastJob("FLAG_PUSH"), w.ctx({ pool: away() }));
 
 			const { star, isTold, waiting } = await shown();
 			assert.deepEqual({ star, isTold }, expected);
 			assert.equal(waiting, 0);
 		}
+	});
+
+	it("goes back when it waits at an update", async () => {
+		await arrange();
+		await change({ isRead: true, isStarred: true });
+
+		store.runMigration("mail", "20261228110000_end_changes_that_wait");
+
+		assert.deepEqual(await shown(), { ...asOnServer, isTold: false });
 	});
 
 	it("goes back when another program took the mail or the server renumbered the folder", async () => {
@@ -202,7 +206,7 @@ describe("a read or star change", () => {
 		await read();
 		t.mock.timers.enable({
 			apis: ["Date"],
-			now: Date.now() + CHANGE_LOST_MS + 1,
+			now: Date.now() + LOST_AFTER_MILLIS + 1,
 		});
 
 		await syncMailboxes(
