@@ -56,7 +56,7 @@ import {
 	orderServices,
 } from "@remit/mail-oauth-service";
 import { shownConnection } from "@remit/mailbox-service/account-credentials";
-import { saveSyncMonths } from "@remit/mailbox-service/sync-limit";
+import { saveSyncFrom } from "@remit/mailbox-service/sync-limit";
 import { carriesUserFlag } from "./export.js";
 import type { ConfigImportDeps } from "./import-repositories.js";
 import {
@@ -1383,11 +1383,11 @@ class SettingWriter {
 				value: account.composeLanguages,
 			});
 		}
-		if (account.syncMonths !== undefined) {
-			await saveSyncMonths(
+		if (account.syncFrom !== undefined) {
+			await saveSyncFrom(
 				this.deps.repositories,
 				{ ...here, accountConfigId: this.accountConfigId },
-				account.syncMonths,
+				account.syncFrom,
 			);
 		}
 		if (account.signature.plainText !== "") {

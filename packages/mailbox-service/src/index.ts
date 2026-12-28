@@ -406,11 +406,10 @@ export {
 } from "./spam-report.js";
 export { storageUntilRemoved } from "./storage-until-removed.js";
 export {
+	listSince,
 	readSyncChoice,
 	type SyncChoice,
-	type SyncLimit,
-	saveSyncMonths,
-	syncLimitFrom,
+	saveSyncFrom,
 } from "./sync-limit.js";
 export {
 	type ServerUids,

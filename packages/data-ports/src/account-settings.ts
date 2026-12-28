@@ -18,8 +18,14 @@ export {
 	splitSettingName,
 } from "./setting-name.js";
 
-/** How many months of mail an account reads. 0 is all mail. */
-export const SyncMonthsSchema = z.number().int().min(0).max(600);
+/**
+ * From which day on an account reads its mail: the first moment of that day with the
+ * offset of the person's time zone. Empty is all mail.
+ */
+export const SyncFromSchema = z.union([
+	z.literal(""),
+	z.iso.datetime({ offset: true }),
+]);
 
 /**
  * Per-`kind` value schemas, one per variant of the `AccountSettingValue`
@@ -43,9 +49,9 @@ export const NumberSettingSchema = z.object({
 	kind: z.literal("Number"),
 	value: z.number(),
 });
-export const SyncMonthsSettingSchema = z.object({
-	kind: z.literal("Number"),
-	value: SyncMonthsSchema,
+export const SyncFromSettingSchema = z.object({
+	kind: z.literal("String"),
+	value: SyncFromSchema,
 });
 export const StringListSettingSchema = z.object({
 	kind: z.literal("StringList"),
@@ -140,7 +146,7 @@ export const accountSettingRegistry = {
 	[AccountSettingName.LastChangeUndoneAt]: NumberSettingSchema,
 	[AccountSettingName.OutsideClassification]:
 		OutsideClassificationSettingSchema,
-	[AccountSettingName.AccountSyncMonths]: SyncMonthsSettingSchema,
+	[AccountSettingName.AccountSyncFrom]: SyncFromSettingSchema,
 	[AccountSettingName.SpamPlacementSpam]: SpamLabelPlacementSettingSchema,
 	[AccountSettingName.SpamPlacementPhishing]: SpamLabelPlacementSettingSchema,
 } as const satisfies Record<AccountSettingNameValue, z.ZodTypeAny>;

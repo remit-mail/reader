@@ -14,6 +14,7 @@ import {
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
 	isReadToTheEnd,
+	listSince,
 	mailFinderFor,
 	readSyncChoice,
 } from "@remit/mailbox-service";
@@ -47,7 +48,7 @@ export interface Round {
  * move a mail that comes in as new. So a mail that another program moved there takes
  * its row along instead, and Remit moves nothing.
  *
- * With a limit on how old the mail is, the server is still asked for all mail, so an
+ * With a date from which the account reads, the server is still asked for all mail, so an
  * older mail never looks like one that left. An older mail whose row has no UID can't be
  * looked for, because no round reads it, so its row stays until `letGoOfMail` takes it.
  */
@@ -62,7 +63,7 @@ export const removeDeparted = async (
 	const batchSize = ctx.config.headerBatchSize;
 	const folder = await mailboxService.get(accountId, mailboxId);
 	if (isCursorRebuildNeeded(folder.cursorState)) return;
-	const { limit } = await readSyncChoice(ctx.client.accountSetting, account);
+	const { from } = await readSyncChoice(ctx.client.accountSetting, account);
 
 	const stored = await storedUidsOf(ctx, mailboxId);
 	const guarded = guardConnectionCursor(
@@ -97,7 +98,7 @@ export const removeDeparted = async (
 		2 * batchSize,
 	);
 	const rows = placed.filter(
-		({ uid, internalDate }) => uid > 0 || internalDate >= (limit?.from ?? 0),
+		({ uid, internalDate }) => uid > 0 || internalDate >= (from ?? 0),
 	);
 	const isUidShared = rows.some(
 		({ uid }, at) => uid > 0 && uid === rows[at - 1]?.uid,
@@ -119,11 +120,12 @@ export const removeDeparted = async (
 
 	// A server can show only the newest mails of a folder, and more of them later. So
 	// what it shows below the lowest UID of today is mail that is still to be read.
-	// With a limit that is only the mail within it.
+	// With a date that is only the mail from then on.
 	const { lastSyncUid, highWaterMarkUid } = folder;
-	const wanted = limit
-		? await guarded.search([["SINCE", limit.askSince]])
-		: [...listed];
+	const wanted =
+		from === undefined
+			? [...listed]
+			: await guarded.search([["SINCE", listSince(from)]]);
 	const lowest = wanted.reduce(
 		(low, uid) => Math.min(low, uid),
 		wanted.length > 0 ? Number.POSITIVE_INFINITY : highWaterMarkUid + 1,

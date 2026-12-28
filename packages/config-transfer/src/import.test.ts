@@ -1694,23 +1694,23 @@ test("the configuration row is created when the database holds none, and named f
 	);
 });
 
-test("how far back an account reads comes in, and a file without it changes nothing", async () => {
+test("the day from which an account reads comes in, and a file without it changes nothing", async () => {
 	const document = await exportSource();
 	const [account, ...others] = document.accounts;
 	assert.ok(account);
-	const withMonths = (syncMonths: number) => ({
+	const withDay = (syncFrom: string) => ({
 		...document,
-		accounts: [{ ...account, syncMonths }, ...others],
+		accounts: [{ ...account, syncFrom }, ...others],
 	});
 	const store = emptyStore();
-	const months = () =>
+	const day = () =>
 		store.settings.get(`AccountSyncMonths#${account.accountId}`)?.value.value;
 
-	await apply(store, withMonths(12));
+	await apply(store, withDay("2025-12-28T00:00:00+01:00"));
 	await apply(store, document, "merge");
-	assert.equal(months(), 12);
-	await apply(store, withMonths(0), "merge");
-	assert.equal(months(), 0);
+	assert.equal(day(), "2025-12-28T00:00:00+01:00");
+	await apply(store, withDay(""), "merge");
+	assert.equal(day(), "");
 	assert.deepEqual(store.readAgain, [
 		[account.accountId, "News"],
 		[account.accountId, "NewestDown"],

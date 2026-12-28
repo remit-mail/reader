@@ -94,7 +94,7 @@ export const processMailboxManagement = async (
 			mailboxes: client.mailbox,
 			messages: client.message,
 			account,
-			limit: (await readSyncChoice(client.accountSetting, account)).limit,
+			from: (await readSyncChoice(client.accountSetting, account)).from,
 		};
 		if (type === "MAILBOX_CREATE") {
 			return createOnServer(deps, folder, event.subscribe);

@@ -240,7 +240,7 @@ const toConfigAccount = (
 	muted: settings.muted === null ? null : carriedFlag(settings.muted),
 	composeLanguages: settings.composeLanguages,
 	// Left out for all mail, so an older Remit still reads the file.
-	...(settings.syncMonths > 0 && { syncMonths: settings.syncMonths }),
+	...(settings.syncFrom && { syncFrom: settings.syncFrom }),
 	signature: {
 		plainText: settings.signaturePlainText,
 		html: settings.signatureHtml,

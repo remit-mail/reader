@@ -258,16 +258,18 @@ const syncMailboxesForAccount = async (
 			syncRequestedAt: event.timestamp,
 		});
 
-		const { limit } = await readSyncChoice(client.accountSetting, account);
+		const { from } = await readSyncChoice(client.accountSetting, account);
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
 			log,
-			limit && {
-				countUnread: (mailboxId) => client.message.countUnread(mailboxId),
-				hasMailToLetGo: (mailboxId) =>
-					client.message.hasMailToLetGo(mailboxId, limit.tooOldBefore),
-			},
+			from === undefined
+				? undefined
+				: {
+						countUnread: (mailboxId) => client.message.countUnread(mailboxId),
+						hasMailToLetGo: (mailboxId) =>
+							client.message.hasMailToLetGo(mailboxId, from),
+					},
 		);
 
 		return mailboxSyncService.syncMailboxes(

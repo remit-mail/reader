@@ -45,7 +45,7 @@ import {
 	isMailboxReachable,
 	ownedAccount,
 	resolveConnectionCredentials,
-	saveSyncMonths,
+	saveSyncFrom,
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
@@ -424,8 +424,8 @@ export const createAccountFor = async (
 		);
 	}
 
-	if (input.syncMonths !== undefined) {
-		await saveSyncMonths(client, newAccount, input.syncMonths);
+	if (input.syncFrom !== undefined) {
+		await saveSyncFrom(client, newAccount, input.syncFrom);
 	}
 
 	await triggerAccountSyncSafe(client, newAccount.accountId);
@@ -622,7 +622,7 @@ type AccountSettingField =
 	| "signatureHtml"
 	| "outsideClassification"
 	| "outsideClassificationBaseUrl"
-	| "syncMonths";
+	| "syncFrom";
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
@@ -690,8 +690,8 @@ export const updateAccountFor = async (
 	const givesUpCopy =
 		isMailSwitched && !isMailOn && isMailboxReachable(updated);
 	const isNewChoice =
-		(givesUpCopy || input.syncMonths !== undefined) &&
-		(await saveSyncMonths(client, existing, input.syncMonths));
+		(givesUpCopy || input.syncFrom !== undefined) &&
+		(await saveSyncFrom(client, existing, input.syncFrom));
 	if (givesUpCopy) await client.mailbox.forgetPositions(accountId);
 	// Also when mail goes off: that sync ends the progress of a round that stopped, and
 	// starts letting go.

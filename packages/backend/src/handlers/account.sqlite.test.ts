@@ -226,6 +226,9 @@ const changeOnceRead = (t: TestContext, change: Partial<AccountItem>) => {
 	);
 };
 
+const THREE_MONTHS = "2026-09-28T00:00:00+02:00";
+const SIX_MONTHS = "2026-06-28T00:00:00+02:00";
+
 describe("the services an account syncs", () => {
 	it("reads mail for an account that never chose", async () => {
 		const account = await seedAccount(AccountAuthType.Password);
@@ -322,26 +325,26 @@ describe("the services an account syncs", () => {
 		assert.deepEqual({ ...after, updatedAt: before.updatedAt }, before);
 	});
 
-	it("keeps the number of months and the time of the switch when mail goes off", async (t) => {
+	it("keeps the day and moves the time of the choice when mail goes off", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		const accountId = await readAccount();
 		const save = (input: object) =>
 			respond(() => updateAccount(context({ accountId }, input), caller()));
-		await save({ syncMonths: 3 });
+		await save({ syncFrom: THREE_MONTHS });
 		t.mock.timers.tick(1000);
 
 		await patchServices(accountId, [AccountService.Calendar]);
 
 		const { accountConfigId } = await accounts.get(accountId);
-		const { limit, chosenAt } = await readSyncChoice(client.accountSetting, {
+		const { from, chosenAt } = await readSyncChoice(client.accountSetting, {
 			accountConfigId,
 			accountId,
 		});
-		assert.ok(limit);
+		assert.equal(from, Date.parse(THREE_MONTHS));
 		assert.equal(chosenAt, Date.now());
 	});
 
-	it("saves a limit first and then asks for one sync, also when mail goes on with it", async (t) => {
+	it("saves a day first and then asks for one sync, also when mail goes on with it", async (t) => {
 		const { accountId } = await seedAccount(AccountAuthType.Oauth);
 		await accounts.update(accountId, {
 			provider: madeUpProvider().key,
@@ -356,16 +359,19 @@ describe("the services an account syncs", () => {
 				const config = bodyOf<ConfigDescriptionResponse>(
 					await respond(() => getConfig(context(), caller())),
 				);
-				asked.push([config.accounts[0]?.syncMonths, body.explicitRequest]);
+				asked.push([config.accounts[0]?.syncFrom, body.explicitRequest]);
 			},
 		);
 		const save = (input: object) =>
 			respond(() => updateAccount(context({ accountId }, input), caller()));
 
-		await save({ syncMonths: 3, syncedServices: [AccountService.Mail] });
-		assert.deepEqual(asked.splice(0), [[3, true]]);
-		await save({ syncMonths: 6 });
-		assert.deepEqual(asked, [[6, true]]);
+		await save({
+			syncFrom: THREE_MONTHS,
+			syncedServices: [AccountService.Mail],
+		});
+		assert.deepEqual(asked.splice(0), [[THREE_MONTHS, true]]);
+		await save({ syncFrom: SIX_MONTHS });
+		assert.deepEqual(asked, [[SIX_MONTHS, true]]);
 	});
 
 	it("refuses an empty selection and points at deleting the account", async () => {
@@ -401,13 +407,13 @@ describe("the services an account syncs", () => {
 		]);
 	});
 
-	it("creates an account with a limit on how old its mail is, before its first sync", async (t) => {
-		const months: (number | undefined)[] = [];
+	it("creates an account that reads its mail from a day on, before its first sync", async (t) => {
+		const days: (string | undefined)[] = [];
 		t.mock.method(syncs.fifo, "send", async () => {
 			const { accounts: shown } = bodyOf<ConfigDescriptionResponse>(
 				await respond(() => getConfig(context(), caller())),
 			);
-			months.push(...shown.map(({ syncMonths }) => syncMonths));
+			days.push(...shown.map(({ syncFrom }) => syncFrom));
 		});
 		const create = (imapHost: string, extra: object) =>
 			respond(() =>
@@ -428,12 +434,14 @@ describe("the services an account syncs", () => {
 				),
 			);
 
-		const limited = await create("one.example.com", { syncMonths: 3 });
+		const limited = await create("one.example.com", {
+			syncFrom: THREE_MONTHS,
+		});
 		const unlimited = await create("two.example.com", {});
 
-		assert.equal(bodyOf<AccountResponse>(limited).syncMonths, 3);
-		assert.equal(bodyOf<AccountResponse>(unlimited).syncMonths, 0);
-		assert.equal(months[0], 3);
+		assert.equal(bodyOf<AccountResponse>(limited).syncFrom, THREE_MONTHS);
+		assert.equal(bodyOf<AccountResponse>(unlimited).syncFrom, "");
+		assert.equal(days[0], THREE_MONTHS);
 	});
 
 	it("refuses to create a password account that syncs calendar", async () => {

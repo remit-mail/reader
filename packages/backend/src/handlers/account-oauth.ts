@@ -19,7 +19,7 @@ import {
 	type SignInOutcome,
 	signInReturnUrl,
 } from "@remit/mail-oauth-service";
-import { saveSyncMonths } from "@remit/mailbox-service";
+import { saveSyncFrom } from "@remit/mailbox-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
 import type { Context } from "openapi-backend";
 import {
@@ -221,10 +221,10 @@ export const oauthCallback: PublicOperationHandler<
 	if (outcome.kind !== "Connected") return finish(outcome);
 
 	const { account, missing } = outcome;
-	const { syncMonths } = statePayload;
+	const { syncFrom } = statePayload;
 	const isNewChoice =
-		syncMonths !== undefined &&
-		(await saveSyncMonths(ctx.client, account, syncMonths));
+		syncFrom !== undefined &&
+		(await saveSyncFrom(ctx.client, account, syncFrom));
 	if (servicesOfSignIn(account, provider).includes(AccountService.Mail)) {
 		await triggerAccountSyncSafe(ctx.client, account.accountId, isNewChoice);
 		await sendWaitingForPasswordSafe(ctx.client, account.accountId);
@@ -275,7 +275,7 @@ const startSignIn = async (
 		email,
 		accountId,
 		services: picked = [AccountService.Mail],
-		syncMonths,
+		syncFrom,
 	} = request;
 	const offered = offeredServices(listed);
 	const notOffered = picked.filter((service) => !offered.includes(service));
@@ -308,7 +308,7 @@ const startSignIn = async (
 		services,
 		picked,
 		...(accountId && { accountId }),
-		syncMonths,
+		syncFrom,
 	};
 
 	const state = await signState(statePayload, client.clientSecret);

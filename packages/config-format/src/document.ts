@@ -202,8 +202,8 @@ const AccountFieldsSchema = z.strictObject({
 	displayName: z.string(),
 	muted: MutedFlagSchema.nullable(),
 	composeLanguages: z.array(NonEmpty),
-	/** How many months of mail the account reads. Absent and 0 are all mail. */
-	syncMonths: z.number().int().min(0).max(600).optional(),
+	/** From which day on the account reads its mail. Absent and empty are all mail. */
+	syncFrom: z.union([z.literal(""), IsoDateTime]).optional(),
 	signature: SignatureSchema,
 	folderRoles: z.array(FolderRoleSchema),
 	folderOverrides: z.array(FolderOverrideSchema),

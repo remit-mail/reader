@@ -195,7 +195,7 @@ const fetchTexts = async (
 			// A job can hold old mail, and fetching it here would keep the new mail of
 			// every account waiting. A first read that is under way during an update has
 			// queued such jobs, and a copy of all mail queues them too.
-			const { limit, chosenAt } = await readSyncChoice(
+			const { from, chosenAt } = await readSyncChoice(
 				accountSettingService,
 				account,
 			);
@@ -207,9 +207,9 @@ const fetchTexts = async (
 			const old = event.isOldMail
 				? []
 				: missing.filter((message) => isOldMail(message, mailbox.createdAt));
-			// The person can have chosen a limit after this job was asked for.
+			// The person can have chosen a date after this job was asked for.
 			const tooOld = missing.filter(
-				({ internalDate }) => internalDate < (limit?.tooOldBefore ?? 0),
+				({ internalDate }) => internalDate < (from ?? 0),
 			);
 			const leftOut = new Set(
 				[...old, ...tooOld].map(({ messageId }) => messageId),
