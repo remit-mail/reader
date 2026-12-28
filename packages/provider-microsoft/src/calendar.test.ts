@@ -309,6 +309,25 @@ describe("a read of a calendar", () => {
 		await assert.rejects(changesOf(), /503/);
 	});
 
+	it("has every event also when another one goes away between two pages", async (t) => {
+		const { microsoft, read } = await signedIn();
+		const first = await microsoft.addEvent(HOME, NINE);
+		for (let count = 0; count < 101; count += 1) {
+			await microsoft.addEvent(HOME, NINE);
+		}
+		before(
+			t,
+			(url) => url.includes("skip=100"),
+			() => microsoft.deleteEvent(HOME, first.id),
+		);
+
+		const ids = (await read()).parts.map(({ at }) => at.eventId);
+
+		for (const { id } of await microsoft.events(HOME)) {
+			assert.ok(ids.includes(id));
+		}
+	});
+
 	it("asks one thing while nothing changed, and reads all again after an hour", async () => {
 		const { microsoft, read, changesOf } = await signedIn();
 		const { id } = await microsoft.addEvent(HOME, DAILY);

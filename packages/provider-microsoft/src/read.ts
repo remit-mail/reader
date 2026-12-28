@@ -24,6 +24,8 @@ import {
 export const MAIN_CALENDAR = "main";
 
 const PAGE_SIZE = "100";
+/** The most that Microsoft gives on one page. */
+const IDS_PER_PAGE = "1000";
 /** https://learn.microsoft.com/en-us/graph/throttling-limits#outlook-service-limits */
 const REQUESTS_AT_A_TIME = 4;
 const HOUR_MS = 3_600_000;
@@ -274,19 +276,44 @@ export const microsoftCalendarReader = (
 			}
 		}
 
-		// By Microsoft's id, because an event can be on two pages when one before it
-		// goes away during the read.
+		const path = [...calendar.path, "events"];
+		const listed = new Set<string>();
+		// By Microsoft's id, because an event can be on two pages.
 		const marked = new Map<string, MicrosoftEvent>();
-		for await (const { value } of pages<MicrosoftEvent>(token, {
-			path: [...calendar.path, "events"],
-			query: { $select: EVENT_FIELDS.join(), $top: PAGE_SIZE },
-		})) {
+		async function* readUnmarked(events: MicrosoftEvent[]) {
 			const others: [MicrosoftEvent, string][] = [];
-			for (const event of value) {
+			for (const event of events) {
+				listed.add(event.id);
 				if (markedIdOf(event)) marked.set(event.id, event);
 				else others.push([event, event.id]);
 			}
 			yield* read(others);
+		}
+		let pagesRead = 0;
+		for await (const { value } of pages<MicrosoftEvent>(token, {
+			path,
+			query: { $select: EVENT_FIELDS.join(), $top: PAGE_SIZE },
+		})) {
+			pagesRead += 1;
+			yield* readUnmarked(value);
+		}
+		// An event that goes away during the read moves the ones after it a place up,
+		// so one of them can be on no page. It isn't gone.
+		if (pagesRead > 1) {
+			for await (const { value } of pages<MicrosoftEvent>(token, {
+				path,
+				query: { $select: "id", $top: IDS_PER_PAGE },
+			})) {
+				const missed = value.filter(({ id }) => !listed.has(id));
+				const events = await pMap(
+					missed,
+					({ id }) => byId(token, calendar, id),
+					{
+						concurrency: REQUESTS_AT_A_TIME,
+					},
+				);
+				yield* readUnmarked(events.filter((event) => event !== null));
+			}
 		}
 		// A copy made in Outlook can have the same mark. The oldest keeps Remit's id.
 		const taken = new Set<string>();
