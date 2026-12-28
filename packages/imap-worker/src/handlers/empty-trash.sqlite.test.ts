@@ -55,6 +55,7 @@ describe("Empty Trash with the question first, as the app asks it", () => {
 				}),
 				operator: async () => false,
 				connectedApps: async () => null,
+				deleteSignIn: null,
 			},
 			"test",
 		);
