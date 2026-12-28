@@ -1,7 +1,11 @@
 import { requestCalendarSync } from "@remit/backend/calendar-refresh";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import { AnswerLostError } from "@remit/mail-oauth-service";
-import { putChangeBack, sendOpenChange } from "../calendar-send.js";
+import {
+	EarlierChangeError,
+	putChangeBack,
+	sendOpenChange,
+} from "../calendar-send.js";
 import { withCalendarToken } from "../calendar-token.js";
 import type { ProcessContext } from "../context.js";
 
@@ -28,6 +32,7 @@ export const sendCalendarChange = async (
 			return send();
 		})
 		.catch((error: unknown) => {
+			if (error instanceof EarlierChangeError) throw error;
 			log.error(
 				{ accountId, changeId: event.changeId, error },
 				"A calendar change was not made; it is put back",

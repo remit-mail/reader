@@ -84,7 +84,7 @@ describe("the raw file of a quarantined mail", () => {
 		const away = t.mock.method(w.client.storage, "deleteKeys", async () => {
 			throw new Error("storage is away");
 		});
-		await handleEraseMail(event, w.ctx());
+		await handleEraseMail(event, w.ctx(), 1);
 		away.mock.restore();
 
 		await w.syncQueued();
@@ -107,6 +107,7 @@ describe("the raw file of a quarantined mail", () => {
 		await processMailboxManagement(
 			lastEvent<MailboxManagementEvent>(w, "MAILBOX_DELETE"),
 			w.ctx(),
+			1,
 		);
 
 		assert.equal(await w.row(erased.messageId), undefined);

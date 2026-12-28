@@ -390,7 +390,7 @@ describe("a change that reaches Google", () => {
 		assert.equal((await shown())[0], "09-01T12:00 Planning");
 	});
 
-	it("puts an edit back whose event has an earlier edit on its way", async () => {
+	it("sends the last answer about an event whose first edit is still on its way", async () => {
 		const id = await arrived();
 		await update(id, { summary: "First" });
 		const first = lastJob();
@@ -398,14 +398,17 @@ describe("a change that reaches Google", () => {
 			beforeSave = nothing;
 			await google.changeEvent(HOME, id, { location: "Room 2" });
 			await update(id, { description: "Second" });
-			await send();
+			await assert.rejects(send(), /earlier change/);
 		};
 		await deliver(first);
-		await assertPutBack(id, /didn't confirm/);
+		assert.equal((await openChange(id)).state, "Pending");
+		await send(2);
+
+		await assertDone(id);
 		const { summary, description, location } = await atGoogle(id);
 		assert.deepEqual(
 			[summary, description, location],
-			["First", undefined, "Room 2"],
+			["First", "Second", "Room 2"],
 		);
 	});
 
@@ -430,14 +433,15 @@ describe("a change that reaches Google", () => {
 		await update(id, { summary: "Retro" });
 		await read();
 		assert.equal(queuedOf("PUSH_CALENDAR_CHANGE").length, 1);
-		const now = Date.now() + 11 * 60_000;
+		const now = Date.now() + 61 * 60_000;
 		mock.timers.enable({ apis: ["Date"], now });
 		try {
+			accessToken = await google.accessToken(OWN);
 			await read();
 		} finally {
 			mock.timers.reset();
 		}
-		await assertPutBack(id, /didn't confirm/);
+		await assertPutBack(id, /didn't answer/);
 		await send();
 		assert.deepEqual(await writes(), []);
 	});
@@ -600,7 +604,7 @@ describe("a change that is put back", () => {
 			with: { status: 429, reason: "rateLimitExceeded" },
 		});
 		await send();
-		await assertPutBack(id, /didn't confirm/);
+		await assertPutBack(id, /Google said/);
 		await send();
 		assert.deepEqual(await writes(), ["PATCH 429"]);
 	});

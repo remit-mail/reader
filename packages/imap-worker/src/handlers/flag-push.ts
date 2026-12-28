@@ -15,6 +15,7 @@ import { makeChange } from "../make-change.js";
 export const handleFlagPush = async (
 	{ accountId, messageId, flagName }: FlagPushEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
 ): Promise<void> => {
 	const { log } = ctx;
 	const {
@@ -46,7 +47,7 @@ export const handleFlagPush = async (
 		await flagQueue.settle(change);
 	};
 
-	const isSent = await makeChange(ctx, account, send).catch(
+	const isSent = await makeChange(ctx, account, receiveCount, send).catch(
 		(error: unknown) => {
 			log.warn(
 				{ messageId, flagName, accountId, operation: change.operation, error },

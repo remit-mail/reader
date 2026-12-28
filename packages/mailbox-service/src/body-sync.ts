@@ -641,10 +641,13 @@ export class BodySyncService {
 		);
 		const budget = new Semaphore(budgetUnits);
 
+		const faults: unknown[] = [];
+
 		// A dropped connection leaves every not-yet-yielded UID in `pending`; they
 		// fall through to failedMessageIds and re-enqueue.
 		const loseConnection = (error: unknown): null => {
 			stream.lost = true;
+			if (error instanceof RefusedForNowError) faults.unshift(error);
 			log.error?.(
 				{ error: (error as Error).message, remainingCount: pending.size },
 				"Connection lost, aborting batch",
@@ -716,8 +719,6 @@ export class BodySyncService {
 				),
 			{ concurrency },
 		);
-
-		const faults: unknown[] = [];
 
 		// The large mails, and those that a refused FETCH left out.
 		const asked = new Set(stored.map(({ uid }) => uid));

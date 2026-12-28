@@ -44,6 +44,7 @@ const waitingMove = async (
 export const handleMoveMail = async (
 	event: MoveMailEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
 ): Promise<void> => {
 	const { accountId, messageId } = event;
 	const account = await ctx.client.account.get(accountId);
@@ -51,8 +52,11 @@ export const handleMoveMail = async (
 	const asked = await waitingMove(ctx, messageId);
 	if (!asked) return;
 
-	const isSignedIn = await makeChange(ctx, account, (connection) =>
-		moveOn(ctx, account, messageId, connection),
+	const isSignedIn = await makeChange(
+		ctx,
+		account,
+		receiveCount,
+		(connection) => moveOn(ctx, account, messageId, connection),
 	).catch((error: unknown) => {
 		ctx.log.error(
 			{ alert: "mail_not_moved", accountId, messageId, error },

@@ -403,7 +403,7 @@ describe("mail around the first moment of the chosen day", () => {
 			{ permanent: true },
 		);
 		const job = w.queued().at(-1) as unknown as MailboxManagementEvent;
-		await processMailboxManagement(job, w.ctx());
+		await processMailboxManagement(job, w.ctx(), 1);
 
 		const { syncFailureReason } = await folderNow(w, work);
 		assert.match(syncFailureReason, /1 older message that Remit/);
@@ -764,7 +764,7 @@ describe("letting go of the copy of older mail", () => {
 
 		await w.runChanges();
 		const [change] = w.queued().filter(({ type }) => type === "FLAG_PUSH");
-		await handleFlagPush(change as never, w.ctx());
+		await handleFlagPush(change as never, w.ctx(), 1);
 		await accountSync(w);
 		await runJobs(w);
 
@@ -873,7 +873,7 @@ describe("older mail that Remit doesn't show", () => {
 				request,
 			);
 			const job = w.queued().at(-1) as unknown as MailboxManagementEvent;
-			await processMailboxManagement(job, w.ctx());
+			await processMailboxManagement(job, w.ctx(), 1);
 
 			const { syncStatus, syncFailureReason } = await folderNow(w, folder);
 			assert.equal(syncStatus, "failed");

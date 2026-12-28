@@ -12,6 +12,7 @@ import {
 	FilterScope,
 	MailboxSpecialUse,
 } from "@remit/domain-enums";
+import { RefusedForNowError } from "@remit/mailbox-service/types";
 import type { ProcessContext } from "../context.js";
 import type {
 	SyncMailboxesEvent,
@@ -378,6 +379,25 @@ describe("the job for old mail", () => {
 		tick(2 * HOUR_MS);
 		await accountSync(w);
 		assert.equal(textJobs(w).length, 1);
+		await runTextJobs(w);
+		assert.deepEqual(await withoutText(w, inbox), []);
+	});
+
+	it("is asked for again an hour after the mail server refused", async (t) => {
+		const tick = clock(t);
+		const { w, inbox } = await firstRead();
+		const job = takeTextJob(w);
+		assert.ok(job);
+		w.imap.failNext.SELECT = new RefusedForNowError("used too much");
+		w.imap.failNext.EXAMINE = new RefusedForNowError("used too much");
+		await syncMessageBody(job, smallBatches(w), 1);
+		w.imap.failNext.SELECT = undefined;
+		w.imap.failNext.EXAMINE = undefined;
+
+		await accountSync(w);
+		assert.deepEqual(textJobs(w), []);
+		tick(2 * HOUR_MS);
+		await accountSync(w);
 		await runTextJobs(w);
 		assert.deepEqual(await withoutText(w, inbox), []);
 	});

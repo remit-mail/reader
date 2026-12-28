@@ -1,5 +1,6 @@
 import type { AccountItem } from "@remit/data-ports";
 import {
+	CUT_OFF,
 	type IImapConnection,
 	MoveBrokenOffError,
 	RefusedForNowError,
@@ -13,15 +14,19 @@ import { buildLifecycleDeps } from "./with-oauth-lifecycle-deps.js";
  * change: the caller shows what the server has, with one message, and nothing tries it
  * again later. Resolves with false when the account has to sign in again.
  *
+ * A job that comes a second time was cut off, so it only ends its change.
+ *
  * Only when the connection drops does the change run once more, at once. So `work`
  * reads itself what is left to do.
  */
-export const makeChange = (
+export const makeChange = async (
 	{ client, oauth, pool, log }: ProcessContext,
 	account: AccountItem,
+	receiveCount: number,
 	work: (connection: IImapConnection) => Promise<void>,
-): Promise<boolean> =>
-	withOAuthLifecycle(
+): Promise<boolean> => {
+	if (receiveCount > 1) throw new Error(CUT_OFF);
+	return withOAuthLifecycle(
 		buildLifecycleDeps(client.secrets, client.account, oauth),
 		account,
 		log,
@@ -49,3 +54,4 @@ export const makeChange = (
 			await run(false);
 		},
 	);
+};

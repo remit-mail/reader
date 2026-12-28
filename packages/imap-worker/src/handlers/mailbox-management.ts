@@ -61,11 +61,13 @@ const isAwaited = (
 
 /**
  * Makes one folder change on the mail server and then in the app. When that fails, the
- * folder stays as the server has it and shows why. A change that did happen without an answer is found by the next folder sync.
+ * folder stays as the server has it and shows why. The next folder sync finds a change
+ * that did happen without an answer.
  */
 export const processMailboxManagement = async (
 	event: MailboxManagementEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
 ): Promise<void> => {
 	const { log, client } = ctx;
 	const { type, accountId, mailboxId } = event;
@@ -104,7 +106,7 @@ export const processMailboxManagement = async (
 		});
 	};
 
-	await makeChange(ctx, account, attempt).then(
+	await makeChange(ctx, account, receiveCount, attempt).then(
 		(isSignedIn) =>
 			isSignedIn
 				? undefined

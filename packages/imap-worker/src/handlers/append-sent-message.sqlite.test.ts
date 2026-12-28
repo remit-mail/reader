@@ -149,6 +149,15 @@ describe("filing a sent message", () => {
 		);
 	});
 
+	it("stores no second copy when the job was cut off", async () => {
+		const a = await arrange();
+
+		await run(a, 2);
+
+		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.unfiled);
+		assert.deepEqual(a.w.imap.commands("APPEND"), []);
+	});
+
 	it("names a file that is gone on the row, and by its id in the log", async () => {
 		const a = await arrange({ attachment: Buffer.from("q1,q2\n1,2\n") });
 		const { accountConfigId, accountId } = a.w.account;

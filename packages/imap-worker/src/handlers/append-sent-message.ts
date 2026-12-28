@@ -8,6 +8,7 @@ import {
 } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
+import { CUT_OFF } from "@remit/mailbox-service";
 import { serverResponseText } from "@remit/mailbox-service/imapflow-connection";
 import { OutboxAttachmentUnavailableError } from "@remit/mailbox-service/outbox-attachment-content";
 import {
@@ -30,9 +31,6 @@ const UNFILED_NO_SENT_MAILBOX =
 
 const UNFILED_SIGNED_OUT =
 	"This message was sent, but remit couldn't store a copy in Sent, because this account has to sign in again. Do that in Settings → Accounts for your next messages.";
-
-const ROW_SURVIVED_ITS_DELETE =
-	"Sent message was filed but its outbox row survived its delete and stays hidden";
 
 const unfiledNotStored = (fullPath: string, error: unknown): string => {
 	const sent = `This message was sent, but remit couldn't store a copy in ${fullPath}`;
@@ -180,15 +178,6 @@ export const handleAppendSentMessage = async (
 		);
 	};
 
-	// Everything this recovers from happened after the copy reached Sent, so
-	// re-appending is off the table and the delete is the only step left to
-	// retry. Below the redrive budget that retry is worth having; at it the
-	// record would dead-letter, so the row is left at `sent`, which every view hides.
-	const retryDropWithinBudget = (error: unknown): void => {
-		if (receiveCount < config.attempts.appendSent) throw error;
-		log.error({ accountId, outboxMessageId, error }, ROW_SURVIVED_ITS_DELETE);
-	};
-
 	// A redelivery of an event whose APPEND already landed. The copy is in the
 	// user's Sent folder and the only step still owed is the delete that failed
 	// last time; starting from the top would file a second copy of a message the
@@ -200,7 +189,7 @@ export const handleAppendSentMessage = async (
 			{ outboxMessageId, appendedUid: outbox.appendedUid },
 			"Sent copy was already filed by an earlier attempt, skipping the APPEND",
 		);
-		await dropOutboxRow().catch(retryDropWithinBudget);
+		await dropOutboxRow();
 		return;
 	}
 
@@ -276,9 +265,13 @@ export const handleAppendSentMessage = async (
 		await settleUnfiled(UNFILED_NO_SENT_MAILBOX);
 		return;
 	}
+	// The first delivery was cut off, and can have stored the copy.
+	if (!filedContentHash && receiveCount > 1) {
+		await filing.giveUp(new Error(CUT_OFF));
+		return;
+	}
 
 	let appendedUid = APPENDED_UID_NONE;
-	let isRecorded = false;
 
 	const failure = await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -302,7 +295,6 @@ export const handleAppendSentMessage = async (
 				outboxMessageId,
 				{ appendedUid },
 			);
-			isRecorded = true;
 
 			// The message now lives in the IMAP Sent folder. Drop the outbox row so
 			// the user does not see it twice in the UI (Outbox + Sent). Issue #178.
@@ -311,27 +303,18 @@ export const handleAppendSentMessage = async (
 	).then(
 		() => null,
 		(error: unknown) => {
-			// A copy that Remit can't store ends here, with its message. Only the look
-			// for the server's own copy, which can come a moment later, and the
-			// delete of the row are tried again.
-			const isTriedAgain = filedContentHash !== undefined || isRecorded;
-			if (isTriedAgain && receiveCount < config.attempts.appendSent) {
+			// The server can file its own copy a moment later, so only a look for that
+			// one is tried again.
+			if (filedContentHash && receiveCount < config.attempts.appendSent) {
 				throw error;
 			}
 			return error;
 		},
 	);
 
-	// The APPEND landed: the copy is in Sent whatever failed after it, so there
-	// is nothing to settle as unfiled. A row that outlives its delete holds
-	// `sent`, which every view hides.
+	// The copy is in Sent, and the next delivery only deletes the row.
 	if (isSentCopyFiled({ appendedUid })) {
-		if (failure) {
-			log.error(
-				{ accountId, outboxMessageId, reason: String(failure) },
-				ROW_SURVIVED_ITS_DELETE,
-			);
-		}
+		if (failure) throw failure;
 		return;
 	}
 

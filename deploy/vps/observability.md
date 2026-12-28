@@ -331,7 +331,7 @@ retry budget; whatever fails again lands back on it. It redrives five:
 
 The other jobs on `remit-mailboxes-dlq.fifo` stay there. Remit starts folder
 syncs and the jobs for single mails anew on its own. A read or star change goes
-back to what the mail server has after a day. A mail that was not erased is
+back to what the mail server has after an hour. A mail that was not erased is
 listed again, and the person asks for it again. So purge what is left with
 `PurgeQueue`, after the redrive.
 

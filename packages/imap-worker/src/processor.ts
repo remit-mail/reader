@@ -61,13 +61,13 @@ const handleEvent = async (
 		case "MAILBOX_CREATE":
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
-			return processMailboxManagement(event, ctx);
+			return processMailboxManagement(event, ctx, receiveCount);
 		case "MOVE_MAIL":
-			return handleMoveMail(event, ctx);
+			return handleMoveMail(event, ctx, receiveCount);
 		case "ERASE_MAIL":
-			return handleEraseMail(event, ctx);
+			return handleEraseMail(event, ctx, receiveCount);
 		case "FLAG_PUSH":
-			return handleFlagPush(event, ctx);
+			return handleFlagPush(event, ctx, receiveCount);
 		case "APPEND_SENT_MESSAGE":
 			return handleAppendSentMessage(event, ctx, receiveCount);
 		default:

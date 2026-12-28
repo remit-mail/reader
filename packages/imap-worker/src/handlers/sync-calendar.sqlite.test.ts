@@ -750,7 +750,10 @@ describe("a person's change that waits", () => {
 		});
 		provider.put("event", planning("event", "SUMMARY:Theirs"));
 
-		store.runMigration("app", "20261227213000_put_calendar_changes_back");
+		store.runMigration(
+			"app",
+			"20261228110100_put_waiting_calendar_changes_back",
+		);
 
 		const change = await changeOf("event");
 		assert.deepEqual(

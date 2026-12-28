@@ -242,6 +242,7 @@ export {
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	CUT_OFF,
 	FolderChangeRefusedError,
 	isFolderClosedUpstream,
 	isFolderUnlistedUpstream,

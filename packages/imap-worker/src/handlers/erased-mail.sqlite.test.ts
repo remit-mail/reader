@@ -206,6 +206,7 @@ const deleteFolder = async (
 	await processMailboxManagement(
 		last<MailboxDeleteEvent>(w, "MAILBOX_DELETE"),
 		w.ctx(over(w, connection)),
+		1,
 	);
 	assert.equal(w.imap.hasFolder(folder.fullPath), false);
 };
