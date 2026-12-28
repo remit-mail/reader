@@ -34,7 +34,7 @@
     "@remit/drizzle-service": ">=0.0.0",
     "@remit/mailbox-service": ">=0.0.0",
     "@remit/storage-service": ">=0.0.0",
-    "@remit/ui": "0.0.299",
+    "@remit/ui": "0.0.300",
     "better-auth": "^1.7.27",
     "better-call": "~1.4.5",
     "drizzle-orm": "1.0.0-rc.5",
