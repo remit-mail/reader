@@ -12,14 +12,22 @@ const PERMISSIONS: Partial<Record<AccountServiceName, string[]>> = {
 	],
 };
 
-/** Without `profile` the ID token has no `oid`. */
-const SESSION = ["offline_access", "openid", "profile", "email"];
+const permissionsFor = (services: readonly AccountServiceName[]): string[] =>
+	services.flatMap((service) => PERMISSIONS[service] ?? []);
 
-export const scopesFor = (services: readonly AccountServiceName[]): string =>
+/** Without `profile` the ID token has no `oid`. */
+export const signInScopes = (services: readonly AccountServiceName[]): string =>
 	[
-		...services.flatMap((service) => PERMISSIONS[service] ?? []),
-		...SESSION,
+		...permissionsFor(services),
+		"offline_access",
+		"openid",
+		"profile",
+		"email",
 	].join(" ");
+
+/** Who somebody is, is known by then. An older sign-in never allowed `profile`. */
+export const refreshScopes = (service: AccountServiceName): string =>
+	[...permissionsFor([service]), "offline_access"].join(" ");
 
 /** Without the ones that only say who signed in, which are no address. */
 export const givenScopes = (scope = ""): string[] =>

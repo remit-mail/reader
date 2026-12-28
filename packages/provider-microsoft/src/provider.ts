@@ -1,6 +1,5 @@
 import {
 	type AccountProvider,
-	type AccountServiceName,
 	type IssuedToken,
 	type ProviderPlugin,
 	parseJwtClaims,
@@ -13,7 +12,12 @@ import {
 } from "@remit/mail-oauth-service";
 import { classifyMicrosoftError } from "./errors.js";
 import { MICROSOFT_LOOK } from "./look.js";
-import { givenScopes, microsoftServicesGranted, scopesFor } from "./scopes.js";
+import {
+	givenScopes,
+	microsoftServicesGranted,
+	refreshScopes,
+	signInScopes,
+} from "./scopes.js";
 
 const TOKEN_ENDPOINT =
 	"https://login.microsoftonline.com/common/oauth2/v2.0/token";
@@ -83,7 +87,7 @@ const connect = (
 	overrides: MicrosoftOverrides = {},
 ): AccountProvider => {
 	const issueToken = (
-		services: readonly AccountServiceName[],
+		scope: string,
 		grant: Record<string, string>,
 	): Promise<IssuedToken> => {
 		const { clientId, clientSecret } = requireClient(client);
@@ -93,7 +97,7 @@ const connect = (
 				...grant,
 				client_id: clientId,
 				client_secret: clientSecret,
-				scope: scopesFor(services),
+				scope,
 			},
 			classifyMicrosoftError,
 		);
@@ -113,7 +117,7 @@ const connect = (
 				);
 				url.searchParams.set("client_id", clientId);
 				url.searchParams.set("response_type", "code");
-				url.searchParams.set("scope", scopesFor(services));
+				url.searchParams.set("scope", signInScopes(services));
 				url.searchParams.set("redirect_uri", redirectUri);
 				url.searchParams.set("state", state);
 				if (email) url.searchParams.set("login_hint", email);
@@ -122,7 +126,7 @@ const connect = (
 				return url.toString();
 			},
 			redeem: async (code, services) => {
-				const issued = await issueToken(services, {
+				const issued = await issueToken(signInScopes(services), {
 					grant_type: "authorization_code",
 					code,
 					redirect_uri: requireClient(client).redirectUri,
@@ -140,7 +144,7 @@ const connect = (
 					scope,
 					idToken: _idToken,
 					...token
-				} = await issueToken([service], {
+				} = await issueToken(refreshScopes(service), {
 					grant_type: "refresh_token",
 					refresh_token: refreshToken,
 				});

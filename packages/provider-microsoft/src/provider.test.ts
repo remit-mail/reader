@@ -191,7 +191,7 @@ describe("refreshing a token at Microsoft", () => {
 					refresh_token: "stored",
 					client_id: "client-id",
 					client_secret: "client-secret",
-					scope: `${IMAP} ${SMTP} ${SESSION}`,
+					scope: `${IMAP} ${SMTP} offline_access`,
 				},
 			},
 		]);
