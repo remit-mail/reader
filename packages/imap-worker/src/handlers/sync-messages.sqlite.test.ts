@@ -148,10 +148,8 @@ describe("a folder sync that fails without saying that the folder is gone", () =
 			};
 			connection.getMailboxStatus = async () => {
 				during();
-				Object.assign(connection, {
-					isConnected: false,
-					readMailboxStatus: lost,
-				});
+				w.imap.drops += 1;
+				connection.readMailboxStatus = lost;
 				return lost();
 			};
 			return { ...w.scope(), getConnection: async () => connection };

@@ -36,7 +36,6 @@ import { googlePlugin } from "./provider.js";
 
 const PERSON = "ada@example.com";
 const GUEST = "guest@example.org";
-const DELIVERIES = 3;
 const LUNCH = {
 	summary: "Lunch",
 	start: { dateTime: "2026-09-01T09:00:00Z" },
@@ -228,9 +227,9 @@ describe("a sign-in for the calendar beside an app password", () => {
 		await google.endSignIn(PERSON);
 
 		await rename(eventId, "Dinner");
-		await runQueued(DELIVERIES);
+		await runQueued();
 		await rename(eventId, "Breakfast");
-		await runQueued(DELIVERIES);
+		await runQueued();
 
 		const ended = await account();
 		assert.equal(await signInState(), AccountSignInState.Ended);
@@ -257,7 +256,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 		assert.deepEqual(await written(), []);
 
 		await rename(eventId, "Supper");
-		await runQueued(DELIVERIES);
+		await runQueued();
 
 		assert.deepEqual(await changes(), []);
 		assert.deepEqual(await written(), [200]);
@@ -278,7 +277,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 			await signIn();
 		};
 
-		await runQueued(DELIVERIES);
+		await runQueued();
 
 		assert.equal(await signInState(), AccountSignInState.Active);
 		assert.deepEqual(await changes(), []);
@@ -294,7 +293,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 			with: { status: 401, reason: "authError" },
 		});
 
-		await runQueued(DELIVERIES);
+		await runQueued();
 
 		assert.deepEqual(await changes(), []);
 		assert.deepEqual(await written(), [401, 200]);
@@ -312,10 +311,10 @@ describe("a sign-in for the calendar beside an app password", () => {
 			with: { status: 401, reason: "invalid_client" },
 		});
 
-		await assert.rejects(runQueued(), /config/);
+		await runQueued();
 
 		assert.deepEqual(await account(), before);
-		assert.deepEqual(await changes(), ["Pending"]);
+		assert.deepEqual(await changes(), ["PutBack"]);
 	});
 
 	it("says in the log that it ended, also when a job asks for reports first", async () => {

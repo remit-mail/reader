@@ -246,7 +246,6 @@ export {
 	isFolderClosedUpstream,
 	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
-	isMailboxRefusedUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
 export {

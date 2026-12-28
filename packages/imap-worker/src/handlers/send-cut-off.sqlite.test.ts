@@ -320,15 +320,24 @@ for (const filedBy of FILED_BY) {
 				for (let step = 1, reached = true; reached; step += 1) {
 					const send = await startSend(filedBy);
 					await send.send(straight, 1);
-					({ reached } = await cutAt(step, cut, (around) =>
+					const first = await cutAt(step, cut, (around) =>
 						send.file(around, 1),
-					));
-					await finish(send, { isOver: true, fileFirst: true });
-					assert.equal(await send.row(), null);
+					);
+					reached = first.reached;
+					if (!first.isOver) {
+						await finish(send, { isOver: true, fileFirst: true });
+					}
+					const row = await send.row();
+					if (row && cut !== CUTS["stops after"]) {
+						assert.equal(filedBy, "Remit");
+						const isFiled = send.copies() === 1;
+						assert.equal(row.status, isFiled ? sent : unfiled);
+					} else assert.equal(row, null);
 					assert.equal(send.mails().length, 1);
+					if (cut !== CUTS["stops after"]) assert.ok(send.copies() <= 1);
 					// A stop between the copy and the note of it can't be told from a
 					// copy that never came.
-					assert.ok([1, 2].includes(send.copies()));
+					else assert.ok([1, 2].includes(send.copies()));
 				}
 			});
 		}

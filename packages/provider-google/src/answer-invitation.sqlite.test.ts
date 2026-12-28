@@ -583,7 +583,6 @@ describe("an answer that is there before its event", () => {
 		const card = await mailed();
 		await accept(card);
 		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
-		await assert.rejects(send());
 		await send();
 
 		assert.deepEqual(await mails(), [`Answer ${HOST}`]);

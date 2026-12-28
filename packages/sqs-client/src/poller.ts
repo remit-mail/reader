@@ -51,12 +51,6 @@ export interface QueuePollerTarget {
 	readonly loops?: number;
 	/** Whether a failed job gets an early try (see early-try.ts). */
 	readonly triesEarly?: boolean;
-	/**
-	 * What this queue's handler has to know before it gets a message. The other
-	 * targets do not wait for it. A failure ends the process, as a failed receive
-	 * does.
-	 */
-	readonly beforeFirstReceive?: () => Promise<void>;
 }
 
 export interface RunQueuePollerOptions {
@@ -107,7 +101,6 @@ const pollTarget = async (
 	// continuous.
 	const LONG_POLL_WAIT_SECONDS = 20;
 
-	await target.beforeFirstReceive?.();
 	const giveBack = target.triesEarly
 		? await readEarlyTry(sqs, target.queueUrl)
 		: undefined;

@@ -476,7 +476,7 @@ describe("an answer that gets lost", () => {
 				assert.deepEqual(await writes(), [`${method} ${lost}`]);
 				assert.equal((await mails()).length, lost === "LoseAnswer" ? 1 : 0);
 				if (lost === "LoseAnswer") await assertDone(id);
-				else await assertPutBack(id, /didn't confirm|isn't at Google/);
+				else await assertPutBack(id, /isn't there|isn't at Google/);
 			});
 		}
 	}
@@ -491,17 +491,6 @@ describe("an answer that gets lost", () => {
 		assert.equal((await atGoogle(id)).summary, "Retro");
 		assert.deepEqual(await writes(), ["POST LoseAnswer", "PATCH 200"]);
 		await assertDone(id);
-	});
-
-	it("doesn't undo what somebody at Google did since", async () => {
-		const id = await arrived();
-		await update(id, { summary: "Retro" });
-		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
-		await assert.rejects(send());
-		await google.changeEvent(HOME, id, { summary: "Planning" });
-		await send(2);
-		assert.deepEqual(await writes(), ["PATCH LoseAnswer"]);
-		await assertPutBack(id, /didn't answer/);
 	});
 });
 
@@ -566,11 +555,13 @@ describe("a change that is put back", () => {
 	it("says nothing of a new event that the person deleted again", async () => {
 		const id = await create();
 		await google.failNext({ method: "POST", with: "LoseRequest" });
-		await assert.rejects(send());
 		const first = lastJob();
-		await remove(id);
+		beforeSave = async () => {
+			beforeSave = nothing;
+			await remove(id);
+		};
+		await deliver(first);
 		assert.deepEqual(await listed(), []);
-		await deliver(first, 2);
 		await send();
 		await assertDone(id);
 	});

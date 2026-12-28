@@ -685,7 +685,7 @@ describe("the update", () => {
 		database.close();
 	};
 
-	it("makes each move that waited, and no erase", async () => {
+	it("lists each mail that waited where it is", async () => {
 		const s = await setup();
 		addOldColumns();
 		const { w, inbox, archive, projects, trash } = s;
@@ -720,17 +720,22 @@ describe("the update", () => {
 			assert.ok(await isReadAgain(folder));
 			await w.sync(folder.mailboxId);
 		}
+		await endLostChanges(
+			w.client.message,
+			[inbox.mailboxId, trash.mailboxId],
+			Date.now(),
+		);
 		await s.settle();
 
-		assert.equal(await s.place(filed), "Projects/2 listed in Projects");
-		assert.equal(await s.place(cutOff), "Trash/2 listed in Trash");
+		assert.equal(await s.place(filed), "INBOX/1 listed in INBOX");
+		assert.equal(await s.place(cutOff), "INBOX/2 listed in INBOX");
 		assert.equal(await s.place(made), "Projects/1 listed in Projects");
 		assert.equal(await s.place(lost), "gone");
 		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
-		assert.equal(w.imap.commands("MOVE").length, 2);
-		assert.deepEqual(w.imap.uids("INBOX"), []);
+		assert.deepEqual(w.imap.commands("MOVE"), []);
+		assert.equal(await s.notMade(filed), "move");
+		assert.equal(await s.notMade(cutOff), "move");
 		for (const m of [filed, cutOff, made, erased]) {
-			assert.equal(await s.notMade(m), "none");
 			assert.equal((await w.row(m.messageId))?.status, "active");
 		}
 	});

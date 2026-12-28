@@ -7,7 +7,6 @@ import { isSyncStopped, LostLeaseError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus, SyncPhase } from "@remit/domain-enums";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
-	isCursorRebuildNeeded,
 	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
 	isOldMail,

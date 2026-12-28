@@ -24,7 +24,11 @@ import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import { CalendarChangeKind, CalendarChangeState } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import type { RemotePart, RemoteSaveResult } from "@remit/mail-oauth-service";
+import {
+	AnswerLostError,
+	type RemotePart,
+	type RemoteSaveResult,
+} from "@remit/mail-oauth-service";
 import { cardsAsIn, movedCards } from "./calendar-invitation.js";
 import type { CalendarTokenOf } from "./calendar-token.js";
 
@@ -272,7 +276,8 @@ export interface CalendarChangeSender {
  *
  * The change gets a mark before it leaves. Whoever finds the mark of the same
  * change knows that an answer got lost: the provider then only looks if the
- * change is there, and never gets it twice.
+ * change is there, and never gets it twice. The mark goes again when the
+ * provider surely did nothing, as with an access token that it refuses.
  */
 export const sendOpenChange = async (
 	{ client, tokenOf, log }: CalendarChangeSender,
@@ -307,16 +312,26 @@ export const sendOpenChange = async (
 			: stored(
 					await eventPartOf(object.icalData, calendar.timezone, recurrenceId),
 				);
-	const result = await provider.save(token, {
-		at: {
-			calendarId: calendar.remoteCalendarId,
-			eventId: isStandIn(change) ? "" : resourceName,
-			recurrenceId,
-		},
-		was: change.baseIcalData,
-		icalData,
-		sentBefore,
-	});
+	const result = await provider
+		.save(token, {
+			at: {
+				calendarId: calendar.remoteCalendarId,
+				eventId: isStandIn(change) ? "" : resourceName,
+				recurrenceId,
+			},
+			was: change.baseIcalData,
+			icalData,
+			sentBefore,
+		})
+		.catch(async (error: unknown) => {
+			if (!sentBefore && !(error instanceof AnswerLostError)) {
+				await settle(client, address, async ({ change: marked }) => {
+					const { attempt: _, ...rest } = marked;
+					return [putChange(rest)];
+				});
+			}
+			throw error;
+		});
 	const { calendarId } = change;
 	log.info(
 		{ calendarId, changeId, result: result.kind, sentBefore },

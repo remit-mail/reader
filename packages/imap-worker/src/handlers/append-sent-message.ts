@@ -278,6 +278,7 @@ export const handleAppendSentMessage = async (
 	}
 
 	let appendedUid = APPENDED_UID_NONE;
+	let isRecorded = false;
 
 	const failure = await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -301,6 +302,7 @@ export const handleAppendSentMessage = async (
 				outboxMessageId,
 				{ appendedUid },
 			);
+			isRecorded = true;
 
 			// The message now lives in the IMAP Sent folder. Drop the outbox row so
 			// the user does not see it twice in the UI (Outbox + Sent). Issue #178.
@@ -312,8 +314,7 @@ export const handleAppendSentMessage = async (
 			// A copy that Remit can't store ends here, with its message. Only the look
 			// for the server's own copy, which can come a moment later, and the
 			// delete of the row are tried again.
-			const isTriedAgain =
-				filedContentHash !== undefined || isSentCopyFiled({ appendedUid });
+			const isTriedAgain = filedContentHash !== undefined || isRecorded;
 			if (isTriedAgain && receiveCount < config.attempts.appendSent) {
 				throw error;
 			}
