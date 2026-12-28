@@ -44,11 +44,16 @@ import {
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
 import { responseFilename } from "../service/message-attachment-operations.js";
-import { describedText, withFetchedBody } from "../service/message-body.js";
+import {
+	describedText,
+	textAtHand,
+	withFetchedBody,
+} from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import { getMessageTextFor } from "../service/message-text-operations.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
+import { startRead } from "../service/start-read.js";
 import type {
 	HandlerContext,
 	MessageBulkOperationIds,
@@ -167,25 +172,35 @@ export const MessageOperations = {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { messageId } = context.request.params as { messageId: string };
 		const client = ctx.client;
-		const accountId = unwrap(
-			await ownedMessages(client, [messageId], accountConfigId, "read"),
-		);
-		const description = await client.message.describe(messageId);
-
+		const isBodyLeftOut = toBoolean(context.request.query?.body) === false;
+		const [description, threadMessage] = await Promise.all([
+			client.message.describe(messageId),
+			client.threadMessage.findByMessageId(accountConfigId, messageId),
+		]);
 		const message = description.message[0];
 		const envelope = description.envelope[0];
-		const threadMessage = await client.threadMessage.findByMessageId(
-			accountConfigId,
-			messageId,
+
+		// On a Cloudflare host the app database and the storage are each a round trip
+		// away. So everything asked of them starts here, together with the check that
+		// the message is the caller's, and nothing of it is used before that check.
+		const settingsRead = startRead(
+			client.accountSetting.listByAccountConfig(accountConfigId),
 		);
-
-		const autoMoved = deriveAutoMoved(message);
-
+		const textRead = startRead(
+			isBodyLeftOut
+				? Promise.resolve(undefined)
+				: textAtHand(
+						client,
+						accountConfigId,
+						threadMessage?.mailboxId,
+						description,
+					),
+		);
 		// Labels applied to this message (issue #26) — filter-, organize-, and
 		// manually-applied alike. A message rarely carries more than a handful, so
 		// a `get` per label id (not a batch fetch) is the whole cost.
-		const [labels, link] = await Promise.all([
-			client.messageLabel.listByMessageId(message.messageId).then((rows) =>
+		const labelsRead = startRead(
+			client.messageLabel.listByMessageId(messageId).then((rows) =>
 				Promise.all(
 					rows.map(async (row) => {
 						const label = await client.label.get(accountConfigId, row.labelId);
@@ -197,7 +212,21 @@ export const MessageOperations = {
 					}),
 				),
 			),
-			linkOfMessage(client, ctx.config.publicOrigin, accountId, threadMessage),
+		);
+		const accountId = unwrap(
+			await ownedMessages(client, [messageId], accountConfigId, "read"),
+		);
+
+		const autoMoved = deriveAutoMoved(message);
+		const [labels, link] = await Promise.all([
+			labelsRead,
+			linkOfMessage(
+				client,
+				ctx.config.publicOrigin,
+				accountId,
+				threadMessage,
+				settingsRead,
+			),
 		]);
 
 		// Not typed against the generated `MessageSummaryResponse`: `labels` is a
@@ -279,7 +308,6 @@ export const MessageOperations = {
 
 		// The body may land only now. The rest of the answer stays as it was read
 		// above, so only the text and the parts come from here.
-		const isBodyLeftOut = toBoolean(context.request.query?.body) === false;
 		const withBody = isBodyLeftOut
 			? description
 			: await withFetchedBody(client, accountConfigId, accountId, description);
@@ -288,7 +316,13 @@ export const MessageOperations = {
 		// every contentUrl below resolves on first open.
 		const body = isBodyLeftOut
 			? undefined
-			: await describedText(client, accountConfigId, accountId, withBody);
+			: await describedText(
+					client,
+					accountConfigId,
+					accountId,
+					withBody,
+					textRead,
+				);
 
 		const bodyParts = buildBodyPartResponses(withBody.bodyPart, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,

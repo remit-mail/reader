@@ -265,6 +265,7 @@ export {
 	type MaterializeLogger,
 	openStoredPart,
 	type PartFilter,
+	readPartsAtHand,
 	readStoredParts,
 	resolveBodyReadMiss,
 	type StoredParts,

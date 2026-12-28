@@ -232,11 +232,11 @@ const draft = (
 		),
 	);
 
-const describeMail = (messageId: string) =>
+const describeMail = (messageId: string, sub = SUB) =>
 	answer(
 		MessageOperations.MessageOperations_describeMessage(
 			{ request: { params: { messageId } } } as unknown as Context,
-			contextOf(SUB),
+			contextOf(sub),
 		),
 	);
 
@@ -435,6 +435,75 @@ describe("a mail whose text went missing beside its stored mail", () => {
 	});
 });
 
+describe("what a description asks of the app database and the storage", () => {
+	/**
+	 * What `describing` asks for. Nothing is answered until `together` questions have
+	 * been asked, so questions that wait for one another never end.
+	 */
+	const asked = async (together: number, describing: () => Promise<void>) => {
+		const questions: string[] = [];
+		const { promise: answered, resolve: answerAll } =
+			Promise.withResolvers<void>();
+		const far = <T extends object>(target: T): T =>
+			new Proxy(target, {
+				get: (_, property) => {
+					const value = Reflect.get(target, property);
+					if (typeof value !== "function") return value;
+					return async (...args: unknown[]) => {
+						questions.push(String(property));
+						if (questions.length === together) answerAll();
+						await answered;
+						return value.apply(target, args);
+					};
+				},
+			});
+		const near = client;
+		client = {
+			...near,
+			account: far(near.account),
+			accountSetting: far(near.accountSetting),
+			label: far(near.label),
+			storage: far(near.storage),
+		};
+		await describing();
+		client = near;
+		return questions.sort();
+	};
+
+	const APP_DATABASE = ["get", "listAllByAccountConfig", "listByAccountConfig"];
+
+	it("is asked together, and of the storage only for the owner", {
+		timeout: 10_000,
+	}, async () => {
+		const messageId = await arrive();
+		const { labelId } = await store.label.create({
+			accountConfigId,
+			name: "Work",
+		});
+		await store.messageLabel.apply({ messageId, labelId, accountConfigId });
+		// The first one stores the parts, and the check for spam with them.
+		await describeMail(messageId);
+		const described = await describeMail(messageId);
+		assert.equal(described.body.body.state, "Ready");
+		assert.equal(described.body.message.labels[0].name, "Work");
+
+		assert.deepEqual(
+			await asked(5, async () => {
+				assert.deepEqual(await describeMail(messageId), described);
+			}),
+			["bodyPartExists", ...APP_DATABASE, "retrieveBodyPartWithin"],
+		);
+		assert.deepEqual(
+			await asked(3, async () => {
+				const { status, body } = await describeMail(messageId, "a-stranger");
+				assert.equal(status, 404);
+				assert.equal(body.message, "Message not found");
+			}),
+			APP_DATABASE,
+		);
+	});
+});
+
 describe("a description of a mail with a long text", () => {
 	it("leaves the text out and still says where it is", async () => {
 		const text = "a".repeat(768 * 1024 + 1);
@@ -448,6 +517,7 @@ describe("a description of a mail with a long text", () => {
 		assert.equal(status, 200);
 		assert.equal(body.body, undefined);
 		assert.equal(body.bodyParts.length, 1);
+		assert.equal((await describeMail(messageId)).body.body, undefined);
 	});
 });
 
