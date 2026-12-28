@@ -114,6 +114,8 @@ export interface MailWithoutText {
 	mailboxId: string;
 	uidValidity: number;
 	uid: number;
+	/** When its row was made. */
+	createdAt: number;
 }
 
 /**

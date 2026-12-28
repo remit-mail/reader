@@ -9,6 +9,7 @@ import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	isFolderUnlistedUpstream,
 	isMailboxMutationInFlight,
+	isOldMail,
 	MailboxCursorPausedError,
 	MailConnectionError,
 	type SyncedMessage,
@@ -27,6 +28,7 @@ import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { removeDeparted, removeGoneFolder } from "./departed-mail.js";
+import { askForOldTexts } from "./old-texts.js";
 
 const EVENT_EMIT_CONCURRENCY = 10;
 
@@ -302,11 +304,23 @@ const syncMailboxMessages = async (
 	// Each event carries messageId+uid pairs so the consumer issues one ranged
 	// FETCH per batch without re-resolving UIDs. messageIds stays populated for
 	// backward compat.
+	//
+	// Only new mail gets its jobs here. All accounts share the queue, and the old mail
+	// of one folder can fill it for hours.
+	const readAt = Math.max(
+		mailbox.createdAt,
+		mailbox.initialSyncCompletedAt ?? 0,
+	);
 	const queueBodies = async (messages: SyncedMessage[]): Promise<void> => {
 		if (messages.length === 0) return;
-		const batches = batchSyncedMessages(messages, config.bodyBatchSize);
+		const recent = messages.filter((message) => !isOldMail(message, readAt));
+		const batches = batchSyncedMessages(recent, config.bodyBatchSize);
 		log.info(
-			{ count: messages.length, batches: batches.length },
+			{
+				count: recent.length,
+				batches: batches.length,
+				old: messages.length - recent.length,
+			},
 			"Emitting SYNC_MESSAGE_BODY events",
 		);
 		await pMap(
@@ -323,6 +337,9 @@ const syncMailboxMessages = async (
 			},
 			{ concurrency: EVENT_EMIT_CONCURRENCY },
 		);
+		if (recent.length < messages.length) {
+			await askForOldTexts(ctx, account.accountId);
+		}
 		// The cursor moves next. A round that lost its lease while it waited for the
 		// queue must not write over the cursor of the round that took over.
 		await lease.renew();
