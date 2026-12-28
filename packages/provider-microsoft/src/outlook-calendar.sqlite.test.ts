@@ -652,6 +652,7 @@ describe("the reports of changes in Outlook", () => {
 					identity: async () => ({ kind: "anonymous" }),
 					operator: async () => false,
 					connectedApps: async () => null,
+					deleteSignIn: null,
 				},
 				"report",
 			);
