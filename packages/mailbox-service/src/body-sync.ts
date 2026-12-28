@@ -1804,9 +1804,6 @@ export class BodySyncService {
 	 * It never costs a mail its body, so the last try and a person who opens the mail
 	 * store it without the rules. The applies of the returned decision are the
 	 * caller's and are deliberately unswallowed.
-	 *
-	 * The move that a filter already made is part of the decision, whatever the filters
-	 * say by now.
 	 */
 	private async evaluateFilters(
 		lookups: BatchLookups,
@@ -1817,7 +1814,7 @@ export class BodySyncService {
 	): Promise<FilterDecision> {
 		const { filterPipeline } = this;
 		if (!filterPipeline) return { labels: [] };
-		const decision = await lookups
+		return lookups
 			.usableFilters()
 			.then((usable) =>
 				filterPipeline.decide(
@@ -1838,10 +1835,6 @@ export class BodySyncService {
 				);
 				return { labels: [] };
 			});
-		const { filterMove } = arrival;
-		if (!filterMove) return decision;
-		const { filterId, destinationMailboxId } = filterMove;
-		return { ...decision, move: { filterId, destinationMailboxId } };
 	}
 
 	private batchLookups(

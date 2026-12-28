@@ -218,6 +218,8 @@ const arrangeFiling = async () => {
 			matchOperator: FilterMatchOperator.And,
 			literalClauses: [
 				{ field: FilterClauseField.From, value: "friend@example.com" },
+				// Only in the text, so the round that lists the mail can't file it.
+				{ field: FilterClauseField.HasWords, value: "body" },
 			],
 		}),
 		actionMailboxId: travel.mailboxId,

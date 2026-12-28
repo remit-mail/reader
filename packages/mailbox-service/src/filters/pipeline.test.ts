@@ -4,6 +4,7 @@ import {
 	type AccountItem,
 	FILTER_NO_ACTION,
 	type FilterItem,
+	type FilterTestItem,
 	filterRuleFromClauses,
 } from "@remit/data-ports";
 import {
@@ -368,5 +369,95 @@ describe("FilterPipeline.decide by priority and stop", () => {
 			labels: [],
 			move: { destinationMailboxId: projects, filterId: "move" },
 		});
+	});
+});
+
+describe("FilterPipeline.decide before the text of the mail is there", () => {
+	const { text, classifierScores, ...headers } = fromGithub;
+	const sender: FilterTestItem = {
+		test: "header",
+		match: "Contains",
+		header: "From",
+		key: "github.com",
+	};
+	const inText: FilterTestItem = { test: "hasWords", words: ["body"] };
+	const filter = (
+		filterId: string,
+		test: FilterTestItem,
+		over: Partial<FilterItem>,
+	): FilterItem => ({
+		filterId,
+		accountConfigId: ACCOUNT,
+		name: filterId,
+		scope: FilterScope.Standing,
+		state: FilterState.Active,
+		disabledReason: FilterDisabledReason.None,
+		ruleChangedAt: 1,
+		actionChangedAt: 1,
+		rule: { version: 1, test },
+		priority: 0,
+		stop: false,
+		actionLabelId: FILTER_NO_ACTION,
+		actionMailboxId: FILTER_NO_ACTION,
+		createdAt: 1,
+		updatedAt: 1,
+		...over,
+	});
+	const movedTo = (
+		filters: FilterItem[],
+		msg: FilterMessage,
+		labelFolders = new Map<string, string>(),
+	) =>
+		pipeline().decide({ filters, getDomain, labelFolders }, msg).move
+			?.destinationMailboxId;
+
+	const older = filter("older", sender, { actionMailboxId: "mbx-older" });
+	const newer = (test: FilterTestItem, over: Partial<FilterItem>) =>
+		filter("newer", test, { actionChangedAt: 9, ...over });
+
+	it("moves by the sender, past a newer filter on the text that only labels", () => {
+		const filters = [older, newer(inText, { actionLabelId: "lbl-a" })];
+
+		assert.equal(movedTo(filters, headers), older.actionMailboxId);
+		assert.deepEqual(
+			pipeline().decide(
+				{ filters, getDomain, labelFolders: new Map() },
+				fromGithub,
+			),
+			{
+				labels: [{ labelId: "lbl-a", filterId: "newer" }],
+				move: {
+					destinationMailboxId: older.actionMailboxId,
+					filterId: "older",
+				},
+			},
+		);
+	});
+
+	it("waits behind a filter on the text that moves, by a label's folder too, or stops", () => {
+		const byLabel = new Map([["lbl-a", "mbx-label"]]);
+		for (const over of [
+			{ actionMailboxId: "mbx-newer" },
+			{ actionLabelId: "lbl-a" },
+			{ stop: true },
+		]) {
+			const filters = [older, newer(inText, over)];
+			assert.equal(movedTo(filters, headers, byLabel), undefined);
+		}
+	});
+
+	it("waits for a filter on both a header and the text, unless the header says no", () => {
+		const both = (key: string): FilterItem =>
+			newer(
+				{ test: "allof", tests: [{ ...sender, key }, inText] },
+				{ actionMailboxId: "mbx-newer" },
+			);
+
+		assert.equal(movedTo([older, both("github.com")], headers), undefined);
+		assert.equal(movedTo([older, both("github.com")], fromGithub), "mbx-newer");
+		assert.equal(
+			movedTo([older, both("stripe.com")], headers),
+			older.actionMailboxId,
+		);
 	});
 });
