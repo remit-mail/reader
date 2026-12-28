@@ -33,7 +33,7 @@
 	reverse_proxy web:8080 {
 		import upstream
 		method GET
-		rewrite /health
+		rewrite /health?
 		header_up -*
 		@up status 200
 		handle_response @up
@@ -119,12 +119,12 @@
 		respond 404
 	}
 
-	# better-auth reads a body of any length. Every other route of the backend has
-	# a limit of its own.
+	# better-auth reads a body of any length, and /api/api/auth/* reaches it too.
+	request_body /api/* {
+		max_size 10MiB
+	}
+
 	route /api/auth/* {
-		request_body {
-			max_size 10MiB
-		}
 		import backend
 	}
 

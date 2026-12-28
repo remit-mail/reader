@@ -84,12 +84,16 @@ describe("the way from Caddy to the backend", { skip: !CR }, () => {
 	before(async () => {
 		workdir = mkdtempSync(join(TMP_ROOT, "caddy-routes-"));
 		run("network", "create", stamp);
-		for (const [name, says] of [
-			["backend", "{http.request.uri}|{http.request.body}"],
-			["web", "web"],
+		for (const [name, answer] of [
+			["backend", 'respond "{http.request.uri}|{http.request.body}"'],
+			// A query of the request must not come along when Caddy asks for /health.
+			[
+				"web",
+				'@query expression {uri}.startsWith("/health?")\nrespond @query 500\nrespond "web"',
+			],
 		]) {
 			const file = join(workdir, name);
-			writeFileSync(file, `:8080 {\n\trespond "${says}"\n}\n`);
+			writeFileSync(file, `:8080 {\n${answer}\n}\n`);
 			start(name, "-v", `${file}:/etc/caddy/Caddyfile:ro`);
 		}
 		start(
@@ -154,16 +158,20 @@ describe("the way from Caddy to the backend", { skip: !CR }, () => {
 		});
 	}
 
-	it("hands on a body, and refuses one for the sign-in that is over 10 MiB", async () => {
+	it("hands on a body, and refuses one that is over 10 MiB", async () => {
 		const post = (path, length) =>
 			ask(path, { method: "POST", body: Buffer.alloc(length, "a") });
 
-		for (const path of ["/api/auth/sign-in/email", "/api/accounts"]) {
+		for (const path of [
+			"/api/auth/sign-in/email",
+			"/api/api/auth/sign-in/email",
+			"/api/accounts",
+		]) {
 			const { status, text } = await post(path, 9 * MIB);
 			assert.equal(status, 200, path);
 			assert.equal(text.split("|")[1].length, 9 * MIB, path);
+			assert.equal((await post(path, 11 * MIB)).status, 413, path);
 		}
-		assert.equal((await post("/api/auth/sign-in/email", 11 * MIB)).status, 413);
 	});
 
 	// Last, because it stops the web server for a while.
