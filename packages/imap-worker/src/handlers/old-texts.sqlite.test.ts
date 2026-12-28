@@ -402,6 +402,25 @@ describe("the job for old mail", () => {
 		assert.deepEqual(await withoutText(w, inbox), []);
 	});
 
+	it("doesn't count against new mail when the refusal comes while it reads", async (t) => {
+		const tick = clock(t);
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const uids = [deliver(w, "INBOX", 0), deliver(w, "INBOX", 0)];
+		await listAll(w, inbox.mailboxId);
+		const job = takeTextJob(w);
+		assert.ok(job);
+		w.imap.failNext.BODY = new RefusedForNowError("used too much");
+		await syncMessageBody(job, smallBatches(w), 1);
+		assert.deepEqual(await withoutText(w, inbox), uids);
+		w.queue.sent.length = 0;
+
+		tick(2 * HOUR_MS);
+		await accountSync(w);
+		await runTextJobs(w);
+		assert.deepEqual(await withoutText(w, inbox), []);
+	});
+
 	it("goes on with other folders while one waits for a change of its own", async () => {
 		const { w, inbox } = await firstRead();
 		const archive = await w.folder("Archive");

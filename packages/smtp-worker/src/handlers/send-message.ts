@@ -562,10 +562,16 @@ const sendQueued = async (
 				err.message,
 			).then(
 				() => blockedOnReauth,
-				() => ({
-					status: OutboxMessageStatus.failed,
-					lastError: FAILED_BEFORE_SENDING,
-				}),
+				(error: unknown) => {
+					log.error(
+						{ accountId, outboxMessageId, error: inspect(error) },
+						"Could not mark the account as signed out",
+					);
+					return {
+						status: OutboxMessageStatus.failed,
+						lastError: FAILED_BEFORE_SENDING,
+					};
+				},
 			);
 			await settleClaim(settled);
 			return null;

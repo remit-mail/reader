@@ -21,6 +21,7 @@ import {
 	countAttendees,
 	deleteCalendarObjectWrite,
 	type EventSchedulingUpdate,
+	eventWrite,
 	followingUidOf,
 	kindOf,
 	listBusyEvents,
@@ -526,25 +527,26 @@ export const commitConnected = async (
 	const change = { accountId, accountConfigId, calendarObjectId, changeId };
 	if (!isSent) return { ok: true, value: null };
 	await deps.pushChange(change).catch(async (error: unknown) => {
+		const stored = await calendarChange.find(accountConfigId, calendarObjectId);
+		// The queue can have taken the job without an answer, and then a newer edit or
+		// the end of this one stays.
+		if (stored?.changeId !== changeId) throw error;
 		const { calendarId } = collection;
 		const event = { accountConfigId, calendarObjectId };
-		const before =
-			object &&
-			(await prepareCalendarObject(collection, {
-				accountConfigId,
-				calendarId,
-				resourceName: object.resourceName,
-				icalData: object.icalData,
-			}));
-		if (before && !before.ok) throw error;
+		const before = await eventWrite(
+			collection,
+			stored.resourceName,
+			object?.icalData ?? null,
+		);
+		if (!before.ok) throw error;
 		await deps.calendarStore.commit([
 			{
 				kind: "RequireEvent",
 				...event,
 				object: await calendarObject.find(calendarId, calendarObjectId),
-				change: await calendarChange.find(accountConfigId, calendarObjectId),
+				change: stored,
 			},
-			before?.value ?? deleteCalendarObjectWrite({ ...event, calendarId }),
+			before.value,
 			open ? putChange(open) : { kind: "DeleteChange", ...event },
 		]);
 		throw error;

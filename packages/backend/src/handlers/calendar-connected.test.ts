@@ -933,6 +933,24 @@ describe("an edit whose job can't be queued", () => {
 		assert.equal(jobs.length, 1);
 		await assertQueued(object);
 	});
+
+	it("leaves a newer edit that was saved meanwhile", async () => {
+		const object = await arrived();
+		beforeSend = async () => {
+			beforeSend = async () => {};
+			await update(object, { summary: "Demo" });
+			throw new Error("the answer got lost");
+		};
+
+		await assert.rejects(
+			update(object, { summary: "Retro" }),
+			/the answer got lost/,
+		);
+
+		assert.equal((await stored(object)).summary, "Demo");
+		assert.equal(jobs.length, 1);
+		await assertQueued(object);
+	});
 });
 
 describe("taking a sign-in or its whole account away", () => {
