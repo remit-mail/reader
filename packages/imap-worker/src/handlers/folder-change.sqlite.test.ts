@@ -48,8 +48,8 @@ const arrange = async () => {
 
 const lastJob = () => w.queued().at(-1) as unknown as MailboxManagementEvent;
 
-const run = (job = lastJob(), ctx = w.ctx()) =>
-	processMailboxManagement(job, ctx);
+const run = (job = lastJob(), ctx = w.ctx(), receiveCount = 1) =>
+	processMailboxManagement(job, ctx, receiveCount);
 
 const create = (path: string) =>
 	w.client.mailboxQueue.createMailbox(
@@ -240,6 +240,25 @@ describe("renaming a folder", () => {
 			await run();
 
 			await assertAsBefore(reason);
+		}
+	});
+
+	it("has failed when its job was cut off, or it waits at an update", async () => {
+		for (const [happens, reason] of [
+			[() => run(lastJob(), w.ctx(), 2), /cut off/],
+			[
+				async () =>
+					store.runMigration("mail", "20261228110000_end_changes_that_wait"),
+				/Remit was updated/,
+			],
+		] as const) {
+			await arrange();
+			await rename("Projects");
+
+			await happens();
+
+			await assertAsBefore(reason);
+			assert.deepEqual(w.imap.commands("RENAME"), []);
 		}
 	});
 

@@ -36,6 +36,14 @@ import type { CalendarTokenOf } from "./calendar-token.js";
 const TRIES = 5;
 const REASON_MAX_LENGTH = 512;
 
+/**
+ * The edit is second in line, and has not failed. Its job comes back to the queue
+ * until the earlier change of the same event is settled.
+ */
+export class EarlierChangeError extends Error {
+	name = "EarlierChangeError";
+}
+
 /** What settling a change needs of a host's client. */
 export type CalendarChangeClient = Pick<
 	RemitClient<never>,
@@ -160,7 +168,7 @@ export const putChangeBack = async (
 			(!signIn
 				? "The sign-in for this calendar has ended."
 				: calendar.subscriptionEnabled
-					? `${signIn.name} didn't confirm this change.`
+					? `${signIn.name} didn't answer.`
 					: "This calendar is turned off.");
 		const { part } = refusal ?? {};
 		// A date can read as its series makes it, and then it is no part of its own.
@@ -296,7 +304,9 @@ export const sendOpenChange = async (
 	const open = await settle(client, address, async ({ change }) => {
 		sentBefore = change.attempt?.changeId === changeId;
 		if (change.attempt && !sentBefore) {
-			throw new Error("An earlier change of this event is on its way");
+			throw new EarlierChangeError(
+				"An earlier change of this event is on its way",
+			);
 		}
 		return [putChange({ ...change, attempt: { changeId } })];
 	});

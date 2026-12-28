@@ -48,7 +48,7 @@ interface Setup {
 	erase: (folder: MailboxItem, ...ms: SeededMessage[]) => Promise<string[]>;
 	/** Takes the jobs that wait out of the queue. */
 	jobs: () => Job[];
-	run: (job: Job) => Promise<void>;
+	run: (job: Job, receiveCount?: number) => Promise<void>;
 	/** All jobs, then the rounds until nothing asks for more. */
 	settle: () => Promise<void>;
 	place: (m: SeededMessage) => Promise<unknown>;
@@ -82,10 +82,10 @@ const setup = async (): Promise<Setup> => {
 		w.queue.sent.splice(0, w.queue.sent.length, ...rest);
 		return waiting;
 	};
-	const run = (job: Job) =>
+	const run = (job: Job, receiveCount = 1) =>
 		job.type === "MOVE_MAIL"
-			? handleMoveMail(job, w.ctx())
-			: handleEraseMail(job, w.ctx());
+			? handleMoveMail(job, w.ctx(), receiveCount)
+			: handleEraseMail(job, w.ctx(), receiveCount);
 	return {
 		w,
 		inbox,
@@ -222,6 +222,21 @@ describe("one way to move a mail", () => {
 		await s.settle();
 		assert.equal(await s.place(m), "Archive/1 listed in Archive");
 		assert.equal(await s.notMade(m), "move");
+	});
+
+	it("isn't sent by a job that was cut off, and an erase isn't either", async () => {
+		const s = await setup();
+		const moved = await s.w.message(s.inbox);
+		const erased = await s.w.message(s.trash);
+		await s.move(moved, s.archive);
+		await s.erase(s.trash, erased);
+		for (const job of s.jobs()) await s.run(job, 2);
+		assert.equal(await s.place(moved), "INBOX/1 listed in INBOX");
+		assert.equal(await s.notMade(moved), "move");
+		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
+		assert.equal(await s.notMade(erased), "delete");
+		assert.deepEqual(s.w.imap.commands("MOVE"), []);
+		assert.deepEqual(s.w.imap.commands("EXPUNGE"), []);
 	});
 
 	it("ends at once when the server takes no more for now, and stays signed in", async () => {
@@ -720,11 +735,7 @@ describe("the update", () => {
 			assert.ok(await isReadAgain(folder));
 			await w.sync(folder.mailboxId);
 		}
-		await endLostChanges(
-			w.client.message,
-			[inbox.mailboxId, trash.mailboxId],
-			Date.now(),
-		);
+		store.runMigration("mail", "20261228110000_end_changes_that_wait");
 		await s.settle();
 
 		assert.equal(await s.place(filed), "INBOX/1 listed in INBOX");

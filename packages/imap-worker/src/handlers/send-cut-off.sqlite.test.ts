@@ -316,7 +316,7 @@ for (const filedBy of FILED_BY) {
 				}
 			});
 
-			it(`files it when the job for Sent ${name} any of its calls`, async () => {
+			it(`files it once, or says so, when the job for Sent ${name} any of its calls`, async () => {
 				for (let step = 1, reached = true; reached; step += 1) {
 					const send = await startSend(filedBy);
 					await send.send(straight, 1);
@@ -324,20 +324,14 @@ for (const filedBy of FILED_BY) {
 						send.file(around, 1),
 					);
 					reached = first.reached;
-					if (!first.isOver) {
-						await finish(send, { isOver: true, fileFirst: true });
+					for (let count = 2, { isOver } = first; !isOver; count += 1) {
+						assert.ok(count <= DELIVERIES);
+						isOver = await ends(send.file(straight, count));
 					}
 					const row = await send.row();
-					if (row && cut !== CUTS["stops after"]) {
-						assert.equal(filedBy, "Remit");
-						const isFiled = send.copies() === 1;
-						assert.equal(row.status, isFiled ? sent : unfiled);
-					} else assert.equal(row, null);
+					if (row) assert.deepEqual([row.status, filedBy], [unfiled, "Remit"]);
 					assert.equal(send.mails().length, 1);
-					if (cut !== CUTS["stops after"]) assert.ok(send.copies() <= 1);
-					// A stop between the copy and the note of it can't be told from a
-					// copy that never came.
-					else assert.ok([1, 2].includes(send.copies()));
+					assert.ok(row ? send.copies() <= 1 : send.copies() === 1);
 				}
 			});
 		}

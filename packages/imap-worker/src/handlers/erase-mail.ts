@@ -30,6 +30,7 @@ const MAILS_PER_ERASE = 500;
 export const handleEraseMail = async (
 	event: EraseMailEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
 ): Promise<void> => {
 	const { accountId, mailboxId } = event;
 	const { client, log } = ctx;
@@ -43,7 +44,7 @@ export const handleEraseMail = async (
 		return;
 	}
 
-	const isDone = await makeChange(ctx, account, (connection) =>
+	const isDone = await makeChange(ctx, account, receiveCount, (connection) =>
 		eraseHidden(ctx, account, folder.mailbox, event.uidValidity, connection),
 	).catch((error: unknown) => {
 		log.error(

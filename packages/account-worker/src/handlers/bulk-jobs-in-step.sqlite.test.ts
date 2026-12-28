@@ -157,7 +157,6 @@ interface Host {
 const hostOver = (file: string, queue = recordingQueue()): Host => {
 	const remote = openRemoteStores(file);
 	const answered = async <T>(send: () => Promise<T>): Promise<T> => {
-		await remote.step();
 		const answer = await send();
 		await remote.unevenWait();
 		return answer;

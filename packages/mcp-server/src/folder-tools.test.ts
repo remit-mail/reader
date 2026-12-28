@@ -42,7 +42,7 @@ const mailboxEvents = (): MailboxEvent[] =>
 		.map((body) => body as unknown as MailboxEvent);
 
 const runWorker = (event: MailboxEvent): Promise<void> =>
-	processMailboxManagement(event, mine.ctx());
+	processMailboxManagement(event, mine.ctx(), 1);
 
 const drainQueue = async (): Promise<void> => {
 	for (const event of mailboxEvents()) await runWorker(event);

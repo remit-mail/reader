@@ -112,7 +112,7 @@ const runCreate = async (w: World): Promise<void> => {
 			(body) => body.type === "MAILBOX_CREATE" && body.mailboxId === mailboxId,
 		) as unknown as MailboxManagementEvent;
 	assert.ok(event);
-	await processMailboxManagement(event, w.ctx());
+	await processMailboxManagement(event, w.ctx(), 1);
 };
 
 const folderIdOf = async (w: World, path: string): Promise<string> => {

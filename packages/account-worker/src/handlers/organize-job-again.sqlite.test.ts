@@ -98,7 +98,7 @@ describe("an organize job that runs again", () => {
 
 		const { state, errorMessage } = await job();
 		assert.equal(state, "Failed");
-		assert.match(String(errorMessage), /Start it again for the rest/);
+		assert.match(String(errorMessage), /What was done stays done/);
 		assert.equal(queue.sent.length, 0);
 		await endLostChanges(store.message, [inbox.mailboxId], Date.now());
 		assert.deepEqual(await listedIn(), ["INBOX"]);

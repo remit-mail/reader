@@ -108,7 +108,7 @@ export const processOrganizeJob = async (
 		await client.organizeJobRequest.update(organizeJobId, {
 			state: "Failed",
 			errorMessage:
-				"Remit stopped before this was done. Start it again for the rest.",
+				"Remit stopped while this was running. What was done stays done.",
 		});
 	}
 	if (job.state !== "Pending") return;
@@ -118,7 +118,7 @@ export const processOrganizeJob = async (
 		"Organize back-apply processing started",
 	);
 
-	try {
+	const run = async (): Promise<void> => {
 		const matchDeps = deps.matchDeps ?? buildOrganizeMatchDeps(client);
 		const outcome = isFilterJob(job)
 			? await backApplyFilter(
@@ -175,7 +175,8 @@ export const processOrganizeJob = async (
 			},
 			"Organize back-apply complete",
 		);
-	} catch (error) {
+	};
+	await run().catch(async (error: unknown) => {
 		await client.organizeJobRequest.update(organizeJobId, {
 			state: "Failed",
 			errorMessage: error instanceof Error ? error.message : String(error),
@@ -184,5 +185,5 @@ export const processOrganizeJob = async (
 			{ accountConfigId, organizeJobId, error },
 			"Organize back-apply failed",
 		);
-	}
+	});
 };

@@ -75,6 +75,7 @@ const runWorker = async (): Promise<void> => {
 			await processMailboxManagement(
 				event as unknown as Parameters<typeof processMailboxManagement>[0],
 				mine.ctx(),
+				1,
 			);
 		} else {
 			await processEvent(event as unknown as WorkerEvent, mine.ctx(), 1);

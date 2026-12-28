@@ -8,11 +8,13 @@ These are the rules for everything that Remit changes there: moving, erasing and
 
 **1. Whatever the server does wins.** That includes what other programs do there. When commands cross, the outcome is what the server does with them. Remit follows it, and adds no other check, lock, rename or repair for that.
 
-**2. When something fails, Remit shows what the server has, and one error.** Then the person sees what is true, and can try again.
+**2. Fail fast: a failed action ends with one message, and nothing is kept to try it later.** Remit shows what the server has, so the person sees what is true and can try again.
 
 **3. A crossing that nobody has met gets no code.** It gets no test either. Every check adds new cases, and those can cross too. There are two exceptions: a crossing that loses mail for good, and a security hole.
 
-**"Not now" is no answer.** A mail server can refuse an account for now, because it used too much. That is no failure and no wrong password. The change stays as the person made it, and it is sent again later, however long the server goes on. Only a folder, read or star change that still waits after two days goes back, because then its job counts as lost.
+**"Not now" is a refusal too.** A mail server can refuse an account for now, because it used too much. The change ends like any other that failed. It is no wrong password, so the account stays signed in.
+
+**Only a dropped connection gets one more try, at once.** A job that comes a second time was cut off. It changes nothing on the server any more, and only shows what the server has. A change whose job got lost ends the same way after an hour.
 
 ## What Remit keeps
 
@@ -26,7 +28,7 @@ A move by hand, a move to Trash, a move by a filter and an undo are all the same
 
 - **The job carries only the id of the mail.** It reads the rest when it runs. So a job that runs twice, late or out of order does no harm.
 - **Remit first checks that the folder is still the same one.** When a folder is made again, its numbers start again, and an old number can be another mail.
-- **When the server moves the mail, Remit stores the new place.** When the server refuses, or gives no answer after the last try, Remit shows the mail where the server has it and says "Not moved". It also reads both folders again, because a mail can have moved without an answer.
+- **When the server moves the mail, Remit stores the new place.** When the server refuses, or gives no answer, Remit shows the mail where the server has it and says "Not moved". It also reads both folders again, because a mail can have moved without an answer.
 - **Once the server has answered, the job ends.** So one mail that can't move holds up no other mail.
 
 ## Erasing mail
@@ -40,7 +42,7 @@ Nobody can bring back a mail that was erased. That's why Remit checks here.
 ## Folders
 
 - **Arriving mail wins over whatever Remit is doing to a folder.** It can come by delivery, by a rule or from another program, and it can make the folder again.
-- **A delete is for the mail that the person deleted.** That mail goes first, the way the person chose. Then the folder goes, if it's empty. When several deletes wait, all of them run, and none of them covers mail that arrived later.
+- **A delete is for the mail that the person deleted.** That mail goes first, the way the person chose. Then the folder goes, if it's empty. When a person deletes several folders, all of those deletes run, and none of them covers mail that arrived later.
 - **When mail arrives in a folder that Remit deletes or has deleted, the folder and that mail are simply there, and Remit shows them.** That is no failed delete.
 - **One check comes right before the delete of a folder.** The server deletes a folder with the mail in it ([RFC 9051, 6.3.5](https://www.rfc-editor.org/rfc/rfc9051#section-6.3.5)). So Remit first asks whether the folder holds mail, and when it does, Remit doesn't send the delete. The moment between that answer and the delete is left as it is, by decision.
 - **A filter or a folder role can only point at a folder that the server has.** The server can still refuse a new folder, or give it another path.
@@ -56,6 +58,10 @@ Nobody can bring back a mail that was erased. That's why Remit checks here.
 
 **A mail never goes out twice by itself.** Remit marks it as "sending" before it leaves. From the moment that it may have arrived, only the person can send it again. Nobody can take back a mail that arrived.
 
+**Remit stores the copy in Sent once.** When that fails, the mail stays in the Outbox as sent, and says that its copy is missing.
+
 ## Calendars
 
 Remit's own calendar and the calendar of a provider work through one interface. When the provider says that an event was changed there, or refuses a change, Remit reads the event again. It shows the provider's version and one error.
+
+When the provider's answer gets lost, Remit looks once, right away, whether the change is there, and sends nothing. Then the change is saved, or it is put back. A second edit of the same event waits until the first one has ended.

@@ -9,6 +9,7 @@ import type { CalendarCollectionItem } from "@remit/data-ports";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
 import { CalendarChangeState, CalendarColor } from "@remit/domain-enums";
 import type { RemoteCalendar } from "@remit/mail-oauth-service";
+import { LOST_AFTER_MILLIS } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { readConnectedCalendar } from "../calendar-read.js";
 import { putChangeBack } from "../calendar-send.js";
@@ -133,9 +134,6 @@ const syncCalendarList = async (
 	}
 };
 
-/** A job is done with a change by then, unless it was lost. */
-const JOB_IS_LOST_MS = 10 * 60 * 1000;
-
 /** Puts the pending changes of a calendar back whose job was lost. */
 const putLostChangesBack = async (
 	event: SyncCalendarEvent,
@@ -143,7 +141,7 @@ const putLostChangesBack = async (
 ): Promise<void> => {
 	for (const change of await pendingChangesOf(client, event)) {
 		if (change.calendarId !== event.calendarId) continue;
-		if (change.updatedAt > Date.now() - JOB_IS_LOST_MS) continue;
+		if (change.updatedAt > Date.now() - LOST_AFTER_MILLIS) continue;
 		await putChangeBack(client, change);
 	}
 };
