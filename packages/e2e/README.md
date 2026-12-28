@@ -96,8 +96,8 @@ and the stand-in sends them to the stack.
 
 The specs block the app's service worker, because it answers before `page.route`
 does. The three `pwa*.spec.ts` files run it (`src/pwa.ts`). `pwa-upgrade.spec.ts`
-puts a small server in front of the app that plays the next version, so an update
-under an open tab needs no second stack.
+puts a small server in front of the app that plays the version before and the one
+after, so an update under an open tab needs no second stack.
 
 ## Running it
 

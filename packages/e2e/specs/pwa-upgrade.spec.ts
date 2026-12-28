@@ -1,8 +1,9 @@
 /**
  * Tabs that are open while the server gets another version. The browser loads a
  * new service worker out of Playwright's sight, so a small server stands in front
- * of the app. From the update on it gives this build another commit and a later
- * time, in the three places where a browser reads them.
+ * of the app and plays the other versions. The next one is this build with another
+ * commit and a later time, in the three places where a browser reads them. The
+ * first one is from before the service worker, and answers 404 for all it lacks.
  */
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,7 +12,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { ApiClient } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
-import { waitForWorker, withServiceWorker } from "../src/pwa.js";
+import { savedMail, waitForWorker, withServiceWorker } from "../src/pwa.js";
 
 interface Build {
 	commit: string;
@@ -21,7 +22,7 @@ interface Build {
 let run: IsolatedRun;
 let old: Build;
 let next: Build;
-let isUpdated = false;
+let version: "first" | "this" | "next";
 let front: Server;
 let origin: string;
 
@@ -37,6 +38,10 @@ test.beforeAll(async () => {
 	};
 	front = createServer(async (request, response) => {
 		const path = request.url ?? "/";
+		if (version === "first" && /^\/(sw\.js|api\/session)$/.test(path)) {
+			response.writeHead(404).end();
+			return;
+		}
 		// Without its conditions, because "not modified" is said of this build.
 		const {
 			host: _,
@@ -57,7 +62,10 @@ test.beforeAll(async () => {
 		sent.delete("content-encoding");
 		sent.delete("content-length");
 		sent.delete("transfer-encoding");
-		if (isUpdated) {
+		if (version === "first")
+			for (const name of ["x-remit-build", "x-remit-partition"])
+				sent.delete(name);
+		if (version === "next") {
 			if (sent.has("x-remit-build")) sent.set("x-remit-build", next.commit);
 			if (/^\/(sw|config)\.js$/.test(path))
 				body = Buffer.from(
@@ -74,6 +82,10 @@ test.beforeAll(async () => {
 		front.listen(0, "127.0.0.1", () => resolve()),
 	);
 	origin = `http://localhost:${(front.address() as AddressInfo).port}`;
+});
+
+test.beforeEach(() => {
+	version = "this";
 });
 
 test.afterAll(() => {
@@ -109,7 +121,7 @@ test("an open tab moves to the new version by itself, and one with a half-writte
 	await writing.keyboard.type("The first half");
 	await waitForBuild(idle, old);
 
-	isUpdated = true;
+	version = "next";
 	// Any answer of the server tells the tab. By itself the app asks twice a minute.
 	await idle.getByRole("button", { name: "Refresh all accounts" }).click();
 	await waitForBuild(idle, next);
@@ -129,5 +141,34 @@ test("an open tab moves to the new version by itself, and one with a half-writte
 	await writing.goto(`/mail/${drafts?.mailboxId}`);
 	await writing.getByText("(No subject)").click();
 	await expect(text).toHaveText("The first half and the second");
+	await context.close();
+});
+
+test("after going back to a version without a service worker, the browser opens the app of that version", async ({
+	browser,
+}) => {
+	const context = await browser.newContext(
+		withServiceWorker(run.storageState, origin),
+	);
+	const page = await context.newPage();
+	await page.goto("/mail/inbox");
+	await waitForWorker(page);
+	await page.reload();
+	await expect.poll(() => savedMail(page)).not.toEqual([]);
+
+	version = "first";
+	const served = page.waitForResponse(
+		(response) =>
+			response.request().isNavigationRequest() && !response.fromServiceWorker(),
+	);
+	await page.goto("/mail/inbox");
+	await served;
+	await expect(page.getByRole("button", { name: "Compose" })).toBeVisible();
+	expect(await savedMail(page)).toEqual([]);
+	expect(
+		await page.evaluate(
+			async () => (await navigator.serviceWorker.getRegistrations()).length,
+		),
+	).toBe(0);
 	await context.close();
 });

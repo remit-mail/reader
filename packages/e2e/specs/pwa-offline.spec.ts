@@ -78,6 +78,11 @@ const keepMail = async (page: Page) => {
 		.toBe(true);
 };
 
+const signOut = async (page: Page) => {
+	await page.getByRole("button", { name: "Account", exact: true }).click();
+	await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+};
+
 /** Signing out leaves every tab of the app, so this one is not the app. */
 const openObserver = async (context: BrowserContext) => {
 	const observer = await context.newPage();
@@ -137,24 +142,60 @@ test("a mail that was open is there after a start without a connection, with its
 	}
 });
 
-for (const connection of ["with", "without"]) {
-	test(`signing out ${connection} a connection leaves no saved mail`, async ({
-		browser,
-	}) => {
-		// A session of its own, because this one ends.
-		const context = await browser.newContext(
-			withServiceWorker(cookiesToStorageState(await signIn(anna))),
-		);
-		const page = await context.newPage();
-		await keepMail(page);
-		const observer = await openObserver(context);
-		await context.setOffline(connection === "without");
-		await page.getByRole("button", { name: "Account", exact: true }).click();
-		await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
-		await expect.poll(() => savedMail(observer)).toEqual([]);
-		await context.close();
-	});
-}
+test("signing out leaves no saved mail", async ({ browser }) => {
+	// A session of its own, because this one ends.
+	const context = await browser.newContext(
+		withServiceWorker(cookiesToStorageState(await signIn(anna))),
+	);
+	const page = await context.newPage();
+	await keepMail(page);
+	const observer = await openObserver(context);
+	await signOut(page);
+	await expect.poll(() => savedMail(observer)).toEqual([]);
+	await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
+	await context.close();
+});
+
+test("signing out also works without a connection, and signing in after it", async ({
+	browser,
+}) => {
+	const context = await browser.newContext(
+		withServiceWorker(cookiesToStorageState(await signIn(anna))),
+	);
+	const page = await context.newPage();
+	await keepMail(page);
+	const observer = await openObserver(context);
+	await context.setOffline(true);
+	await signOut(page);
+	await expect.poll(() => savedMail(observer)).toEqual([]);
+	await observer.close();
+
+	// The connection is back, and the server has a bad moment.
+	await context.route("**/api/auth/sign-out", (route) =>
+		route.fulfill({ status: 503 }),
+	);
+	await context.setOffline(false);
+	const other = await context.newPage();
+	for (const tab of [page, other]) {
+		await tab.goto("/mail/inbox");
+		await expect(tab.getByText("You signed out")).toBeVisible();
+	}
+
+	await context.unroute("**/api/auth/sign-out");
+	await other.getByRole("button", { name: "Try again" }).click();
+	await other.getByLabel("Email", { exact: true }).fill(anna.email);
+	await other.getByLabel("Password", { exact: true }).fill(anna.password);
+	await other.locator('form button[type="submit"]').click();
+	await other.getByRole("button", { name: "No", exact: true }).click();
+	await expect(other.getByText(SUBJECT, { exact: true })).toBeVisible();
+
+	// The tab that waited follows, and leaves the new session alone.
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(page.getByText(SUBJECT, { exact: true })).toBeVisible();
+	await other.reload();
+	await expect(other.getByText(SUBJECT, { exact: true })).toBeVisible();
+	await context.close();
+});
 
 test("when somebody else signs in, no saved mail of the first person is left", async ({
 	browser,
