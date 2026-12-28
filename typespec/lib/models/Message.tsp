@@ -10,7 +10,6 @@ import "../enums/MessageClassificationState.tsp";
 import "../enums/MessageFlag.tsp";
 import "../enums/MessageMutation.tsp";
 import "../enums/MessageStatus.tsp";
-import "../enums/MessageSyncStatus.tsp";
 import "../enums/FromPlacement.tsp";
 import "../enums/PlacementAction.tsp";
 import "../enums/PlacementConfidence.tsp";
@@ -399,9 +398,6 @@ model MessageSummaryResponse {
     | "spamVerdict"
     | "spamCleared"
   >;
-
-  @doc("Always `pending`. It stays for apps that show `abandonedMutation` only while this is not `synced`.")
-  syncStatus: MessageSyncStatus;
 
   @doc("Opens this message in the app, whichever folder it moves to later. Absent while the message is in no conversation yet, because the app opens a message inside its conversation.")
   link?: string;

@@ -10,11 +10,7 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
-import {
-	MessageMutation,
-	MessageStatus,
-	MessageSyncStatus,
-} from "@remit/domain-enums";
+import { MessageMutation, MessageStatus } from "@remit/domain-enums";
 import {
 	type EnrichClient,
 	enrichThreadRows as enrichThreadRowsFor,
@@ -333,11 +329,10 @@ describe("enrichThreadRows — the mutation pair", () => {
 			"acc-1",
 		);
 		assert.ok(result);
-		const { status, syncStatus, abandonedMutation } = result;
-		return { status, syncStatus, abandonedMutation };
+		const { status, abandonedMutation } = result;
+		return { status, abandonedMutation };
 	};
 
-	// The app shows `abandonedMutation` only while `syncStatus` isn't `synced`.
 	test("says which change was not made, and which one waits", async () => {
 		for (const [status, abandonedMutation] of [
 			[MessageStatus.active, MessageMutation.delete],
@@ -346,7 +341,7 @@ describe("enrichThreadRows — the mutation pair", () => {
 		] as const) {
 			assert.deepEqual(
 				await project(withMessage({ status, abandonedMutation })),
-				{ status, syncStatus: MessageSyncStatus.pending, abandonedMutation },
+				{ status, abandonedMutation },
 			);
 		}
 	});
@@ -354,7 +349,6 @@ describe("enrichThreadRows — the mutation pair", () => {
 	test("a row whose Message row is missing claims no mutation", async () => {
 		assert.deepEqual(await project(buildClient([], [])), {
 			status: MessageStatus.active,
-			syncStatus: MessageSyncStatus.pending,
 			abandonedMutation: MessageMutation.none,
 		});
 	});

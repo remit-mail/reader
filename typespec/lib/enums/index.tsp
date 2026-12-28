@@ -30,7 +30,6 @@ import "./StarColor.tsp";
 
 // Message Status Enums
 import "./MessageStatus.tsp";
-import "./MessageSyncStatus.tsp";
 import "./OutboxMessageStatus.tsp";
 import "./OutboxAttachmentRejectionReason.tsp";
 import "./OutboxAttachmentState.tsp";
