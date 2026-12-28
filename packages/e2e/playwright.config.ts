@@ -26,6 +26,9 @@ export default defineConfig({
 	globalSetup: "./global-setup.ts",
 	use: {
 		baseURL: baseUrl,
+		// A worker answers before `page.route` does, and the app asks a browser that
+		// has one whether it may keep mail. The pwa specs allow it (`src/pwa.ts`).
+		serviceWorkers: "block",
 		storageState: storageStatePath,
 		trace: "retain-on-failure",
 		screenshot: "only-on-failure",
@@ -40,6 +43,7 @@ export default defineConfig({
 		reporter: process.env.CI ? "./src/public-reporter.ts" : "list",
 		use: {
 			baseURL: baseUrl,
+			serviceWorkers: "block",
 			storageState: storageStatePath,
 			ignoreHTTPSErrors: true,
 		},

@@ -16,6 +16,8 @@ remit update --check    # report what is available, change nothing
 
 An update takes the instance offline while it runs. Once everything has stopped, the updater copies the databases; after the new version starts, a gate checks migrations, health and the API before the full stack comes back. A failed update puts the databases and the earlier version back on its own.
 
+A tab that was open during the update moves to the new version by itself, if the browser trusts the certificate of your server. A tab with a half-written mail waits until you close or send that mail. Over plain HTTP, or without that trust, reload the tab.
+
 `remit status` reports the running version, the last check and the last update's outcome.
 
 That is all an operator needs day to day. The full sequence, the rollback mechanics and how to pin or hold back releases are in [operations: updating](../../operations/updating/).

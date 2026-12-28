@@ -91,7 +91,7 @@ after(() => {
 describe("the sign-in kill switch", () => {
 	let cookie: string;
 
-	it("refuses sign-in, sign-up, token and session reads while it is off, and keeps the JWKS up", async () => {
+	it("refuses sign-in, sign-up, token and session reads while it is off, and keeps the JWKS and signing out", async () => {
 		const on = await build(true);
 		const signedUp = await post(on, "/sign-up/email", {
 			email: EMAIL,
@@ -131,6 +131,7 @@ describe("the sign-in kill switch", () => {
 			);
 		}
 		assert.equal((await get(off, "/jwks")).status, 200);
+		assert.equal((await post(off, "/sign-out", {})).status, 200);
 	});
 
 	it("revokes every session and MCP consent at boot, and records it once across two boots", async () => {

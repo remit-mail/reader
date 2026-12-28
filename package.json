@@ -106,7 +106,6 @@
     "fast-uri": "3.1.9",
     "ip-address": "10.7.4",
     "js-yaml": "4.3.2",
-    "minimatch": "11.0.1",
     "miniflare": {
       "undici": "8.13.1"
     },
