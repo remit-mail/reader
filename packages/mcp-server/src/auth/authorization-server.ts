@@ -105,12 +105,12 @@ export type McpSubjectOf = (
  * the person signs in on the form. With both, the form is for a request in which
  * the host finds nobody.
  */
-export type McpBrowserAuth =
-	| {
-			signIn(email: string, password: string): Promise<McpSignInResult>;
-			subjectOf?: McpSubjectOf;
-	  }
-	| { subjectOf: McpSubjectOf };
+export type McpBrowserAuth = McpFormAuth | { subjectOf: McpSubjectOf };
+
+export interface McpFormAuth {
+	signIn(email: string, password: string): Promise<McpSignInResult>;
+	subjectOf?: McpSubjectOf;
+}
 
 export interface McpIdentity {
 	isDisabled(userId: string): Promise<boolean>;
@@ -254,10 +254,7 @@ const refuseDisabled = async (
 	throw new APIError("FORBIDDEN", { ...ACCOUNT_DISABLED });
 };
 
-const signInEndpoint = (
-	signIn: (email: string, password: string) => Promise<McpSignInResult>,
-	identity: McpIdentity,
-) =>
+const signInEndpoint = (browser: McpFormAuth, identity: McpIdentity) =>
 	createAuthEndpoint(
 		SIGN_IN_PATH,
 		{
@@ -269,13 +266,22 @@ const signInEndpoint = (
 			}),
 		},
 		async (ctx) => {
-			const result = await signIn(ctx.body.email, ctx.body.password);
+			const result = await browser.signIn(ctx.body.email, ctx.body.password);
 			if (!result.ok) {
 				throw new APIError("UNAUTHORIZED", {
 					message: "Invalid email or password",
 				});
 			}
 			await refuseDisabled(identity, result.userId, ctx.request?.headers);
+			// An approval is recorded for the person the host finds, so nobody else
+			// can sign in here to give one.
+			const subject = await browser.subjectOf?.(ctx.headers ?? new Headers());
+			if (subject && subject.id !== result.userId) {
+				throw new APIError("FORBIDDEN", {
+					message:
+						"Somebody else is signed in to the app in this browser. Sign out of the app first.",
+				});
+			}
 			const user = await ctx.context.internalAdapter.findUserById(
 				result.userId,
 			);
@@ -365,7 +371,7 @@ const remitMcpBridge = (
 		id: "remit-mcp",
 		endpoints: {
 			...("signIn" in identity.browser
-				? { remitMcpSignIn: signInEndpoint(identity.browser.signIn, identity) }
+				? { remitMcpSignIn: signInEndpoint(identity.browser, identity) }
 				: {}),
 			remitMcpVerifyAccessToken: createAuthEndpoint(
 				"/mcp/verify-access-token",

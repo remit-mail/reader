@@ -47,6 +47,7 @@ export {
 	type McpAuthServer,
 	type McpBrowserAuth,
 	type McpBrowserRoutes,
+	type McpFormAuth,
 	type McpIdentity,
 	type McpSessionState,
 	type McpSignInResult,

@@ -1355,6 +1355,26 @@ describe("the connector on the address of the app", () => {
 		);
 	});
 
+	it("refuses the form to anybody but the person who is signed in to the app", async () => {
+		const email = "second@remit.test";
+		await mainAuth.api.signUpEmail({
+			body: { email, password: PASSWORD, name: "Second" },
+		});
+		const refused = await post("/login", mainCookie, {
+			email,
+			password: PASSWORD,
+		});
+		assert.equal(refused.status, 403);
+		assert.match(await refused.text(), /Sign out of the app first/);
+		assert.deepEqual(refused.headers.getSetCookie(), []);
+
+		const same = await post("/login", mainCookie, {
+			email: EMAIL,
+			password: PASSWORD,
+		});
+		assert.equal(locationOf(same).pathname, "/device");
+	});
+
 	it("keeps the form for somebody who isn't signed in", async () => {
 		const pairedAs = await pairDevice(async (userCode) => {
 			const page = `/device?user_code=${userCode}`;
