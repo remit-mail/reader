@@ -96,9 +96,21 @@ export interface McpSubject {
 	id: string;
 }
 
+export type McpSubjectOf = (
+	headers: Headers,
+) => Promise<McpSubject | undefined>;
+
+/**
+ * How a browser says who it is. The host finds the person in the request, or
+ * the person signs in on the form. With both, the form is for a request in which
+ * the host finds nobody.
+ */
 export type McpBrowserAuth =
-	| { signIn(email: string, password: string): Promise<McpSignInResult> }
-	| { subjectOf(headers: Headers): Promise<McpSubject | undefined> };
+	| {
+			signIn(email: string, password: string): Promise<McpSignInResult>;
+			subjectOf?: McpSubjectOf;
+	  }
+	| { subjectOf: McpSubjectOf };
 
 export interface McpIdentity {
 	isDisabled(userId: string): Promise<boolean>;
@@ -297,14 +309,12 @@ const BROWSER_PATHS: ReadonlySet<string> = new Set([
 	DEVICE_DENY_PATH,
 ]);
 
-const subjectSession = (
-	subjectOf: (headers: Headers) => Promise<McpSubject | undefined>,
-	identity: McpIdentity,
-) => ({
+const subjectSession = (subjectOf: McpSubjectOf, identity: McpIdentity) => ({
 	matcher: (ctx: { path?: string }) => BROWSER_PATHS.has(ctx.path ?? ""),
 	handler: createAuthMiddleware(async (ctx) => {
 		const subject = await subjectOf(ctx.headers ?? new Headers());
 		if (!subject) {
+			if ("signIn" in identity.browser) return;
 			throw new APIError("UNAUTHORIZED", {
 				message: "The host named no signed-in user",
 			});
@@ -450,7 +460,7 @@ const remitMcpBridge = (
 						ctx.method === "POST" && BROWSER_PATHS.has(ctx.path ?? ""),
 					handler: formCsrfMiddleware,
 				},
-				...("subjectOf" in identity.browser
+				...(identity.browser.subjectOf
 					? [subjectSession(identity.browser.subjectOf, identity)]
 					: []),
 				{
@@ -878,7 +888,8 @@ const subjectIdOf = async (
 	browser: McpBrowserAuth,
 	headers: Headers,
 ): Promise<string | undefined> => {
-	if ("subjectOf" in browser) return (await browser.subjectOf(headers))?.id;
+	const subject = await browser.subjectOf?.(headers);
+	if (subject || !("signIn" in browser)) return subject?.id;
 	return (await auth.api.getSession({ headers }))?.user.id;
 };
 
@@ -917,9 +928,9 @@ const createMcpAuthRoutes = (
 			return new Response("Not found", { status: 404 });
 		}
 		const served =
-			"subjectOf" in identity.browser
-				? SUBJECT_SERVED_PATHS.has(path)
-				: isServedAuthPath(path);
+			"signIn" in identity.browser
+				? isServedAuthPath(path)
+				: SUBJECT_SERVED_PATHS.has(path);
 		if (!served) return new Response("Not found", { status: 404 });
 		return auth.handler(await withoutDeviceOperatorScope(request, path));
 	},

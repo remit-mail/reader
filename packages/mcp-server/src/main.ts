@@ -75,6 +75,7 @@ const { auth, routes } = createSqliteMcpAuth(
 		signInEnabled: resolveSignInEnabled(),
 	},
 	authDb,
+	{ url: apiConfig.publicOrigin, auth: remitAuth },
 );
 const app = createMcpApp({
 	origin: config.origin,
