@@ -143,6 +143,7 @@ describe("the list of calendars", () => {
 		});
 		assert.deepEqual(calendars[100], {
 			calendarId: "family@example.com",
+			address: "family@example.com",
 			name: "Family",
 			color: "#0088aa",
 			timezone: AUCKLAND,

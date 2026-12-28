@@ -67,7 +67,7 @@ export abstract class StandIn<Said extends SignInAnswer = SignInAnswer> {
 		requests: () => this.requests,
 	};
 
-	abstract answer(request: HttpRequest): Answer;
+	abstract answer(request: HttpRequest): Answer | Promise<Answer>;
 
 	/** What the provider answers on this path when a test makes it fail. */
 	abstract refusal(path: string, status: number, reason: string): ProviderError;

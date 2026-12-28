@@ -80,3 +80,11 @@ export interface SharedControls<Answer extends SignInAnswer = SignInAnswer> {
 
 	requests(): SeenRequest[];
 }
+
+/** What came of a call. The status that the address answered, once it did. */
+export type CallOutcome =
+	| number
+	| "Sending"
+	| "Lost"
+	| "Unreachable"
+	| "NoRoute";

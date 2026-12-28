@@ -32,7 +32,8 @@
 	},
 	"dependencies": {
 		"@remit/domain-enums": ">=0.0.0",
-		"@remit/mail-oauth-service": ">=0.0.0"
+		"@remit/mail-oauth-service": ">=0.0.0",
+		"windows-iana": "^5.1.0"
 	},
 	"devDependencies": {
 		"@remit/data-ports": "*",

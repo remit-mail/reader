@@ -20,4 +20,23 @@ export const connectFakeMicrosoft = (origin: string): FakeMicrosoft =>
 		addAccount: true,
 		switchServer: true,
 		saveSentCopies: true,
+		addCalendar: true,
+		removeCalendar: true,
+		moveTo: true,
+		accessToken: true,
+		addEvent: true,
+		changeEvent: true,
+		deleteEvent: true,
+		event: true,
+		events: true,
+		removeDeclined: true,
+		wholeDaysInTheirZone: true,
+		routeReports: true,
+		loseNextReport: true,
+		messages: true,
+		reports: true,
 	});
+
+/** The id of one date of a series here. At Microsoft nobody can make that up. */
+export const occurrenceOf = (seriesId: string, date: string): string =>
+	`${seriesId}.${date}`;

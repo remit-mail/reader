@@ -37,3 +37,32 @@ export const notCovered = (what: string) =>
 		0,
 		`The stand-in for Microsoft has no ${what}.`,
 	);
+
+/**
+ * An answer in the shape of the errors of Microsoft Graph:
+ * https://learn.microsoft.com/en-us/graph/errors
+ */
+export class GraphError extends ProviderError {
+	constructor(
+		status: number,
+		readonly code: string,
+		message: string,
+	) {
+		super(status, message);
+	}
+
+	body() {
+		const { code, message } = this;
+		return {
+			error: {
+				code,
+				message,
+				innerError: {
+					date: new Date().toISOString().slice(0, 19),
+					"request-id": randomUUID(),
+					"client-request-id": randomUUID(),
+				},
+			},
+		};
+	}
+}

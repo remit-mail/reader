@@ -1,4 +1,5 @@
 import type {
+	CallOutcome,
 	SharedControls,
 	SignInAnswer as SharedSignInAnswer,
 } from "@remit/fake-provider/client";
@@ -119,8 +120,7 @@ export interface ChangeReport {
 	channelId: string;
 	calendarId: string;
 	state: "sync" | "exists";
-	/** The status the address answered, once it did. */
-	outcome: number | "Sending" | "Lost" | "Unreachable" | "NoRoute";
+	outcome: CallOutcome;
 }
 
 /** What a test can ask of the stand-in, and what Google itself has no call for. */

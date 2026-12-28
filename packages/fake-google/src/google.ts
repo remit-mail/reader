@@ -90,7 +90,7 @@ export class Google extends StandIn<SignInAnswer> {
 		deleteEvent: (place, eventId) => this.#at(place).delete(eventId),
 		expireCursors: (place) => this.#at(place).expireCursors(),
 		routeReports: (origin, to) => {
-			this.reports.routes.set(new URL(origin).origin, to);
+			this.reports.calls.route(origin, to);
 		},
 		loseNextReport: (times = 1) => {
 			this.reports.toLose += times;
@@ -121,7 +121,7 @@ export class Google extends StandIn<SignInAnswer> {
 	}
 
 	override close(): void {
-		this.reports.close();
+		this.reports.calls.close();
 		super.close();
 	}
 
