@@ -8,8 +8,13 @@ import {
 	selectsIssuedDuring,
 	statementsIssuedDuring,
 } from "../test-query-plan.js";
-import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
+import {
+	createShippedSqliteDb,
+	savedAccount,
+	sharedDatabases,
+} from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { mailboxCreated } from "./test-helpers.js";
 
 describe("message lookups without sqlite_stat1", () => {
 	const { db, sqlite, immediate, close } = createShippedSqliteDb();
@@ -198,6 +203,52 @@ describe("message lookups without sqlite_stat1", () => {
 		}
 	});
 
+	test("letGo finds its mail by folder and date, and asks again by mail", async () => {
+		const { mailboxId } = mailboxCreated(
+			await repos.mailbox.create({
+				accountId: await savedAccount(db, "account"),
+				namespacePrefix: "",
+				hierarchyDelimiter: "/",
+				fullPath: "Limited",
+				uidValidity: 1,
+				uidNext: 1,
+				highestModseq: "0",
+				messageCount: 0,
+				unseenCount: 0,
+				deletedCount: 0,
+				totalSize: 0,
+				lastSyncUid: 0,
+				highWaterMarkUid: 0,
+				lastMessageSyncAt: 0,
+				statusRefused: false,
+			}),
+		);
+		await repos.message.create({
+			messageId: "older",
+			mailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 1,
+		});
+		const issued = await statementsIssuedDuring(async () => {
+			await repos.message.hasMailToLetGo(mailboxId, 10);
+			await repos.message.letGo(mailboxId, 100, Date.now(), 10);
+		});
+		const accesses = queryPlan(sqlite, issued).filter((detail) =>
+			/^(SCAN|SEARCH) (?!json_each)/.test(detail),
+		);
+
+		const byDate = accesses.filter((detail) =>
+			detail.includes("message_by_mailbox_internal_date"),
+		);
+		assert.equal(byDate.length, 2, byDate.join(" | "));
+		assert.deepEqual(
+			accesses.filter((detail) => detail.startsWith("SCAN")),
+			[],
+		);
+	});
+
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {
 		const plan = queryPlan(
 			sqlite,
@@ -211,6 +262,25 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.deepEqual(
 			plan.filter((detail) => /TEMP B-TREE/.test(detail)),
 			[],
+		);
+	});
+
+	test("idsWithTraces searches by mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.idsWithTraces("config", ["a", "b"]),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) =>
+				/^(SCAN|SEARCH) (message_label|calendar)/.test(detail),
+			),
+			[
+				"SEARCH message_label USING COVERING INDEX message_label_by_message_id (message_id=?)",
+				"SEARCH calendar_suggestion USING COVERING INDEX calendar_suggestion_by_message (account_config_id=? AND message_id=?)",
+			],
 		);
 	});
 

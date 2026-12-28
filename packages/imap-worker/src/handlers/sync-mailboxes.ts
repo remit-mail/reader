@@ -230,7 +230,11 @@ const syncMailboxesForAccount = async (
 			mailboxService,
 			mailboxSpecialUseService,
 			log,
-			limit && ((mailboxId) => client.message.countUnread(mailboxId)),
+			limit && {
+				countUnread: (mailboxId) => client.message.countUnread(mailboxId),
+				hasMailToLetGo: (mailboxId) =>
+					client.message.hasMailToLetGo(mailboxId, limit.tooOldBefore),
+			},
 		);
 
 		return mailboxSyncService.syncMailboxes(

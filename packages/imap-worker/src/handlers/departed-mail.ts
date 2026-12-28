@@ -49,7 +49,7 @@ export interface Round {
  *
  * With a limit on how old the mail is, the server is still asked for all mail, so an
  * older mail never looks like one that left. An older mail whose row has no UID can't be
- * looked for, because no round reads it, so its row stays.
+ * looked for, because no round reads it, so its row stays until `letGoOfMail` takes it.
  */
 export const removeDeparted = async (
 	round: Round,

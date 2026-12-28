@@ -355,6 +355,29 @@ const MAIL_ERASE_BATCH_SIZE = 500;
  */
 const isWaiting = sql`${messageTable.status} IN ('moving', 'deleting')`;
 
+/**
+ * Mail whose copy may go, because no change of it waits for the mail server: no move
+ * or erase, and no read, star or spam mark.
+ */
+const mayGo = (
+	db: Pick<RepositoryDb, "select">,
+	before: number | undefined,
+	unchangedSince?: number,
+) =>
+	and(
+		before === undefined ? undefined : lt(messageTable.internalDate, before),
+		unchangedSince === undefined
+			? undefined
+			: lte(messageTable.updatedAt, unchangedSince),
+		sql`not (${isWaiting})`,
+		notExists(
+			db
+				.select({ one: sql`1` })
+				.from(messageFlagPushTable)
+				.where(eq(messageFlagPushTable.messageId, messageTable.messageId)),
+		),
+	);
+
 const waitsUnlessIn = (mailboxId: string): SQL =>
 	sql`case when ${messageTable.mailboxId} = ${mailboxId} then 'active' else 'moving' end`;
 
@@ -797,6 +820,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		messageIds: readonly string[],
 		mail: RemovedMail,
 		guard?: SubtreeGuard,
+		alsoRemove: SqliteBatchItem[] = [],
 	): Promise<number> {
 		let removedCount = 0;
 		for (const batch of chunk(messageIds, MAIL_DELETE_BATCH_SIZE)) {
@@ -808,6 +832,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
+				...alsoRemove,
 				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
@@ -1116,6 +1141,74 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		}
 	}
 
+	async letGo(
+		mailboxId: string,
+		limit: number,
+		unchangedSince: number,
+		before?: number,
+	): Promise<number> {
+		const may = mayGo(this.db, before, unchangedSince);
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.mailboxId, mailboxId), may))
+			.limit(Math.min(limit, MAIL_DELETE_BATCH_SIZE));
+		const messageIds = rows.map(({ messageId }) => messageId);
+		if (messageIds.length === 0) return 0;
+
+		// Asked again by the delete itself: a change can start after the read above. The
+		// plus keeps SQLite off the index that has all mail of the folder.
+		const going = and(
+			inList(messageTable.messageId, messageIds),
+			sql`+${messageTable.mailboxId} = ${mailboxId}`,
+			may,
+		);
+		const goingIds = this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(going);
+		const uidsOnServer = this.db
+			.select({
+				accountConfigId: threadMessageTable.accountConfigId,
+				mailboxId: messageTable.mailboxId,
+				uidValidity: mailboxTable.uidValidity,
+				uid: messageTable.uid,
+			})
+			.from(messageTable)
+			.innerJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.innerJoin(
+				mailboxTable,
+				eq(mailboxTable.mailboxId, messageTable.mailboxId),
+			)
+			.where(going);
+		const faultsOf = (
+			table: typeof syncWarningTable | typeof quarantineTable,
+		) =>
+			this.db
+				.delete(table)
+				.where(
+					sql`(${table.accountConfigId}, ${table.mailboxId}, ${table.uidValidity}, ${table.uid}) in ${uidsOnServer}`,
+				);
+		return this.removeMessages(
+			messageIds,
+			"MayReturn",
+			(column) => inArray(column, goingIds),
+			[faultsOf(syncWarningTable), faultsOf(quarantineTable)],
+		);
+	}
+
+	async hasMailToLetGo(mailboxId: string, before?: number): Promise<boolean> {
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(and(eq(messageTable.mailboxId, mailboxId), mayGo(this.db, before)))
+			.limit(1);
+		return rows.length > 0;
+	}
+
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
 		const rows = await this.db
 			.select()
@@ -1255,6 +1348,29 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			]),
 		);
 		return [...byId.values()];
+	}
+
+	async idsWithTraces(
+		accountConfigId: string,
+		messageIds: readonly string[],
+	): Promise<Set<string>> {
+		if (messageIds.length === 0) return new Set();
+		const rows = await union(
+			this.db
+				.select({ messageId: messageLabelTable.messageId })
+				.from(messageLabelTable)
+				.where(inList(messageLabelTable.messageId, messageIds)),
+			this.db
+				.select({ messageId: calendarSuggestionTable.messageId })
+				.from(calendarSuggestionTable)
+				.where(
+					and(
+						eq(calendarSuggestionTable.accountConfigId, accountConfigId),
+						inList(calendarSuggestionTable.messageId, messageIds),
+					),
+				),
+		);
+		return new Set(rows.map(({ messageId }) => messageId));
 	}
 
 	async listRowsToRebuild(

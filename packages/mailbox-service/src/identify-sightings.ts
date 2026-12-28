@@ -26,6 +26,7 @@ import {
 	newRowIds,
 	resolveSighting,
 	type SightedMail,
+	sightedRowId,
 } from "./mail-identity.js";
 import type { IImapConnection } from "./types.js";
 
@@ -176,7 +177,7 @@ export interface IdentifySightingsDeps {
 	mailboxService: Pick<IMailboxRepository, "get">;
 	messageService: Pick<
 		IMessageRepository,
-		"listByUids" | "listIdentityCandidates" | "update"
+		"listByUids" | "listIdentityCandidates" | "idsWithTraces" | "update"
 	>;
 	storageService: Pick<StorageService, "retrieve">;
 	log: ExternalMoveLogger;
@@ -383,6 +384,10 @@ export const identifySightings = async (
 		mailbox,
 		created,
 		candidates.map((row) => row.messageId),
+		await deps.messageService.idsWithTraces(
+			accountConfigId,
+			created.map(({ uid }) => sightedRowId(accountId, mailbox, uid)),
+		),
 	);
 	for (const [uid, messageId] of ids) {
 		identities.set(uid, { kind: "NewMail", messageId });
