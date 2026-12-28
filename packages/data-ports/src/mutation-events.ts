@@ -1,3 +1,5 @@
+import type { OrganizeJobEvent } from "./interfaces/account-fanout-events.js";
+
 interface MutationEvent {
 	accountId: string;
 	eventId: string;
@@ -19,4 +21,14 @@ export interface EraseMailEvent extends MutationEvent {
 	mailboxId: string;
 	/** Of the folder when the person confirmed. */
 	uidValidity: number;
+}
+
+/**
+ * Start the next page of an organize job. It waits behind the changes of the page before,
+ * so a big job goes at the pace of the mail server, and what a person does in between
+ * comes first.
+ */
+export interface OrganizeNextEvent extends MutationEvent {
+	type: "ORGANIZE_NEXT";
+	job: OrganizeJobEvent;
 }

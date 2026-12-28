@@ -4,7 +4,7 @@ import type {
 	OrganizeJobResponse,
 	OrganizePreviewResponse,
 } from "@remit/api-openapi-types";
-import { FILTER_NO_ACTION, isListPosition } from "@remit/data-ports";
+import { FILTER_NO_ACTION } from "@remit/data-ports";
 import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
 import { logger } from "@remit/logger";
 import {
@@ -18,6 +18,8 @@ import {
 	organizePredicateRejection,
 	predicateFromInput,
 	previewOrganizeFor,
+	selectionFor,
+	writeSelection,
 } from "../service/organize.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
@@ -27,8 +29,6 @@ import type {
 	OrganizeJobDetailOperationIds,
 	OrganizeOperationIds,
 } from "../types.js";
-
-export { predicateFromInput } from "../service/organize.js";
 
 const assertAccount = async (
 	client: RemitClient<never>,
@@ -55,23 +55,13 @@ const toOrganizeJobResponse = (
 	matchedCount: job.matchedCount,
 	appliedCount: job.appliedCount,
 	failedCount: job.failedCount,
-	remainingCount: job.remainingCount,
-	nextPosition: job.nextPosition,
 	errorMessage: job.errorMessage,
 	createdAt: job.createdAt,
 	updatedAt: job.updatedAt,
 });
 
-export const START_POSITION_MALFORMED =
-	"startPosition is not a position an organize job returned: send a finished job's nextPosition.";
-
-export const START_POSITION_CONFLICT =
-	"A filter job continues from startPosition with the filter's own rule and action: send filterId and startPosition without literalClauses, actionLabelId or actionMailboxId.";
-
-const carriesPredicate = (input: OrganizeInput): boolean =>
-	input.literalClauses.length > 0 ||
-	input.actionLabelId !== FILTER_NO_ACTION ||
-	input.actionMailboxId !== FILTER_NO_ACTION;
+const START_POSITION_CONFLICT =
+	"startPosition does not go with a filterId: a saved filter runs over all the mail in the inbox.";
 
 /**
  * What a create asks the worker to run. A saved filter is named and read when
@@ -82,25 +72,22 @@ const carriesPredicate = (input: OrganizeInput): boolean =>
 const requestedJob = async (
 	client: RemitClient<never>,
 	owner: { accountConfigId: string; userId: string },
+	accountId: string,
 	input: OrganizeInput,
 ): Promise<OrganizeJobRequest> => {
-	const startPosition = input.startPosition ?? "";
-	if (startPosition && !isListPosition(startPosition)) {
-		throw new BadRequestError(START_POSITION_MALFORMED);
-	}
 	if (input.filterId) {
-		if (startPosition && carriesPredicate(input)) {
-			throw new BadRequestError(START_POSITION_CONFLICT);
-		}
+		if (input.startPosition) throw new BadRequestError(START_POSITION_CONFLICT);
 		await client.filter.get(owner.accountConfigId, input.filterId);
-		return { ...owner, filterId: input.filterId, startPosition };
+		return { ...owner, filterId: input.filterId };
 	}
-	const rejection = organizePredicateRejection(predicateFromInput(input));
+	const startPosition = writeSelection(selectionFor(accountId, input));
+	const predicate = await predicateFromInput(client, accountId, input, "job");
+	const rejection = organizePredicateRejection(predicate);
 	if (rejection) throw new BadRequestError(rejection.message);
 	return {
 		...owner,
 		predicate: {
-			...predicateFromInput(input),
+			...predicate,
 			sourceMailboxId: FILTER_NO_ACTION,
 			sentAfter: FILTER_NO_ACTION,
 			sentBefore: FILTER_NO_ACTION,
@@ -129,7 +116,7 @@ export const OrganizeOperations = {
 				queue: client.queues.accountFanout,
 				logger,
 			},
-			await requestedJob(client, { accountConfigId, userId }, input),
+			await requestedJob(client, { accountConfigId, userId }, accountId, input),
 		);
 
 		return {
@@ -154,26 +141,39 @@ export const OrganizeOperations = {
 	OperationHandler<OrganizeOperationIds, QueueName>
 >;
 
+/** The job a request names, when it is one of this person. */
+const ownJob = async (
+	context: Context,
+	{ client, identity }: HandlerContext,
+	mode: "read" | "act",
+) => {
+	const { accountId, organizeJobId } = context.request.params as {
+		accountId: string;
+		organizeJobId: string;
+	};
+	await assertAccount(client, accountId, identity.accountConfigId, mode);
+	const job = await client.organizeJobRequest.get(organizeJobId);
+	if (job.accountConfigId !== identity.accountConfigId) {
+		throw new NotFoundError(`Organize job not found: ${organizeJobId}`);
+	}
+	return job;
+};
+
 export const OrganizeJobDetailOperations = {
 	OrganizeJobDetailOperations_getOrganizeJob: async (
 		context: Context,
 		ctx: HandlerContext,
+	): Promise<OrganizeJobResponse> =>
+		toOrganizeJobResponse(await ownJob(context, ctx, "read")),
+
+	OrganizeJobDetailOperations_stopOrganizeJob: async (
+		context: Context,
+		ctx: HandlerContext,
 	): Promise<OrganizeJobResponse> => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const { accountId, organizeJobId } = context.request.params as {
-			accountId: string;
-			organizeJobId: string;
-		};
-
-		const client = ctx.client;
-		await assertAccount(client, accountId, accountConfigId, "read");
-
-		const job = await client.organizeJobRequest.get(organizeJobId);
-		if (job.accountConfigId !== accountConfigId) {
-			throw new NotFoundError(`Organize job not found: ${organizeJobId}`);
-		}
-
-		return toOrganizeJobResponse(job);
+		const { organizeJobId } = await ownJob(context, ctx, "act");
+		return toOrganizeJobResponse(
+			await ctx.client.organizeJobRequest.stop(organizeJobId),
+		);
 	},
 } satisfies Record<
 	OrganizeJobDetailOperationIds,

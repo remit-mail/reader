@@ -150,7 +150,7 @@ const seed = async (
 interface Host {
 	remote: RemoteStores;
 	queue: RecordingQueue;
-	client: RemitClient<"sync">;
+	client: RemitClient;
 }
 
 /** A job's side of the databases, and a queue that answers unevenly too. */
@@ -174,7 +174,7 @@ const hostOver = (file: string, queue = recordingQueue()): Host => {
 		...stores,
 		queues: { sync: fifo },
 		moveMails: moverFor(stores, { fifo }),
-	} as unknown as RemitClient<"sync">;
+	} as unknown as RemitClient;
 	return { remote, queue, client };
 };
 

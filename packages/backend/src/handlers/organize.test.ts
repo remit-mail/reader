@@ -27,11 +27,7 @@ import type {
 	OperationHandler,
 	OperationIds,
 } from "../types.js";
-import { OrganizeOperations, predicateFromInput } from "./organize.js";
-
-const POSITION = Buffer.from(
-	JSON.stringify({ s: 1_700_000_000_000, id: "tm-500" }),
-).toString("base64");
+import { OrganizeJobDetailOperations, OrganizeOperations } from "./organize.js";
 
 const input = (over: Partial<OrganizeInput> = {}): OrganizeInput => ({
 	matchOperator: FilterMatchOperator.And,
@@ -39,36 +35,6 @@ const input = (over: Partial<OrganizeInput> = {}): OrganizeInput => ({
 	actionLabelId: "None",
 	actionMailboxId: "None",
 	...over,
-});
-
-// A move back-apply is accepted end to end: createOrganizeJob and
-// previewOrganize no longer reject `actionMailboxId` up front (the removed
-// label-only 400). Both endpoints flatten the request into the predicate the
-// job row and the matcher share, so the proof of acceptance is that the move
-// action survives that mapping verbatim — the worker then applies it through
-// the wired placement mover (see service/organize.test.ts).
-describe("predicateFromInput (move back-apply accepted)", () => {
-	it("carries a requested move action through to the predicate", () => {
-		const predicate = predicateFromInput(
-			input({ actionMailboxId: "mbox-target" }),
-		);
-		assert.equal(predicate.actionMailboxId, "mbox-target");
-		assert.equal(predicate.actionLabelId, "None");
-	});
-
-	it("carries a combined move + label action through to the predicate", () => {
-		const predicate = predicateFromInput(
-			input({ actionLabelId: "lbl-1", actionMailboxId: "mbox-target" }),
-		);
-		assert.equal(predicate.actionMailboxId, "mbox-target");
-		assert.equal(predicate.actionLabelId, "lbl-1");
-	});
-
-	it("preserves the None sentinel for an absent action", () => {
-		const predicate = predicateFromInput(input());
-		assert.equal(predicate.actionMailboxId, "None");
-		assert.equal(predicate.actionLabelId, "None");
-	});
 });
 
 // The matcher returns a body-content (HasWords) refusal as a result (see
@@ -97,7 +63,7 @@ const createdRows: CreateOrganizeJobRequestInput[] = [];
 let fanout: RecordingQueue = recordingQueue();
 let client: RemitClient;
 
-const installClient = (): void => {
+const installClient = (trash?: string): void => {
 	createdRows.length = 0;
 	client = {
 		queues: { accountFanout: fanout },
@@ -107,6 +73,12 @@ const installClient = (): void => {
 				accountConfigId: ACCOUNT_CONFIG_ID,
 			}),
 		} as unknown as IAccountRepository,
+		mailboxSpecialUse: {
+			resolveTrashRole: async () =>
+				trash
+					? { kind: "flagged", mailbox: { mailboxId: trash } }
+					: { kind: "none" },
+		},
 		organizeJobRequest: {
 			create: async (input: CreateOrganizeJobRequestInput) => {
 				createdRows.push(input);
@@ -172,6 +144,47 @@ describe("createOrganizeJob rejected-rule refusal (reader #995)", () => {
 		assert.match(JSON.parse(response.body).message, /HasWords/);
 		assert.deepEqual(createdRows, []);
 		assert.deepEqual(fanout.sent, []);
+	});
+});
+
+describe("createOrganizeJob of a delete", () => {
+	const deletion = input({
+		literalClauses: [{ field: "From", value: "shop@example.com" }],
+		actionMailboxId: "\\Trash",
+	});
+
+	it("moves to the account's Trash folder", async () => {
+		fanout = recordingQueue();
+		installClient("mbx-trash");
+
+		const response = await postOrganize(deletion);
+
+		assert.equal(response.statusCode, 202);
+		assert.equal(createdRows[0]?.actionMailboxId, "mbx-trash");
+	});
+
+	it("asks for a Trash folder when there is none, and creates nothing", async () => {
+		fanout = recordingQueue();
+		installClient();
+
+		const response = await postOrganize(deletion);
+
+		assert.equal(response.statusCode, 409);
+		assert.deepEqual(createdRows, []);
+		assert.deepEqual(fanout.sent, []);
+	});
+
+	it("refuses the count of another account", async () => {
+		fanout = recordingQueue();
+		installClient("mbx-trash");
+		const startPosition = btoa(
+			JSON.stringify({ accountId: "acc-other", until: 1, after: "" }),
+		);
+
+		const response = await postOrganize({ ...deletion, startPosition });
+
+		assert.equal(response.statusCode, 400);
+		assert.deepEqual(createdRows, []);
 	});
 });
 
@@ -269,45 +282,40 @@ describe("createOrganizeJob by filterId — Run now (#1354)", () => {
 		assert.deepEqual(createdRows, []);
 		assert.deepEqual(fanout.sent, []);
 	});
+});
 
-	it("starts a continued filter job at the position the request names", async () => {
-		withFilter(standing("Active"));
-
-		const response = await postOrganize(
-			input({ filterId: "flt-1", startPosition: POSITION }),
+describe("stopOrganizeJob", () => {
+	const stopJobOf = async (accountConfigId: string) => {
+		installClient();
+		const stopped: string[] = [];
+		const job = { organizeJobId: "job-1", accountConfigId, state: "Running" };
+		client.organizeJobRequest = {
+			get: async () => job,
+			stop: async (organizeJobId: string) => {
+				stopped.push(organizeJobId);
+				return { ...job, state: "Stopped" };
+			},
+		} as unknown as IOrganizeJobRequestRepository;
+		const context = {
+			request: { params: { accountId: ACCOUNT_ID, organizeJobId: "job-1" } },
+		} as unknown as Context;
+		const stop =
+			OrganizeJobDetailOperations.OrganizeJobDetailOperations_stopOrganizeJob;
+		const response = await stop(context, authorized()).then(
+			(result) => formatResponse({ ...result }),
+			(error: unknown) => handleError(error),
 		);
+		return { response, stopped };
+	};
 
-		assert.equal(response.statusCode, 202);
-		assert.equal(createdRows[0]?.startPosition, POSITION);
-	});
+	it("stops a job of the caller, and leaves one of somebody else alone", async () => {
+		const own = await stopJobOf(ACCOUNT_CONFIG_ID);
+		assert.equal(own.response.statusCode, 200);
+		assert.equal(JSON.parse(own.response.body).state, "Stopped");
+		assert.deepEqual(own.stopped, ["job-1"]);
 
-	it("refuses a start position no job handed out and queues nothing", async () => {
-		withFilter(standing("Active"));
-
-		const response = await postOrganize(
-			input({ filterId: "flt-1", startPosition: "position-500" }),
-		);
-
-		assert.equal(response.statusCode, 400);
-		assert.match(JSON.parse(response.body).message, /not a position/);
-		assert.deepEqual(createdRows, []);
-		assert.deepEqual(fanout.sent, []);
-	});
-
-	it("refuses a predicate sent beside a filter's start position", async () => {
-		withFilter(standing("Active"));
-
-		const response = await postOrganize(
-			input({
-				filterId: "flt-1",
-				startPosition: POSITION,
-				actionMailboxId: "mbx-elsewhere",
-			}),
-		);
-
-		assert.equal(response.statusCode, 400);
-		assert.match(JSON.parse(response.body).message, /startPosition/);
-		assert.deepEqual(createdRows, []);
-		assert.deepEqual(fanout.sent, []);
+		const others = await stopJobOf("someone-else");
+		assert.equal(others.response.statusCode, 404);
+		assert.deepEqual(others.stopped, []);
 	});
 });

@@ -19,6 +19,7 @@ import type {
 	MessageItem,
 	OutboxMessageItem,
 } from "@remit/data-ports";
+import { composeSettingName } from "@remit/data-ports/account-settings";
 import {
 	type RecordingQueue,
 	recordingQueue,
@@ -225,6 +226,8 @@ export interface World {
 	queued: () => Array<Record<string, unknown>>;
 	/** `lastChangeUndoneAt` in the sync status. */
 	undoneAt: () => Promise<number | undefined>;
+	/** Whether a change was not made, which ends a running organize job. */
+	isRefused: () => Promise<boolean>;
 	refuseSends: (error: Error | undefined) => void;
 	queue: RecordingQueue;
 	queues: WorkerQueues;
@@ -473,6 +476,12 @@ const createWorld = async (
 		return status.lastChangeUndoneAt;
 	};
 
+	const isRefused = async (): Promise<boolean> =>
+		(await client.accountSetting.get(
+			accountConfigId,
+			composeSettingName("LastChangeRefusedAt", account.accountId),
+		)) !== null;
+
 	const refuseSends = (error: Error | undefined): void => {
 		queue.answer(async () => {
 			if (error) throw error;
@@ -561,6 +570,7 @@ const createWorld = async (
 		threadRows,
 		queued,
 		undoneAt,
+		isRefused,
 		refuseSends,
 		queue,
 		queues: workerQueuesOn(queue),

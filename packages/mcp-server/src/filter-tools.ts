@@ -26,7 +26,6 @@ import {
 } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
-import { moveCursorOf } from "./move-cursor.js";
 import { asJson, notFoundRefusal, refused, toolError } from "./tool-result.js";
 
 const FILTER_WRITE = {
@@ -61,7 +60,6 @@ const toOrganizeJob = (job: OrganizeJobRequestItem) => ({
 	matchedCount: job.matchedCount,
 	appliedCount: job.appliedCount,
 	failedCount: job.failedCount,
-	remainingCount: job.remainingCount,
 	errorMessage: job.errorMessage,
 	createdAt: job.createdAt,
 	updatedAt: job.updatedAt,
@@ -237,44 +235,66 @@ export const registerFilterTools = (
 				accountConfigId,
 				userId,
 				filterId,
-				startPosition: "",
 			});
 			return asJson({ filter, organizeJobId: job.organizeJobId });
 		},
 	);
 
+	const organizeJobIdInput = z
+		.string()
+		.min(1)
+		.describe(
+			"organizeJobId from create_filter, update_filter, apply_filter or move_folder_messages",
+		);
+	const ownJob = async (organizeJobId: string) => {
+		const job = await deps.client.organizeJobRequest
+			.get(organizeJobId)
+			.catch(absentJob);
+		return job?.accountConfigId === accountConfigId ? job : undefined;
+	};
+	const noJob = (organizeJobId: string) =>
+		toolError(
+			`Organize job not found: ${organizeJobId}. Use the organizeJobId a create_filter, update_filter, apply_filter or move_folder_messages call returned.`,
+		);
+
 	server.registerTool(
 		"get_organize_job",
 		{
 			description:
-				"Read an organize job that applies a filter to existing mail or moves a folder's messages: its state (Pending, Running, Complete, Failed), how many messages it matched, applied and failed, how many still match after it (remainingCount), the cursor that continues the selection in move_folder_messages, and the error when it failed.",
+				"Read an organize job that applies a filter to existing mail or moves a folder's messages: its state (Pending, Running, Stopping, Complete, Failed, Stopped), how many messages it matched, applied and failed so far, and the error when it failed.",
 			inputSchema: {
-				organizeJobId: z
-					.string()
-					.min(1)
-					.describe(
-						"organizeJobId from create_filter, update_filter, apply_filter or move_folder_messages",
-					),
+				organizeJobId: organizeJobIdInput,
 			},
 			annotations: { readOnlyHint: true, openWorldHint: false },
 		},
 		async ({ organizeJobId }) => {
-			const job = await deps.client.organizeJobRequest
-				.get(organizeJobId)
-				.catch(absentJob);
-			if (!job || job.accountConfigId !== accountConfigId) {
-				return toolError(
-					`Organize job not found: ${organizeJobId}. Use the organizeJobId a create_filter, update_filter, apply_filter or move_folder_messages call returned.`,
-				);
-			}
-			const sourceAccountId =
-				job.sourceMailboxId === FILTER_NO_ACTION
-					? null
-					: await deps.client.mailbox.resolveAccountId(job.sourceMailboxId);
-			return asJson({
-				...toOrganizeJob(job),
-				cursor: sourceAccountId ? moveCursorOf(sourceAccountId, job) : "",
-			});
+			const job = await ownJob(organizeJobId);
+			return job ? asJson(toOrganizeJob(job)) : noJob(organizeJobId);
+		},
+	);
+
+	server.registerTool(
+		"stop_organize_job",
+		{
+			description:
+				"Stop an organize job that is Pending or Running. A page of up to 500 messages that runs now is still finished, and the job is Stopping until then. Messages it already moved, labelled or marked stay as they are, and changes that are on their way still go through. A job that has ended stays as it is. Returns the job.",
+			inputSchema: { organizeJobId: organizeJobIdInput },
+			annotations: {
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ organizeJobId }) => {
+			const job = await ownJob(organizeJobId);
+			return job
+				? asJson(
+						toOrganizeJob(
+							await deps.client.organizeJobRequest.stop(organizeJobId),
+						),
+					)
+				: noJob(organizeJobId);
 		},
 	);
 
@@ -304,7 +324,6 @@ export const registerFilterTools = (
 				accountConfigId,
 				userId,
 				filterId,
-				startPosition: "",
 			});
 			return asJson({ organizeJobId: job.organizeJobId, state: job.state });
 		},

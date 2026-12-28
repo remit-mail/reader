@@ -3,13 +3,17 @@ import type {
 	IMailboxLockRepository,
 	QueueProducer,
 } from "@remit/data-ports";
+import type { OrganizeNextEvent } from "@remit/data-ports/mutation-events";
 import type { MailboxManagementEvent } from "@remit/mailbox-service";
 import type { ProcessContext, WorkerMetrics } from "./context.js";
 import type { FlagPushEvent, ImapEvent } from "./events.js";
 import type { WorkerQueues } from "./queues.js";
 
-/** `FlagPushService` and `MailboxQueueService` send the others. */
-type EmittedEvent = Exclude<ImapEvent, FlagPushEvent | MailboxManagementEvent>;
+/** Others send the rest: `FlagPushService`, `MailboxQueueService` and an organize job. */
+type EmittedEvent = Exclude<
+	ImapEvent,
+	FlagPushEvent | MailboxManagementEvent | OrganizeNextEvent
+>;
 
 type EventInput = Omit<EmittedEvent, "eventId" | "timestamp">;
 
