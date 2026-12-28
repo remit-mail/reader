@@ -38,6 +38,7 @@ const call = (
 			}),
 			operator: async () => false,
 			connectedApps: async () => connectedApps,
+			deleteSignIn: null,
 		},
 		"connected-apps-test",
 	);

@@ -57,6 +57,7 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				}),
 				operator: async () => false,
 				connectedApps: async () => null,
+				deleteSignIn: null,
 			},
 			"sync-test",
 		);

@@ -72,7 +72,6 @@ const cleanUp = async (
 			purgeQueue: queue.grouped,
 			capabilities: {
 				assertReady: async () => {},
-				signOut: async () => {},
 				invalidateContent: async () => {},
 				deleteStoragePrefix: (prefix) => w.client.storage.deletePrefix(prefix),
 				cascadeDelete,
