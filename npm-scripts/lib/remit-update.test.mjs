@@ -3431,6 +3431,23 @@ describe("an update at a shell replaces the updater", () => {
 		assert.ok(!lines.some((l) => l.startsWith("run updater-recreate")));
 	});
 
+	// Without the policy a server that restarts between the stop of the old one and
+	// the start of the new one boots without an updater.
+	it("lets a boot start the old one until the new one runs", () => {
+		const { lines } = shellUpdate({
+			services: `${ALL_SERVICES} updater`,
+			up_leaves: "updater",
+		});
+		const steps = lines.filter((l) =>
+			/^docker update|^compose (up -d|start) updater$/.test(l),
+		);
+		assert.match(steps[0], /^docker update --restart always cupdater\d+$/);
+		assert.deepEqual(steps.slice(1), [
+			"compose up -d updater",
+			"compose start updater",
+		]);
+	});
+
 	it("says so when that fails, and what to do", () => {
 		const { result, run } = shellUpdate({ up_fail: "updater" });
 		assert.equal(result.status, 0, result.stderr);
@@ -3982,6 +3999,20 @@ describe("remit status", () => {
 		assert.match(status.stdout, /Tag:\s+v1\.5\.0/);
 		assert.match(status.stdout, /Updates:\s+up to date/);
 		assert.match(status.stdout, /Update:\s+succeeded/);
+	});
+
+	it("says when the updater is down, and remit restart starts it", () => {
+		const services = `${ALL_SERVICES} updater`;
+		const box = sandbox({
+			operatorShell: true,
+			scenario: { probe: "ok", services, up_leaves: "updater" },
+		});
+		rmSync(join(box.fake, "up-updater"));
+		const down = /^Updater: +not running.*\n.*remit restart$/m;
+		assert.match(box.run(["status"]).stdout, down);
+		const restart = box.run(["restart"]);
+		assert.equal(restart.status, 0, restart.stderr);
+		assert.doesNotMatch(box.run(["status"]).stdout, down);
 	});
 });
 

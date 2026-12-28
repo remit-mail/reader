@@ -464,6 +464,8 @@ in order:
    until everything is back, and `remit restart` reads that list too.
    The updater is replaced last, which also starts one you had stopped. If only
    that fails, the update stands and its outcome says to run `remit restart`.
+   A server that restarts in the middle of that comes back with the old updater.
+   After an update from the app, it then finishes the replacement itself.
 10. On a failure the databases, the wrapper, the compose file, `queues.json`, the
     Caddy files and the previous tag are restored, the gate runs again, and the
     outcome is `rolledBack`, or `rollbackFailed`.
@@ -475,7 +477,7 @@ runs the same images, so while there is one, no image is removed. An update that
 fails or goes back removes none.
 
 `remit status` reports the running version, the last check and the last run's
-outcome.
+outcome. It also says when the updater is down, and `remit restart` starts it.
 
 The previous copies stay until the next update. After an update at a shell they
 are at the path it printed. After an update from the app, `remit status` prints

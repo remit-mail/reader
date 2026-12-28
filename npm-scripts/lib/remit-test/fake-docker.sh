@@ -18,6 +18,8 @@
 #   migrate_exit2=N           the same after a restore, for the rollback's gate
 #   migrate_blocks_up=yes|no  whether a failed migrate fails the `up` too
 #   migrate_starts=yes|no     whether `up -d` starts the migrate one-shot
+#   up_leaves=...             services that `up` makes and doesn't start, with exit 0,
+#                             as Compose does where a replacement was cut off
 #   run_exit=N                exit code of the `compose run` one-shot
 #   gateway=ok|fail           whether the gateway answers. It never does while the
 #                             backend has started later than the gateway, which
@@ -541,6 +543,12 @@ compose_cmd() {
 			fi
 			_cidbefore=$(cat "$S/cid-$_s" 2>/dev/null || printf '')
 			recreate "$_s"
+			case " $(val up_leaves "") " in
+			*" $_s "*)
+				rm -f "$S/up-$_s"
+				continue
+				;;
+			esac
 			# A file bind pins the inode the container started with, so the queue's
 			# view of queues.json moves only when it is started or recreated. A hard
 			# link is that: a rename over the deployment's file does not reach it.
@@ -849,6 +857,14 @@ compose_cmd() {
 		if [ -f "$S/run-out" ]; then cat "$S/run-out"; fi
 		if [ -f "$S/run-err" ]; then cat "$S/run-err" >&2; fi
 		exit "$(val run_exit 0)"
+		;;
+	start)
+		for _s in "$@"; do
+			if up_refuses "$_s"; then exit 1; fi
+			started "$_s"
+			: >"$S/up-$_s"
+		done
+		exit 0
 		;;
 	restart)
 		for _s in "$@"; do
