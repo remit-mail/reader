@@ -1,19 +1,27 @@
 import assert from "node:assert/strict";
 import dns from "node:dns";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import { type AddressInfo, isIP } from "node:net";
 import { after, before, describe, it, mock } from "node:test";
+import { ForbiddenError } from "@remit/data-ports/errors";
 import express from "express";
 import type { HandlerIdentity } from "../src/types.js";
 import { imageProxyRoute } from "./image-proxy-route.js";
 
 const PICTURE = "https://images.example.org/private?tracking=secret";
 
-const ask = (origin: string, headers: Record<string, string> = {}) =>
+const reader: HandlerIdentity = {
+	kind: "user",
+	accountConfigId: "config-1",
+	sub: "sub-1",
+	email: "reader@example.com",
+};
+
+const ask = (origin: string) =>
 	fetch(`${origin}/image-proxy`, {
 		method: "POST",
 		body: PICTURE,
-		headers: { "Content-Type": "text/plain;charset=UTF-8", ...headers },
+		headers: { "Content-Type": "text/plain;charset=UTF-8" },
 	});
 
 const originOf = (server: Server): string =>
@@ -21,7 +29,7 @@ const originOf = (server: Server): string =>
 
 describe("POST /image-proxy", () => {
 	let server: Server;
-	let identity: HandlerIdentity;
+	let identify: () => Promise<HandlerIdentity>;
 	const loadPicture = mock.fn(
 		async (_url: URL) =>
 			new Response("image bytes", { headers: { "Content-Type": "image/png" } }),
@@ -31,7 +39,7 @@ describe("POST /image-proxy", () => {
 		const app = express();
 		app.post(
 			"/image-proxy",
-			imageProxyRoute(async () => identity, loadPicture),
+			imageProxyRoute(() => identify(), loadPicture),
 		);
 		await new Promise<void>((resolve) => {
 			server = app.listen(0, "127.0.0.1", () => resolve());
@@ -40,12 +48,7 @@ describe("POST /image-proxy", () => {
 	after(() => server.close());
 
 	it("answers a signed-in person with the picture and whose it is", async () => {
-		identity = {
-			kind: "user",
-			accountConfigId: "config-1",
-			sub: "sub-1",
-			email: "reader@example.com",
-		};
+		identify = async () => reader;
 		const response = await ask(originOf(server));
 		assert.equal(response.status, 200);
 		assert.equal(response.headers.get("X-Remit-Partition"), "config-1");
@@ -56,9 +59,49 @@ describe("POST /image-proxy", () => {
 
 	it("answers 401 without a sign-in, and fetches nothing", async () => {
 		loadPicture.mock.resetCalls();
-		identity = { kind: "anonymous" };
+		identify = async () => ({ kind: "anonymous" });
 		assert.equal((await ask(originOf(server))).status, 401);
 		assert.equal(loadPicture.mock.callCount(), 0);
+	});
+
+	it("answers 403 to a request from another address than the app's, and fetches nothing", async () => {
+		loadPicture.mock.resetCalls();
+		identify = async () => {
+			throw new ForbiddenError("Not from the app.");
+		};
+		const response = await ask(originOf(server));
+		assert.equal(response.status, 403);
+		assert.equal((await response.json()).code, "forbidden");
+		assert.equal(loadPicture.mock.callCount(), 0);
+	});
+
+	it("stops the picture when the page is gone before it came", async () => {
+		const asked = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<Response>();
+		const stopped = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		identify = async () => reader;
+		loadPicture.mock.mockImplementationOnce(() => {
+			asked.resolve();
+			return answer.promise;
+		});
+		server.once("connection", (socket) => socket.once("close", closed.resolve));
+		const page = request(`${originOf(server)}/image-proxy`, {
+			method: "POST",
+			headers: { "Content-Type": "text/plain" },
+			agent: false,
+		});
+		page.on("error", () => undefined);
+		page.end(PICTURE);
+		await asked.promise;
+		page.destroy();
+		await closed.promise;
+		answer.resolve(
+			new Response(new ReadableStream({ cancel: () => stopped.resolve() }), {
+				headers: { "Content-Type": "image/png" },
+			}),
+		);
+		await stopped.promise;
 	});
 });
 

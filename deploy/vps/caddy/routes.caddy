@@ -75,16 +75,13 @@
 	#                   Apple Calendar, Google Calendar and Thunderbird, which sign
 	#                   in to nothing: the address they were handed is the whole
 	#                   credential, so it is served where it was minted rather than
-	#                   under /api. It goes through apisix and not straight to the
-	#                   backend because the edge exemption for it is narrow — one
-	#                   method, and a uri regex over the token's exact shape.
+	#                   under /api.
 	#   /content/*   -> backend directly, path unchanged (signed-URL content
-	#                   delivery; not part of the openapi/JWT-gated surface, so
+	#                   delivery; not part of the openapi surface, so
 	#                   it does not go through apisix's business routes)
 	#   /outbox-upload/* -> backend directly, path unchanged (the write-side twin:
 	#                   an attachment upload authorized by the signature in its own
-	#                   URL, so apisix's bearer gate would refuse it and there is no
-	#                   openapi route for it to match)
+	#                   URL, and there is no openapi route for it to match)
 	#   the MCP connector's paths -> mcp, while its compose profile is on
 	#   everything else -> the web static server (the SPA and its assets)
 

@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import express, { type Request, type Response } from "express";
-import { defaultErrorCode } from "../src/error.js";
+import { defaultErrorCode, handleError } from "../src/error.js";
 import { type ImageFetch, serveImageProxy } from "../src/image-proxy.js";
 import type { HandlerIdentity } from "../src/types.js";
 
@@ -12,7 +12,11 @@ export const imageProxyRoute = (
 ) => [
 	express.text(),
 	async (req: Request, res: Response): Promise<void> => {
-		const identity = await identify(req);
+		const identity = await identify(req).catch(handleError);
+		if ("statusCode" in identity) {
+			res.status(identity.statusCode).type("json").send(identity.body);
+			return;
+		}
 		if (identity.kind === "anonymous") {
 			res
 				.status(401)
@@ -28,10 +32,9 @@ export const imageProxyRoute = (
 			fetch,
 		);
 		res.status(picture.status).setHeaders(picture.headers);
+		const body = Readable.fromWeb(picture.body as never);
 		// A picture that breaks off has its log line already, and ends the
-		// connection. A page that is gone ends the picture.
-		await pipeline(Readable.fromWeb(picture.body as never), res).catch(
-			() => undefined,
-		);
+		// connection. When the page is gone, the picture ends too.
+		await pipeline(body, res).catch(() => body.destroy());
 	},
 ];

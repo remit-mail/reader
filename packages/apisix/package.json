@@ -13,9 +13,6 @@
 		"test:run": "node $NODE_TEST_FLAGS --import tsx --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-lines=95 --test 'src/**/*.test.ts'",
 		"test": "npm run test:typecheck && npm run test:run"
 	},
-	"dependencies": {
-		"@remit/auth-service": "*"
-	},
 	"license": "MIT",
 	"devDependencies": {
 		"yaml": "^2.8.4",

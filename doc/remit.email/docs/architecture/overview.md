@@ -5,13 +5,13 @@ description: A set of small services over SQLite, a queue, and an IMAP server th
 
 # Architecture overview
 
-Reader talks to your mailbox over IMAP and SMTP. A small set of queue workers sync mail, push flag and folder changes back, send outgoing mail, and build the search index. The web client talks to one backend API behind an edge gate.
+Reader talks to your mailbox over IMAP and SMTP. A small set of queue workers sync mail, push flag and folder changes back, send outgoing mail, and build the search index. The web client talks to one backend API behind a gateway.
 
 ## The pieces
 
 - **caddy** terminates TLS and is the only thing publishing host ports.
-- **apisix** checks the identity JWT on every API request, with the route table baked in at build time.
-- **backend** serves the API. The same image runs the one-shot migrator.
+- **apisix** sends API requests on to the backend, with the route table baked in at build time.
+- **backend** serves the API and checks who is asking, by the session cookie or an identity JWT. The same image runs the one-shot migrator.
 - **imap-worker, smtp-worker, account-worker** poll the queues. They sync mail and push changes back to IMAP, and they send what you write.
 - **scheduler** enqueues a sync for every account on a timer, so mail arrives with no browser open.
 - **queue** is a SQLite-backed sidecar speaking the SQS wire protocol.
