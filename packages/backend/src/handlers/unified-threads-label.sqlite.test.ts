@@ -151,7 +151,6 @@ const seedThread = async (
 		threadId,
 		messageId,
 		mailboxId,
-		uid: 1,
 		referenceOrder: 0,
 		internalDate,
 		sentDate: internalDate,

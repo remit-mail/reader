@@ -127,12 +127,7 @@ export type CreateOutboxSchedulingPartInput = Pick<
 	OutboxSchedulingPartItem,
 	"calendarObjectId" | "recipient" | "method" | "sequence" | "icalData"
 >;
-/** Two columns that nothing reads any more, until a release drops them. */
-type UnreadColumn = "syncStatus" | "originalUid";
-export type MessageItem = Omit<
-	z.infer<typeof MessageRecordSchema>,
-	UnreadColumn
->;
+export type MessageItem = z.infer<typeof MessageRecordSchema>;
 /** A stored mail a sighting may turn out to be: what identifies it, and where its row stands. */
 export type IdentityCandidate = Pick<
 	MessageItem,
@@ -706,7 +701,7 @@ export type CreateMessageFlagInput = Omit<
 
 export type PutMessageFlagPushInput = Omit<
 	MessageFlagPushItem,
-	"state" | "createdAt" | "updatedAt"
+	"createdAt" | "updatedAt"
 >;
 
 export type CreateOutboxMessageInput = Omit<

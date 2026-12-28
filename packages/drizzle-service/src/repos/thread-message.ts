@@ -151,7 +151,6 @@ function toItem(row: Row): ThreadMessageItem {
 		threadId: row.threadId,
 		messageId: row.messageId,
 		mailboxId: row.mailboxId,
-		uid: row.uid,
 		referenceOrder: row.referenceOrder,
 		internalDate: row.internalDate,
 		sentDate: row.sentDate,
@@ -762,7 +761,6 @@ export class DrizzleThreadMessageRepository
 			threadId: input.threadId,
 			messageId: input.messageId,
 			mailboxId: input.mailboxId,
-			uid: input.uid,
 			referenceOrder: input.referenceOrder,
 			internalDate: input.internalDate,
 			sentDate: input.sentDate,
@@ -860,7 +858,6 @@ export class DrizzleThreadMessageRepository
 		const now = Date.now();
 		const set: Partial<Row> = { updatedAt: now };
 		if (input.mailboxId !== undefined) set.mailboxId = input.mailboxId;
-		if (input.uid !== undefined) set.uid = input.uid;
 		if (input.isRead !== undefined) set.isRead = input.isRead;
 		if (input.isDeleted !== undefined) set.isDeleted = input.isDeleted;
 		if (input.hasAttachment !== undefined)

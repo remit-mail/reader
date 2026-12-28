@@ -109,10 +109,6 @@
 			"types": "./src/reply-envelope.ts",
 			"default": "./src/reply-envelope.ts"
 		},
-		"./message-settlement": {
-			"types": "./src/message-settlement.ts",
-			"default": "./src/message-settlement.ts"
-		},
 		"./sync-warning-state": {
 			"types": "./src/sync-warning-state.ts",
 			"default": "./src/sync-warning-state.ts"

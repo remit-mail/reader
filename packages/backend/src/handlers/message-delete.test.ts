@@ -63,7 +63,6 @@ const staleInboxRow = async (t: TestContext) => {
 					email: account.email,
 				}),
 				operator: async () => false,
-				peopleDirectory: async () => null,
 				connectedApps: async () => null,
 			},
 			"delete-test",

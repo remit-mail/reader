@@ -1922,7 +1922,7 @@ describe("the token door", () => {
 	});
 });
 
-describe("the People operations reach the connector (#1519)", () => {
+describe("a revoked or disabled user at the connector (#1519)", () => {
 	let people: PeopleAdmin;
 
 	before(async () => {
@@ -1938,13 +1938,6 @@ describe("the People operations reach the connector (#1519)", () => {
 		callerAddress = PEER;
 		people.close();
 	});
-
-	const userIdOf = (email: string): string => {
-		const row = database.sqlite
-			.prepare("SELECT id FROM auth_user WHERE email = ?")
-			.get(email) as { id: string };
-		return row.id;
-	};
 
 	const signInFrom = async (
 		clientIp: string,
@@ -1972,7 +1965,7 @@ describe("the People operations reach the connector (#1519)", () => {
 		);
 	};
 
-	it("refuses an MCP access token once its user is signed out everywhere", async () => {
+	it("refuses an MCP access token once its user's password is reset", async () => {
 		const signedIn = await signInFrom("203.0.113.151", EMAIL, PASSWORD);
 		const cookie = cookiesOf(signedIn);
 		const clientId = await registerClient();
@@ -1982,13 +1975,7 @@ describe("the People operations reach the connector (#1519)", () => {
 		assert.ok(body.access_token);
 		assert.equal((await listTools(body.access_token)).status, 200);
 
-		const ownerId = userIdOf(EMAIL);
-		const signedOut = await people.signOutPerson({
-			callerId: ownerId,
-			clientIp: PEER,
-			targetId: ownerId,
-		});
-		assert.ok(signedOut.ok);
+		assert.ok(await people.resetByEmail(EMAIL));
 
 		const refused = await listTools(body.access_token);
 		assert.equal(refused.status, 401);
@@ -2001,13 +1988,9 @@ describe("the People operations reach the connector (#1519)", () => {
 			asResponse: true,
 		});
 		assert.equal(signedUp.status, 200);
-		const disabled = await people.updatePerson({
-			callerId: userIdOf(EMAIL),
-			clientIp: PEER,
-			targetId: userIdOf(email),
-			status: "Disabled",
-		});
-		assert.ok(disabled.ok);
+		database.sqlite
+			.prepare("UPDATE auth_user SET disabled = 1 WHERE email = ?")
+			.run(email);
 
 		const refused = await signInFrom("203.0.113.152", email, PASSWORD);
 		assert.equal(refused.status, 403);

@@ -25,8 +25,8 @@ describe("a search for a term every message holds", () => {
 		repo = new DrizzleThreadMessageRepository(d1.store, index);
 		await d1.store.db.run(sql`
 			with recursive n(i) as (select 1 union all select i + 1 from n where i < ${MESSAGES})
-			insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, uid, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_name, subject, created_at, updated_at)
-			select 'row' || i, ${ACCOUNT}, 'thread' || i, 'message' || i, iif(i % 10 = 0, 'archive', 'inbox'), i, 0, i * 1000, i * 1000, 1, 0, 'none', 0, 0, 'uncategorized', iif(i % 2 = 0, 'Eve', 'Bob'), 'every edition ' || i, 0, 0 from n`);
+			insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_name, subject, created_at, updated_at)
+			select 'row' || i, ${ACCOUNT}, 'thread' || i, 'message' || i, iif(i % 10 = 0, 'archive', 'inbox'), 0, i * 1000, i * 1000, 1, 0, 'none', 0, 0, 'uncategorized', iif(i % 2 = 0, 'Eve', 'Bob'), 'every edition ' || i, 0, 0 from n`);
 		await d1.store.db.run(
 			sql`update thread_message set subject = subject || ' ' || ${SYMBOLS} where thread_message_id = 'row10'`,
 		);

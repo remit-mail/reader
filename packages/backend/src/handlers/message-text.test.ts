@@ -113,7 +113,6 @@ const mailIn = async (
 					email: account.email,
 				}),
 				operator: async () => false,
-				peopleDirectory: async () => null,
 				connectedApps: async () => null,
 			},
 			"text-test",

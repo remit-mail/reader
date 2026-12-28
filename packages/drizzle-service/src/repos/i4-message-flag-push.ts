@@ -16,9 +16,6 @@ type DB = RepositoryDb;
 
 export type { MessageFlagPushItem, PutMessageFlagPushInput };
 export type FlagPushOperation = MessageFlagPushItem["operation"];
-export type MessageFlagPushState = MessageFlagPushItem["state"];
-
-const DEFAULT_STATE: MessageFlagPushState = "pending";
 
 const isStill = ({ messageId, flagName, operation, createdAt }: FlagChange) =>
 	and(
@@ -38,7 +35,6 @@ function rowToItem(
 		accountConfigId: row.accountConfigId,
 		mailboxId: row.mailboxId,
 		operation: row.operation,
-		state: row.state,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};
@@ -56,7 +52,7 @@ export class MessageFlagPushRepo {
 		const [row] = await insertWhere(
 			this.db,
 			messageFlagPushTable,
-			[{ ...input, state: DEFAULT_STATE, createdAt: now, updatedAt: now }],
+			[{ ...input, createdAt: now, updatedAt: now }],
 			messageExists(this.db, input.messageId),
 		)
 			.onConflictDoUpdate({
@@ -66,7 +62,6 @@ export class MessageFlagPushRepo {
 					accountConfigId: input.accountConfigId,
 					mailboxId: input.mailboxId,
 					operation: input.operation,
-					state: DEFAULT_STATE,
 					createdAt: now,
 					updatedAt: now,
 				},

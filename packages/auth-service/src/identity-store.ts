@@ -36,8 +36,7 @@ export type IdentityDb = Db;
 export interface IdentityStore {
 	db: IdentityDb;
 	immediate<T>(work: () => T): T;
-	audit(record: AuditRecord): string;
-	relabel(auditEventId: string, record: AuditRecord): void;
+	audit(record: AuditRecord): void;
 	close(): void;
 }
 
@@ -46,18 +45,20 @@ const logAudit = (record: AuditRecord): void => {
 	logger.info({ audit: record }, "Identity audit event");
 };
 
-const insertAudit = (db: IdentityDb, record: AuditRecord): string => {
+const insertAudit = (db: IdentityDb, record: AuditRecord): void => {
 	const now = Date.now();
-	const auditEventId = randomUUID();
 	db.delete(identity_audit_event)
 		.where(
 			lt(identity_audit_event.occurredAt, new Date(now - AUDIT_RETENTION_MS)),
 		)
 		.run();
 	db.insert(identity_audit_event)
-		.values({ auditEventId, occurredAt: new Date(now), ...record })
+		.values({
+			auditEventId: randomUUID(),
+			occurredAt: new Date(now),
+			...record,
+		})
 		.run();
-	return auditEventId;
 };
 
 export const writeAudit = (db: IdentityDb, record: AuditRecord): void => {
@@ -76,23 +77,10 @@ export const openIdentityStore = async (
 	const { db } = handle;
 	let pending: AuditRecord[] | null = null;
 
-	const log = (record: AuditRecord): void => {
+	const audit = (record: AuditRecord): void => {
+		insertAudit(db, record);
 		if (pending) pending.push(record);
 		else logAudit(record);
-	};
-
-	const audit = (record: AuditRecord): string => {
-		const auditEventId = insertAudit(db, record);
-		log(record);
-		return auditEventId;
-	};
-
-	const relabel = (auditEventId: string, record: AuditRecord): void => {
-		db.update(identity_audit_event)
-			.set({ action: record.action, outcome: record.outcome })
-			.where(eq(identity_audit_event.auditEventId, auditEventId))
-			.run();
-		log(record);
 	};
 
 	const immediate = <T>(work: () => T): T => {
@@ -109,32 +97,8 @@ export const openIdentityStore = async (
 		return result;
 	};
 
-	return { db, immediate, audit, relabel, close: handle.close };
+	return { db, immediate, audit, close: handle.close };
 };
-
-export interface UserRow {
-	userId: string;
-	email: string;
-	disabled: boolean;
-	createdAt: Date;
-	lastSignInAt: Date;
-}
-
-export const findUser = (
-	store: IdentityStore,
-	userId: string,
-): UserRow | undefined =>
-	store.db
-		.select({
-			userId: auth_user.id,
-			email: auth_user.email,
-			disabled: auth_user.disabled,
-			createdAt: auth_user.createdAt,
-			lastSignInAt: auth_user.lastSignInAt,
-		})
-		.from(auth_user)
-		.where(eq(auth_user.id, userId))
-		.get();
 
 export const isUserDisabled = (db: IdentityDb, userId: string): boolean =>
 	db

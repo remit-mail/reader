@@ -7,7 +7,6 @@ import "./MailboxLock.tsp";
 
 // Message Layer
 import "./Message.tsp";
-import "./MessagePlacementMove.tsp";
 import "./JunkRescue.tsp";
 import "./Quarantine.tsp";
 import "./SyncWarning.tsp";
@@ -27,7 +26,6 @@ import "./SenderSignerStanding.tsp";
 
 // Body Structure Layer (MIME)
 import "./BodyPart.tsp";
-import "./BodyStructureRefetch.tsp";
 
 // Search
 import "./MessageSearchText.tsp";

@@ -8,9 +8,6 @@ enum MessageStatus {
   @doc("The mail server has to erase it.")
   deleting: "deleting",
 
-  @doc("Not used any more.")
-  deleted: "deleted",
-
   @doc("The mail server has to move it.")
   moving: "moving",
 }
