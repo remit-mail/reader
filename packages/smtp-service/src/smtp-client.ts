@@ -409,7 +409,7 @@ export const sendMail = async (
 				);
 			}
 
-			// 4xx = transient (retry), 5xx = permanent (no retry)
+			// 4xx: the server refuses for now. 5xx: it refuses for good.
 			const smtpCode = error.responseCode;
 			const isTransient =
 				smtpCode !== undefined && smtpCode >= 400 && smtpCode < 500;

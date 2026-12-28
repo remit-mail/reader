@@ -400,10 +400,9 @@ const sendQueued = async (
 			accounts: ports.account,
 		});
 		if (resolution.status === "missing") {
-			// The account (issue #1120) still sends if it
-			// carries an SMTP-specific credential of its own, so this hands
-			// resolveSmtpConfig no credential and lets it decide; where there is
-			// none either, the send settles `blocked` below.
+			// The account still sends if it carries an SMTP-specific credential of its
+			// own (issue #1120), so this hands resolveSmtpConfig no credential and lets
+			// it decide; where there is none either, the send settles `blocked` below.
 			log.warn(
 				{
 					accountId,

@@ -148,7 +148,7 @@ export const processOrganizeJob = async (
 			});
 			log.warn(
 				{ accountConfigId, organizeJobId, reason: outcome.rejected.reason },
-				"Organize back-apply refused the job's rule; failing the job without a retry",
+				"Organize back-apply refused the job's rule",
 			);
 			return;
 		}
