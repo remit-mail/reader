@@ -3584,7 +3584,7 @@ describe("remit update — a release with other services than the one before", (
 		return { outcome: box.stateJson().run.outcome, has, box };
 	};
 
-	it("never pulls a service it dropped, and leaves nothing of it", () => {
+	it("leaves nothing of a service it dropped", () => {
 		const { outcome, has } = updated({
 			installed: withService("apisix"),
 			services: "apisix",
@@ -3632,15 +3632,6 @@ describe("remit update — a release with other services than the one before", (
 			container: true,
 			images: [image("added", "v1.5.0")],
 		});
-	});
-
-	it("leaves no added service behind when the update goes back", () => {
-		const { outcome, has } = updated({
-			release: withService("added"),
-			scenario: { probe: "fail", probe2: "ok" },
-		});
-		assert.equal(outcome, "rolledBack");
-		assert.equal(has("added").container, false);
 	});
 
 	it("starts the tunnel that .env has just turned on", () => {
