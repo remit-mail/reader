@@ -71,7 +71,7 @@ jobs:
       - name: Refuse a tag with no authored summary
         run: npm run release:check-annotation
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .github/node-version
           cache: npm
