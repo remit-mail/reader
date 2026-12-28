@@ -124,6 +124,7 @@ describe("the way from Caddy to the backend", { skip: !CR }, () => {
 	for (const [path, handed] of [
 		["/api/auth/get-session", "/api/auth/get-session"],
 		["/api/accounts?limit=2", "/accounts?limit=2"],
+		["/api/image-proxy", "/image-proxy"],
 		["/feeds/calendar/token.ics", "/feeds/calendar/token.ics"],
 		["/content/a%2Fb?sig=x", "/content/a%2Fb?sig=x"],
 		["/outbox-upload/a?sig=x", "/outbox-upload/a?sig=x"],

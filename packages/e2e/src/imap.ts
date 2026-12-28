@@ -726,3 +726,17 @@ export const readMimeShapeOfRaw = async (raw: string): Promise<MimeShape> => {
 		await client.logout();
 	}
 };
+
+/** Takes everything out of a mailbox: its folders, and the mail in its inbox. */
+export const emptyServerMailbox = async (user: string): Promise<void> => {
+	const client = await connect(user);
+	try {
+		for (const { path } of await client.list()) {
+			if (path !== "INBOX") await client.mailboxDelete(path);
+		}
+		const { exists } = await client.mailboxOpen("INBOX");
+		if (exists > 0) await client.messageDelete("1:*");
+	} finally {
+		await client.logout();
+	}
+};

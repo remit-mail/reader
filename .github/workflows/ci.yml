@@ -114,6 +114,7 @@ jobs:
           python3 -c 'import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' \
             .github/workflows/ci.yml .github/workflows/publish.yml \
             .github/workflows/release.yml .github/workflows/release-server.yml \
+            .github/workflows/stage.yml \
             .github/workflows/release-cli.yml .github/workflows/try-cli-arm-mac.yml \
             .github/actions/setup/action.yml
 

@@ -30,7 +30,7 @@ const SUMMARY = "Harbour pilot handover";
 /** The address as a calendar client would dial it. `webcal:` is not a scheme
  *  `fetch` speaks, and it means the same host and path over HTTP. */
 const dialable = (webcalUrl: string): string =>
-	webcalUrl.replace(/^webcal:\/\//, "http://");
+	webcalUrl.replace(/^webcal:/, new URL(baseUrl).protocol);
 
 test.describe("Subscribing to a calendar", () => {
 	test("serves the calendar to whoever holds the address, until it is revoked", async ({

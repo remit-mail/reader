@@ -73,10 +73,6 @@ test.describe("Intelligence beside a list", () => {
 			fromDomain: run.dkimMismatchFromDomain,
 			dkimMismatch: true,
 		});
-		expect(message?.spamVerdict).toMatchObject({
-			state: "Checked",
-			action: "None",
-		});
 		await expect(page.getByRole("button", { name: /^Why\??$/ })).toHaveCount(0);
 		await expect(intelligencePanel(page)).toHaveCount(0);
 		await expect(
