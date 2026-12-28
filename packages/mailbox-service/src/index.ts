@@ -301,6 +301,7 @@ export {
 	type OrganizeJobPredicate,
 	type OrganizeJobRequest,
 	queueOrganizeJob,
+	readOrganizeJob,
 } from "./organize-job.js";
 export { findOtherMarks } from "./other-marks.js";
 export {

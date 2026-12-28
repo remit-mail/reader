@@ -22,6 +22,7 @@ import {
 	listAccountFilters,
 	ownedAccount,
 	queueOrganizeJob,
+	readOrganizeJob,
 	updateFilter,
 } from "@remit/mailbox-service";
 import { z } from "zod";
@@ -247,9 +248,10 @@ export const registerFilterTools = (
 			"organizeJobId from create_filter, update_filter, apply_filter or move_folder_messages",
 		);
 	const ownJob = async (organizeJobId: string) => {
-		const job = await deps.client.organizeJobRequest
-			.get(organizeJobId)
-			.catch(absentJob);
+		const job = await readOrganizeJob(
+			deps.client.organizeJobRequest,
+			organizeJobId,
+		).catch(absentJob);
 		return job?.accountConfigId === accountConfigId ? job : undefined;
 	};
 	const noJob = (organizeJobId: string) =>
