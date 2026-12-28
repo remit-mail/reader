@@ -651,6 +651,11 @@ apply() {
 	fi
 	check_migrate
 	refresh_gateway
+	# Where a replacement of the updater was cut off there are two containers, and
+	# `up` tidies them into one that it doesn't start.
+	if updater_is_down; then
+		compose start updater || die "the updater could not be started (see above)"
+	fi
 }
 
 # The gateway keeps the address it looked up for the backend, and a container
@@ -1073,6 +1078,10 @@ cmd_status() {
 	else
 		report_check "$UPDATE_CHECK_JSON"
 		report_last_run "$UPDATE_RUN_JSON"
+	fi
+	if updater_is_down; then
+		printf 'Updater:   not running, so the app offers no new updates and installs none\n'
+		printf '           Start it with: %s restart\n' "$PROG"
 	fi
 	printf '\n'
 	compose ps
@@ -1985,6 +1994,14 @@ updater_state_file() {
 		-c "cat /state/$1 2>/dev/null || true" 2>/dev/null
 }
 
+updater_runs() {
+	compose ps --services --status running 2>/dev/null | grep -qx updater
+}
+
+updater_is_down() {
+	compose config --services 2>/dev/null | grep -qx updater && ! updater_runs
+}
+
 # The write side of that same reach. A check asked for at a host shell has to
 # happen where its answer is read — check.json on the state volume, state.json
 # on the control seam the backend reads — and neither of those is the directory
@@ -2004,7 +2021,7 @@ updater_state_file() {
 # install.sh runs quiet and prints its own summary, and a second voice from
 # inside the container is not part of it.
 updater_check() {
-	if ! compose ps --services --status running 2>/dev/null | grep -qx updater; then
+	if ! updater_runs; then
 		die "update: the updater is not running, so a check asked for here would land where nothing reads it. Start the stack with '$PROG restart', then run '$PROG update --check' again."
 	fi
 	capped_run "$HELPER_RUN_TIMEOUT" docker compose \
@@ -3014,6 +3031,16 @@ updater_handoff_field() {
 	' "$STATE_DIR/updater-handoff"
 }
 
+# Replaces the updater and starts it. Compose stops the old one before it starts
+# the new one, and Docker starts a container that was stopped only under `always`
+# when the server boots. So the old one gets that first: a server that restarts
+# halfway then has an updater. The new one has the policy of the compose file.
+# `up` alone is not enough after such a restart, for the reason in apply.
+updater_swap() {
+	_us_compose="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env'"
+	printf '%s' "$_us_compose ps -q updater | xargs -r docker update --restart always >/dev/null; $_us_compose up -d updater && $_us_compose start updater"
+}
+
 # The detached container recreates the updater and, on success, drops the done
 # marker on the shared state volume — /state here is the same storage the updater
 # reads as STATE_DIR, so the marker lands where a later boot recover looks. The
@@ -3022,7 +3049,7 @@ updater_handoff_field() {
 # Only inside the updater: the helper image there carries a docker command, and
 # the one a shell falls back to does not.
 launch_updater_recreate() {
-	_ur_script="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env' up -d updater && : >/state/updater-handoff.done"
+	_ur_script="$(updater_swap) && : >/state/updater-handoff.done"
 	UPDATER_RECREATE_ISSUED=1
 	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm --security-opt label=disable \
 		-v "$DOCKER_SOCKET:/var/run/docker.sock" \
@@ -3037,7 +3064,7 @@ launch_updater_recreate() {
 recreate_updater() {
 	compose config --services 2>/dev/null | grep -qx updater || return 0
 	if [ -z "${REMIT_UPDATE_STATE_DIR:-}" ]; then
-		compose up -d updater
+		sh -c "$(updater_swap)"
 		return
 	fi
 	updater_handoff_write
@@ -3057,14 +3084,12 @@ replace_updater() {
 }
 
 # Run at boot, after recover_run. A handoff left from a previous boot means the
-# updater's own last act was to hand its recreate to a detached helper; that this
-# fresh updater is running to read it is itself proof the recreate reached a
-# started container. A done marker confirms the helper saw compose succeed. With
-# neither — the helper never recorded success — the recreate is re-issued so the
-# service matches its definition, then the handoff is cleared; a later boot
-# re-running this finds nothing to do. Skipped when this same boot just issued a
-# handoff of its own (a recovered run that committed), which has nothing prior to
-# verify.
+# updater's own last act was to hand its recreate to a detached helper. A done
+# marker confirms the helper saw compose succeed. Without one the recreate is
+# re-issued so the service matches its definition, then the handoff is cleared; a
+# later boot re-running this finds nothing to do. Skipped when this same boot just
+# issued a handoff of its own (a recovered run that committed), which has nothing
+# prior to verify.
 verify_updater_handoff() {
 	[ "$UPDATER_RECREATE_ISSUED" = "1" ] && return 0
 	[ -f "$STATE_DIR/updater-handoff" ] || return 0
