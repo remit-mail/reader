@@ -1,5 +1,4 @@
 import { isSyncStopped } from "@remit/data-ports/errors";
-import { RefusedForNowError } from "@remit/mailbox-service";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
@@ -13,7 +12,6 @@ import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
-import { runLater } from "./run-later.js";
 
 type AccountEvent = Exclude<WorkerEvent, { type: "DELETE_ACCOUNT_OBJECTS" }>;
 
@@ -38,9 +36,6 @@ export const processEvent = async (
 	}
 	await handleEvent(event, ctx, receiveCount, deliveryLimit).catch(
 		(error: unknown) => {
-			if (error instanceof RefusedForNowError) {
-				return runLater(event, ctx, error);
-			}
 			if (!isSyncStopped(error)) throw error;
 			ctx.log.warn(
 				{ accountId: event.accountId, eventType: event.type },
@@ -70,13 +65,13 @@ const handleEvent = async (
 		case "MAILBOX_CREATE":
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
-			return processMailboxManagement(event, ctx, receiveCount, deliveryLimit);
+			return processMailboxManagement(event, ctx);
 		case "MOVE_MAIL":
-			return handleMoveMail(event, ctx, receiveCount);
+			return handleMoveMail(event, ctx);
 		case "ERASE_MAIL":
-			return handleEraseMail(event, ctx, receiveCount);
+			return handleEraseMail(event, ctx);
 		case "FLAG_PUSH":
-			return handleFlagPush(event, ctx, receiveCount);
+			return handleFlagPush(event, ctx);
 		case "APPEND_SENT_MESSAGE":
 			return handleAppendSentMessage(event, ctx, receiveCount);
 		default:

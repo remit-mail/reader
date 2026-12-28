@@ -1,7 +1,6 @@
 import assert from "node:assert";
 import { describe, test } from "node:test";
 import type { IImapConnection, MailCredentials } from "@remit/mailbox-service";
-import { RefusedForNowError } from "@remit/mailbox-service/types";
 import {
 	type ConnectionPoolOptions,
 	createConnectionPool,
@@ -274,36 +273,7 @@ describe("a connection pool of two that opens on overflow", () => {
 	});
 });
 
-describe("a connection pool while the server refuses logins for now", () => {
-	test("signs in once for all jobs, keeps an open connection, and tries again later", async (t) => {
-		t.mock.timers.enable({ apis: ["Date"] });
-		let isRefusing = false;
-		let refusedLogins = 0;
-		const refusing: ConnectionScope = {
-			getConnection: async () => {
-				refusedLogins++;
-				throw new RefusedForNowError("used too much");
-			},
-			disconnect: async () => {},
-		};
-		const pool = poolOver(() => (isRefusing ? refusing : makeFakeScope()));
-		const open = pool.borrow();
-		const connection = await open.getConnection();
-
-		isRefusing = true;
-		for (let job = 0; job < 5; job++) {
-			const waiting = pool.borrow();
-			await assert.rejects(waiting.getConnection(), RefusedForNowError);
-			await waiting.release();
-		}
-		assert.equal(refusedLogins, 1);
-		assert.equal(await open.getConnection(), connection);
-
-		isRefusing = false;
-		t.mock.timers.tick(5 * 60 * 1000);
-		assert.ok(await pool.borrow().getConnection());
-	});
-});
+describe("a connection pool while the server refuses logins for now", () => {});
 
 describe("a connection pool of one that waits on overflow", () => {
 	const WORKER: ConnectionPoolOptions = { size: 1, overflow: "Wait" };

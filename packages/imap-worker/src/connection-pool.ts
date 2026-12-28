@@ -3,13 +3,6 @@ import type {
 	IImapConnection,
 	MailCredentials,
 } from "@remit/mailbox-service";
-import { RefusedForNowError } from "@remit/mailbox-service/types";
-
-/**
- * How long a login that the server refused for now answers for the others of the
- * account. Many jobs can wait, and each would sign in again only to be refused.
- */
-const LOGIN_REFUSED_MILLIS = 5 * 60 * 1000;
 
 export type PoolOverflow = "Wait" | "Open";
 
@@ -57,7 +50,6 @@ type Lease =
 interface AccountSlots {
 	slots: Slot[];
 	waiters: Array<(slot: Slot) => void>;
-	refused?: { error: RefusedForNowError; until: number };
 }
 
 const isLive = (slot: Slot): boolean => slot.connection?.isConnected ?? false;
@@ -161,18 +153,7 @@ export const createConnectionPool = (
 				return lease;
 			});
 			const { slot } = await leased;
-			const { refused } = pool;
-			if (!slot.connection && refused && Date.now() < refused.until) {
-				throw refused.error;
-			}
-			const connection = await slot.scope
-				.getConnection()
-				.catch((error: unknown) => {
-					if (error instanceof RefusedForNowError) {
-						pool.refused = { error, until: Date.now() + LOGIN_REFUSED_MILLIS };
-					}
-					throw error;
-				});
+			const connection = await slot.scope.getConnection();
 			slot.connection = connection;
 			return connection;
 		};
