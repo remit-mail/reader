@@ -55,11 +55,11 @@ const scopesOf = (parameters: URLSearchParams) => {
 };
 
 export class SignIn extends BaseSignIn<SignInAnswer> {
-	readonly #profiles = new Map<string, MicrosoftAccount>();
+	readonly #personal = new Set<string>();
 
 	add(account: MicrosoftAccount) {
 		this.addAccount(account.email, account.id ?? randomUUID());
-		this.#profiles.set(account.email, account);
+		if (account.isPersonal) this.#personal.add(account.email);
 	}
 
 	authorize(query: URLSearchParams): string {
@@ -241,9 +241,8 @@ export class SignIn extends BaseSignIn<SignInAnswer> {
 
 	/** https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference */
 	#idToken({ id, email }: Account, scopes: string[], nonce?: string) {
-		const { isPersonal, userName = email } = this.#profiles.get(email) ?? {};
 		const iat = Math.floor(this.now() / 1000);
-		const tid = isPersonal ? PERSONAL : ORGANISATION;
+		const tid = this.#personal.has(email) ? PERSONAL : ORGANISATION;
 		return unsignedToken({
 			ver: "2.0",
 			iss: `https://login.microsoftonline.com/${tid}/v2.0`,
@@ -252,7 +251,7 @@ export class SignIn extends BaseSignIn<SignInAnswer> {
 			tid,
 			...(scopes.includes("profile") && {
 				oid: id,
-				preferred_username: userName,
+				preferred_username: email,
 			}),
 			...(scopes.includes("email") && { email }),
 			...(nonce !== undefined && { nonce }),

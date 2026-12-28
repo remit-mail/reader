@@ -330,16 +330,4 @@ describe("Microsoft's mail servers", () => {
 
 		assert.match(await imap(), /a OK/);
 	});
-
-	it("send nothing as somebody else", async () => {
-		const { microsoft, smtp } = await signedIn();
-
-		const heard = await smtp(
-			"MAIL FROM:<other@example.com>",
-			...SENDING.slice(1),
-		);
-
-		assert.match(heard, /5\.7\.60/);
-		assert.deepEqual(await microsoft.sentMails(), []);
-	});
 });

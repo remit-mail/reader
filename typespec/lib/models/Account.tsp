@@ -420,6 +420,9 @@ model ProviderLook {
   @doc("What a person meets at the provider, in order.")
   pages: string[];
 
+  @doc("What a person can do when `oauthError` is `mail_login_failed`.")
+  mailHelp?: string;
+
   @doc("Where a person takes Remit off the provider's list. Absent when it has no such page.")
   connectedAppsUrl?: url;
 }

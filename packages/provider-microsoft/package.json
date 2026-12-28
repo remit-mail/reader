@@ -36,11 +36,7 @@
 		"windows-iana": "^5.1.0"
 	},
 	"devDependencies": {
-		"@remit/data-ports": "*",
-		"@remit/fake-microsoft": "*",
-		"@remit/logger": "*",
-		"@remit/mailbox-service": "*",
-		"@remit/smtp-service": "*"
+		"@remit/fake-microsoft": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {

@@ -100,4 +100,3 @@ of them proves nothing about Microsoft, so check them with a real account.
 - The copy is in Sent before Microsoft says yes to the mail. In reality it can come a
   little later.
 - With IMAP switched off, Microsoft refuses the login as it refuses a wrong token.
-- A mail as somebody else is refused after its text, with `5.7.60`.

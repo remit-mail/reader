@@ -23,8 +23,6 @@ export interface MailDialect {
 	ignoresHeaderSearch?: boolean;
 	/** Why the server doesn't let this person in, whose token is good. */
 	refuses?(account: string, server: keyof MailServers): Refusal | undefined;
-	/** The answer to a mail that this person may not send. */
-	refusesMail?(account: string, sender: string): string | undefined;
 	/** A mail as the server files it in Sent. */
 	copyOf(account: string, content: string): string;
 	/** Without this it always files one. */
@@ -295,7 +293,6 @@ export class Mail {
 		const lines = linesOf(socket);
 		const takesNoLogin = this.#takesNoLogin("smtp");
 		let account: string | undefined;
-		let sender = "";
 		let to: string[] = [];
 		const { greetings, refusals, welcome } = this.dialect;
 		say(`220 ${greetings.smtp}`);
@@ -327,7 +324,6 @@ export class Mail {
 				say("530 5.7.0 Authentication Required");
 			} else if (command === "MAIL") {
 				to = [];
-				sender = /<(.*?)>/.exec(line)?.[1] ?? "";
 				say("250 2.1.0 OK");
 			} else if (command === "RCPT") {
 				to.push(/<(.*?)>/.exec(line)?.[1] ?? "");
@@ -340,11 +336,6 @@ export class Mail {
 					if (done) return;
 					if (value === ".") break;
 					mail.push(`${value.replace(/^\./, "")}\r\n`);
-				}
-				const refusal = this.dialect.refusesMail?.(account, sender);
-				if (refusal) {
-					say(refusal);
-					continue;
 				}
 				const content = this.dialect.copyOf(account, mail.join(""));
 				const sent = { account, to, content };

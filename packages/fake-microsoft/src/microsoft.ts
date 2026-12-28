@@ -114,10 +114,6 @@ export class Microsoft extends StandIn<SignInAnswer> {
 						: "535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant. Visit https://aka.ms/smtp_auth_disabled for more information.",
 			};
 		},
-		refusesMail: (account, sender) =>
-			sender.toLowerCase() === account.toLowerCase()
-				? undefined
-				: "550 5.7.60 SMTP; Client does not have permissions to send as this sender",
 		copyOf: (_account, content) => withOwnMessageId(content),
 		filesCopy: (account) => !this.#withoutCopies.has(account),
 	};

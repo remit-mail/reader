@@ -24,7 +24,7 @@ import {
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import type { AppendSentMessageEvent } from "../events.js";
-import { byContent, byIdHeader, findSentCopy } from "../sent-copy.js";
+import { findSentCopy, sentCopyFinder } from "../sent-copy.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
@@ -275,9 +275,7 @@ export const handleAppendSentMessage = async (
 				key &&
 				(await providerByKey(ctx.client.providers, key)).provider.mail
 					?.sentCopyIdHeader;
-			const finder = idHeader
-				? byIdHeader(idHeader, outbox.claimedAt ?? 0)
-				: byContent(contentHash);
+			const finder = sentCopyFinder(contentHash, idHeader, outbox.claimedAt);
 			return withConnection((connection) =>
 				findSentCopy(connection, outbox.messageIdValue, finder),
 			);

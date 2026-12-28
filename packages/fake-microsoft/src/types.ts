@@ -12,8 +12,6 @@ export interface MicrosoftAccount {
 	id?: string;
 	/** At Outlook.com, and not in an organisation. */
 	isPersonal?: boolean;
-	/** What the person signs in with, when it isn't their address. */
-	userName?: string;
 }
 
 /** What the person does on Microsoft's consent page. */
