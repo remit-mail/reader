@@ -84,6 +84,7 @@ export {
 	type ParsedCalendar,
 	parseCalendar,
 	parseEventPart,
+	plainText,
 	serializeCalendar,
 } from "./parse.js";
 export {
@@ -203,8 +204,10 @@ export {
 	updateTaskCalendar,
 } from "./task.js";
 export {
+	canonicalZone,
 	civilInZone,
 	isResolvableZone,
+	momentProperty,
 	type ResolvedTime,
 	resolveTime,
 	toOffsetIso,

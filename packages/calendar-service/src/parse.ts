@@ -406,3 +406,10 @@ const readCalendar = (
 	}
 	return { ok: true, value: calendar };
 };
+
+/** Text for a property. iCalendar has one kind of line break and no other control character. */
+export const plainText = (text: string): string =>
+	text
+		.replace(/\r\n?/g, "\n")
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: RFC 5545 TEXT excludes CONTROL.
+		.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
