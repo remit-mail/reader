@@ -226,6 +226,83 @@ describe("a folder with nothing new", () => {
 	});
 });
 
+describe("a server that answers the STATUS of all folders in one command", () => {
+	const PATHS = ["INBOX", "Archive", "Lists", "Travel"];
+
+	const readToTheEnd = async () => {
+		for (const { mailboxId, fullPath } of await rows()) {
+			await store.mailbox.update(account.accountId, mailboxId, {
+				uidNext: imap.folder(fullPath).uidNext,
+				highestModseq: imap.condstore
+					? imap.highestModseq(fullPath).toString()
+					: "0",
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			});
+		}
+	};
+
+	const settled = async () => {
+		imap.listStatus = true;
+		for (const path of PATHS) {
+			imap.addFolder(path);
+			imap.deliver(path, eml({}));
+		}
+		await sweep();
+		await readToTheEnd();
+		imap.log.length = 0;
+	};
+
+	for (const condstore of [true, false]) {
+		it(`is asked again only for the folders with other counts (condstore ${condstore})`, async () => {
+			imap.condstore = condstore;
+			await settled();
+			assert.deepEqual((await sweep()).unsyncedMailboxIds, []);
+			assert.deepEqual(imap.commands("STATUS"), []);
+			assert.ok((await byPath("Travel")).lastMessageSyncAt > 1);
+			imap.deliver("Archive", eml({}));
+			imap.empty("Lists");
+
+			const { unsyncedMailboxIds } = await sweep();
+
+			const archive = await byPath("Archive");
+			const lists = await byPath("Lists");
+			assert.deepEqual(
+				unsyncedMailboxIds.toSorted(),
+				[archive.mailboxId, lists.mailboxId].toSorted(),
+			);
+			assert.equal(archive.messageCount, 2);
+			assert.equal(lists.messageCount, 0);
+			assert.deepEqual(imap.commands("STATUS").toSorted(), [
+				"STATUS Archive",
+				"STATUS Lists",
+			]);
+		});
+	}
+
+	it("finds a folder where only a mark changed", async () => {
+		await settled();
+		imap.store("Travel", [1], ["\\Flagged"]);
+
+		const { unsyncedMailboxIds } = await sweep();
+
+		assert.deepEqual(unsyncedMailboxIds, [(await byPath("Travel")).mailboxId]);
+	});
+
+	it("stores no count that is old by the time its folder has its turn", async () => {
+		await settled();
+		imap.empty("Lists");
+		imap.justBefore.set("STATUS Lists", () => {
+			imap.deliver("Lists", eml({}));
+			imap.deliver("Lists", eml({}));
+		});
+
+		await sweep();
+
+		assert.equal((await byPath("Lists")).messageCount, 2);
+	});
+});
+
 describe("reconciling the folder list", () => {
 	for (const syncStatus of [
 		MailboxSyncStatus.pending,
@@ -515,46 +592,52 @@ describe("a folder that is not in the server's list", () => {
 	});
 });
 
-describe("a folder whose STATUS the server refuses", () => {
-	it("gets no row on first sight while the other folders sync", async () => {
-		imap.addFolder("INBOX");
-		imap.addFolder("Shared/Team");
-		imap.refusesStatus.add("Shared/Team");
-		imap.deliver("INBOX", eml({}));
+for (const listStatus of [false, true]) {
+	describe(`a folder whose STATUS the server refuses (list-status ${listStatus})`, () => {
+		beforeEach(() => {
+			imap.listStatus = listStatus;
+		});
 
-		await sweep();
+		it("gets no row on first sight while the other folders sync", async () => {
+			imap.addFolder("INBOX");
+			imap.addFolder("Shared/Team");
+			imap.refusesStatus.add("Shared/Team");
+			imap.deliver("INBOX", eml({}));
 
-		assert.deepEqual(await paths(), ["INBOX"]);
-		assert.equal((await byPath("INBOX")).messageCount, 1);
+			await sweep();
+
+			assert.deepEqual(await paths(), ["INBOX"]);
+			assert.equal((await byPath("INBOX")).messageCount, 1);
+		});
+
+		it("marks a folder that was readable before and keeps its stored status", async () => {
+			imap.addFolder("INBOX");
+			imap.addFolder("Shared/Team");
+			await sweep();
+			const before = await byPath("Shared/Team");
+			imap.refusesStatus.add("Shared/Team");
+
+			await sweep();
+
+			const after = await row(before);
+			assert.equal(after.statusRefused, true);
+			assert.equal(after.uidValidity, before.uidValidity);
+			assert.equal(after.cursorState, MailboxCursorState.normal);
+		});
+
+		it("clears the refusal once STATUS answers again", async () => {
+			imap.addFolder("INBOX");
+			imap.addFolder("Shared/Team");
+			await sweep();
+			imap.refusesStatus.add("Shared/Team");
+			await sweep();
+			imap.refusesStatus.delete("Shared/Team");
+
+			await sweep();
+
+			const after = await byPath("Shared/Team");
+			assert.equal(after.statusRefused, false);
+			assert.equal(after.cursorState, MailboxCursorState.normal);
+		});
 	});
-
-	it("marks a folder that was readable before and keeps its stored status", async () => {
-		imap.addFolder("INBOX");
-		imap.addFolder("Shared/Team");
-		await sweep();
-		const before = await byPath("Shared/Team");
-		imap.refusesStatus.add("Shared/Team");
-
-		await sweep();
-
-		const after = await row(before);
-		assert.equal(after.statusRefused, true);
-		assert.equal(after.uidValidity, before.uidValidity);
-		assert.equal(after.cursorState, MailboxCursorState.normal);
-	});
-
-	it("clears the refusal once STATUS answers again", async () => {
-		imap.addFolder("INBOX");
-		imap.addFolder("Shared/Team");
-		await sweep();
-		imap.refusesStatus.add("Shared/Team");
-		await sweep();
-		imap.refusesStatus.delete("Shared/Team");
-
-		await sweep();
-
-		const after = await byPath("Shared/Team");
-		assert.equal(after.statusRefused, false);
-		assert.equal(after.cursorState, MailboxCursorState.normal);
-	});
-});
+}
