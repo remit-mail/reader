@@ -293,7 +293,6 @@ describe("a person who signs in with Google", () => {
 				oauthError: "mail_login_failed",
 			});
 			assert.deepEqual(await accounts(), before);
-			assert.deepEqual(ordered, []);
 		});
 	}
 

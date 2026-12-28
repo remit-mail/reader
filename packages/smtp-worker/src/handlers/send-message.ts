@@ -52,10 +52,7 @@ import {
 	type EngagementCounterDeps,
 	writeEngagementCounters,
 } from "./engagement-counters.js";
-import {
-	resolveSmtpConfig,
-	type SmtpCredentials,
-} from "./resolve-smtp-config.js";
+import { resolveSmtpConfig } from "./resolve-smtp-config.js";
 import type { SendTurns } from "./send-turns.js";
 
 export interface SendMessageContext {
@@ -170,15 +167,28 @@ const UNREACHABLE =
 const UNAVAILABLE =
 	"The mail server can't take this message right now. Send it again later.";
 
-const SIGN_IN_REFUSED =
+const PASSWORD_REFUSED =
 	"The mail server refused the sign-in. Check the password of this account in Settings, then send this message again.";
 
+/**
+ * A provider can switch sending off for a sign-in that still reads mail, so only
+ * the server's own words say what to do.
+ */
+const SIGN_IN_REFUSED =
+	"The mail server refused the sign-in for sending, so this message was not sent.";
+
 /** Why nothing of a message left. The system code is for the log. */
-const connectionFailureReason = (error: SmtpConnectionError): string => {
+const connectionFailureReason = (
+	error: SmtpConnectionError,
+	account: AccountItem,
+): string => {
 	if (error instanceof StartTlsMissingError) return error.message;
 	const { kind, response } = error;
-	if (!response) return kind === "auth" ? SIGN_IN_REFUSED : UNREACHABLE;
-	return `${kind === "auth" ? SIGN_IN_REFUSED : UNAVAILABLE} The server said: ${response}`;
+	const refused = signInProviderOf(account)
+		? SIGN_IN_REFUSED
+		: PASSWORD_REFUSED;
+	if (!response) return kind === "auth" ? refused : UNREACHABLE;
+	return `${kind === "auth" ? refused : UNAVAILABLE} The server said: ${response}`;
 };
 
 const refusalReason = ({ response, isTransient }: SendResult): string => {
@@ -389,78 +399,53 @@ const sendQueued = async (
 		return;
 	}
 
-	// Resolve credentials. On a terminal OAuth auth failure (token revoked),
-	// flip the account to reauth_required.
-	let credentials: SmtpCredentials | undefined;
-	let refreshTokenHash = account.oauthRefreshTokenHash;
-	try {
-		const resolution = await resolveConnectionCredentials(account, {
-			secrets: ctx.secrets,
-			tokenService: ctx.tokenService,
-			accounts: ports.account,
-		});
-		if (resolution.status === "missing") {
-			// The account still sends if it carries an SMTP-specific credential of its
-			// own (issue #1120), so this hands resolveSmtpConfig no credential and lets
-			// it decide; where there is none either, the send settles `blocked` below.
-			log.warn(
-				{
-					accountId,
-					reason: resolution.reason,
-					connectionState: resolution.terminalState,
-				},
-				"Account stores no credential",
-			);
-			await updateConnectionState(
-				ports.account,
+	// Only the provider says here that a sign-in ended. A login that the server
+	// refuses ends this message alone, because the account can still read its mail.
+	const resolution = await resolveConnectionCredentials(account, {
+		secrets: ctx.secrets,
+		tokenService: ctx.tokenService,
+		accounts: ports.account,
+	}).catch(async (err: unknown) => {
+		if (!hasSignInEnded(err)) throw err;
+		log.warn(
+			{ accountId, errorKind: err.error.kind, errorCode: err.error.code },
+			"OAuth token revoked; marking account reauth_required",
+		);
+		await updateConnectionState(
+			ports.account,
+			accountId,
+			undefined,
+			ConnectionState.ReauthRequired,
+		);
+		await settle(ports, outbox, blockedOnReauth);
+		return null;
+	});
+	if (!resolution) return;
+	if (resolution.status === "missing") {
+		// The account still sends if it carries an SMTP-specific credential of its
+		// own (issue #1120), so this hands resolveSmtpConfig no credential and lets
+		// it decide; where there is none either, the send settles `blocked` below.
+		log.warn(
+			{
 				accountId,
-				refreshTokenHash,
-				resolution.terminalState,
-			);
-			if (resolution.terminalState === ConnectionState.ReauthRequired) {
-				await settle(ports, outbox, blockedOnReauth);
-				return;
-			}
-		} else {
-			credentials = resolution.credentials;
-			refreshTokenHash = resolution.refreshTokenHash;
-		}
-	} catch (err) {
-		if (hasSignInEnded(err)) {
-			log.warn(
-				{ accountId, errorKind: err.error.kind, errorCode: err.error.code },
-				"OAuth token revoked; marking account reauth_required",
-			);
-			await updateConnectionState(
-				ports.account,
-				accountId,
-				undefined,
-				"reauth_required",
-			);
+				reason: resolution.reason,
+				connectionState: resolution.terminalState,
+			},
+			"Account stores no credential",
+		);
+		await updateConnectionState(
+			ports.account,
+			accountId,
+			account.oauthRefreshTokenHash,
+			resolution.terminalState,
+		);
+		if (resolution.terminalState === ConnectionState.ReauthRequired) {
 			await settle(ports, outbox, blockedOnReauth);
 			return;
 		}
-		if (err instanceof SmtpConnectionError && err.kind === "auth") {
-			// Only OAuth accounts have a re-auth recovery path.
-			if (!signInProviderOf(account)) {
-				throw err;
-			}
-			log.warn(
-				{ accountId, errorKind: err.kind, error: err.message },
-				"SMTP auth rejected; marking account reauth_required",
-			);
-			await updateConnectionState(
-				ports.account,
-				accountId,
-				refreshTokenHash,
-				"reauth_required",
-				err.message,
-			);
-			await settle(ports, outbox, blockedOnReauth);
-			return;
-		}
-		throw err;
 	}
+	const credentials =
+		resolution.status === "resolved" ? resolution.credentials : undefined;
 	const resolved = await resolveSmtpConfig(account, ctx.secrets, credentials);
 	if (!resolved.ok) {
 		await settle(ports, outbox, {
@@ -540,42 +525,6 @@ const sendQueued = async (
 			);
 			return null;
 		}
-		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
-		// connect time) flips the account to reauth_required and ACKs.
-		// Only OAuth accounts have a re-auth recovery path.
-		if (
-			err instanceof SmtpConnectionError &&
-			err.kind === "auth" &&
-			signInProviderOf(account)
-		) {
-			log.warn(
-				{ accountId, errorKind: err.kind, error: err.message },
-				"SMTP auth rejected during send; marking account reauth_required",
-			);
-			// The server refused the login, so nothing left, whatever this write says. It
-			// fails when the person signed in again meanwhile.
-			const settled = await updateConnectionState(
-				ports.account,
-				accountId,
-				refreshTokenHash,
-				"reauth_required",
-				err.message,
-			).then(
-				() => blockedOnReauth,
-				(error: unknown) => {
-					log.error(
-						{ accountId, outboxMessageId, error: inspect(error) },
-						"Could not mark the account as signed out",
-					);
-					return {
-						status: OutboxMessageStatus.failed,
-						lastError: FAILED_BEFORE_SENDING,
-					};
-				},
-			);
-			await settleClaim(settled);
-			return null;
-		}
 		// Once the whole message is written the server may hold a copy.
 		if (err instanceof SmtpConnectionError) {
 			const settled = err.afterData
@@ -585,7 +534,7 @@ const sendQueued = async (
 					}
 				: {
 						status: OutboxMessageStatus.failed,
-						lastError: connectionFailureReason(err),
+						lastError: connectionFailureReason(err, account),
 					};
 			await settleClaim(settled);
 			// Terminal and never re-thrown, so the handler-outcome series
