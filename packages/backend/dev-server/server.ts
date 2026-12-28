@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ConnectedApps } from "@remit/auth-service/connected-apps";
-import type { PeopleDirectory } from "@remit/auth-service/people";
 import { logger } from "@remit/logger";
 import {
 	metricsContentType,
@@ -49,7 +48,6 @@ import { receiveUpload } from "./upload-handler.js";
 installNodeLogger();
 
 const app = express();
-let peopleDirectory: PeopleDirectory | null = null;
 let connectedApps: ConnectedApps | null = null;
 let sessionPerson: FindSessionPerson = async () => null;
 const config = configFromEnv(process.env);
@@ -62,7 +60,6 @@ const handler = withTelemetry(
 		config,
 		...caller,
 		client: getClient,
-		peopleDirectory: async () => peopleDirectory,
 		connectedApps: async () => connectedApps,
 	}),
 );
@@ -115,7 +112,6 @@ if (isSelfHostBackend) {
 		baseURL: authConfig.baseURL,
 	});
 	people.applySignInSwitch(authConfig.signInEnabled);
-	peopleDirectory = people;
 	connectedApps = createConnectedApps(store.db);
 	sessionPerson = (headers) => personOfSession(auth, headers);
 	app.all(/^\/api\/auth\//, toNodeHandler(withRateLimitLogging(auth)));

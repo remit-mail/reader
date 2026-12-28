@@ -1,5 +1,4 @@
 import type { ConnectedApps } from "@remit/auth-service/connected-apps";
-import type { PeopleDirectory } from "@remit/auth-service/people";
 import type {
 	APIGatewayProxyEvent,
 	APIGatewayProxyResult,
@@ -24,7 +23,6 @@ export interface ApiEventHandlerOptions<K extends QueueName> {
 	/** Who a session cookie belongs to. Only a self-hosted server asks. */
 	sessionPerson: FindSessionPerson;
 	client: () => Promise<RemitClient<K>>;
-	peopleDirectory: () => Promise<PeopleDirectory | null>;
 	connectedApps: () => Promise<ConnectedApps | null>;
 }
 
@@ -78,7 +76,6 @@ export const createApiEventHandler =
 			localIdentity,
 			sessionPerson,
 			client,
-			peopleDirectory,
 			connectedApps,
 		}: ApiEventHandlerOptions<NoInfer<K>>,
 	): ApiEventHandler =>
@@ -97,7 +94,7 @@ export const createApiEventHandler =
 							})
 						: getIdentityFromEvent(event, localIdentity),
 				operator: async () => true,
-				peopleDirectory,
+				peopleDirectory: async () => null,
 				connectedApps,
 			},
 			context.awsRequestId,
