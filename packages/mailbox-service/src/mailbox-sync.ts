@@ -18,6 +18,7 @@ import {
 import pMap from "p-map";
 import { isNoSelect, parseImapAttributes } from "./attribute-mapper.js";
 import { LOST_AFTER_MILLIS } from "./change-mail.js";
+import { inTurn } from "./in-turn.js";
 import { isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
 	listedPath,
@@ -79,8 +80,8 @@ export const isReadToTheEnd = ({
  *
  * `uidNext` and `highestModseq` on the row are message sync's own cursors, so a
  * round that failed, or that held a message back, leaves them behind and the
- * folder stays due. A server without mod-sequences answers 0, and there message
- * sync only ever finds new UIDs, which `uidNext` names.
+ * folder stays due. A server without mod-sequences answers 0, and there `uidNext`
+ * names only new mail. See {@link MailboxSyncService.hasOtherMarks}.
  */
 const isBehindServer = (
 	mailbox: MailboxItem,
@@ -126,6 +127,7 @@ export class MailboxSyncService {
 	private mailboxService: IMailboxRepository;
 	private specialUseService: IMailboxSpecialUseRepository;
 	private log: MailboxSyncLogger;
+	private lookTurns = new Map<string, Promise<unknown>>();
 
 	// Required, with no no-op default: the lines below are the only record that a
 	// mailbox was created or destroyed, and a default would let the next call site
@@ -141,6 +143,11 @@ export class MailboxSyncService {
 			/** Whether Remit has mail from before the date. The folder's round lets go of it. */
 			hasMailToLetGo: (mailboxId: string) => Promise<boolean>;
 		},
+		/** Whether the server has other read or star marks in this folder than Remit. */
+		private findsOtherMarks: (
+			connection: IImapConnection,
+			mailbox: MailboxItem,
+		) => Promise<boolean> = () => Promise.resolve(false),
 	) {
 		this.mailboxService = mailboxService;
 		this.specialUseService = specialUseService;
@@ -641,7 +648,8 @@ export class MailboxSyncService {
 		const unsynced =
 			hasChanges ||
 			isBehindServer(existing, status) ||
-			((await this.copy?.hasMailToLetGo(existing.mailboxId)) ?? false);
+			((await this.copy?.hasMailToLetGo(existing.mailboxId)) ?? false) ||
+			(await this.hasOtherMarks(connection, existing, status));
 
 		if (!unsynced) {
 			await this.mailboxService.stampUnchanged(existing, askedAt);
@@ -702,6 +710,22 @@ export class MailboxSyncService {
 		);
 		return { updated: true, unsynced: true };
 	};
+
+	/**
+	 * STATUS counts the unread mail and says nothing about stars. Without a change
+	 * counter only a look into the folder tells whether a mark changed, and a connection
+	 * has one folder open at a time.
+	 */
+	private hasOtherMarks = async (
+		connection: IImapConnection,
+		mailbox: MailboxItem,
+		{ highestModseq, messages }: ImapStatusReply,
+	): Promise<boolean> =>
+		parseModseq(highestModseq) === 0n &&
+		messages > 0 &&
+		inTurn(this.lookTurns, "open folder", () =>
+			this.findsOtherMarks(connection, mailbox),
+		);
 
 	/**
 	 * Sync special-use attributes for a mailbox.

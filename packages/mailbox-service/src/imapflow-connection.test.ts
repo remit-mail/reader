@@ -435,6 +435,25 @@ describe("ImapFlowConnection CONDSTORE (reader#20)", () => {
 	});
 });
 
+describe("ImapFlowConnection flags", () => {
+	it("leaves out a row without flags, which is no mail without marks", async () => {
+		const connection = buildConnectionWithClient({
+			fetch: () =>
+				(async function* () {
+					yield { uid: 1, flags: new Set(["\\Seen"]) };
+					yield { uid: 2 };
+					yield { uid: 3, flags: new Set() };
+				})(),
+		});
+		Object.assign(connection, { currentMailbox: "INBOX" });
+
+		assert.deepEqual(await connection.fetchFlags([1, 2, 3]), [
+			{ uid: 1, flags: ["\\Seen"] },
+			{ uid: 3, flags: [] },
+		]);
+	});
+});
+
 describe("ImapFlowConnection message envelopes (issue #72)", () => {
 	const fetchRows = async (
 		rows: Array<Record<string, unknown>>,

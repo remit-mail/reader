@@ -532,10 +532,22 @@ export interface ServerFlagsWrite {
 	at: ServerPlace;
 	added: string[];
 	removed: string[];
+	/**
+	 * What the list showed before the flags were read. When a person changed it since,
+	 * nothing is written.
+	 */
+	shown?: Omit<ShownMarks, "messageId" | "uid">;
 	/** What changes in the list. */
 	listing?: Pick<ThreadMessageItem, "threadMessageId"> &
 		Pick<UpdateThreadMessageInput, "isRead" | "hasStars" | "star">;
 }
+
+/** The read and star mark that the list shows for a mail. */
+export type ShownMarks = Pick<
+	ThreadMessageItem,
+	"messageId" | "threadMessageId" | "isRead" | "hasStars" | "star"
+> &
+	Pick<MessageItem, "uid">;
 
 /** Where a row stands, and nothing about its mail. */
 export type RowPlacement = Pick<
