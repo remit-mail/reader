@@ -335,6 +335,29 @@ describe("a choice while a batch runs", () => {
 	});
 });
 
+describe("new mail that waits when somebody chooses", () => {
+	it("still goes through the filters", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const receipts = await w.folder("Receipts");
+		await fileInto(w, "Invoice", receipts);
+		const known = deliver(w, "INBOX", 0);
+		await accountSync(w);
+		await runJobs(w);
+		t.mock.timers.tick(DAY_MS);
+		const waiting = deliver(w, "INBOX", 0, "Invoice");
+		// Remit can't reach the server for some days.
+		t.mock.timers.tick(3 * DAY_MS);
+
+		await choose(w, 3);
+		await runJobs(w);
+
+		assert.deepEqual(await uidsIn(w, inbox), [known]);
+		assert.deepEqual(await uidsIn(w, receipts), [waiting]);
+	});
+});
+
 describe("mail that a longer limit brings in", () => {
 	it("gets its text and labels, and stays where it is and unread", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

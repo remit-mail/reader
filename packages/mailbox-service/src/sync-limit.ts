@@ -29,7 +29,10 @@ export interface SyncLimit {
 export interface SyncChoice {
 	/** Absent for an account that reads all mail. */
 	limit?: SyncLimit;
-	/** When a person last chose. Mail that arrived before this is no new mail any more. */
+	/**
+	 * When a person last chose. Mail that arrived before this is no new mail any more,
+	 * except what came in since the folder was last read.
+	 */
 	chosenAt?: number;
 }
 

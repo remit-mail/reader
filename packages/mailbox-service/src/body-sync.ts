@@ -282,6 +282,11 @@ export interface BodySyncFolder
 	 * later is read for the first time.
 	 */
 	readAgainFrom?: number;
+	/**
+	 * Mail with this UID or a higher one came in since the round before. It is new,
+	 * also when a person chose before Remit could read it.
+	 */
+	newFromUid?: number;
 }
 
 export interface PlacementConfig {
@@ -364,12 +369,15 @@ const folderSynced = (folder: BodySyncFolder): boolean =>
 	(folder.initialSyncCompletedAt ?? 0) > 0;
 
 const arrivalOf = (
-	message: Pick<MessageItem, "internalDate" | "createdAt">,
+	message: Pick<MessageItem, "internalDate" | "createdAt" | "uid">,
 	folder: BodySyncFolder,
 ): Arrival => {
-	const { internalDate } = message;
-	const { createdAt, readAgainFrom = 0 } = folder;
-	const isReadAgain = createdAt < readAgainFrom && internalDate < readAgainFrom;
+	const { internalDate, uid } = message;
+	const { createdAt, readAgainFrom = 0, newFromUid = Infinity } = folder;
+	const isReadAgain =
+		createdAt < readAgainFrom &&
+		internalDate < readAgainFrom &&
+		uid < newFromUid;
 	return {
 		placement: folder.placement,
 		internalDate,

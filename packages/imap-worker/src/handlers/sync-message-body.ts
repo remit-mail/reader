@@ -326,6 +326,7 @@ const fetchTexts = async (
 					mailbox.mailboxId,
 				),
 				readAgainFrom: chosenAt,
+				newFromUid: event.newFromUid,
 			};
 
 			await (async () => {

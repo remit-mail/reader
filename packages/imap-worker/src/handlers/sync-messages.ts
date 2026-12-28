@@ -332,6 +332,9 @@ const syncMailboxMessages = async (
 					mailboxId,
 					messageIds: batch.map((m) => m.messageId),
 					messages: batch.map((m) => ({ messageId: m.messageId, uid: m.uid })),
+					...(mailbox.highWaterMarkUid > 0 && {
+						newFromUid: mailbox.highWaterMarkUid + 1,
+					}),
 				};
 				return emit(bodyEvent);
 			},
