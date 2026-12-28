@@ -469,8 +469,9 @@ in order:
     outcome is `rolledBack`, or `rollbackFailed`.
 
 After an update that worked, only the images of the running release and of the one
-before it stay, without those of a service that the running release no longer has. Images of other programs stay too, and so does an image that a
-container uses or whose tag isn't a release. A second deployment on the same server
+before it stay, without those of a service that the running release no longer has.
+Images of other programs stay too, and so does an image that a container uses or
+whose tag isn't a release. A second deployment on the same server
 runs the same images, so while there is one, no image is removed. An update that
 fails or goes back removes none.
 

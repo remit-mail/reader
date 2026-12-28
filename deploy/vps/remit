@@ -100,8 +100,8 @@ GATE_PROBE_INTERVAL="${REMIT_UPDATE_PROBE_INTERVAL:-2}"
 # Nothing is served and no worker runs between the stop and the verdict, so
 # nothing is written, sent, purged or indexed in the window. It is why `web` is
 # not in here: Caddy lets nothing through to the backend before `web` is up
-# (caddy/routes.caddy). volume-init joins
-# by depends_on whether or not it is named.
+# (caddy/routes.caddy). volume-init joins by depends_on whether or not it is
+# named.
 GATE_SET="queue migrate backend"
 
 # Scoped for gate conditions 2 and 3: migrate and volume-init are one-shots that
@@ -2730,9 +2730,9 @@ gate_healthy() {
 }
 
 # Condition 4. The backend directly: Caddy lets nothing through to it before the
-# web server is up, and that is held down for the whole window. Joining the backend's own network namespace
-# avoids having to know what the compose network is called, and fails by itself
-# when the backend has no container.
+# web server is up, and that is held down for the whole window. Joining the
+# backend's own network namespace avoids having to know what the compose network
+# is called, and fails by itself when the backend has no container.
 #
 # --entrypoint wget, always, and the id resolved here rather than captured
 # earlier: without the explicit entrypoint the updater image runs its own
