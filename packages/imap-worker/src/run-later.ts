@@ -17,7 +17,7 @@ export const runLater = async (
 	error: RefusedForNowError,
 ): Promise<void> => {
 	switch (event.type) {
-		// The job fails, as any sync that gets no answer.
+		// The next sync asks for the same.
 		case "SYNC_MAILBOXES":
 		case "SYNC_MESSAGES":
 			throw error;

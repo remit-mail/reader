@@ -12,7 +12,7 @@ These are the rules for everything that Remit changes there: moving, erasing and
 
 **3. A crossing that nobody has met gets no code.** It gets no test either. Every check adds new cases, and those can cross too. There are two exceptions: a crossing that loses mail for good, and a security hole.
 
-**"Not now" is no answer.** A mail server can refuse an account for now, because it used too much. That is no failure and no wrong password. The change stays as the person made it, and its job runs again later, as often as it takes.
+**"Not now" is no answer.** A mail server can refuse an account for now, because it used too much. That is no failure and no wrong password. The change stays as the person made it, and it is sent again later, however long the server goes on. Only a folder, read or star change that still waits after two days goes back, because then its job counts as lost.
 
 ## What Remit keeps
 

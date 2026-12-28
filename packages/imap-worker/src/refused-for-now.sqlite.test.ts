@@ -10,6 +10,7 @@ import type { RecordedMessage } from "@remit/data-ports/recording-queue";
 import {
 	ConnectionState,
 	MailboxSpecialUse,
+	MessageSyncStatus,
 	OutboxMessageStatus,
 } from "@remit/domain-enums";
 import {
@@ -223,7 +224,7 @@ describe("a job that the mail server refuses for now", () => {
 				const { w } = a;
 				mock.timers.enable({ apis: ["Date"], now: Date.now() });
 				await make(a);
-				const [first] = takeJobs(w);
+				const first = takeJobs(w).at(-1);
 				assert.ok(first);
 
 				const run = (event: Job, isRefused: boolean) => {
@@ -310,6 +311,42 @@ describe("a job that the mail server refuses for now", () => {
 
 		assert.deepEqual(w.imap.uids("Trash"), [later]);
 		assert.equal(await w.row(trashed.messageId), undefined);
+	});
+
+	it("sends a move again as one that may have reached the server", async () => {
+		const { w, message, archive, inbox } = await arrange();
+		await w.client.messageMove.moveMessage(
+			w.account.accountConfigId,
+			message.messageId,
+			archive.mailboxId,
+			w.account.accountId,
+			inbox.mailboxId,
+		);
+		const [job] = takeJobs(w);
+		w.imap.failNext.MOVE = refusal();
+		await processEvent(job, w.ctx(), 1, async () => LAST_TRY);
+		// The move had landed, and then the folder got new numbers.
+		w.imap.deliver("Archive", mail(message.messageIdHeader));
+		w.imap.expunge("INBOX", message.uid);
+		w.imap.setUidValidity("INBOX", 99);
+
+		mock.timers.enable({
+			apis: ["Date"],
+			now: Date.now() + STRANDED_PLACEMENT_AFTER_MILLIS + 1,
+		});
+		await redriveStrandedPlacements(
+			{ client: w.client, emit: emitFrom(w.ctx()), log: w.log },
+			w.account,
+			Date.now(),
+		);
+		const [again] = takeJobs(w);
+		await processEvent(again, w.ctx(), 1, async () => LAST_TRY);
+
+		// `synced` would say that the server never heard of the move.
+		assert.equal(
+			(await w.row(message.messageId))?.syncStatus,
+			MessageSyncStatus.failed,
+		);
 	});
 
 	it("leaves a sync to the scheduler, which asks for it again", async () => {
