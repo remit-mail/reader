@@ -155,8 +155,6 @@ npm run e2e:test
   BETTER_AUTH_RATE_LIMIT_MAX=10000
   BETTER_AUTH_RATE_LIMIT_TOKEN_MAX=10000
   ```
-- `first-run.spec.ts` expects a provider in the wizard for a new account, so that Remit
-  also needs the `GOOGLE_OAUTH_*` settings.
 - The log in GitHub is public. It says which test failed and at which line, and never
   why. To see why, run that test yourself as above.
 

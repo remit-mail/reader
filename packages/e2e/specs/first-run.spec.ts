@@ -19,6 +19,7 @@ test.use({ storageState: { cookies: [], origins: [] } });
 test.describe("First run", () => {
 	test("signing up leads a mailbox-less user through the onboarding wizard", async ({
 		page,
+		api,
 	}) => {
 		await page.goto("/");
 		await page
@@ -41,12 +42,19 @@ test.describe("First run", () => {
 		rememberLogin(email, password);
 
 		await page.getByRole("button", { name: /add your first account/i }).click();
-		await expect(
-			page.getByRole("heading", { name: /which account do you want to add/i }),
-		).toBeVisible({ timeout: 10_000 });
-
-		await page.getByRole("button", { name: /^another mail provider/i }).click();
-		await page.getByRole("button", { name: "Continue", exact: true }).click();
+		// Without any provider there is nothing to choose.
+		const { signInProviders } = await api.getConfig();
+		if (signInProviders.length > 0) {
+			await expect(
+				page.getByRole("heading", {
+					name: /which account do you want to add/i,
+				}),
+			).toBeVisible({ timeout: 10_000 });
+			await page
+				.getByRole("button", { name: /^another mail provider/i })
+				.click();
+			await page.getByRole("button", { name: "Continue", exact: true }).click();
+		}
 		await expect(
 			page.getByRole("heading", { name: /what's the email address/i }),
 		).toBeVisible({ timeout: 10_000 });
