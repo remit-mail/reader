@@ -149,24 +149,42 @@ const connect = async (user: string): Promise<ImapFlow> => {
 	return client;
 };
 
+/**
+ * How many mails one connection writes. Every mail waits for the answer to the one
+ * before it, so far from the server a long list takes several connections. Dovecot
+ * lets one person have 10 from one address, and Remit needs some of those.
+ */
+const MAILS_PER_CONNECTION = 30;
+
 /** APPEND messages to a mailbox and return the subjects that were written. */
 export const appendMessages = async (
 	user: string,
 	messages: Message[],
 	mailbox = "INBOX",
 ): Promise<string[]> => {
-	const client = await connect(user);
-	try {
-		for (const message of messages) {
-			await client.append(
-				mailbox,
-				Buffer.from(rfc5322(message, user)),
-				message.flags,
-			);
+	const append = async (part: Message[]): Promise<void> => {
+		const client = await connect(user);
+		try {
+			for (const message of part) {
+				await client.append(
+					mailbox,
+					Buffer.from(rfc5322(message, user)),
+					message.flags,
+				);
+			}
+		} finally {
+			await client.logout();
 		}
-	} finally {
-		await client.logout();
-	}
+	};
+	const parts = Array.from(
+		{ length: Math.ceil(messages.length / MAILS_PER_CONNECTION) },
+		(_, part) =>
+			messages.slice(
+				part * MAILS_PER_CONNECTION,
+				(part + 1) * MAILS_PER_CONNECTION,
+			),
+	);
+	await Promise.all(parts.map(append));
 	return messages.map((message) => message.subject);
 };
 
