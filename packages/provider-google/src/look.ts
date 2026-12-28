@@ -7,5 +7,8 @@ export const GOOGLE_LOOK: ProviderLook = {
 		'If Google says that it hasn\'t verified this app, go on only if you know who runs this Remit. Press "Advanced", then "Go to … (unsafe)".',
 		"Tick every box, or Remit can't show everything you picked.",
 	],
+	// https://knowledge.workspace.google.com/admin/sync/turn-pop-and-imap-on-or-off-for-users
+	mailHelp:
+		"IMAP may be off for you. With an account of work or school, ask your administrator to turn IMAP on. Then sign in again.",
 	connectedAppsUrl: "https://myaccount.google.com/connections",
 };

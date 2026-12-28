@@ -3,7 +3,7 @@
  * They stay on pull requests, and a run against an outside address (`E2E_ORIGIN`)
  * leaves them out. An entry matches the name of a file or the title of a test.
  *
- * Tests that need the database or the stand-in for Google skip themselves
+ * Tests that need the database or a stand-in for a provider skip themselves
  * (`stack.ts`).
  */
 export const NOT_FROM_OUTSIDE = [
@@ -34,7 +34,4 @@ export const NOT_FROM_OUTSIDE = [
 	/pwa-offline\.spec/,
 	/it opens the app, and never answers for the server/,
 	/the app offers to install itself/,
-
-	// The stand-in for Microsoft.
-	/microsoft-sign-in\.spec/,
 ];

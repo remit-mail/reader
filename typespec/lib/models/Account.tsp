@@ -161,7 +161,7 @@ model Account {
   @visibility(Lifecycle.Read)
   provider: String64 = "";
 
-  @doc("The provider's own id of the person's account, which stays the same when the address changes. Empty for Microsoft and for an account that never signed in.")
+  @doc("The provider's own id of the person's account, which stays the same when the address changes. Empty for an account that never signed in.")
   @visibility(Lifecycle.Read)
   providerAccountId: String256 = "";
 
@@ -419,6 +419,9 @@ model ProviderLook {
 
   @doc("What a person meets at the provider, in order.")
   pages: string[];
+
+  @doc("What a person can do when `oauthError` is `mail_login_failed`.")
+  mailHelp?: string;
 
   @doc("Where a person takes Remit off the provider's list. Absent when it has no such page.")
   connectedAppsUrl?: url;

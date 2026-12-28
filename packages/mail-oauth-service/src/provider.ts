@@ -61,6 +61,12 @@ export interface AccountProvider {
 		 * for that copy, and stores none of its own.
 		 */
 		savesSentCopy: boolean;
+		/**
+		 * For a server that writes the copy anew: the header with the Message-ID that
+		 * remit gave, when the copy has another one. Without it only a copy with the
+		 * same content counts.
+		 */
+		sentCopyIdHeader?: string;
 	};
 	/**
 	 * Speaks iCalendar, so the core never sees the provider's own format. Each call
@@ -116,6 +122,8 @@ export interface ProviderLook {
 	description: string;
 	/** What a person meets at the provider, in order. */
 	pages: string[];
+	/** What a person can do when they signed in, and its IMAP server refused them. */
+	mailHelp?: string;
 	/** Where a person takes remit off the provider's list. */
 	connectedAppsUrl?: string;
 }
@@ -138,13 +146,15 @@ export interface SignInRequest {
 
 /** What the person gave, which can be less than what was asked. */
 export interface SignInGrant {
-	/** The provider's own id of the account, for `Account.providerAccountId`. Empty when it gives none. */
+	/** The provider's own id of the account, for `Account.providerAccountId`. */
 	providerAccountId: string;
 	email: string;
 	/** Absent when the provider sent none. */
 	refreshToken?: string;
 	/** For `Account.grantedScopes`. */
 	grantedScopes: string[];
+	/** Where this person's mail goes out, when it isn't at `mail.smtp`. */
+	smtp?: ServerAddress;
 }
 
 export interface AccessToken {
