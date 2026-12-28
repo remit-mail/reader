@@ -4,20 +4,25 @@ import {
 	type ProviderPlugin,
 	parseJwtClaims,
 	RefreshTokenError,
+	redeemServices,
 	requestToken,
 	requireClient,
 	type ServerAddress,
 	type SignInClient,
 	type SignInGrant,
 } from "@remit/mail-oauth-service";
+import { microsoftCaller } from "./call.js";
 import { classifyMicrosoftError } from "./errors.js";
 import { MICROSOFT_LOOK } from "./look.js";
+import { MAIN_CALENDAR, microsoftCalendarReader } from "./read.js";
 import {
 	givenScopes,
 	microsoftServicesGranted,
 	refreshScopes,
 	signInScopes,
 } from "./scopes.js";
+import { microsoftCalendarReports } from "./watch.js";
+import { microsoftCalendarWriter } from "./write.js";
 
 const TOKEN_ENDPOINT =
 	"https://login.microsoftonline.com/common/oauth2/v2.0/token";
@@ -54,6 +59,8 @@ const PERSONAL_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
 export interface MicrosoftOverrides {
 	authorizationEndpoint?: string;
 	tokenEndpoint?: string;
+	/** The root of Microsoft Graph. */
+	graphApi?: string;
 	imapServer?: ServerAddress;
 	smtpServer?: ServerAddress;
 }
@@ -103,6 +110,23 @@ const connect = (
 		);
 	};
 
+	const refresh: AccountProvider["signIn"]["refresh"] = async (
+		refreshToken,
+		service,
+	) => {
+		const {
+			scope,
+			idToken: _idToken,
+			...token
+		} = await issueToken(refreshScopes(service), {
+			grant_type: "refresh_token",
+			refresh_token: refreshToken,
+		});
+		return { ...token, grantedScopes: givenScopes(scope) };
+	};
+
+	const graph = microsoftCaller(overrides.graphApi);
+	const reader = microsoftCalendarReader(graph);
 	const imap = overrides.imapServer ?? IMAP_SERVER;
 	return {
 		key: "microsoft",
@@ -126,31 +150,31 @@ const connect = (
 				return url.toString();
 			},
 			redeem: async (code, services) => {
-				const issued = await issueToken(signInScopes(services), {
+				// A code gives a token for one API. The refresh token is for every one.
+				const issued = await issueToken(signInScopes(services.slice(0, 1)), {
 					grant_type: "authorization_code",
 					code,
 					redirect_uri: requireClient(client).redirectUri,
 				});
-				return {
+				const grant = {
 					...personOf(issued),
 					...(overrides.smtpServer && { smtp: overrides.smtpServer }),
 					refreshToken: issued.refreshToken,
 					grantedScopes: givenScopes(issued.scope),
 				};
+				return redeemServices(refresh, grant, services.slice(1));
 			},
 			servicesGranted: microsoftServicesGranted,
-			refresh: async (refreshToken, service) => {
-				const {
-					scope,
-					idToken: _idToken,
-					...token
-				} = await issueToken(refreshScopes(service), {
-					grant_type: "refresh_token",
-					refresh_token: refreshToken,
-				});
-				return { ...token, grantedScopes: givenScopes(scope) };
-			},
+			refresh,
 			sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
+		},
+		calendar: {
+			listCalendars: reader.listCalendars,
+			readChanges: reader.readChanges,
+			...microsoftCalendarWriter(reader, graph),
+			...microsoftCalendarReports(graph),
+			// Outlook puts them there by itself, also those to an alias.
+			takesInvitations: (calendarId) => calendarId === MAIN_CALENDAR,
 		},
 		mailServer: {
 			imapHosts: [imap.host, "imap-mail.outlook.com"],

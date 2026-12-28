@@ -5,15 +5,18 @@ import type { AccountServiceName } from "@remit/mail-oauth-service";
  * What each service needs. A token is for one API, so each service has its own:
  * https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
  */
-const PERMISSIONS: Partial<Record<AccountServiceName, string[]>> = {
+const PERMISSIONS: Record<AccountServiceName, string[]> = {
 	[AccountService.Mail]: [
 		"https://outlook.office.com/IMAP.AccessAsUser.All",
 		"https://outlook.office.com/SMTP.Send",
 	],
+	[AccountService.Calendar]: [
+		"https://graph.microsoft.com/Calendars.ReadWrite",
+	],
 };
 
 const permissionsFor = (services: readonly AccountServiceName[]): string[] =>
-	services.flatMap((service) => PERMISSIONS[service] ?? []);
+	services.flatMap((service) => PERMISSIONS[service]);
 
 /** Without `profile` the ID token has no `oid`. */
 export const signInScopes = (services: readonly AccountServiceName[]): string =>
@@ -38,7 +41,7 @@ export const microsoftServicesGranted = (
 ): AccountServiceName[] => {
 	const granted = grantedScopes.map((scope) => scope.toLowerCase());
 	return Object.values(AccountService).filter((service) =>
-		PERMISSIONS[service]?.every((scope) =>
+		PERMISSIONS[service].every((scope) =>
 			granted.includes(scope.toLowerCase()),
 		),
 	);
