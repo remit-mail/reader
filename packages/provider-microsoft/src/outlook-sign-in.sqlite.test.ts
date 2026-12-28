@@ -169,3 +169,22 @@ it("brings the mail alone when Microsoft doesn't give the calendar", async () =>
 	assert.deepEqual((await onlyAccount(w)).syncedServices, [Mail]);
 	assert.deepEqual(await calendarOf(w), []);
 });
+
+it("ends when Microsoft ends it, and goes on after a new one", async () => {
+	const { w, email } = await newPerson();
+	await signIn(w, email, [Calendar]);
+	assert.deepEqual(await calendarOf(w), ["Planning"]);
+	await microsoft.endSignIn(email);
+	await microsoft.addEvent(
+		{ account: email },
+		{ subject: "Later", start: NINE, end: TEN },
+	);
+
+	assert.deepEqual(await calendarOf(w), ["Planning"]);
+	const ended = await onlyAccount(w);
+	assert.equal(ended.oauthRefreshTokenHash, undefined);
+
+	await signIn(w, email, [Calendar]);
+	assert.deepEqual((await calendarOf(w)).sort(), ["Later", "Planning"]);
+	assert.equal((await onlyAccount(w)).accountId, ended.accountId);
+});

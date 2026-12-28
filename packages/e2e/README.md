@@ -87,8 +87,9 @@ at it, and `src/google.ts` drives it. Google reports a change only to an `https`
 address. So the worker that asks for reports has the address `https://remit.test`,
 and the stand-in sends them to the stack.
 
-It gets one for Microsoft too (`packages/fake-microsoft`), with its sign-in page and
-its mail servers. The mailboxes are in Dovecot, so a spec seeds and reads them like
+It gets one for Microsoft too (`packages/fake-microsoft`), with its sign-in page,
+its calendars and its mail servers. It reports changes as the one for Google does. The
+mailboxes are in Dovecot, so a spec seeds and reads them like
 any other. `MSOAUTH_OVERRIDES` points the app at it, and `src/microsoft.ts` drives it.
 
 The specs block the app's service worker, because it answers before `page.route`
