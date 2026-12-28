@@ -12,6 +12,7 @@ import {
 	FilterScope,
 	MailboxSpecialUse,
 } from "@remit/domain-enums";
+import { RefusedForNowError } from "@remit/mailbox-service/types";
 import type { ProcessContext } from "../context.js";
 import type {
 	SyncMailboxesEvent,
@@ -382,6 +383,44 @@ describe("the job for old mail", () => {
 		assert.deepEqual(await withoutText(w, inbox), []);
 	});
 
+	it("is asked for again an hour after the mail server refused", async (t) => {
+		const tick = clock(t);
+		const { w, inbox } = await firstRead();
+		const job = takeTextJob(w);
+		assert.ok(job);
+		w.imap.failNext.SELECT = new RefusedForNowError("used too much");
+		w.imap.failNext.EXAMINE = new RefusedForNowError("used too much");
+		await syncMessageBody(job, smallBatches(w), 1);
+		w.imap.failNext.SELECT = undefined;
+		w.imap.failNext.EXAMINE = undefined;
+
+		await accountSync(w);
+		assert.deepEqual(textJobs(w), []);
+		tick(2 * HOUR_MS);
+		await accountSync(w);
+		await runTextJobs(w);
+		assert.deepEqual(await withoutText(w, inbox), []);
+	});
+
+	it("doesn't count against new mail when the refusal comes while it reads", async (t) => {
+		const tick = clock(t);
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const uids = [deliver(w, "INBOX", 0), deliver(w, "INBOX", 0)];
+		await listAll(w, inbox.mailboxId);
+		const job = takeTextJob(w);
+		assert.ok(job);
+		w.imap.failNext.BODY = new RefusedForNowError("used too much");
+		await syncMessageBody(job, smallBatches(w), 1);
+		assert.deepEqual(await withoutText(w, inbox), uids);
+		w.queue.sent.length = 0;
+
+		tick(2 * HOUR_MS);
+		await accountSync(w);
+		await runTextJobs(w);
+		assert.deepEqual(await withoutText(w, inbox), []);
+	});
+
 	it("goes on with other folders while one waits for a change of its own", async () => {
 		const { w, inbox } = await firstRead();
 		const archive = await w.folder("Archive");
@@ -439,7 +478,7 @@ describe("switching mail off during a first read", () => {
 		w.client.account.update(w.account.accountId, { syncedServices: [service] });
 
 	const run = (w: World, job: WorkerEvent, ctx = smallBatches(w)) =>
-		processEvent(job, ctx, 1, async () => 3);
+		processEvent(job, ctx, 1);
 
 	const firstRead = async () => {
 		const w = await store.world();

@@ -7,7 +7,7 @@ import {
 	type RemotePart,
 	type RemoteSaveResult,
 } from "@remit/mail-oauth-service";
-import { GoogleError, googleCaller } from "./call.js";
+import { googleCaller } from "./call.js";
 import type { GoogleEvent, GoogleGuest } from "./event.js";
 import { partOf } from "./part.js";
 import { googleCalendarReader } from "./read.js";
@@ -233,7 +233,7 @@ describe("a save", () => {
 		saved(await save(seen, { summary: "Dinner" }, true));
 		assert.match(
 			refusal(await save(seen, { location: "Room 4" }, true)),
-			/your change isn't there/,
+			/Your change can still arrive/,
 		);
 		assert.deepEqual(await writes(), ["PATCH"]);
 		assert.deepEqual(await mails(), [`Update ${GUEST}`]);
@@ -537,20 +537,18 @@ describe("an answer of Google that isn't a yes", () => {
 		);
 	});
 
-	it("leaves the change to another try when Google did nothing", async () => {
+	it("refuses the change when Google takes no more for now", async () => {
 		const { google, add, save } = await signedIn();
 		const seen = await add(LUNCH);
 		for (const answer of [
-			{ status: 403, reason: "rateLimitExceeded" },
 			{ status: 403, reason: "insufficientPermissions" },
 			{ status: 429, reason: "rateLimitExceeded" },
 		]) {
 			await google.failNext({ method: "PATCH", with: answer });
-			await assert.rejects(save(seen, { summary: "Mine" }), (error) => {
-				assert.ok(error instanceof GoogleError);
-				assert.equal(error.status, answer.status);
-				return true;
-			});
+			assert.match(
+				String(refusal(await save(seen, { summary: "Mine" }))),
+				/^Google said: /,
+			);
 		}
 		saved(await save(seen, { summary: "Mine" }));
 		await google.endSignIn(PERSON);

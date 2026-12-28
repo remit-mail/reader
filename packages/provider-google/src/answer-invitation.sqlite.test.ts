@@ -132,7 +132,7 @@ beforeEach(async () => {
 afterEach(() => google.close());
 
 const deliver = (job: Parameters<typeof processEvent>[0]): Promise<void> =>
-	processEvent(job, jobContext(), 1, async () => 3);
+	processEvent(job, jobContext(), 1);
 
 const read = (): Promise<void> =>
 	deliver({
@@ -584,7 +584,6 @@ describe("an answer that is there before its event", () => {
 		const card = await mailed();
 		await accept(card);
 		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
-		await assert.rejects(send());
 		await send();
 
 		assert.deepEqual(await mails(), [`Answer ${HOST}`]);

@@ -138,8 +138,8 @@ beforeEach(async () => {
 	w.queue.sent.length = 0;
 });
 
-const run = (job: Parameters<typeof processEvent>[0], delivery = 1) =>
-	processEvent(job, ctx, delivery, async () => 3);
+const run = (job: Parameters<typeof processEvent>[0]) =>
+	processEvent(job, ctx, 1);
 
 const job = (calendarId?: string): SyncCalendarEvent => ({
 	type: "SYNC_CALENDAR",
@@ -175,7 +175,7 @@ const lastPush = (): PushCalendarChangeEvent => {
 	assert.ok(last);
 	return last.body as unknown as PushCalendarChangeEvent;
 };
-const send = (delivery = 1) => run(lastPush(), delivery);
+const send = () => run(lastPush());
 
 const api = async (
 	operation: string,
@@ -405,6 +405,56 @@ describe("a change that goes to Outlook", () => {
 		assert.equal((await shown())[0], "09-01T12:00 Planning");
 	});
 
+	for (const [what, change] of [
+		[
+			"another time",
+			(id: string) =>
+				update(
+					id,
+					{ start: "2027-09-01T12:00:00Z", end: "2027-09-01T13:00:00Z" },
+					{ scope: "All" },
+				),
+		],
+		[
+			"an earlier end",
+			(id: string) =>
+				remove(
+					id,
+					{},
+					{ scope: "Following", recurrenceId: "2027-09-04T07:00:00Z" },
+				),
+		],
+	] as const) {
+		it(`doesn't give a series ${what} when one of its dates was deleted or moved`, async () => {
+			for (const isMoved of [false, true]) {
+				const id = await arrived({
+					...DAILY,
+					attendees: [{ emailAddress: { address: GUEST } }],
+				});
+				const date = occurrenceOf(id, "2027-09-02");
+				if (isMoved) {
+					await microsoft.changeEvent(HOME, date, {
+						start: { dateTime: "2027-09-02T15:00:00", timeZone: ZONE },
+						end: { dateTime: "2027-09-02T16:00:00", timeZone: ZONE },
+					});
+				} else await microsoft.deleteEvent(HOME, date);
+				await read();
+				const before = await shown();
+
+				await change(id);
+				await send();
+				await read();
+
+				const [put] = await changes();
+				assert.match(put?.reason ?? "", /undo the dates of this series/);
+				assert.deepEqual(await shown(), before);
+				await microsoft.deleteEvent(HOME, id);
+				await read();
+			}
+			assert.deepEqual([await writes(), await mails()], [[], []]);
+		});
+	}
+
 	for (const lost of ["LoseAnswer", "LoseRequest"] as const) {
 		for (const [what, method, make] of [
 			["a new event", "POST", () => create()],
@@ -435,8 +485,7 @@ describe("a change that goes to Outlook", () => {
 			it(`sends ${what} once after a ${lost}`, async () => {
 				await make();
 				await microsoft.failNext({ method, with: lost });
-				await assert.rejects(send());
-				await send(2);
+				await send();
 
 				assert.deepEqual(await writes(), [`${method} ${lost}`]);
 				assert.equal((await mails()).length, lost === "LoseAnswer" ? 1 : 0);
@@ -557,9 +606,8 @@ describe("an answer to an invitation in the mail", () => {
 				await answer("decline", card);
 				if (lost) {
 					await microsoft.failNext({ path: "decline", with: "LoseAnswer" });
-					await assert.rejects(send());
 				}
-				await send(2);
+				await send();
 				await read();
 
 				assert.deepEqual(await mails(), [`Answer ${HOST}`]);

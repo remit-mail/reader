@@ -50,7 +50,7 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 			// already gone and this sweep is the only thing that collects it.
 			sweepAttachments: buildAttachmentSweep(client, log),
 			endLostChanges: (account, tickNow) =>
-				endLostChangesOf({ client, queue: queues.mailboxes }, account, tickNow),
+				endLostChangesOf(client, account, tickNow),
 		});
 	});
 

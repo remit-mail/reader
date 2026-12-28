@@ -10,13 +10,7 @@ export const processEvent = async (
 	event: SmtpEvent,
 	log: Logger,
 	ctx: SendMessageContext,
-	/**
-	 * SQS's own delivery count for the record carrying this event (1 on first
-	 * delivery). Read by SEND_MESSAGE so it knows from it when this is the
-	 * last attempt before the queue's own redrive policy would DLQ the
-	 * record, so it can resolve retry exhaustion into a terminal outcome
-	 * (issue #951) instead of dead-lettering blindly.
-	 */
+	/** How often the queue delivered this job, 1 the first time. */
 	receiveCount: number,
 ): Promise<void> => {
 	switch (event.type) {

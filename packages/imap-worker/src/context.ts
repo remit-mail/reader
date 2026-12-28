@@ -34,10 +34,7 @@ export interface AccountObjectStore {
 
 export interface AttemptBudgets {
 	readonly body: number;
-	readonly flagPush: number;
 	readonly appendSent: number;
-	/** Of a move and of an erase. */
-	readonly mailChange: number;
 }
 
 export interface ImapWorkerConfig {
@@ -49,13 +46,6 @@ export interface ImapWorkerConfig {
 	readonly mailboxFreshnessMs: number;
 	readonly workerVersion: string;
 }
-
-/**
- * How often the queue that delivered an event delivers it before it dead-letters
- * it, from that queue's own policy. Only a job that settles on its last delivery
- * asks for it.
- */
-export type DeliveryLimit = () => Promise<number>;
 
 export interface ProcessContext {
 	readonly client: RemitClient<ImapWorkerQueueName>;
@@ -79,9 +69,7 @@ export const defaultImapWorkerConfig: Omit<
 > = {
 	attempts: {
 		body: SYNC_WARNING_SURFACE_ATTEMPTS,
-		flagPush: 3,
 		appendSent: 3,
-		mailChange: 3,
 	},
 	headerBatchSize: 200,
 	mailboxFreshnessMs: DEFAULT_MAILBOX_FRESHNESS_MS,

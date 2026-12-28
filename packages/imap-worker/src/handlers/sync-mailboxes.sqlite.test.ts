@@ -281,7 +281,7 @@ describe("mailbox discovery round identity", () => {
 		}));
 
 		const tryNumber = (receiveCount: number) =>
-			processEvent(event, world.ctx({ pool }), receiveCount, async () => 4);
+			processEvent(event, world.ctx({ pool }), receiveCount);
 
 		await assert.rejects(tryNumber(1), error);
 
@@ -979,9 +979,7 @@ describe("mail that stayed without its text", () => {
 		const { config } = world.ctx();
 		const { attempts } = config;
 		world.imap.failNext.MOVE = imapError("NOPERM", "Permission denied");
-		await world.runChanges({
-			config: { ...config, attempts: { ...attempts, mailChange: 1 } },
-		});
+		await world.runChanges();
 		world.imap.expunge("INBOX", uid);
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		t.mock.timers.tick(DAY_MS + 1000);

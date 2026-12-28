@@ -53,9 +53,8 @@ const lowered = (
  *
  * Transition-only firing without the dwell is the loudest possible response to
  * a flapping signal: a verdict that oscillates every check sends two messages
- * per cycle, which is worse than the periodic posting this rejects. A
- * dead-letter message an operator replays and that fails again, and an account
- * sitting on the sync-age threshold, both produce that shape.
+ * per cycle, which is worse than the periodic posting this rejects. An
+ * account sitting on the sync-age threshold produces that shape.
  *
  * The cost is detection latency: at the default 60 s interval and three checks,
  * an outage is announced up to three minutes after it starts and a recovery up

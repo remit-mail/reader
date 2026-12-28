@@ -41,10 +41,6 @@ export interface RemoteStores {
 	mailCalls: () => number;
 	/** Waits as long as the app database takes, which differs each time. */
 	unevenWait: () => Promise<void>;
-	/** From now on nothing is asked or answered after `steps` more, as in a job that is cut off. */
-	stopAfter: (steps: number) => Promise<void>;
-	/** Counts a step that a job takes outside the databases. */
-	step: () => Promise<void>;
 	close: () => void;
 }
 
@@ -57,15 +53,6 @@ export const openRemoteStores = (filename: string): RemoteStores => {
 	const sqlite = new DatabaseSync(filename, { timeout: 5000 });
 	let calls = 0;
 	let waits = 0;
-	let left = Number.POSITIVE_INFINITY;
-	let stopped = () => {};
-
-	const step = async (): Promise<void> => {
-		left -= 1;
-		if (left >= 0) return;
-		stopped();
-		await new Promise(() => {});
-	};
 	const unevenWait = (): Promise<void> => {
 		waits += 1;
 		return turns(UNEVEN_TURNS[waits % UNEVEN_TURNS.length] ?? 1);
@@ -90,7 +77,6 @@ export const openRemoteStores = (filename: string): RemoteStores => {
 
 	let open: PendingUnit[] | undefined;
 	const sendUnits = async (units: PendingUnit[]): Promise<void> => {
-		await step();
 		calls += 1;
 		const answers = await Promise.allSettled(
 			units.map(async ({ statements }) => executeUnit(statements)),
@@ -115,7 +101,6 @@ export const openRemoteStores = (filename: string): RemoteStores => {
 			open.push({ statements, resolve, reject });
 		});
 	const appCall = async (statements: Statement[]): Promise<unknown[]> => {
-		await step();
 		const results = executeUnit(statements);
 		await unevenWait();
 		return results;
@@ -148,13 +133,6 @@ export const openRemoteStores = (filename: string): RemoteStores => {
 		stores: { app: storeOver(appCall), mail, search: mail },
 		mailCalls: () => calls,
 		unevenWait,
-		stopAfter: (steps) => {
-			left = steps;
-			return new Promise((resolve) => {
-				stopped = resolve;
-			});
-		},
-		step,
 		close: () => sqlite.close(),
 	};
 };

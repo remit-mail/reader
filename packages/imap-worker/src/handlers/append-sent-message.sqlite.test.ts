@@ -133,22 +133,13 @@ describe("filing a sent message", () => {
 		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.queued);
 	});
 
-	it("keeps the row and redelivers a refused APPEND within the budget", async () => {
-		const a = await arrange();
-		a.w.imap.failNext.APPEND = new Error("Connection reset");
-
-		await assert.rejects(run(a), /Connection reset/);
-
-		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.sent);
-	});
-
-	it("settles the row as unfiled on the last attempt instead of dead-lettering it", async () => {
+	it("settles the row as unfiled at once when the server refuses the copy", async () => {
 		const a = await arrange();
 		a.w.imap.failNext.APPEND = Object.assign(new Error("Command failed"), {
 			responseText: "Mailbox is full",
 		});
 
-		await run(a, 3);
+		await run(a);
 
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);
@@ -156,6 +147,15 @@ describe("filing a sent message", () => {
 			row?.lastError,
 			"This message was sent, but remit couldn't store a copy in Sent. You don't need to send it again. The server said: Mailbox is full",
 		);
+	});
+
+	it("stores no second copy when the job was cut off", async () => {
+		const a = await arrange();
+
+		await run(a, 2);
+
+		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.unfiled);
+		assert.deepEqual(a.w.imap.commands("APPEND"), []);
 	});
 
 	it("names a file that is gone on the row, and by its id in the log", async () => {
@@ -174,7 +174,7 @@ describe("filing a sent message", () => {
 			file.outboxAttachmentId,
 		);
 
-		await run(a, 3);
+		await run(a);
 
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);

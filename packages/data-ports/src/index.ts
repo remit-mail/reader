@@ -138,7 +138,6 @@ export {
 export type { IOutboxSchedulingPartRepository } from "./interfaces/outbox-scheduling-part.js";
 export type { IQuarantineRepository } from "./interfaces/quarantine.js";
 export {
-	type DelayingQueueProducer,
 	type FifoQueueMessage,
 	type FifoQueueProducer,
 	type GroupedQueueMessage,

@@ -217,7 +217,9 @@ export const microsoftCalendarWriter = (
 		const isInvitation = at.eventId === "";
 		const isNew = was === "" && !isInvitation;
 		const notThere = () =>
-			new Refusal("Microsoft didn't answer, and your change isn't there.");
+			new Refusal(
+				"Microsoft didn't answer. Your change can still arrive, so look before you do it again.",
+			);
 
 		if (isNew && !sentBefore) {
 			return create(token, calendar, at, fromICalendar(icalData));
@@ -317,6 +319,17 @@ export const microsoftCalendarWriter = (
 		if (current.isOnlineMeeting && left.includes("description")) {
 			throw new Refusal(
 				"A new description can break the link of this online meeting. Change it in Outlook.",
+			);
+		}
+		const movesSeries = left.includes("when") || left.includes("recurrence");
+		const ownDates = [
+			...(current.cancelledOccurrences ?? []),
+			...(current.exceptionOccurrences ?? []),
+		];
+		// Nothing says that Microsoft keeps them.
+		if (movesSeries && ownDates.length > 0) {
+			throw new Refusal(
+				"Outlook would undo the dates of this series that were changed or deleted. Change it in Outlook.",
 			);
 		}
 		await send(token, {

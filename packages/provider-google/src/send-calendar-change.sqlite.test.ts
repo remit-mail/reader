@@ -48,7 +48,6 @@ const NOON = {
 	end: { dateTime: "2026-09-01T10:00:00Z", timeZone: AMSTERDAM },
 };
 const DAILY = { ...NOON, recurrence: ["RRULE:FREQ=DAILY;COUNT=5"] };
-const DELIVERIES = 3;
 
 type Answer = Record<string, unknown> & { statusCode?: number };
 type GoogleEvent = Awaited<ReturnType<RunningFakeGoogle["addEvent"]>>;
@@ -140,8 +139,7 @@ const row = async (): Promise<CalendarCollectionItem> => {
 const deliver = (
 	job: Parameters<typeof processEvent>[0],
 	delivery = 1,
-): Promise<void> =>
-	processEvent(job, jobContext(), delivery, async () => DELIVERIES);
+): Promise<void> => processEvent(job, jobContext(), delivery);
 
 /** A read of the calendar, as when the person looks at it. */
 const read = (): Promise<void> =>
@@ -430,22 +428,23 @@ describe("a change that reaches Google", () => {
 		assert.equal((await atGoogle(id)).status, "cancelled");
 	});
 
-	it("goes out again when its job was lost", async () => {
+	it("is put back when its job was lost", async () => {
 		const id = await arrived();
 		w.queue.sent.length = 0;
 		await update(id, { summary: "Retro" });
 		await read();
 		assert.equal(queuedOf("PUSH_CALENDAR_CHANGE").length, 1);
-		const now = Date.now() + 11 * 60_000;
+		const now = Date.now() + 61 * 60_000;
 		mock.timers.enable({ apis: ["Date"], now });
 		try {
+			accessToken = await google.accessToken(OWN);
 			await read();
 		} finally {
 			mock.timers.reset();
 		}
-		assert.equal(queuedOf("PUSH_CALENDAR_CHANGE").length, 2);
+		await assertPutBack(id, /didn't answer/);
 		await send();
-		await assertDone(id);
+		assert.deepEqual(await writes(), []);
 	});
 });
 
@@ -477,13 +476,12 @@ describe("an answer that gets lost", () => {
 				const id = await make();
 				const method = what === "a new event" ? "POST" : "PATCH";
 				await google.failNext({ method, with: lost });
-				await assert.rejects(send());
-				await send(2);
+				await send();
 
 				assert.deepEqual(await writes(), [`${method} ${lost}`]);
 				assert.equal((await mails()).length, lost === "LoseAnswer" ? 1 : 0);
 				if (lost === "LoseAnswer") await assertDone(id);
-				else await assertPutBack(id, /didn't answer|isn't at Google/);
+				else await assertPutBack(id, /can still arrive|isn't at Google/);
 			});
 		}
 	}
@@ -491,27 +489,13 @@ describe("an answer that gets lost", () => {
 	it("of a new event still sends what the person changed since", async () => {
 		const id = await create(guests(GUEST));
 		await google.failNext({ method: "POST", with: "LoseAnswer" });
-		await assert.rejects(send());
-		const first = lastJob();
+		await send();
 		await update(id, { summary: "Retro" });
-
-		await deliver(first, 2);
 		await send();
 
 		assert.equal((await atGoogle(id)).summary, "Retro");
 		assert.deepEqual(await writes(), ["POST LoseAnswer", "PATCH 200"]);
 		await assertDone(id);
-	});
-
-	it("doesn't undo what somebody at Google did since", async () => {
-		const id = await arrived();
-		await update(id, { summary: "Retro" });
-		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
-		await assert.rejects(send());
-		await google.changeEvent(HOME, id, { summary: "Planning" });
-		await send(2);
-		assert.deepEqual(await writes(), ["PATCH LoseAnswer"]);
-		await assertPutBack(id, /didn't answer/);
 	});
 });
 
@@ -576,11 +560,13 @@ describe("a change that is put back", () => {
 	it("says nothing of a new event that the person deleted again", async () => {
 		const id = await create();
 		await google.failNext({ method: "POST", with: "LoseRequest" });
-		await assert.rejects(send());
 		const first = lastJob();
-		await remove(id);
+		beforeSave = async () => {
+			beforeSave = nothing;
+			await remove(id);
+		};
+		await deliver(first);
 		assert.deepEqual(await listed(), []);
-		await deliver(first, 2);
 		await send();
 		await assertDone(id);
 	});
@@ -611,20 +597,17 @@ describe("a change that is put back", () => {
 		assert.equal((await inRemit(other))?.summary, "Planning");
 	});
 
-	it("only after every try, when Google surely did nothing", async () => {
-		const busy = { status: 429, reason: "rateLimitExceeded" };
+	it("at once when Google takes no more for now, and nothing sends it again", async () => {
 		const id = await arrived();
 		await update(id, { summary: "Retro" });
-		await google.failNext({ method: "PATCH", with: busy });
-		await assert.rejects(send(1));
-		await send(2);
-		await assertDone(id);
-		await update(id, { summary: "Again" });
-		for (let delivery = 1; delivery <= DELIVERIES; delivery += 1) {
-			await google.failNext({ method: "PATCH", with: busy });
-			await assert.rejects(send(delivery));
-		}
-		await assertPutBack(id, /didn't answer/);
+		await google.failNext({
+			method: "PATCH",
+			with: { status: 429, reason: "rateLimitExceeded" },
+		});
+		await send();
+		await assertPutBack(id, /Google said/);
+		await send();
+		assert.deepEqual(await writes(), ["PATCH 429"]);
 	});
 
 	it("shows what Google changed while it was on its way", async () => {

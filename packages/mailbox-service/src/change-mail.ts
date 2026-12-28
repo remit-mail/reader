@@ -111,52 +111,24 @@ const sendMoves = async (
 	throw new Error(`The queue refused the move of ${refused.size} mails`);
 };
 
-const sendAgain = async (
-	deps: ChangeMailDeps,
-	accountId: string,
-	waiting: readonly MailPlace[],
-): Promise<void> => {
-	const moves = waiting.filter(({ isHidden }) => !isHidden);
-	await inGroups(moves, async (group) => {
-		await sendMoves(deps, accountId, group);
-		return [];
-	});
-};
-
-/**
- * Sends the moves of these folders that wait, for a bulk job that was cut off before
- * it had sent them. An erase is left to its own job, which can wait for hours while
- * the mail server refuses for now.
- */
-export const sendWaitingMoves = async (
-	deps: ChangeMailDeps,
-	accountId: string,
-	mailboxIds: readonly string[],
-): Promise<void> =>
-	sendAgain(
-		deps,
-		accountId,
-		await deps.message.takeWaiting(mailboxIds, Date.now()),
-	);
+/** A change that waits longer has no job any more. */
+export const LOST_AFTER_MILLIS = 60 * 60 * 1000;
 
 /**
  * Ends the changes of these folders that nothing was heard of after `since`, because
- * their job was lost. A move goes out again. An erase doesn't: its mail is listed again
- * as not deleted. Resolves with the number of those.
+ * their job was lost: the mail is listed where the server has it. Resolves with their
+ * number.
  */
 export const endLostChanges = async (
-	deps: ChangeMailDeps,
-	accountId: string,
+	message: Pick<IMessageRepository, "listWaiting" | "listBack">,
 	mailboxIds: readonly string[],
 	since: number,
 ): Promise<number> => {
-	const waiting = await deps.message.takeWaiting(mailboxIds, since);
-	const erases = waiting.filter(({ isHidden }) => isHidden);
-	for (const { messageId, listedIn } of erases) {
-		await deps.message.listBack(messageId, listedIn, "delete");
+	const lost = await message.listWaiting(mailboxIds, since);
+	for (const { messageId, listedIn, isHidden } of lost) {
+		await message.listBack(messageId, listedIn, isHidden ? "delete" : "move");
 	}
-	await sendAgain(deps, accountId, waiting);
-	return erases.length;
+	return lost.length;
 };
 
 /**

@@ -120,8 +120,10 @@ of them proves nothing about Microsoft, so check them with a real account.
 
 - The list of events can be put in the order of `lastModifiedDateTime` and counted, in
   every calendar. A change of one date counts as a change of its series.
-- A new event is in the list of its calendar at once.
-- Another start or repeat of a series puts its changed and cancelled dates back.
+- A new event is in the list of its calendar at once, with its `transactionId`: in the
+  main one, a second one and a shared one, and on a personal account.
+- Another start or repeat of a series puts its changed and cancelled dates back. So Remit
+  refuses to change those of a series that has such dates. Does a changed series keep them?
 - The iCalendar UID of an invitation from elsewhere is its `iCalUId`.
 - Whether an event stays after a "no". `removeDeclined` does both.
 - Whether a whole day starts at midnight in UTC or in its own zone.

@@ -111,7 +111,7 @@ const calendarOf = async (w: World): Promise<string[]> => {
 		if (!next) break;
 		const job = next.body as unknown as Parameters<typeof processEvent>[0];
 		const ctx: ProcessContext = w.ctx({ oauth });
-		await processEvent(job, ctx, 1, async () => 3);
+		await processEvent(job, ctx, 1);
 	}
 	const calendars =
 		await w.client.calendarCollection.listByAccountConfig(accountConfigId);

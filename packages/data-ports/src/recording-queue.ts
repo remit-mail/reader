@@ -1,20 +1,18 @@
 import type {
-	DelayingQueueProducer,
 	FifoQueueProducer,
 	GroupedQueueProducer,
 	QueueBatchResult,
 	QueueMessage,
+	QueueProducer,
 } from "./interfaces/queue.js";
 
 export interface RecordedMessage {
 	body: Record<string, unknown>;
 	groupId: string | undefined;
 	deduplicationId: string | undefined;
-	/** Only on a message that the queue holds back. */
-	delaySeconds?: number;
 }
 
-export interface RecordingQueue extends DelayingQueueProducer<unknown> {
+export interface RecordingQueue extends QueueProducer<unknown> {
 	readonly fifo: FifoQueueProducer<unknown>;
 	readonly grouped: GroupedQueueProducer<unknown>;
 	readonly sent: RecordedMessage[];
@@ -48,13 +46,6 @@ export const recordingQueue = (): RecordingQueue => {
 		sent.push(recorded(message));
 		await answer();
 	};
-	const sendLater = async (
-		message: QueueMessage<unknown>,
-		delaySeconds: number,
-	): Promise<void> => {
-		sent.push({ ...recorded(message), delaySeconds });
-		await answer();
-	};
 	const sendBatch = async (
 		messages: readonly QueueMessage<unknown>[],
 	): Promise<QueueBatchResult> => {
@@ -74,7 +65,6 @@ export const recordingQueue = (): RecordingQueue => {
 			refused = new Set(positions);
 		},
 		send,
-		sendLater,
 		sendBatch,
 	};
 };

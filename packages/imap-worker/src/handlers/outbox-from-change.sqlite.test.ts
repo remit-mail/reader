@@ -115,7 +115,6 @@ beforeEach(async () => {
 				);
 			});
 		},
-		maxAttempts: 3,
 		turns: new Map(),
 		recordSmtpFailure: () => {},
 	};
@@ -665,9 +664,11 @@ describe("a send that waits while the first account is removed", () => {
 	it("is not sent again when the worker stopped before it stored the result", async (t) => {
 		const outboxMessageId = await waitingOnSecond();
 		const { outboxMessage } = worker.ports;
-		t.mock.method(outboxMessage, "updateIfClaimed", () =>
-			Promise.reject(new Error("the worker stopped")),
-		);
+		const stopped = () => Promise.reject(new Error("the worker stopped"));
+		t.mock.method(outboxMessage, "updateIfClaimed", () => {
+			t.mock.method(outboxMessage, "get", stopped);
+			return stopped();
+		});
 		await assert.rejects(deliver(), /the worker stopped/);
 		t.mock.restoreAll();
 

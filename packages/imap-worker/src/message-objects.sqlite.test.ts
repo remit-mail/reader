@@ -113,8 +113,7 @@ const queuedEvent = <T extends WorkerEvent["type"]>(
 	return event;
 };
 
-const run = (w: World, event: WorkerEvent) =>
-	processEvent(event, w.ctx(), 1, async () => 3);
+const run = (w: World, event: WorkerEvent) => processEvent(event, w.ctx(), 1);
 
 describe("removing a message's last row removes its stored objects", () => {
 	it("a permanent delete removes the body, the parsed file of older versions and the parts", async () => {

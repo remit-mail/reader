@@ -10,22 +10,16 @@ import type { Logger } from "@remit/logger";
 import {
 	createOnServer,
 	deleteOnServer,
-	ExpungeRefusedError,
 	type FolderChangeDeps,
-	FolderChangeRefusedError,
-	isMailboxRefusedUpstream,
 	type MailboxManagementEvent,
-	MoveBrokenOffError,
-	RefusedForNowError,
 	type RenamedFolder,
 	readSyncChoice,
 	renameOnServer,
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
-import type { DeliveryLimit, ProcessContext } from "../context.js";
-import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
-import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import type { ProcessContext } from "../context.js";
+import { makeChange } from "../make-change.js";
 
 /**
  * Keeps the path right that Settings shows beside the role of a folder. The rename is
@@ -66,17 +60,16 @@ const isAwaited = (
 };
 
 /**
- * Makes one folder change on the mail server and then in the app. When the server
- * refuses it or the last try fails, the folder stays as the server has it and shows
- * why. A change that did happen without an answer is found by the next folder sync.
+ * Makes one folder change on the mail server and then in the app. When that fails, the
+ * folder stays as the server has it and shows why. The next folder sync finds a change
+ * that did happen without an answer.
  */
 export const processMailboxManagement = async (
 	event: MailboxManagementEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
-	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
-	const { log, pool, client } = ctx;
+	const { log, client } = ctx;
 	const { type, accountId, mailboxId } = event;
 	const context = { event: type, accountId, mailboxId };
 
@@ -113,18 +106,7 @@ export const processMailboxManagement = async (
 		});
 	};
 
-	await withOAuthLifecycle(
-		buildLifecycleDeps(client.secrets, client.account, ctx.oauth),
-		account,
-		log,
-		(credentials) => {
-			const scope = pool.borrow(account, credentials);
-			return scope
-				.getConnection()
-				.then(attempt)
-				.finally(() => scope.release());
-		},
-	).then(
+	await makeChange(ctx, account, receiveCount, attempt).then(
 		(isSignedIn) =>
 			isSignedIn
 				? undefined
@@ -134,19 +116,7 @@ export const processMailboxManagement = async (
 				log.warn(context, "The folder of this change no longer exists");
 				return;
 			}
-			// A move that broke off copies mail twice when it runs again.
-			const isRefused =
-				isMailboxRefusedUpstream(error) ||
-				error instanceof FolderChangeRefusedError ||
-				error instanceof ExpungeRefusedError ||
-				error instanceof MoveBrokenOffError;
-			if (
-				error instanceof RefusedForNowError ||
-				(!isRefused && receiveCount < (await deliveryLimit()))
-			) {
-				throw error;
-			}
-			log.error({ ...context, isRefused, error }, "Folder change failed");
+			log.error({ ...context, error }, "Folder change failed");
 			await fail(upstreamFailureReason(error));
 		},
 	);

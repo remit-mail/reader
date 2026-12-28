@@ -394,7 +394,7 @@ describe("a new event", () => {
 			const again = await create(NEW, id, true);
 
 			if (lost === "LoseAnswer") assert.equal(saved(again)?.at.eventId, id);
-			else assert.match(refusal(again), /isn't there/);
+			else assert.match(refusal(again), /can still arrive/);
 			assert.equal(await writes(), 1);
 		});
 	}
@@ -651,14 +651,14 @@ describe("a change of an event", () => {
 		await assert.rejects(save(part, titled("Mine"), true), /429/);
 		assert.match(
 			refusal(await save(part, titled("Mine"), true)),
-			/isn't there/,
+			/can still arrive/,
 		);
 		await microsoft.failNext({ method: "DELETE", with: "LoseRequest" });
 		await assert.rejects(
 			save(part, () => ""),
 			AnswerLostError,
 		);
-		assert.match(refusal(await save(part, () => "", true)), /isn't there/);
+		assert.match(refusal(await save(part, () => "", true)), /can still arrive/);
 		assert.equal(await writes(), 2);
 	});
 

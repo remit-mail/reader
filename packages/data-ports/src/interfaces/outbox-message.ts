@@ -197,9 +197,7 @@ export interface IOutboxMessageRepository {
 	 * a row with this `claimedAt` and without `sentAt`, at `unfiled`, or at
 	 * `sending` with `updatedAt` still equal to `claimedAt`.
 	 *
-	 * `failed`, `blocked` and `queued` say that this send certainly delivered
-	 * nothing. `queued` also gives the mail back to the job of the send, so it
-	 * writes only at `sending`: the delivery that wrote `unfiled` ended that job.
+	 * `failed` and `blocked` say that this send certainly delivered nothing.
 	 */
 	updateIfClaimed(
 		accountConfigId: string,
@@ -234,10 +232,6 @@ export interface IOutboxMessageRepository {
 			status?: OutboxMessageItem["status"][];
 		},
 	): Promise<ResultList<OutboxMessageItem>>;
-	listByStatus(
-		accountId: string,
-		status: OutboxMessageItem["status"],
-	): Promise<OutboxMessageItem[]>;
 	/**
 	 * Give a message to another account, under a new id, with `input` and the rows
 	 * of its files in the same write. An id belongs to one account for good:

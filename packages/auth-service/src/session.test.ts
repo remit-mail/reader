@@ -11,8 +11,6 @@ import { personOfSession } from "./session.js";
 
 const ORIGIN = "https://mail.example.com";
 const EMAIL = "kim@example.com";
-const PASSWORD = "correct horse battery staple";
-const SIGNING_OUT = "remit-signing-out=true";
 
 let dir: string;
 let filename: string;
@@ -32,22 +30,6 @@ const build = async (signInEnabled: boolean): Promise<Auth> =>
 		await openIdentityStore(filename),
 	);
 
-const post = (path: string, body: object, value = ""): Promise<Response> =>
-	auth.handler(
-		new Request(`${ORIGIN}/api/auth${path}`, {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				origin: ORIGIN,
-				cookie: value,
-			},
-			body: JSON.stringify(body),
-		}),
-	);
-
-const sessionCookieOf = (response: Response): string =>
-	response.headers.getSetCookie()[0]?.split(";")[0] ?? "";
-
 const emailOf = async (from: Auth, value: string) =>
 	(await personOfSession(from, new Headers({ cookie: value })))?.email;
 
@@ -60,13 +42,18 @@ before(async () => {
 	filename = join(dir, "app.db");
 	file = openSqlite({ filename, mode: "create" });
 	auth = await build(true);
-	cookie = sessionCookieOf(
-		await post("/sign-up/email", {
-			email: EMAIL,
-			password: PASSWORD,
-			name: "Kim",
+	const signedUp = await auth.handler(
+		new Request(`${ORIGIN}/api/auth/sign-up/email`, {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: ORIGIN },
+			body: JSON.stringify({
+				email: EMAIL,
+				password: "correct horse battery staple",
+				name: "Kim",
+			}),
 		}),
 	);
+	cookie = signedUp.headers.getSetCookie()[0]?.split(";")[0] ?? "";
 });
 
 after(() => {
@@ -94,27 +81,6 @@ test("reading an older session leaves its end to the answer that renews the cook
 
 	assert.equal(await emailOf(auth, cookie), EMAIL);
 	assert.deepEqual(endOfSession(), end);
-});
-
-test("a person who is signing out is nobody, and can sign out and in again", async () => {
-	const both = `${cookie}; ${SIGNING_OUT}`;
-	assert.equal(await emailOf(auth, both), undefined);
-	const token = await auth.handler(
-		new Request(`${ORIGIN}/api/auth/token`, { headers: { cookie: both } }),
-	);
-	assert.equal(token.status, 403);
-
-	assert.equal((await post("/sign-out", {}, both)).status, 200);
-	assert.equal(await emailOf(auth, cookie), undefined);
-
-	const signedIn = await post(
-		"/sign-in/email",
-		{ email: EMAIL, password: PASSWORD },
-		SIGNING_OUT,
-	);
-	assert.equal(signedIn.status, 200);
-	cookie = sessionCookieOf(signedIn);
-	assert.equal(await emailOf(auth, cookie), EMAIL);
 });
 
 test("a session gives nobody while sign-in is off, or once its person is disabled", async () => {

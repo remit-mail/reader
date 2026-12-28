@@ -25,7 +25,7 @@ export const isMailboxPresentUpstream = (error: unknown): boolean => {
 	);
 };
 
-/** The reason of a folder change whose last attempt ended without an answer. */
+/** The reason of a folder change that ended without an answer. */
 export const CUT_OFF =
 	"The change was cut off before it was finished. Try again";
 
@@ -34,17 +34,14 @@ export const MAIL_ON_ITS_WAY =
 
 const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT", "ALREADYEXISTS"]);
 
-export const isMailboxRefusedUpstream = (error: unknown): boolean =>
-	error instanceof Error &&
-	PERMANENT_REFUSALS.has(stringField(error, "serverResponseCode"));
-
 /**
  * The server said for good that this folder cannot be opened: it is gone, or the
  * account may not read it. A NO without such a code can be temporary.
  */
 export const isFolderClosedUpstream = (error: unknown): boolean =>
 	stringField(error, "serverResponseCode") === "NONEXISTENT" ||
-	isMailboxRefusedUpstream(error);
+	(error instanceof Error &&
+		PERMANENT_REFUSALS.has(stringField(error, "serverResponseCode")));
 
 /**
  * The mail server doesn't list this folder. ImapFlow asks for that with a LIST

@@ -91,8 +91,10 @@ export interface AccountProvider {
 		 * Brings one part of an event from what the person started from to what they
 		 * left. It takes a moment, so only a job calls it.
 		 *
-		 * It changes nothing when somebody was there first. An error means that the
-		 * provider did nothing. Only `AnswerLostError` leaves that open.
+		 * It changes nothing when somebody was there first. Every answer of the
+		 * provider is a result, also when it takes nothing more for now. An error means
+		 * that the provider did nothing. Only `AnswerLostError` leaves that open, and
+		 * then Remit asks once more at once, with `sentBefore`.
 		 */
 		save(token: string, change: RemoteSave): Promise<RemoteSaveResult>;
 		/** What one request for reports covers. */
