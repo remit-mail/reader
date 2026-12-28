@@ -10,6 +10,7 @@ import { buildClassificationFixtures } from "./src/classification-fixtures.js";
 import { baseUrl, imap, imapFromStack, mintImapUser } from "./src/env.js";
 import type { Message } from "./src/imap.js";
 import { appendMessages, listServerSubjects } from "./src/imap.js";
+import { cookiesToStorageState } from "./src/provision.js";
 import {
 	ensureStateDir,
 	storageStatePath,
@@ -84,24 +85,6 @@ const SPAM_SEED = {
 	senderEmail: "support@npmjs.com",
 	offDomainLinkDomain: "npm-account-verify.test",
 };
-
-const cookiesToStorageState = (cookie: string): string =>
-	JSON.stringify({
-		cookies: cookie.split("; ").map((pair) => {
-			const separator = pair.indexOf("=");
-			return {
-				name: pair.slice(0, separator),
-				value: pair.slice(separator + 1),
-				domain: "localhost",
-				path: "/",
-				expires: -1,
-				httpOnly: true,
-				secure: false,
-				sameSite: "Lax" as const,
-			};
-		}),
-		origins: [],
-	});
 
 const globalSetup = async (): Promise<void> => {
 	ensureStateDir();
@@ -199,7 +182,10 @@ const globalSetup = async (): Promise<void> => {
 	const seededEvents = await seedCalendars(token);
 	console.log(`e2e setup: ${seededEvents} events in 3 calendars`);
 
-	writeFileSync(storageStatePath, cookiesToStorageState(cookie));
+	writeFileSync(
+		storageStatePath,
+		JSON.stringify(cookiesToStorageState(cookie)),
+	);
 	writeRunState({
 		...credentials,
 		token,

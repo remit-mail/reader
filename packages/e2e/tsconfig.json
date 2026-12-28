@@ -8,6 +8,7 @@
 		"specs/**/*.ts",
 		"unit/**/*.ts",
 		"global-setup.ts",
+		"global-teardown.ts",
 		"playwright.config.ts",
 		"unit.config.ts"
 	]

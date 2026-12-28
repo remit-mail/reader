@@ -16,6 +16,7 @@
  */
 import { ApiClient, fetchBearerToken, signUp, waitFor } from "./api.js";
 import {
+	baseUrl,
 	defaultImapLane,
 	type ImapLane,
 	imap,
@@ -101,17 +102,17 @@ export interface IsolatedRun {
 	storageState: StorageState;
 }
 
-const cookiesToStorageState = (cookie: string): StorageState => ({
+export const cookiesToStorageState = (cookie: string): StorageState => ({
 	cookies: cookie.split("; ").map((pair) => {
 		const separator = pair.indexOf("=");
 		return {
 			name: pair.slice(0, separator),
 			value: pair.slice(separator + 1),
-			domain: "localhost",
+			domain: new URL(baseUrl).hostname,
 			path: "/",
 			expires: -1,
 			httpOnly: true,
-			secure: false,
+			secure: baseUrl.startsWith("https:"),
 			sameSite: "Lax" as const,
 		};
 	}),
