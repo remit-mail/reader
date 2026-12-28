@@ -394,7 +394,7 @@ const fetchTexts = async (
 				}
 
 				// Acked only when no mail in the batch had a fault, refused mails
-				// included: a replay of the dead letter tries those again.
+				// included: otherwise `remit doctor` reports the dead letter.
 				if (fault) throw fault;
 			})()
 				.catch((error: unknown) => {

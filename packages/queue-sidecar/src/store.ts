@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { openSqlite, type SqliteHandle } from "@remit/drizzle-service/sqlite";
-import { and, asc, count, eq, gt, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, lt, lte, sql } from "drizzle-orm";
 import {
 	integer,
 	primaryKey,
@@ -48,11 +48,6 @@ const dedup = sqliteTable(
 	(table) => [primaryKey({ columns: [table.queueName, table.dedupId] })],
 );
 
-const releaseRedrive = sqliteTable("release_redrive", {
-	id: integer("id").primaryKey(),
-	release: text("release").notNull(),
-});
-
 export interface QueueDefinition {
 	readonly name: string;
 	readonly fifo: boolean;
@@ -69,12 +64,6 @@ export interface QueueRecord {
 	readonly deadLetterTargetName: string | null;
 	readonly maxReceiveCount: number | null;
 	readonly contentBasedDeduplication: boolean;
-}
-
-/** `types` keeps the redrive to jobs of these types. The others stay. */
-export interface DeadLetterRedrive {
-	readonly name: string;
-	readonly types?: readonly string[];
 }
 
 export interface SendResult {
@@ -108,11 +97,6 @@ type QueueRow = typeof queues.$inferSelect;
 
 type MessageRow = typeof messages.$inferSelect;
 
-// The queue takes any body, and one that is no JSON has no type.
-const TYPE_OF_BODY = sql<
-	string | null
->`CASE WHEN json_valid(${messages.body}) THEN ${messages.body} ->> '$.type' END`;
-
 const DEDUP_WINDOW_MS = 5 * 60 * 1000;
 
 const IMMEDIATE = { behavior: "immediate" } as const;
@@ -135,7 +119,7 @@ const toQueueRecord = (row: QueueRow): QueueRecord => ({
  * Every operation the SQS surface exposes maps to a method here; the HTTP layer
  * only translates the AWS Query protocol to and from these calls.
  *
- * FIFO ordering, visibility timeout, and dead-letter redrive are all decided
+ * FIFO ordering, visibility timeout, and dead-lettering are all decided
  * here so the behaviour is testable without a running HTTP server.
  */
 export class QueueStore {
@@ -196,10 +180,6 @@ export class QueueStore {
 				message_id TEXT NOT NULL,
 				created_at INTEGER NOT NULL,
 				PRIMARY KEY (queue_name, dedup_id)
-			);
-			CREATE TABLE IF NOT EXISTS release_redrive (
-				id INTEGER PRIMARY KEY CHECK (id = 1),
-				release TEXT NOT NULL
 			);
 		`);
 	}
@@ -530,85 +510,6 @@ export class QueueStore {
 			.orderBy(asc(messages.id))
 			.limit(limit)
 			.all();
-	}
-
-	/**
-	 * Return what a dead-letter queue holds to the queue it came from, as SQS
-	 * StartMessageMoveTask does. Each message goes to the back of that queue
-	 * with a fresh receive count, so it gets the full redelivery budget again and
-	 * a FIFO group still sees it after anything sent since.
-	 */
-	redriveDeadLetters(redrive: DeadLetterRedrive, now = Date.now()): number {
-		return this.db.transaction(
-			(): number => this.moveDeadLetters(redrive, now),
-			IMMEDIATE,
-		);
-	}
-
-	// The body of a redrive, for a caller already inside a transaction:
-	// node:sqlite cannot begin one inside another.
-	private moveDeadLetters(
-		{ name: deadLetterName, types }: DeadLetterRedrive,
-		now: number,
-	): number {
-		this.requireQueue(deadLetterName);
-		const source = this.listQueues().find(
-			(queue) => queue.deadLetterTargetName === deadLetterName,
-		);
-		if (!source) {
-			throw new InvalidParameterValueError(
-				`${deadLetterName} is not the dead-letter queue of any queue`,
-			);
-		}
-		const rows = this.db
-			.select()
-			.from(messages)
-			.where(
-				and(
-					eq(messages.queueName, deadLetterName),
-					types && inArray(TYPE_OF_BODY, [...types]),
-				),
-			)
-			.orderBy(asc(messages.id))
-			.all();
-		for (const row of rows) this.moveToQueue(row, source.name, now);
-		return rows.length;
-	}
-
-	redriveForRelease(release: string, redrives: DeadLetterRedrive[]): void {
-		this.db.transaction((): void => {
-			const marker = this.db
-				.select({ release: releaseRedrive.release })
-				.from(releaseRedrive)
-				.where(eq(releaseRedrive.id, 1))
-				.get();
-			if (marker?.release === release) return;
-			const now = Date.now();
-			for (const redrive of redrives) this.moveDeadLetters(redrive, now);
-			this.db
-				.insert(releaseRedrive)
-				.values({ id: 1, release })
-				.onConflictDoUpdate({ target: releaseRedrive.id, set: { release } })
-				.run();
-		}, IMMEDIATE);
-	}
-
-	private moveToQueue(
-		message: MessageRow,
-		targetName: string,
-		now: number,
-	): void {
-		this.db.delete(messages).where(eq(messages.id, message.id)).run();
-		this.insertMessage({
-			messageId: message.messageId,
-			queueName: targetName,
-			body: message.body,
-			md5Body: message.md5Body,
-			groupId: message.groupId,
-			dedupId: message.dedupId,
-			sequenceNumber: message.sequenceNumber,
-			sentAt: now,
-		});
 	}
 
 	private pruneDedup(queueName: string, now: number): void {
