@@ -680,7 +680,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Stop a job that changes many messages. No next page of up to 500 messages starts. What was done stays done, and changes that are on their way still go through. A job that has ended stays as it is.")
+    @doc("Stop a job that changes many messages. No next page of up to 500 messages starts. A page that runs now is still finished, and `state` is `Stopping` until then. What was done stays done, and changes that are on their way still go through. A job that has ended stays as it is.")
     @extension("x-remit-scope", "mail:rules")
     @commandName("organize stop")
     @toolEffect(ToolEffect.Change)

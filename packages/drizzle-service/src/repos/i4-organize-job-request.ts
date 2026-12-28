@@ -57,7 +57,7 @@ const stateAfter = (state: OrganizeJobRequestItem["state"] | undefined) => {
 	if (state === undefined) return {};
 	return state === "Pending" || state === "Running"
 		? {
-				state: sql`CASE WHEN ${organizeJobRequestTable.state} = 'Stopped' THEN 'Stopped' ELSE ${state} END`,
+				state: sql`CASE WHEN ${organizeJobRequestTable.state} IN ('Stopping', 'Stopped') THEN 'Stopped' ELSE ${state} END`,
 			}
 		: { state };
 };
@@ -122,7 +122,10 @@ export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 	async stop(organizeJobId: string): Promise<OrganizeJobRequestItem> {
 		await this.db
 			.update(organizeJobRequestTable)
-			.set({ state: "Stopped", updatedAt: Date.now() })
+			.set({
+				state: sql`CASE WHEN ${organizeJobRequestTable.state} = 'Running' THEN 'Stopping' ELSE 'Stopped' END`,
+				updatedAt: Date.now(),
+			})
 			.where(
 				and(
 					eq(organizeJobRequestTable.organizeJobId, organizeJobId),

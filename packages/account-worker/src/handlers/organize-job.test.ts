@@ -837,7 +837,10 @@ describe("an organize job over more than one page", () => {
 		const first = await movingInbox();
 		const { moveMails } = client;
 		client.moveMails = async (...move) => {
-			await store.organizeJobRequest.stop(first.organizeJobId);
+			const { state } = await store.organizeJobRequest.stop(
+				first.organizeJobId,
+			);
+			assert.equal(state, "Stopping");
 			return moveMails(...move);
 		};
 

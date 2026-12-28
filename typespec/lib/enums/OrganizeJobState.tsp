@@ -14,6 +14,9 @@ enum OrganizeJobState {
   @doc("Job failed; errorMessage describes the cause")
   Failed: "Failed",
 
+  @doc("The person ended the job, and the page that runs now is still finished. Stopped comes next")
+  Stopping: "Stopping",
+
   @doc("The person ended the job before its last page. What was done stays done")
   Stopped: "Stopped",
 }

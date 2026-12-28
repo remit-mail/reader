@@ -261,7 +261,7 @@ export const registerFilterTools = (
 		"get_organize_job",
 		{
 			description:
-				"Read an organize job that applies a filter to existing mail or moves a folder's messages: its state (Pending, Running, Complete, Failed, Stopped), how many messages it matched, applied and failed so far, and the error when it failed.",
+				"Read an organize job that applies a filter to existing mail or moves a folder's messages: its state (Pending, Running, Stopping, Complete, Failed, Stopped), how many messages it matched, applied and failed so far, and the error when it failed.",
 			inputSchema: {
 				organizeJobId: organizeJobIdInput,
 			},
@@ -277,7 +277,7 @@ export const registerFilterTools = (
 		"stop_organize_job",
 		{
 			description:
-				"Stop an organize job that is Pending or Running. Messages it already moved, labelled or marked stay as they are, and changes that are on their way still go through. A job that has ended stays as it is. Returns the job.",
+				"Stop an organize job that is Pending or Running. A page of up to 500 messages that runs now is still finished, and the job is Stopping until then. Messages it already moved, labelled or marked stay as they are, and changes that are on their way still go through. A job that has ended stays as it is. Returns the job.",
 			inputSchema: { organizeJobId: organizeJobIdInput },
 			annotations: {
 				readOnlyHint: false,

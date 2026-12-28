@@ -224,6 +224,7 @@ export type OrganizeJobState =
 	| "Running"
 	| "Complete"
 	| "Failed"
+	| "Stopping"
 	| "Stopped";
 
 export interface OrganizeJob {

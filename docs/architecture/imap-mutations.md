@@ -38,7 +38,7 @@ A person can move, mark or delete every mail with the same properties. One job d
 - **The job covers the mail that was counted.** The question shows the number. Mail that arrives after the count stays as it is, also when it has an older date.
 - **The job goes page by page.** The next page waits behind the changes of the one before it, in the same queue. So a big job goes as fast as the mail server does, and other work gets its turn in between.
 - **A refusal ends the job.** That is any change to mail in the account that the server refused, or didn't answer. No next page starts, and Remit says so once. What was done stays done. A mail that another program took away is no refusal, so the job goes on.
-- **A person can stop the job.** No next page starts. What was done stays done, and changes that are on their way still go through.
+- **A person can stop the job.** No next page starts. The page that runs now is still finished, and the job counts as stopped after that. What was done stays done, and changes that are on their way still go through.
 - **A delete like this only moves mail to Trash.** It leaves out mail that is in Trash already, and never erases.
 
 ## Erasing mail

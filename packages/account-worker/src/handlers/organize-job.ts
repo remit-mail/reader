@@ -129,10 +129,11 @@ export const processOrganizeJob = async (
 		});
 
 	const job = await client.organizeJobRequest.get(organizeJobId);
-	if (job.state !== "Pending" && job.state !== "Running") return;
+	const isStarted = job.state === "Running" || job.state === "Stopping";
+	if (job.state !== "Pending" && !isStarted) return;
 	// Whoever had this event before stopped during its page, or before it sent the next.
 	const isThisPage = position === job.nextPosition;
-	if (isThisPage === (job.state === "Running")) {
+	if (isThisPage === isStarted) {
 		await fail(STOPPED);
 		return;
 	}

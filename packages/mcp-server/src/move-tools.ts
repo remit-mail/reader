@@ -118,7 +118,7 @@ interface FolderMove extends FolderSource {
 }
 
 const isTerminal = (job: OrganizeJobRequestItem): boolean =>
-	job.state !== "Pending" && job.state !== "Running";
+	job.state === "Complete" || job.state === "Failed" || job.state === "Stopped";
 
 const folderMoveReport = ({ accountId, mailboxId, job }: FolderMove) => ({
 	accountId,

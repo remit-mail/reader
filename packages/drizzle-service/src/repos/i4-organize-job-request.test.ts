@@ -142,9 +142,9 @@ describe("OrganizeJobRequestRepo", () => {
 				(await repo.update(organizeJobId, { state })).state;
 
 			assert.equal(await after("Running"), "Running");
-			assert.equal((await repo.stop(organizeJobId)).state, "Stopped");
-			assert.equal(await after("Running"), "Stopped");
+			assert.equal((await repo.stop(organizeJobId)).state, "Stopping");
 			assert.equal(await after("Pending"), "Stopped");
+			assert.equal(await after("Running"), "Stopped");
 			assert.equal(await after("Complete"), "Complete");
 			assert.equal((await repo.stop(organizeJobId)).state, "Complete");
 		});
