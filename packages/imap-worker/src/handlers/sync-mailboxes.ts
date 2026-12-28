@@ -28,6 +28,7 @@ import {
 	MailConnectionError,
 	type MailCredentials,
 	type RemitRootDeps,
+	readSyncChoice,
 	reconcileRemitFolders,
 	shownConnection,
 	standardMailboxManagement,
@@ -225,10 +226,12 @@ const syncMailboxesForAccount = async (
 			syncRequestedAt: event.timestamp,
 		});
 
+		const { limit } = await readSyncChoice(client.accountSetting, account);
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
 			log,
+			limit && ((mailboxId) => client.message.countUnread(mailboxId)),
 		);
 
 		return mailboxSyncService.syncMailboxes(

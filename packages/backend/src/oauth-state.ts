@@ -19,6 +19,8 @@ export interface OAuthState {
 	 * of the given address already had on, and another account doesn't get it.
 	 */
 	picked: AccountServiceName[];
+	/** How many months of mail the account reads, when the person chose it at the start. */
+	syncMonths?: number;
 }
 
 const ACCOUNT_SERVICES: readonly string[] = Object.values(AccountService);

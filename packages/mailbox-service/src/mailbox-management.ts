@@ -16,6 +16,7 @@ import {
 	MAIL_ON_ITS_WAY,
 } from "./mailbox-upstream.js";
 import { recognisedUids } from "./recognised-mail.js";
+import type { SyncLimit } from "./sync-limit.js";
 import type { IImapConnection, UidSet } from "./types.js";
 
 /** A folder that moved on the server, and the path the server has it at now. */
@@ -37,6 +38,8 @@ export interface FolderChangeDeps {
 		| "hasPlacementOnTheWay"
 	>;
 	account: Pick<AccountItem, "accountConfigId" | "accountId">;
+	/** How far back the account reads its mail, when it doesn't read all of it. */
+	limit?: SyncLimit;
 }
 
 /**
@@ -202,7 +205,7 @@ const countMail = async (
 
 /** Erases or moves all mail up to `lastUid`, and then its rows. */
 const takeMail = async (
-	{ connection, mailboxes, messages, account }: FolderChangeDeps,
+	{ connection, mailboxes, messages, account, limit }: FolderChangeDeps,
 	folder: MailboxItem,
 	{
 		uidValidity,
@@ -220,7 +223,8 @@ const takeMail = async (
 	const box = await connection.openBox(fullPath, false, true);
 	// Another folder took the path. The count that comes next says so too.
 	if (box.uidvalidity !== uidValidity || lastUid === 0) return;
-	if ((await connection.search(["ALL"])).length < mails) {
+	const listed = await connection.search(["ALL"]);
+	if (listed.length < mails) {
 		throw new FolderChangeRefusedError(
 			"The mail server did not list all mail in this folder, so nothing was deleted. Try again",
 		);
@@ -229,6 +233,19 @@ const takeMail = async (
 	const rows = (await messages.listAllByMailbox(mailboxId)).filter(
 		({ uid }) => uid > 0 && uid <= lastUid,
 	);
+	if (limit) {
+		// The person can't have seen this mail in Remit, so they didn't agree to it.
+		const shown = new Set([
+			...(await connection.search([["SINCE", limit.askSince]])),
+			...rows.map(({ uid }) => uid),
+		]);
+		const hidden = listed.filter((uid) => uid <= lastUid && !shown.has(uid));
+		if (hidden.length > 0) {
+			throw new FolderChangeRefusedError(
+				`The folder still holds ${hidden.length} older ${hidden.length === 1 ? "message" : "messages"} that Remit doesn’t show, so nothing was deleted. Choose all mail for this account first, or delete the folder in another mail app`,
+			);
+		}
+	}
 	const gone = new Set<number>();
 	if (moveMailTo) {
 		if (!(await connection.moveOut(uids, moveMailTo))) {

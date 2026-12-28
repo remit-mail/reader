@@ -97,6 +97,8 @@ export interface AccountMail {
 	mailboxPath: string;
 	uidValidity: number;
 	uid: number;
+	/** When the mail server got it. */
+	internalDate: number;
 	status: MessageItem["status"];
 	/** Where its text is. Mails that are copies of each other share one text. */
 	bodyStorageKey?: string;
@@ -529,6 +531,7 @@ export type RowPlacement = Pick<
 	| "messageId"
 	| "mailboxId"
 	| "uid"
+	| "internalDate"
 	| "status"
 	| "syncStatus"
 	| "abandonedMutation"

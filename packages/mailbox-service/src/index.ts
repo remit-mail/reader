@@ -445,6 +445,13 @@ export {
 } from "./spam-report.js";
 export { storageUntilRemoved } from "./storage-until-removed.js";
 export {
+	readSyncChoice,
+	type SyncChoice,
+	type SyncLimit,
+	saveSyncMonths,
+	syncLimitFrom,
+} from "./sync-limit.js";
+export {
 	type ServerUids,
 	type SyncWarningContext,
 	type SyncWarningRound,
