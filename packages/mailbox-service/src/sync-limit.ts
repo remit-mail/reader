@@ -60,6 +60,29 @@ export const syncLimitFrom = (
 	};
 };
 
+/** What says whether mail in a folder is new, or read again after a choice. */
+export interface FolderReadAgain {
+	createdAt: number;
+	/**
+	 * Mail that arrived in this folder before this moment isn't new mail when it comes
+	 * in now: the folder is read again, for example because a person chose more months
+	 * of mail. Remit then only stores it, with its labels. A folder that was made later
+	 * is read for the first time.
+	 */
+	readAgainFrom?: number;
+	/**
+	 * Mail with this UID or a higher one came in since the round before. It is new,
+	 * also when a person chose before Remit could read it.
+	 */
+	newFromUid?: number;
+}
+
+export const isReadAgain = (
+	{ internalDate, uid }: { internalDate: number; uid: number },
+	{ createdAt, readAgainFrom = 0, newFromUid = Infinity }: FolderReadAgain,
+): boolean =>
+	createdAt < readAgainFrom && internalDate < readAgainFrom && uid < newFromUid;
+
 type AccountOfChoice = Pick<AccountItem, "accountId" | "accountConfigId">;
 
 const readChoice = async (
