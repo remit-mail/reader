@@ -209,7 +209,7 @@ const groupByUid = <T extends { uid: number }>(
 };
 
 /**
- * Tell which stored mail each fetched one is, for a whole batch at once: two
+ * Tell which stored mail each fetched one is, for a whole batch at once: three
  * database reads however many mails it holds, and the ids of all new rows given
  * out before the first is saved.
  *

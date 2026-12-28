@@ -117,7 +117,8 @@ export const readSyncChoice = async (
 /**
  * Saves how many months of mail the account reads. For another number than before it
  * then has the folders read again, and for more months each folder starts again at its
- * newest mail. Saving the same number still moves `chosenAt`.
+ * newest mail. Saving the same number still moves `chosenAt`, and so does leaving
+ * `chosen` out, which keeps the number.
  *
  * @returns Whether it is another number than before
  */
@@ -133,10 +134,11 @@ export const saveSyncMonths = async (
 		mailbox: Pick<IMailboxRepository, "readAgain">;
 	},
 	account: AccountOfChoice & AccountAsRead,
-	months: number,
+	chosen: number | undefined,
 ): Promise<boolean> => {
 	const { accountConfigId, accountId } = account;
 	const before = (await readChoice(accountSetting, account)).months;
+	const months = chosen ?? before;
 	await accountSetting.upsertOfAccount(account, {
 		accountConfigId,
 		name: composeSettingName(AccountSettingName.AccountSyncMonths, accountId),

@@ -202,10 +202,11 @@ async function* filesOfCopy(
 	const emailOf = new Map(
 		accounts.map(({ accountId, email }) => [accountId, email]),
 	);
-	// An account can stop syncing mail and keep what it has. Remit leaves its
-	// mailbox alone then, also for a text that is missing. It does so too while it
-	// can't read the account. A password that the mail server refuses only shows
-	// in `syncPhase`, and a copy after the next good sync asks again.
+	// An account with mail off can still hold mail: Remit is letting go of it, or keeps
+	// it because the mailbox can't be reached. It leaves that mailbox alone, also for a
+	// text that is missing. It does so too while it can't read the account. A password
+	// that the mail server refuses only shows in `syncPhase`, and a copy after the next
+	// good sync asks again.
 	const syncsMail = new Set(
 		accounts
 			.filter(
