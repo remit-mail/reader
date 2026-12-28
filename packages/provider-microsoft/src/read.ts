@@ -38,18 +38,13 @@ const DAY_MS = 24 * HOUR_MS;
 /** Remit's own id of an event that it made. Every other event goes by Microsoft's. */
 const OWN_ID = /^[0-9a-f]{32}$/;
 const MARK = "remit-";
-/** The mark as something to search for. Microsoft wants a GUID of our own here. */
-const MARK_PROPERTY =
-	"String {6f2f1a0c-9d0b-4c55-8a7c-3c1d5a7e9b42} Name RemitEventId";
 
-/** Goes with a new event, so that Remit knows it again. */
+/**
+ * Goes with a new event, so that Remit knows it again. Microsoft keeps it as it is:
+ * https://learn.microsoft.com/en-us/graph/api/resources/event
+ */
 export const markOf = (eventId: string) => ({
-	// https://learn.microsoft.com/en-us/graph/api/resources/event
 	transactionId: `${MARK}${eventId}`,
-	// https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-post-singlevalueextendedproperties
-	singleValueExtendedProperties: [
-		{ id: MARK_PROPERTY, value: `${MARK}${eventId}` },
-	],
 });
 
 const markedIdOf = ({
@@ -335,7 +330,10 @@ export const microsoftCalendarReader = (
 		};
 	}
 
-	/** Also finds an event that Remit made, by the mark it gave it. */
+	/**
+	 * Also finds an event that Remit made, by the mark it gave it. Only a list that
+	 * was read to its end says that there is none.
+	 */
 	const find = async (
 		token: string,
 		calendar: OpenCalendar,
@@ -343,15 +341,14 @@ export const microsoftCalendarReader = (
 	): Promise<MicrosoftEvent | null> => {
 		if (!OWN_ID.test(eventId)) return byId(token, calendar, eventId);
 		const marked: MicrosoftEvent[] = [];
-		// Microsoft documents this search for the whole mailbox only.
 		for await (const { value } of pages<MicrosoftEvent>(token, {
-			path: ["me", "events"],
+			path: [...calendar.path, "events"],
 			query: {
-				$filter: `singleValueExtendedProperties/Any(ep: ep/id eq '${MARK_PROPERTY}' and ep/value eq '${MARK}${eventId}')`,
-				$select: "id,createdDateTime",
+				$select: "id,transactionId,isOrganizer,createdDateTime",
+				$top: IDS_PER_PAGE,
 			},
 		})) {
-			marked.push(...value);
+			marked.push(...value.filter((event) => markedIdOf(event) === eventId));
 		}
 		for (const { id } of marked.sort(oldestFirst)) {
 			const event = await byId(token, calendar, id);

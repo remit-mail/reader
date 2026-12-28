@@ -27,11 +27,10 @@ const WRITABLE: (keyof EventFields)[] = [
 	"recurrence",
 	"attendees",
 	"responseRequested",
-	"singleValueExtendedProperties",
 ];
 const ONLY_IN_A_NEW_EVENT = ["transactionId"];
 
-const OF_ONE_COPY = ["showAs", "sensitivity", "singleValueExtendedProperties"];
+const OF_ONE_COPY = ["showAs", "sensitivity"];
 
 /** One event of its own: a single one, or a series with the dates that differ. */
 interface Item {

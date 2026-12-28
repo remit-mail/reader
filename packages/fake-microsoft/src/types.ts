@@ -52,11 +52,6 @@ export interface Attendee extends Recipient {
 	status?: { response: string; time?: string };
 }
 
-export interface ExtendedProperty {
-	id: string;
-	value: string;
-}
-
 /** What a write can set on an event. */
 export interface EventFields {
 	subject?: string;
@@ -71,7 +66,6 @@ export interface EventFields {
 	attendees?: Attendee[];
 	responseRequested?: boolean;
 	transactionId?: string;
-	singleValueExtendedProperties?: ExtendedProperty[];
 }
 
 /** What only somebody at Microsoft decides, and no write of an app. */

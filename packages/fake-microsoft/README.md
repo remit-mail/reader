@@ -82,8 +82,8 @@ that Microsoft does and this server doesn't gets a 501, never a guess.
   and a date of a series that can't pass the one next to it.
 - [Answers](https://learn.microsoft.com/en-us/graph/api/event-accept) to invitations,
   and when Microsoft refuses one.
-- [An extended property](https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-get)
-  that an event can be found by.
+- [`transactionId`](https://learn.microsoft.com/en-us/graph/api/resources/event), which
+  comes back when an app has set it and never changes.
 - [Reports of changes](https://learn.microsoft.com/en-us/graph/change-notifications-delivery-webhooks):
   the check of the address, `clientState` of at most 128 characters, and
   [almost seven days](https://learn.microsoft.com/en-us/graph/api/resources/subscription#subscription-lifetime).
@@ -120,7 +120,7 @@ of them proves nothing about Microsoft, so check them with a real account.
 
 - The list of events can be put in the order of `lastModifiedDateTime` and counted, in
   every calendar. A change of one date counts as a change of its series.
-- `me/events` finds events of every calendar by an extended property, and at once.
+- A new event is in the list of its calendar at once.
 - Another start or repeat of a series puts its changed and cancelled dates back.
 - The iCalendar UID of an invitation from elsewhere is its `iCalUId`.
 - Whether an event stays after a "no". `removeDeclined` does both.

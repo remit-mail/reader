@@ -415,11 +415,10 @@ describe("a new event", () => {
 		await create(NEW, id);
 		const [original] = await microsoft.events(HOME);
 		assert.ok(original);
-		const { transactionId, singleValueExtendedProperties } = original;
+		const { transactionId } = original;
 		const copy = await microsoft.addEvent(HOME, {
 			...NINE,
 			transactionId,
-			singleValueExtendedProperties,
 		});
 
 		assert.deepEqual(
@@ -437,6 +436,33 @@ describe("a new event", () => {
 			(await microsoft.events(HOME)).map(({ subject }) => subject),
 			["Dinner", "Planning"],
 		);
+	});
+
+	it("only counts as gone when the whole list is without it", async () => {
+		const { microsoft, create, save, partOf } = await signedIn();
+		const id = newEventId();
+		await create(NEW, id);
+		const part = await partOf(id);
+		const listFails = (status: number) =>
+			microsoft.failNext({
+				method: "GET",
+				path: "/events",
+				with: { status, reason: "ErrorServerBusy" },
+			});
+
+		await listFails(429);
+		assert.match(refusal(await save(part, () => "")), /too many requests/);
+		await listFails(503);
+		await assert.rejects(
+			save(part, () => ""),
+			/503/,
+		);
+		await listFails(429);
+		await assert.rejects(create(NEW, id, true), /429/);
+		assert.equal((await microsoft.events(HOME)).length, 1);
+
+		assert.equal(saved(await save(part, () => "")), null);
+		assert.deepEqual(await microsoft.events(HOME), []);
 	});
 
 	it("is refused with a reason when Microsoft can't hold it", async () => {

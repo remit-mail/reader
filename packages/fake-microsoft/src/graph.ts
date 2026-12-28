@@ -25,8 +25,6 @@ const ANSWERS: Record<string, string> = {
 const ONLY_SELECTED = ["cancelledOccurrences", "exceptionOccurrences"];
 const NEWEST_FIRST = "lastModifiedDateTime desc";
 const BY_UID = /^iCalUId eq '((?:[^']|'')*)'$/;
-const BY_PROPERTY =
-	/^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/;
 
 const only = (query: URLSearchParams, covered: string[]) => {
 	for (const name of query.keys()) {
@@ -128,15 +126,6 @@ export class Graph {
 			return list(
 				this.#calendarsOf(account).map((one) =>
 					selected(one.resource(), query),
-				),
-			);
-		}
-		if (operation === "GET events") {
-			only(query, ["$filter", "$select", "$top", "$skip"]);
-			const events = this.#calendarsOf(account).flatMap((one) => one.list());
-			return list(
-				this.#filtered(events, query).map((event) =>
-					selected(readable(event, headers.prefer), query),
 				),
 			);
 		}
@@ -275,17 +264,8 @@ export class Graph {
 		const filter = query.get("$filter");
 		if (filter === null) return events;
 		const uid = filter.match(BY_UID)?.[1]?.replaceAll("''", "'");
-		if (uid !== undefined) return events.filter((one) => one.iCalUId === uid);
-		const [, id, value] = filter.match(BY_PROPERTY) ?? [];
-		if (id === undefined || value === undefined) {
-			throw notCovered(`filter ${filter}`);
-		}
-		return events.filter((event) =>
-			event.singleValueExtendedProperties?.some(
-				(one) =>
-					one.id === id && one.value.toLowerCase() === value.toLowerCase(),
-			),
-		);
+		if (uid === undefined) throw notCovered(`filter ${filter}`);
+		return events.filter((one) => one.iCalUId === uid);
 	}
 
 	#ordered(events: MicrosoftEvent[], query: URLSearchParams) {
@@ -356,8 +336,7 @@ const selected = (
 	const shown = Object.entries(resource).filter(([name]) =>
 		names
 			? name === "id" || names.includes(name)
-			: !ONLY_SELECTED.includes(name) &&
-				name !== "singleValueExtendedProperties",
+			: !ONLY_SELECTED.includes(name),
 	);
 	return {
 		...(changeKey && { "@odata.etag": `W/"${changeKey}"` }),
