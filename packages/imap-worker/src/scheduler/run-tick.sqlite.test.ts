@@ -80,6 +80,7 @@ const tick = async (
 		tickIntervalMs: TICK_INTERVAL_MS,
 		offlineIntervalMs: OFFLINE_INTERVAL_MS,
 		now: NOW,
+		mailboxService: { listNeverReadWithMail: async () => [] },
 		endLostChanges: async () => 0,
 		...options,
 	});
@@ -184,5 +185,34 @@ describe("a scheduler tick", () => {
 		assert.equal(result.notErased, 2);
 		assert.equal(result.lostChangesFailed, 1);
 		assert.ok(logs.some((line) => line.level === "error"));
+	});
+
+	it("goes on with an account whose mail is off and not gone yet, unless it can't be reached", async () => {
+		const syncedServices = [AccountService.Calendar];
+		const lastSyncAt = NOW - 60_000;
+		const busy = await account("busy", { syncedServices, lastSyncAt });
+		const done = await account("done", { syncedServices });
+		const refused = await account("refused", {
+			syncedServices,
+			lastError: "Invalid credentials",
+		});
+		const ended: string[] = [];
+
+		const { enqueued, result } = await tick({
+			mailboxService: {
+				listNeverReadWithMail: async (accountId) => {
+					assert.notEqual(accountId, refused.accountId);
+					return accountId === done.accountId ? [] : ["inbox"];
+				},
+			},
+			endLostChanges: async ({ accountId }) => {
+				ended.push(accountId);
+				return 0;
+			},
+		});
+
+		assert.deepEqual(enqueued, [busy.accountId]);
+		assert.deepEqual(ended, [busy.accountId]);
+		assert.equal(result.emptying, 1);
 	});
 });

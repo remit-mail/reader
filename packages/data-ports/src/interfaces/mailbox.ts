@@ -54,6 +54,14 @@ export interface IMailboxRepository {
 	 */
 	readAgain(accountId: string, from: "NewestDown" | "News"): Promise<void>;
 	/**
+	 * Put every folder of the account back to never read, also those that are `gone`. A
+	 * round that runs meanwhile can't undo it, as with {@link readAgain}. While the mail
+	 * of the account is off, this marks the folders that give up their mail.
+	 */
+	forgetPositions(accountId: string): Promise<void>;
+	/** The folders that were never read, or were put back to that, and hold mail. */
+	listNeverReadWithMail(accountId: string): Promise<string[]>;
+	/**
 	 * Move `initialSyncCompletedAt` of these folders up to `at`, as one conditional
 	 * write, for a sync round that counts them as done from its start. A folder
 	 * whose message sync has not finished keeps its own stamp. `updatedAt` stays as

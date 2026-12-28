@@ -678,7 +678,7 @@ model UpdateAccountInput {
   @doc("Enable/disable account")
   isActive?: boolean;
 
-  @doc("What the account is for: mail, a calendar or both. This replaces what it was. Refused when empty, for anything but `Mail` on an account that never signed in with a provider, and for a service that you gave no permission for at the provider. Signing in again in the app can add that one.")
+  @doc("What the account is for: mail, a calendar or both. This replaces what it was. Refused when empty, for anything but `Mail` on an account that never signed in with a provider, and for a service that you gave no permission for at the provider. Signing in again in the app can add that one. Without `Mail`, Remit stops fetching mail and lets go of its own copy of it, a part at a time. Everything stays on the mail server, and a change that still waits is sent there first. With `Mail` again, Remit reads the mail again. Remit keeps its copy, hidden, when it can't reach the mailbox: that is while `connectionState` isn't `authenticated` or `lastError` is set.")
   syncedServices?: AccountService[];
 
   @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it. Remit then stops fetching older mail, also while it still reads the account for the first time, and lets go of its own copy of it. Older mail stays on the mail server, and a larger number or 0 fetches it.")

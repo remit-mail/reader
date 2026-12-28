@@ -263,6 +263,48 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			assert.deepEqual(await repos.message.listAllByMailbox(mailboxId), []);
 		});
 
+		test("forgetting the positions tells which folders still hold mail, also one that is gone", async () => {
+			const listed = () => repos.mailbox.listNeverReadWithMail("account");
+			const read = await folder("Read");
+			const gone = await folder("Gone");
+			const empty = await folder("Empty");
+			for (const mailboxId of [read, gone, empty]) {
+				await repos.mailbox.update("account", mailboxId, {
+					uidNext: 9,
+					lastSyncUid: 1,
+					highWaterMarkUid: 8,
+					highestModseq: "7",
+				});
+			}
+			await mailIn(read, 1);
+			await mailIn(gone, 1);
+			const seen = await repos.mailbox.get("account", read);
+			await repos.mailbox.deleteOnceEmpty(
+				await repos.mailbox.get("account", gone),
+			);
+			const before = await listed();
+			assert.ok(![read, gone, empty].some((id) => before.includes(id)));
+
+			await repos.mailbox.forgetPositions("account");
+
+			assert.equal(
+				await repos.mailbox.savePosition(seen, { highWaterMarkUid: 9 }),
+				false,
+			);
+			const { uidNext, lastSyncUid, highWaterMarkUid, highestModseq } =
+				await repos.mailbox.get("account", read);
+			assert.deepEqual(
+				[uidNext, lastSyncUid, highWaterMarkUid, highestModseq],
+				[1, 0, 0, "0"],
+			);
+			assert.deepEqual(
+				(await listed())
+					.filter((id) => [read, gone, empty].includes(id))
+					.sort(),
+				[read, gone].sort(),
+			);
+		});
+
 		test("mail with a change that waits stays until that is done", async () => {
 			const mailboxId = await folder("Busy");
 			const target = await folder("Target");
