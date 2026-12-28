@@ -56,7 +56,10 @@ const PAGE_PLAN = [
 	"SEARCH mailbox USING INDEX mailbox_by_account_id (account_id=?)",
 	"SEARCH label_mailbox USING INDEX label_mailbox_by_label_id (label_id=?)",
 	"SEARCH message_label USING INDEX message_label_by_label_id (account_config_id=? AND label_id=?)",
-	"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
+	"USE TEMP B-TREE FOR ORDER BY",
+	"SEARCH thread_message USING COVERING INDEX thread_message_by_message_id (message_id=?)",
+	"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
+	"USE TEMP B-TREE FOR ORDER BY",
 	"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
 	"SEARCH message_flag_push USING INDEX message_flag_push_by_account_id (account_id=?)",
 	"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
@@ -489,7 +492,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				plan.filter(
 					(step) =>
 						/^(SCAN|SEARCH|USE TEMP B-TREE FOR ORDER BY)/.test(step) &&
-						!/^SCAN (json_each|label_folder|labelled|drizzle_union)\b/.test(
+						!/^SCAN (json_each|label_folder|labelled|applied|listed|met|drizzle_union|\(subquery-\d+\))/.test(
 							step,
 						),
 				),
