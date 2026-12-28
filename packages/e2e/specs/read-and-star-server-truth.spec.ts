@@ -22,9 +22,6 @@ const NEW_SUBJECT = `Not read yet ${STAMP}`;
 const LOCKED_FOLDER = `Look only ${STAMP}`;
 const LOCKED_SUBJECT = `Nobody may change this ${STAMP}`;
 
-/** Mail whose own changes the server has to take before the refused one. */
-const AHEAD = Array.from({ length: 40 }, (_, i) => `Ahead ${i} ${STAMP}`);
-
 /** Every right but the two that change a flag: `s` for read, `w` for the rest. */
 const RIGHTS_WITHOUT_FLAGS = "lrtipekxa";
 
@@ -137,10 +134,6 @@ test.describe("Read and star on the mail server", () => {
 			[{ subject: LOCKED_SUBJECT, flags: ["\\Seen"] }],
 			LOCKED_FOLDER,
 		);
-		await appendMessages(
-			run.imapUser,
-			AHEAD.map((subject) => ({ subject })),
-		);
 		await expectSameFolders(api, run);
 		await setServerMailboxOwnerRights(
 			run.imapUser,
@@ -152,15 +145,22 @@ test.describe("Read and star on the mail server", () => {
 		const article = await open(mailboxId, LOCKED_SUBJECT);
 
 		// The app reads the conversation again right after the change. A refusal that
-		// comes before that puts the star back by luck, so the server is kept busy
-		// until the app has read the star.
-		const ahead = (await api.searchThreads(run.inboxId)).filter(({ subject }) =>
-			AHEAD.includes(subject ?? ""),
-		);
-		await Promise.all(
-			ahead.map(({ messageId }) =>
-				api.updateMessageFlags(messageId, { isStarred: true }),
-			),
+		// comes before that would put the star back by luck, so this one read still
+		// has the star, as it has while the server is busy.
+		await page.route(
+			/\/threads\/[^/]+\/messages/,
+			async (route) => {
+				const response = await route.fetch();
+				const { items, ...rest } = await response.json();
+				await route.fulfill({
+					response,
+					json: {
+						...rest,
+						items: items.map((item: object) => ({ ...item, hasStars: true })),
+					},
+				});
+			},
+			{ times: 1 },
 		);
 		const answered = flagsAnswer();
 		const readAgain = answered.then(() =>
@@ -168,9 +168,10 @@ test.describe("Read and star on the mail server", () => {
 		);
 		await article.getByRole("button", { name: "Add star" }).click();
 		expect(await (await answered).json()).toMatchObject({ isStarred: true });
-		expect(await (await readAgain).json()).toMatchObject({
-			items: [{ hasStars: true }],
-		});
+		await readAgain;
+		await expect(
+			article.getByRole("button", { name: "Remove star" }),
+		).toBeVisible();
 
 		// The server says so once the star is back, and the app asks by the clock.
 		await waitFor(

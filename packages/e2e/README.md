@@ -145,9 +145,16 @@ npm run e2e:test
   ports the suite does. `stage/docker-compose.yml` opens those ports to the stage.
 - `src/outside.ts` lists the tests that stay on pull requests, and why.
 - The run removes the logins and the mail it made (`global-teardown.ts`).
-- It signs up and signs in more often than a person does. So that Remit needs higher
-  values for `BETTER_AUTH_RATE_LIMIT_SIGN_UP_MAX` and
-  `BETTER_AUTH_RATE_LIMIT_SIGN_IN_MAX` in its `.env`, such as 1000.
+- It signs up, signs in and opens the app more often than a person does. A limit counts
+  on until a minute passes without a request, so a whole run adds up. That Remit needs
+  these lines in its `.env`, and then `remit restart`:
+
+  ```
+  BETTER_AUTH_RATE_LIMIT_SIGN_UP_MAX=1000
+  BETTER_AUTH_RATE_LIMIT_SIGN_IN_MAX=1000
+  BETTER_AUTH_RATE_LIMIT_MAX=10000
+  BETTER_AUTH_RATE_LIMIT_TOKEN_MAX=10000
+  ```
 - `first-run.spec.ts` expects a provider in the wizard for a new account, so that Remit
   also needs the `GOOGLE_OAUTH_*` settings.
 - The log in GitHub is public. It says which test failed and at which line, and never

@@ -21,9 +21,9 @@ import {
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
 	advanceTo,
-	commitButton,
 	expectRunFinished,
 	pickFolder,
+	saveRule,
 	wizardStep,
 } from "../src/wizard.js";
 
@@ -107,7 +107,7 @@ test.describe("Filter made from a free-text search", () => {
 			await page.getByLabel("Rule name").fill(RULE_NAME);
 			await advanceTo(page, "Review");
 
-			await commitButton(page, "Save rule").click();
+			await saveRule(page, "Save rule");
 			await expectRunFinished(page, 180_000);
 		} finally {
 			await context.close();

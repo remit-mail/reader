@@ -41,10 +41,10 @@ import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
 	advanceTo,
 	barOrganize,
-	commitButton,
 	createFolderInPicker,
 	expectBlockedReason,
 	pickMatchDoor,
+	saveRule,
 	wizardContinue,
 	wizardStep,
 } from "../src/wizard.js";
@@ -67,6 +67,9 @@ const SELECTED = SUBJECTS.slice(0, 2);
 
 /** The one folder the create's confirmation poll re-reads. */
 const CREATED_MAILBOX = /\/mailboxes\/[^/?]+(\?.*)?$/;
+
+/** The pass over the mail already there, which the run screen follows. */
+const ORGANIZE_JOB = /\/organize\/(?!preview)[^/?]+$/;
 
 /** How many of those polls are held back, so the wait is observable. */
 const STALLED_POLLS = 3;
@@ -205,7 +208,17 @@ test.describe("Standing filter back-applies over existing mail", () => {
 			await page.getByLabel("Rule name").fill(RULE_NAME);
 			await advanceTo(page, "Review");
 
-			await commitButton(page, "Save rule").click();
+			// The first look at the pass is held back, so the screen that follows it is
+			// observable: a fast server can be done with it by then.
+			await page.route(
+				ORGANIZE_JOB,
+				async (route) => {
+					await new Promise((resolve) => setTimeout(resolve, 2_000));
+					await route.continue();
+				},
+				{ times: 1 },
+			);
+			await saveRule(page, "Save rule");
 
 			// The save enters the back-apply — the state the standing scope used to
 			// skip — rather than landing straight on a bare "Filter saved".

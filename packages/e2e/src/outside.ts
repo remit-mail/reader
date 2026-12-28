@@ -19,6 +19,10 @@ export const NOT_FROM_OUTSIDE = [
 	/mcp-connector\.spec/,
 	/metrics-not-public\.spec/,
 
+	// A rename that is still on its way when the next request arrives. From far away
+	// it is done by then.
+	/refuses a delete while the rename is still in flight/,
+
 	// A second mail server, or a send that gives up after one try.
 	/compose-send-refused\.spec/,
 	/compose-send-unreachable\.spec/,

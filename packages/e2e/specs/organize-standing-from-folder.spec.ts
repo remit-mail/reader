@@ -22,10 +22,10 @@ import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
 	advanceTo,
 	barOrganize,
-	commitButton,
 	expectRunFinished,
 	pickFolder,
 	pickMatchDoor,
+	saveRule,
 	wizardStep,
 } from "../src/wizard.js";
 
@@ -113,7 +113,7 @@ test.describe("Standing filter made outside the inbox", () => {
 			await page.getByLabel("Rule name").fill(RULE_NAME);
 			await advanceTo(page, "Review");
 
-			await commitButton(page, "Save rule").click();
+			await saveRule(page, "Save rule");
 			// The browser sends the move of the ticked mail itself, after the rule is
 			// saved, so it stays open until the run is finished.
 			await expectRunFinished(page, 180_000);
