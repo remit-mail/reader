@@ -526,10 +526,12 @@ const sendQueued = async (
 		{ outboxMessageId, to: outbox.toAddresses, subject: outbox.subject },
 		"Sending message via SMTP",
 	);
-	let result: SendResult;
-	try {
-		result = await sendMail(smtpConfig, message, content?.add, keepsClaim);
-	} catch (err) {
+	const result = await sendMail(
+		smtpConfig,
+		message,
+		content?.add,
+		keepsClaim,
+	).catch(async (err: unknown) => {
 		// The write that ended the claim says how the message stands, so this
 		// delivery has nothing to add and nothing to do again.
 		if (err instanceof ClaimLostError) {
@@ -537,7 +539,7 @@ const sendQueued = async (
 				{ outboxMessageId },
 				"The claim ended before the whole message was sent; stopped",
 			);
-			return;
+			return null;
 		}
 		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
 		// connect time) flips the account to reauth_required and ACKs.
@@ -567,7 +569,7 @@ const sendQueued = async (
 				}),
 			);
 			await settleClaim(settled);
-			return;
+			return null;
 		}
 		// Once the whole message is written the server may hold a copy.
 		if (err instanceof SmtpConnectionError) {
@@ -593,7 +595,7 @@ const sendQueued = async (
 				},
 				"SMTP connection failed; settling the row",
 			);
-			return;
+			return null;
 		}
 		// The claim could not be read, so the end of the message never went out.
 		await settleClaim({
@@ -604,8 +606,9 @@ const sendQueued = async (
 			{ outboxMessageId, error: String(err) },
 			"The claim could not be read before the end of the message; settling as failed",
 		);
-		return;
-	}
+		return null;
+	});
+	if (!result) return;
 
 	if (result.success) {
 		const accepted: AcceptedSend = {
