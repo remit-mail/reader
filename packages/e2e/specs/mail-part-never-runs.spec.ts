@@ -9,7 +9,6 @@
  */
 import type { BrowserContext, Page } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
-import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
 import { appendMessages } from "../src/imap.js";
 import { type RunState, readRunState } from "../src/state.js";
@@ -49,7 +48,7 @@ test.beforeAll(async () => {
 	const { bodyParts } = await api.describeMessageContent(messageId);
 	addresses = new Map(
 		bodyParts.map((part) => [
-			`${part.mediaType}/${part.mediaSubtype}`,
+			`${part.mediaType.toLowerCase()}/${part.mediaSubtype}`,
 			part.contentUrl,
 		]),
 	);
@@ -94,12 +93,14 @@ for (const { contentType } of PARTS) {
 		context,
 	}) => {
 		await app.goto("/");
-		const direct = new URL(addresses.get(contentType) ?? "", baseUrl);
+		const address = addresses.get(contentType);
+		if (!address) throw new Error(`The mail has no ${contentType} part`);
+		const direct = new URL(address);
 		const underApi = new URL(direct);
 		underApi.pathname = `/api${direct.pathname}`;
 
-		for (const address of [direct, underApi]) {
-			const { headers, status } = await fetch(address);
+		for (const url of [direct, underApi]) {
+			const { headers, status } = await fetch(url);
 			expect(status).toBe(200);
 			expect(headers.get("content-type")).toBe(contentType);
 			expect(headers.get("content-security-policy")).toMatch(/^sandbox; /);
@@ -107,7 +108,7 @@ for (const { contentType } of PARTS) {
 			expect(headers.get("x-content-type-options")).toBe("nosniff");
 			expect(headers.get("x-remit-partition")).toBeTruthy();
 			expect(headers.get("x-remit-build")).toBeTruthy();
-			expect(await ranFrom(context, app, address.href)).toBe(false);
+			expect(await ranFrom(context, app, url.href)).toBe(false);
 		}
 
 		const without = async (...names: string[]) => {
