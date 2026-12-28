@@ -97,7 +97,7 @@ export const subscribeEarlier = (
 	try {
 		const { changes } = database
 			.prepare(
-				"UPDATE calendar_collection SET source = 'Subscribed', subscription_url = ?, subscription_enabled = 1 WHERE calendar_id = ?",
+				"UPDATE calendar SET source = 'Subscribed', subscription_url = ?, subscription_enabled = 1 WHERE calendar_id = ?",
 			)
 			.run(subscriptionUrl, calendarId);
 		if (changes !== 1) throw new Error(`no stored calendar ${calendarId}`);
