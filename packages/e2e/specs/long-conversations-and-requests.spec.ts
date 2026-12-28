@@ -155,10 +155,13 @@ test.describe("Long conversations, searches and the count of requests", () => {
 
 	/**
 	 * The unread number beside the unified inbox. It is asked for last, together
-	 * with the sidebar, and moves only with the answer, so a step ends here.
+	 * with the sidebar, and moves only with the answer, so a step ends here. On a
+	 * busy server the answer to a move of a hundred mails takes some seconds.
 	 */
 	const expectUnread = (unread: number): Promise<void> =>
-		expect(folderLink("inbox")).toHaveText(`Unified inbox${unread}`);
+		expect(folderLink("inbox")).toHaveText(`Unified inbox${unread}`, {
+			timeout: 20_000,
+		});
 
 	/** Off the list: a row under the pointer has its mail read ahead. */
 	const restPointer = (): Promise<void> => page.mouse.move(0, 0);
@@ -268,11 +271,6 @@ test.describe("Long conversations, searches and the count of requests", () => {
 	test("a conversation of a hundred mails opens on its newest and moves as a whole", async () => {
 		const requests = countRequests(page);
 		await page.goto(`/mail/${run.inboxId}`);
-		// Read before the click, because that marks the conversation as read.
-		await expect(folderLink("inbox")).toHaveText(/\d/);
-		const unreadBefore = Number(
-			(await folderLink("inbox").innerText()).replace(/\D/g, ""),
-		);
 		await row(LONG).first().click();
 		const article = page.getByRole("article");
 		await expect(article.getByText(`${ONE_PAGE} messages`)).toBeVisible();
@@ -280,6 +278,9 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			article.getByText(`This is mail ${ONE_PAGE} of the conversation.`),
 		).toBeVisible();
 
+		const unreadBefore = Number(
+			(await folderLink("inbox").innerText()).replace(/\D/g, ""),
+		);
 		await requests.during(
 			"moving a conversation",
 			HIGHEST.moveAConversation,

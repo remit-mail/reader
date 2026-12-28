@@ -607,9 +607,6 @@ export const handleMessageMove = async (
 					);
 					return moveThenResync(
 						async () => {
-							// Selected again, because a session that already had the folder
-							// open answers "no messages" for a mail that arrived since.
-							await connection.openBox(sourceMailboxPath, false, true);
 							uid = await ownUidOf(
 								{ ctx, account, mailbox, connection },
 								message,

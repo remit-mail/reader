@@ -133,7 +133,9 @@ export const ownUidOf = async (
 	{ messageId, uid }: { messageId: string; uid: number },
 ): Promise<number> => {
 	const { connection, mailbox } = folder;
-	await connection.openBox(mailbox.fullPath, false);
+	// Selected again, because a session that already had the folder open answers
+	// "no messages" to a move of a mail that arrived since.
+	await connection.openBox(mailbox.fullPath, false, true);
 	const stray = await strayRowsAmong(folder, await rowsLike(folder, messageId));
 	const own = stray.find((row) => row.messageId === messageId);
 	if (!own) return uid;
