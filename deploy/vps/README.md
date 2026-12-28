@@ -424,21 +424,22 @@ in order:
 1. The manifest at `REMIT_UPDATE_MANIFEST_URL` is fetched and validated. A
    version at or below the running one is refused, as is a manifest naming
    images from outside its own registry.
-2. The release's own `remit` wrapper is fetched, stamped for this deployment
-   and put through `sh -n`, and the run continues in it under the same run id
-   and lock. The release's own rules stage and install its files, so a change
-   to the wrapper, compose file, `queues.json` or Caddy files lands in this
-   update rather than the next. If Docker or Podman is older than the release
-   needs, the update ends here, says which version it needs, and has touched
-   nothing. Every image is then pulled at the target version, and the release's
-   wrapper, compose file, `queues.json` and `caddy/` files are fetched with them.
-   The wrapper is stamped for this deployment and put through `sh -n`, the
-   compose file through `docker compose config`,
-   `queues.json` through the release's own `queue` image, and every Caddy mode
-   file through `caddy adapt` against the release's `routes.caddy`. A failure
-   here — a refused pull, a compose file this deployment's `.env` cannot
-   resolve, a `queues.json` the queue would not start on, a Caddy file that will
-   not load — has touched nothing and a retry is safe.
+2. The release's own `remit` wrapper is fetched, stamped for this deployment and
+   put through `sh -n`, and the run continues in it under the same run id and
+   lock. The release's own rules stage and install its files, so a change to the
+   wrapper, compose file, `queues.json` or Caddy files lands in this update
+   rather than the next. If Docker or Podman is older than the release needs,
+   the update ends here, says which version it needs, and has touched nothing.
+   The release's wrapper, compose file, `queues.json` and `caddy/` files are
+   then fetched, and every image that this compose file lists is pulled at the
+   target version, so a release can add or drop a service. The wrapper is
+   stamped for this deployment and put through `sh -n`, the compose file through
+   `docker compose config`, `queues.json` through the release's own `queue`
+   image, and every Caddy mode file through `caddy adapt` against the release's
+   `routes.caddy`. A failure here — a refused pull, a compose file this
+   deployment's `.env` cannot resolve, a `queues.json` the queue would not start
+   on, a Caddy file that will not load — has touched nothing and a retry is
+   safe.
 3. The wrapper, compose file, `queues.json` and Caddy files the deployment
    carries are copied aside.
 4. Every service stops, and the update goes on only when none is left running.
@@ -463,13 +464,15 @@ in order:
 9. On a pass the held-back services start and the update is done. Held back is
    what was running when the run began, so a service you had stopped stays
    stopped; on a box where nothing was running, or only what a failed rollback
-   or restart leaves up, it is the whole always-on stack. What an earlier update stopped
-   and never started again counts as running. `.remit-profiles-held` lists it
-   until everything is back, and `remit restart` reads that list too.
-   The updater is replaced last, which also starts one you had stopped. If only
-   that fails, the update stands and its outcome says to run `remit restart`.
-   A server that restarts in the middle of that comes back with the old updater.
-   After an update from the app, it then finishes the replacement itself.
+   or restart leaves up, it is the whole always-on stack. A service without a
+   container starts too, because the release added it or `.env` has just turned
+   it on. What an earlier update stopped and never started again counts as
+   running. `.remit-profiles-held` lists it until everything is back, and `remit
+   restart` reads that list too. The updater is replaced last, which also starts
+   one you had stopped. If only that fails, the update stands and its outcome
+   says to run `remit restart`. A server that restarts in the middle of that
+   comes back with the old updater. After an update from the app, it then
+   finishes the replacement itself.
 10. On a failure the databases, the wrapper, the compose file, `queues.json`, the
     Caddy files and the previous tag are restored, the gate runs again, and the
     outcome is `rolledBack`, or `rollbackFailed`.

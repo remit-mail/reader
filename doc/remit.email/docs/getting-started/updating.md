@@ -18,6 +18,8 @@ An update takes the instance offline while it runs. Once everything has stopped,
 
 A tab that was open during the update moves to the new version by itself, if the browser trusts the certificate of your server. A tab with a half-written mail waits until you close or send that mail. Over plain HTTP, or without that trust, reload the tab.
 
+On v0.13.1 up to v0.66.3, an update used to stop because the `apisix` image was missing. Updating works again: run `remit update` once more. Nothing else is needed.
+
 `remit status` reports the running version, the last check and the last update's outcome.
 
 That is all an operator needs day to day. The full sequence, the rollback mechanics and how to pin or hold back releases are in [operations: updating](../../operations/updating/).

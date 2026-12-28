@@ -923,8 +923,8 @@ EOF
 	if [ "$TLS_MODE" = "tunnel" ]; then
 		cat <<EOF
 
-  Tunnel      The agent holds the connection to the edge. '$remit status' says
-              whether it is up, '$remit logs tunnel' says why it is not, and
+  Tunnel      The agent connects to the edge by itself. '$remit status' says
+              whether it has, '$remit logs tunnel' says why it has not, and
               $HTTP_BIND reaches the app over SSH while it is down.
 EOF
 	fi

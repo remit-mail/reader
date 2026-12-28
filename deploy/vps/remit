@@ -587,6 +587,8 @@ set_var() {
 # only there to classify a failure,
 # and the pull's own exit status has to be carried out of the pipeline by hand
 # because the pipeline reports tee's.
+#
+# Takes the compose file whose images to pull.
 pull_images() {
 	_log=$(mktemp) || die "cannot create a temporary file for the pull log"
 	_status=$(mktemp) || die "cannot create a temporary file for the pull status"
@@ -595,7 +597,8 @@ pull_images() {
 	# cannot assign to this one.
 	{
 		_rc=0
-		compose pull 2>&1 || _rc=$?
+		docker compose --project-directory "$REMIT_DIR" -f "$1" \
+			--env-file "$REMIT_DIR/.env" pull 2>&1 || _rc=$?
 		printf '%s' "$_rc" >"$_status"
 	} | tee "$_log"
 	_code=$(cat "$_status" 2>/dev/null || printf 1)
@@ -2285,7 +2288,8 @@ stamp_wrapper() {
 	chmod +x "$1"
 }
 
-# Run in the pulling phase, beside the images. The stamped copies land on the
+# Run in the pulling phase, before the images: a release can add or drop a
+# service, so its own compose file says what to pull. The stamped copies land on the
 # updater's own volume, so a run interrupted between here and the install still
 # has them when it recovers, and the install itself is left with nothing to do
 # but rename. Whether the deployment directory can be written at all is settled
@@ -2303,12 +2307,16 @@ stage_host_files() {
 	done
 	stamp_wrapper "$_dest/remit" || return 1
 	validate_host_files "$_dest" || return 1
-	validate_queue_settings "$1" "$_dest" || return 1
-	validate_caddy_files "$1" "$_dest" || return 1
 	_shf_own=$(owner_mode_of "$REMIT_DIR/.env")
 	touch "$REMIT_DIR/.remit-update-probe" 2>/dev/null || return 1
 	restore_owner_mode "$REMIT_DIR/.remit-update-probe" "$_shf_own"
 	rm -f "$REMIT_DIR/.remit-update-probe"
+}
+
+# The half of the check that the release's own images do, so it comes after them.
+check_host_files() {
+	validate_queue_settings "$1" "$(host_files_dir "$1")/incoming" &&
+		validate_caddy_files "$1" "$(host_files_dir "$1")/incoming"
 }
 
 # The wrapper driving this run is the previous release's, and what it stages,
@@ -2912,7 +2920,9 @@ assert_bind_identity() {
 # names the always-on services; `backup` sits behind an inactive profile and is
 # only seen by `ps`, yet it must stop too — it is a stock alpine image under
 # `restart: unless-stopped` that opens the databases read-write every interval, a
-# collision during the restore.
+# collision during the restore. That pass goes by container, because Compose stops
+# no service that its file doesn't have, and install.sh puts the new file in place
+# before it updates.
 #
 # It succeeds only when nothing is left running: what comes next copies or
 # replaces the databases, or starts another version. A copy that a killed run
@@ -2925,10 +2935,10 @@ stop_everything() {
 		compose stop $_stopset || return 1
 	fi
 	_left=$(still_running) || return 1
-	if [ -n "$_left" ]; then
-		# shellcheck disable=SC2086 # a service list, split on purpose
-		compose stop $_left || return 1
-	fi
+	for _svc in $_left; do
+		docker ps -q --filter "label=com.docker.compose.project=$(compose_project)" \
+			--filter "label=com.docker.compose.service=$_svc" | xargs -r docker stop >/dev/null || return 1
+	done
 	_left=$(still_running) || return 1
 	[ -z "$_left" ]
 }
@@ -2976,14 +2986,16 @@ start_gate_set() {
 # fails with what is missing in HELD_DOWN, and the caller says what to do.
 #
 # A service that this version no longer has goes here and not sooner, because an
-# update that fails starts it again.
+# update that fails starts it again. One without a container starts here too: this
+# version added it, or .env turned it on. One that a person stopped has a container.
 HELD_DOWN=""
 
 start_held_back() {
 	if [ -z "$RUN_SERVICES" ]; then
 		return 0
 	fi
-	RUN_SERVICES=$(known_services "$RUN_SERVICES")
+	_new=$(services_not_in "$(all_services)" "$(compose ps -a --services 2>/dev/null | tr '\n' ' ')")
+	RUN_SERVICES=$(uniq_services "$(known_services "$RUN_SERVICES") $_new")
 	# shellcheck disable=SC2086 # the recorded service list, split on purpose
 	compose up -d --remove-orphans $RUN_SERVICES || true
 	HELD_DOWN=$(stopped_among "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")")
@@ -3298,18 +3310,26 @@ run_update() {
 	phase pulling "Downloading $_target." "remit logs"
 	REMIT_TAG=$_target
 	export REMIT_TAG
-	if ! (pull_images); then
-		abandon_run \
-			"$_target could not be downloaded, so nothing was changed and this instance is still running $RUN_FROM." \
-			"remit update"
-		return 1
-	fi
 
 	# The release's wrapper, compose file, queue settings and Caddy configuration
 	# come down with its images and on the same terms: a release that cannot be
 	# obtained whole is not installed, and failing here aborts having changed
 	# nothing.
 	if ! stage_host_files "$RUN_ID" "$_target"; then
+		abandon_run \
+			"$_target's deployment files could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
+			"remit update"
+		return 1
+	fi
+
+	if ! (pull_images "$(host_files_dir "$RUN_ID")/incoming/$(host_asset_local docker-compose.sqlite.yml)"); then
+		abandon_run \
+			"$_target could not be downloaded, so nothing was changed and this instance is still running $RUN_FROM." \
+			"remit update"
+		return 1
+	fi
+
+	if ! check_host_files "$RUN_ID"; then
 		abandon_run \
 			"$_target's deployment files could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
 			"remit update"
@@ -3545,7 +3565,7 @@ plain_update() {
 		REMIT_TAG=$_tag
 		export REMIT_TAG
 	fi
-	pull_images
+	pull_images "$REMIT_DIR/$COMPOSE_FILE"
 	if [ -n "$_tag" ]; then
 		set_var REMIT_TAG "$_tag"
 	fi

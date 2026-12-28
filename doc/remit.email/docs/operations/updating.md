@@ -16,12 +16,12 @@ Discovery is the manifest and nothing else. The default `REMIT_UPDATE_MANIFEST_U
 An update takes the instance offline while it runs; Caddy stays up and serves 502s. In order:
 
 1. The updater fetches and validates the manifest. It refuses a version at or below the running one, and a manifest naming images from outside its own registry. It also stops here, with everything still running, when the server's Docker or Podman is older than the new version needs.
-2. It pulls every image at the target version. A failure here has touched nothing.
+2. It fetches the new version's compose file and pulls every image listed there. A failure here has touched nothing.
 3. Every service stops, and the update goes on only when none is left running.
 4. It copies the databases, and then writes the new tag to `.env`. A host that reboots mid-update comes back on binaries that match the database.
 5. Only the queue, the migrator and the backend start, so the stack serves nothing and sends nothing between the copy and the verdict.
 6. The gate: migrations exited 0, every recreated service is healthy, and `/health` answers three times in a row, within 300 seconds.
-7. On a pass, the held-back services start. On a failure, the updater puts the databases and the earlier version back, and the gate runs again.
+7. On a pass, the held-back services start, with any service that the new version adds. On a failure, the updater puts the databases and the earlier version back, and the gate runs again.
 
 After an update that worked, only the images of the running version and of the one before it stay on the server. With a second Remit on the same server, every image stays.
 

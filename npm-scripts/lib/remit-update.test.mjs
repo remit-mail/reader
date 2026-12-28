@@ -84,7 +84,7 @@ const justNow = () => new Date().toISOString();
 const agedBy = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 
 const ALL_SERVICES =
-	"queue backend caddy web imap-worker smtp-worker account-worker";
+	"queue backend caddy web imap-worker smtp-worker account-worker scheduler doctor";
 
 // The always-on stack the shipped compose file declares — every service with no
 // `profiles:` key. The stand-in answers `config --services` from that file, so
@@ -3549,49 +3549,98 @@ describe("remit update — the images of older versions", () => {
 	}
 });
 
-describe("remit update — a release that no longer has a service", () => {
+describe("remit update — a release with other services than the one before", () => {
 	const image = (name, tag) => `ghcr.io/remit-mail/reader/${name}:${tag}`;
-	const updated = (scenario) => {
-		const box = sandbox({
-			scenario: { services: `${ALL_SERVICES} apisix`, ...scenario },
-		});
-		writeFileSync(
-			join(box.deployment, "docker-compose.sqlite.yml"),
-			readFileSync(COMPOSE, "utf8").replace(
-				/^services:$/m,
-				`services:\n  apisix:\n    image: ${image("apisix", "${REMIT_TAG:-latest}")}\n`,
-			),
+	const withService = (name) =>
+		readFileSync(COMPOSE, "utf8").replace(
+			/^services:$/m,
+			`services:\n  ${name}:\n    image: ${image(name, "${REMIT_TAG:-latest}")}\n`,
 		);
+	const updated = ({ installed, release, scenario, services = "" }) => {
+		const box = sandbox({
+			scenario: {
+				services: `${ALL_SERVICES} ${services}`,
+				...scenario,
+			},
+			releaseCompose: release,
+		});
+		if (installed) {
+			writeFileSync(
+				join(box.deployment, "docker-compose.sqlite.yml"),
+				installed,
+			);
+		}
 		const images = [image("apisix", "v1.0.0"), image("backend", "v1.0.0")];
 		writeFileSync(join(box.fake, "images"), `${images.join("\n")}\n`);
 		const result = box.run(["update"]);
 		assert.equal(result.status, 0, result.stderr);
-		return {
-			outcome: box.stateJson().run.outcome,
-			running: box.running().includes("apisix"),
-			container: existsSync(join(box.fake, "cid-apisix")),
+		const has = (name) => ({
+			running: box.running().includes(name),
+			container: existsSync(join(box.fake, `cid-${name}`)),
 			images: readFileSync(join(box.fake, "images"), "utf8")
 				.split("\n")
-				.filter((line) => line.endsWith(":v1.0.0")),
-		};
+				.filter((line) => line.startsWith(image(name, ""))),
+		});
+		return { outcome: box.stateJson().run.outcome, has, box };
 	};
 
-	it("leaves no container and no image of it", () => {
-		assert.deepEqual(updated({ probe: "ok" }), {
-			outcome: "succeeded",
+	it("leaves nothing of a service it dropped", () => {
+		const { outcome, has } = updated({
+			installed: withService("apisix"),
+			services: "apisix",
+			scenario: { probe: "ok" },
+		});
+		assert.equal(outcome, "succeeded");
+		assert.deepEqual(has("apisix"), {
 			running: false,
 			container: false,
-			images: [image("backend", "v1.0.0")],
+			images: [],
 		});
 	});
 
-	it("starts it again when the update goes back", () => {
-		assert.deepEqual(updated({ probe: "fail", probe2: "ok" }), {
-			outcome: "rolledBack",
+	it("starts the dropped service again when the update goes back", () => {
+		const { outcome, has } = updated({
+			installed: withService("apisix"),
+			services: "apisix",
+			scenario: { probe: "fail", probe2: "ok" },
+		});
+		assert.equal(outcome, "rolledBack");
+		assert.deepEqual(has("apisix"), {
 			running: true,
 			container: true,
-			images: [image("apisix", "v1.0.0"), image("backend", "v1.0.0")],
+			images: [image("apisix", "v1.0.0")],
 		});
+	});
+
+	it("stops a dropped service when the installer already replaced the compose file", () => {
+		const { outcome, has } = updated({
+			services: "apisix",
+			scenario: { probe: "ok" },
+		});
+		assert.equal(outcome, "succeeded");
+		assert.equal(has("apisix").container, false);
+	});
+
+	it("pulls and starts a service it added", () => {
+		const { outcome, has } = updated({
+			release: withService("added"),
+			scenario: { probe: "ok" },
+		});
+		assert.equal(outcome, "succeeded");
+		assert.deepEqual(has("added"), {
+			running: true,
+			container: true,
+			images: [image("added", "v1.5.0")],
+		});
+	});
+
+	it("starts the tunnel that .env has just turned on", () => {
+		const box = sandbox({
+			scenario: { probe: "ok" },
+			tlsMode: "tunnel",
+		});
+		assert.equal(box.run(["update"]).status, 0);
+		assert.ok(box.running().includes("tunnel"));
 	});
 });
 
@@ -4035,13 +4084,11 @@ describe("the backup sidecar", () => {
 	box.run(["update"]);
 	const lines = box.log().split("\n");
 
-	it("is stopped by name before the restore", () => {
-		const named = lines.findIndex(
-			(l) => l.startsWith("compose stop ") && l.includes("backup"),
-		);
+	it("is stopped before the restore", () => {
+		const stopped = lines.findIndex((l) => l.startsWith("stop cbackup"));
 		const restore = lines.indexOf("run restore");
-		assert.ok(named >= 0, "the backup sidecar was never stopped by name");
-		assert.ok(restore >= 0 && named < restore);
+		assert.ok(stopped >= 0, "the backup sidecar was never stopped");
+		assert.ok(restore >= 0 && stopped < restore);
 	});
 });
 

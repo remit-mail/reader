@@ -462,6 +462,12 @@ compose_cmd() {
 			esac
 		done
 		if [ -n "$_named" ]; then
+			for _s in $_named; do
+				if ! is_known_service "$_s"; then
+					printf 'no such service: %s\n' "$_s" >&2
+					exit 1
+				fi
+			done
 			if [ -f "$S/hang-stop" ]; then sleep 30; fi
 			_stores=$(val stop_stores "")
 			if [ -n "$_stores" ]; then
@@ -1251,7 +1257,18 @@ ps)
 	log "$*"
 	case " $* " in
 	*" {{.Image}} "*) printf '%s\n' "$(val used_images "")" | tr ' ' '\n' ;;
+	*com.docker.compose.service=*) cat "$S/cid-${*##*com.docker.compose.service=}" ;;
 	esac
+	;;
+stop)
+	log "$*"
+	shift
+	for _c in "$@"; do
+		case " $(val stop_leaves "") " in
+		*" $(svc_of "$_c") "*) ;;
+		*) rm -f "$S/up-$(svc_of "$_c")" ;;
+		esac
+	done
 	;;
 version)
 	log "$*"
