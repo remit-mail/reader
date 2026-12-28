@@ -44,7 +44,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
+import { union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -1098,33 +1098,19 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			})
 			.from(quarantineTable)
 			.where(eq(quarantineTable.accountConfigId, accountConfigId));
-		const warned = alias(messageTable, "warned");
-		const notAskedNow = this.db
+		const failedToday = this.db
 			.select({
 				mailboxId: syncWarningTable.mailboxId,
 				uidValidity: syncWarningTable.uidValidity,
 				uid: syncWarningTable.uid,
 			})
 			.from(syncWarningTable)
-			.innerJoin(
-				warned,
-				and(
-					eq(warned.mailboxId, syncWarningTable.mailboxId),
-					eq(warned.uid, syncWarningTable.uid),
-				),
-			)
 			.where(
 				and(
 					eq(syncWarningTable.accountConfigId, accountConfigId),
 					eq(syncWarningTable.stage, SyncWarningStage.Body),
 					gt(syncWarningTable.attempts, 0),
-					or(
-						gte(syncWarningTable.createdAt, before),
-						gte(
-							syncWarningTable.createdAt,
-							sql`${warned.createdAt} + ${lateAfterMs}`,
-						),
-					),
+					gte(syncWarningTable.createdAt, before),
 				),
 			);
 		// The CROSS JOIN keeps SQLite starting at the mail without a text. It would
@@ -1154,7 +1140,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(mailboxTable.cursorState, "normal"),
 					eq(mailboxTable.statusRefused, false),
 					sql`${uidOnServer} not in ${setAside}`,
-					sql`${uidOnServer} not in ${notAskedNow}`,
+					sql`${uidOnServer} not in ${failedToday}`,
 				),
 			)
 			.limit(limit);

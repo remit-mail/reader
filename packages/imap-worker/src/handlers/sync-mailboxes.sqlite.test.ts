@@ -860,7 +860,7 @@ describe("mail that stayed without its text", () => {
 		assert.equal((await runAll(world, await round(world))).length, 3);
 	});
 
-	it("is not asked for again when each delivery of that request died on it", async (t) => {
+	it("is left alone for a day when each delivery of that request died on it", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -894,11 +894,12 @@ describe("mail that stayed without its text", () => {
 			t.mock.timers.tick(61 * 60 * 1000);
 		}
 
-		t.mock.timers.tick(30 * DAY_MS);
 		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS);
+		assert.equal((await round(world)).length, 1);
 	});
 
-	it("is asked for once more when every job for it failed, and not again when that fails too", async (t) => {
+	it("is asked for once a day while every job for it fails", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -950,11 +951,11 @@ describe("mail that stayed without its text", () => {
 		t.mock.timers.tick(120_000);
 		assert.deepEqual(await round(world), []);
 		t.mock.timers.tick(DAY_MS);
-		await failJobs(await round(world));
-
-		assert.deepEqual(await round(world), []);
-		t.mock.timers.tick(30 * DAY_MS);
-		assert.deepEqual(await round(world), []);
+		for (let day = 0; day < 3; day++) {
+			await failJobs(await round(world));
+			assert.deepEqual(await round(world), []);
+			t.mock.timers.tick(DAY_MS + 1000);
+		}
 	});
 
 	it("is asked for once when its move was given back and the mail is gone", async (t) => {

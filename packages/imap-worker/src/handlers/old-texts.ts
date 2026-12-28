@@ -87,7 +87,8 @@ export const askForOldTexts = async (
 		messages: mails.map(({ messageId, uid }) => ({ messageId, uid })),
 		isOldMail: true,
 	};
-	// A warning that began this late says that the text was asked for once more.
+	// A text that failed is left alone for a day after its warning began. So the warning
+	// starts over with each request.
 	const lateBefore = Date.now() - TEXT_IS_LATE_AFTER_MS;
 	const late = mails.filter(({ createdAt }) => createdAt < lateBefore);
 	const ask = async (): Promise<void> => {

@@ -29,12 +29,21 @@ before(async () => {
 
 after(() => store.close());
 
-/** A batch of two mails, so a handful of mails takes several jobs. */
+/**
+ * A batch of two mails, so a handful of mails takes several jobs. One mail at a time,
+ * because the storage takes the file of a second one for a left-over once the clock of
+ * a test has moved on.
+ */
 const smallBatches = (w: World, client = w.client): ProcessContext => {
 	const ctx = w.ctx({ client });
 	return {
 		...ctx,
-		config: { ...ctx.config, bodyBatchSize: 2, headerBatchSize: 3 },
+		config: {
+			...ctx.config,
+			bodyBatchSize: 2,
+			bodyProcessConcurrency: 1,
+			headerBatchSize: 3,
+		},
 	};
 };
 
