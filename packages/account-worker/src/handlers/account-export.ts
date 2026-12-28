@@ -204,8 +204,9 @@ async function* filesOfCopy(
 	);
 	// An account with mail off can still hold mail: Remit is letting go of it, or keeps
 	// it because the mailbox can't be reached. It leaves that mailbox alone, also for a
-	// text that is missing. It does so too while it can't read the account. A password that the mail server refuses only shows
-	// in `syncPhase`, and a copy after the next good sync asks again.
+	// text that is missing. It does so too while it can't read the account. A password
+	// that the mail server refuses only shows in `syncPhase`, and a copy after the next
+	// good sync asks again.
 	const syncsMail = new Set(
 		accounts
 			.filter(
