@@ -21,6 +21,7 @@ import {
 import { createJsonLogger } from "@remit/logger";
 import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
+import { publicFetch } from "../public-fetch.js";
 import {
 	type CalendarSignIn,
 	requestCalendarRefresh,
@@ -422,6 +423,28 @@ describe("runCalendarRefresh", () => {
 		assert.equal(
 			(await stored(calendar)).subscriptionError,
 			"the feed is larger than 0.1 MB",
+		);
+	});
+
+	it("keeps the events of a calendar whose address is refused now, and says so on it", async () => {
+		const calendar = await subscribe("refused", "harbour");
+		await refreshCalendarSubscription(
+			client.calendarStore,
+			calendar,
+			1_000,
+			async () => new Response(FEED),
+		);
+
+		await runCalendarRefresh(client, lookBy("refused"), log, {
+			fetcher: (_url, init) => publicFetch("http://127.0.0.1/", init),
+		});
+
+		assert.deepEqual(await summariesOf(calendar), ["Ferry crossing"]);
+		const { subscriptionEnabled, subscriptionError } = await stored(calendar);
+		assert.equal(subscriptionEnabled, true);
+		assert.equal(
+			subscriptionError,
+			"this address can't be used, because a subscription needs an address on the public internet",
 		);
 	});
 

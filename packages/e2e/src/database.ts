@@ -1,8 +1,9 @@
 /**
- * A read-only look at the database of the deployment.
+ * A look at the database of the deployment.
  *
  * For what no public surface can show: what is still stored after its owner is
- * gone, and the copy that an import keeps of its file.
+ * gone, and the copy that an import keeps of its file. It writes one thing, a
+ * subscription that was made before its address was refused.
  */
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,9 +11,12 @@ import { databaseDir } from "./env.js";
 
 const DATABASES = ["app", "mail", "search"];
 
-const open = (file: string): DatabaseSync => {
+const open = (file: string, readOnly = true): DatabaseSync => {
 	if (!databaseDir) throw new Error("E2E_DATABASE_DIR is not set");
-	return new DatabaseSync(join(databaseDir, `${file}.db`), { readOnly: true });
+	return new DatabaseSync(join(databaseDir, `${file}.db`), {
+		readOnly,
+		timeout: 5_000,
+	});
 };
 
 const quoted = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -79,6 +83,24 @@ export const storedImport = (
 			document: JSON.parse(String(row.document)),
 			unresolvedRefs: JSON.parse(String(row.unresolved_refs)),
 		};
+	} finally {
+		database.close();
+	}
+};
+
+/** Makes a calendar one that somebody subscribed to earlier, with the events it has. */
+export const subscribeEarlier = (
+	calendarId: string,
+	subscriptionUrl: string,
+): void => {
+	const database = open("app", false);
+	try {
+		const { changes } = database
+			.prepare(
+				"UPDATE calendar SET source = 'Subscribed', subscription_url = ?, subscription_enabled = 1 WHERE calendar_id = ?",
+			)
+			.run(subscriptionUrl, calendarId);
+		if (changes !== 1) throw new Error(`no stored calendar ${calendarId}`);
 	} finally {
 		database.close();
 	}

@@ -16,6 +16,7 @@ import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
+import { publicFetch } from "../public-fetch.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { HandlerContext, OperationHandler } from "../types.js";
 import {
@@ -1066,6 +1067,26 @@ describe("a subscribed calendar", () => {
 				code: "subscription_unreachable",
 				message: "the calendar was not created: the feed answered HTTP 401",
 				details: { reason: "http_status", httpStatus: "401" },
+			},
+		});
+		assert.deepEqual(await account.collections(), []);
+	});
+
+	it("is not created from an address the server may not reach", async () => {
+		const account = anAccount();
+
+		const created = await subscribe(account, (_url, init) =>
+			publicFetch("http://127.0.0.1/", init),
+		);
+
+		assert.ok(!created.ok);
+		assert.deepEqual(badRequest(created.error), {
+			statusCode: 400,
+			body: {
+				code: "invalid_subscription_url",
+				message:
+					"the calendar was not created: this address can't be used, because a subscription needs an address on the public internet",
+				details: { reason: "address_refused" },
 			},
 		});
 		assert.deepEqual(await account.collections(), []);
