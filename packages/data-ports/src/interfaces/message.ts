@@ -23,10 +23,10 @@ import type {
  *
  * - `Gone`: the server showed the mail of this row, Remit erased it, and no other
  *   folder on the mail server holds it. Its labels and its invitations go too.
- * - `MayReturn`: it left its place, and another folder can still hold it. Sync
- *   then lists it again under the same id, so its labels and the answers to its
- *   invitations stay. An invitation nobody answered goes: reading the mail again
- *   brings it back.
+ * - `MayReturn`: it left its place and another folder can still hold it, or Remit lets
+ *   go of its copy. Sync can then list it again under the same id, so its labels and
+ *   the answers to its invitations stay. An invitation nobody answered goes: reading
+ *   the mail again brings it back.
  */
 export type RemovedMail = "Gone" | "MayReturn";
 
