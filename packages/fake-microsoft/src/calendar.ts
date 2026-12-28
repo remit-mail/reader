@@ -456,12 +456,16 @@ export class Calendar {
 		const own = fields.attendees?.find((guest) =>
 			sameAddress(addressOf(guest), owner),
 		);
+		const answer = own?.status?.response ?? "none";
 		const ofSeries = item.fields.start;
 		return {
 			responseStatus: {
 				response: isOrganizer
 					? "organizer"
-					: (own?.status?.response ?? "notResponded"),
+					: // https://learn.microsoft.com/en-us/graph/api/resources/responsestatus
+						answer === "none"
+						? "notResponded"
+						: answer,
 			},
 			...fields,
 			body: body && { contentType: "html", content: htmlOf(body.content) },
