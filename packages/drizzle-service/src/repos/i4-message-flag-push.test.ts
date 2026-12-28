@@ -51,7 +51,7 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		assert.equal(found, null);
 	});
 
-	test("put then find round-trips the marker, using the composite (messageId, flagName) key, defaulting state to pending", async () => {
+	test("put then find round-trips the marker, using the composite (messageId, flagName) key", async () => {
 		const input = seedInput();
 		await repo.put(input);
 
@@ -61,7 +61,6 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		assert.equal(found?.flagName, input.flagName);
 		assert.equal(found?.mailboxId, input.mailboxId);
 		assert.equal(found?.operation, "add");
-		assert.equal(found?.state, "pending");
 	});
 
 	test("a pending Seen marker and a pending Flagged marker on the SAME message coexist independently", async () => {

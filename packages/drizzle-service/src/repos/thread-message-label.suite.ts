@@ -48,7 +48,6 @@ export const threadMessageLabelSuite = (open: OpenMailStores): void => {
 					threadId: `t-${name}`,
 					messageId: name,
 					mailboxId: INBOX,
-					uid: sentDate,
 					referenceOrder: 0,
 					internalDate: sentDate,
 					sentDate,

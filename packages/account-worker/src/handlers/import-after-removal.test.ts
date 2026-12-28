@@ -102,7 +102,6 @@ const arrange = async (
 			threadId: "thread",
 			messageId,
 			mailboxId,
-			uid: 1,
 			referenceOrder: 0,
 			internalDate: 1,
 			sentDate: 1,

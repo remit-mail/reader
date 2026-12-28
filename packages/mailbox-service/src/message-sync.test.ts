@@ -287,7 +287,6 @@ describe("a message the database already holds, sighted in another folder", () =
 		assert.equal(row.uid, moved);
 		const thread = await threadOf(message.messageId);
 		assert.equal(thread.mailboxId, junk.mailboxId);
-		assert.equal(thread.uid, moved);
 		assert.deepEqual(result.syncedMessageIds, [message.messageId]);
 		assert.equal(
 			(await address("sales@pharma.example")).flags.junkOnly?.value,
@@ -360,7 +359,6 @@ describe("a message the database already holds, sighted in another folder", () =
 		assert.notEqual(copyId, message.messageId);
 		const listing = await threadOf(copyId);
 		assert.equal(listing.mailboxId, receipts.mailboxId);
-		assert.equal(listing.uid, filed);
 		assert.equal(
 			listing.threadId,
 			(await threadOf(message.messageId)).threadId,

@@ -16,7 +16,6 @@ import {
 	mailboxTable,
 	messageFlagPushTable,
 	messageFlagTable,
-	messagePlacementMoveTable,
 	messageTable,
 	outboxMessageTable,
 	quarantineTable,
@@ -45,7 +44,6 @@ const ENVELOPE_ID = "00000000-0000-4000-8000-000000000001";
 const ROOT_BODY_PART_ID = "00000000-0000-4000-8000-000000000002";
 const MESSAGE_FLAG_ID = "00000000-0000-4000-8000-000000000003";
 const BODY_PART_ID = "00000000-0000-4000-8000-000000000004";
-const OTHER_MAILBOX_ID = "mbx-cascade-2";
 const QUARANTINE_ID = "quarantine-cascade-1";
 
 describe("runDrizzleCascadeDelete", () => {
@@ -105,7 +103,6 @@ describe("runDrizzleCascadeDelete", () => {
 			envelopeId: ENVELOPE_ID,
 			rootBodyPartId: ROOT_BODY_PART_ID,
 			status: "active",
-			syncStatus: "synced",
 			category: "uncategorized",
 			createdAt: NOW,
 			updatedAt: NOW,
@@ -144,7 +141,6 @@ describe("runDrizzleCascadeDelete", () => {
 			threadId: "thread-1",
 			messageId: MESSAGE_ID,
 			mailboxId: MAILBOX_ID,
-			uid: 1,
 			referenceOrder: 0,
 			internalDate: NOW,
 			sentDate: NOW,
@@ -204,16 +200,6 @@ describe("runDrizzleCascadeDelete", () => {
 			createdAt: NOW,
 			updatedAt: NOW,
 		});
-		await db.insert(messagePlacementMoveTable).values({
-			messageId: MESSAGE_ID,
-			accountId: ACCOUNT_ID,
-			accountConfigId: ACCOUNT_CONFIG_ID,
-			sourceMailboxId: MAILBOX_ID,
-			destinationMailboxId: OTHER_MAILBOX_ID,
-			state: "pending",
-			createdAt: NOW,
-			updatedAt: NOW,
-		});
 		await db.insert(messageFlagPushTable).values([
 			{
 				messageId: MESSAGE_ID,
@@ -222,7 +208,6 @@ describe("runDrizzleCascadeDelete", () => {
 				accountConfigId: ACCOUNT_CONFIG_ID,
 				mailboxId: MAILBOX_ID,
 				operation: "add",
-				state: "pending",
 				createdAt: NOW,
 				updatedAt: NOW,
 			},
@@ -233,7 +218,6 @@ describe("runDrizzleCascadeDelete", () => {
 				accountConfigId: ACCOUNT_CONFIG_ID,
 				mailboxId: MAILBOX_ID,
 				operation: "remove",
-				state: "pending",
 				createdAt: NOW,
 				updatedAt: NOW,
 			},
@@ -401,15 +385,6 @@ describe("runDrizzleCascadeDelete", () => {
 					.select()
 					.from(accountTable)
 					.where(eq(accountTable.accountId, ACCOUNT_ID))
-			).length,
-			0,
-		);
-		assert.equal(
-			(
-				await db
-					.select()
-					.from(messagePlacementMoveTable)
-					.where(eq(messagePlacementMoveTable.messageId, MESSAGE_ID))
 			).length,
 			0,
 		);

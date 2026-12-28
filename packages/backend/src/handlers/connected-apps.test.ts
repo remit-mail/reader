@@ -37,7 +37,6 @@ const call = (
 				email: `${person}@remit.test`,
 			}),
 			operator: async () => false,
-			peopleDirectory: async () => null,
 			connectedApps: async () => connectedApps,
 		},
 		"connected-apps-test",

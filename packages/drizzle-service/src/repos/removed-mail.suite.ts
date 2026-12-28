@@ -77,7 +77,6 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				threadId: randomId(),
 				messageId,
 				mailboxId,
-				uid,
 				referenceOrder: 0,
 				internalDate: 1,
 				sentDate: 1,

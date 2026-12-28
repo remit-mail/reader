@@ -218,7 +218,6 @@ export const seedMessage = async (
 		threadId: messageId,
 		messageId,
 		mailboxId: message.mailboxId,
-		uid: message.uid,
 		referenceOrder: 0,
 		internalDate: message.internalDate,
 		sentDate: message.internalDate,

@@ -194,10 +194,7 @@ impl From<DescribeMessageResponse> for Found {
             line: format!("  {}  {from}  {subject}\n", moment(envelope.date)),
             subject,
             link: visible(message.link.as_deref().unwrap_or(&message.message_id.0)),
-            is_going: matches!(
-                message.status,
-                MessageStatus::Deleting | MessageStatus::Deleted
-            ),
+            is_going: message.status == MessageStatus::Deleting,
             id: message.message_id.0,
             folder: message.mailbox_id,
         }

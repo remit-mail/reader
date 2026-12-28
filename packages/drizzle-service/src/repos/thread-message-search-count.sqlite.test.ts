@@ -30,11 +30,11 @@ const MAILS = 2400;
 const seed = async (db: Parameters<typeof sharedDatabases>[0]["db"]) => {
 	const mails = sql`with recursive n(i) as (select 1 union all select i + 1 from n where i < ${MAILS})`;
 	const row = (id: string, folder: ReturnType<typeof sql>) => sql`
-		select ${sql.raw(id)}, ${ACCOUNT}, 'thread' || (i / 2), 'message' || i, ${folder}, i, 0, i * 500, i * 500, i % 3 = 0, i % 4 = 0, 'none', i % 5 = 0, i % 11 = 0,
+		select ${sql.raw(id)}, ${ACCOUNT}, 'thread' || (i / 2), 'message' || i, ${folder}, 0, i * 500, i * 500, i % 3 = 0, i % 4 = 0, 'none', i % 5 = 0, i % 11 = 0,
 			case i % 3 when 0 then 'personal' when 1 then 'social' else 'uncategorized' end,
 			'sender' || (i % 7) || '@example.com', 'every edition' || iif(i % 13 = 0, ' rare', ''), 0, 0
 		from n`;
-	const insert = sql`insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, uid, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_email, subject, created_at, updated_at)`;
+	const insert = sql`insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_email, subject, created_at, updated_at)`;
 	await db.run(
 		sql`${mails} ${insert} ${row("'row' || i", sql`iif(i % 4 = 0, 'archive', 'inbox')`)}`,
 	);

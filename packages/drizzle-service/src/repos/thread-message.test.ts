@@ -38,7 +38,6 @@ function makeInput(
 		threadId: uuid(),
 		messageId: uuid(),
 		mailboxId,
-		uid: 1,
 		referenceOrder: 0,
 		internalDate: now,
 		sentDate: now,
@@ -434,8 +433,8 @@ describe("DrizzleThreadMessageRepository.searchByDate", () => {
 			await messages.create({
 				messageId: input.messageId,
 				mailboxId,
-				uid: input.uid,
-				sequenceNumber: input.uid,
+				uid: 1,
+				sequenceNumber: 1,
 				rfc822Size: 1,
 				internalDate: input.internalDate,
 			});

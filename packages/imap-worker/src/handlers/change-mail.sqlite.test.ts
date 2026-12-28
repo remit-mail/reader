@@ -691,8 +691,22 @@ describe("the update", () => {
 		database.close();
 	};
 
+	/** Two columns that a later migration drops. */
+	const addOldColumns = () => {
+		const database = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		database.exec(`
+			ALTER TABLE message ADD COLUMN original_uid integer;
+			ALTER TABLE message ADD COLUMN sync_status text DEFAULT 'synced' NOT NULL;
+		`);
+		database.close();
+	};
+
 	it("makes each move that waited, and no erase", async () => {
 		const s = await setup();
+		addOldColumns();
 		const { w, inbox, archive, projects, trash } = s;
 		const { accountId } = w.account;
 		const gone = await w.folder("Gone");

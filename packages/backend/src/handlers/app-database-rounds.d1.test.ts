@@ -105,7 +105,6 @@ describe("what a request asks the app database, on D1", () => {
 			threadId,
 			messageId,
 			mailboxId,
-			uid: 1,
 			referenceOrder: 0,
 			internalDate: NOW,
 			sentDate: NOW,

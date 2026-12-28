@@ -191,7 +191,6 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				threadId: base36uuid(),
 				messageId,
 				mailboxId,
-				uid: 1,
 				referenceOrder: 0,
 				internalDate: NOW,
 				sentDate: NOW,

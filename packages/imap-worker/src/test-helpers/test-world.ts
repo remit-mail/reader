@@ -457,7 +457,6 @@ const createWorld = async (
 			await client.threadMessage.findAllByMessageId(accountConfigId, messageId)
 		).map((tm) => ({
 			mailboxId: tm.mailboxId,
-			uid: tm.uid,
 			isDeleted: tm.isDeleted,
 		}));
 

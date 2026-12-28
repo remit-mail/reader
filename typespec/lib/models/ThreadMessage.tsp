@@ -154,11 +154,6 @@ model ThreadMessage {
   @visibility(Lifecycle.Read)
   mailboxId: UUID;
 
-  @doc("IMAP UID within mailbox")
-  @visibility(Lifecycle.Read)
-  @minValue(1)
-  uid: int64;
-
   @doc("RFC 2822 Message-ID header value (without angle brackets)")
   @visibility(Lifecycle.Read)
   messageIdHeader?: string;

@@ -103,7 +103,6 @@ describe("createSqliteCascadeDeleter", () => {
 			envelopeId: ENVELOPE_ID,
 			rootBodyPartId: ROOT_BODY_PART_ID,
 			status: "active",
-			syncStatus: "synced",
 			category: "uncategorized",
 			createdAt: NOW,
 			updatedAt: NOW,
