@@ -26,8 +26,12 @@ export const MAIN_CALENDAR = "main";
 const PAGE_SIZE = "100";
 /** The most that Microsoft gives on one page. */
 const IDS_PER_PAGE = "1000";
-/** https://learn.microsoft.com/en-us/graph/throttling-limits#outlook-service-limits */
-const REQUESTS_AT_A_TIME = 4;
+/**
+ * Microsoft allows four for a mailbox. One stays free for a save, which goes on
+ * beside a read:
+ * https://learn.microsoft.com/en-us/graph/throttling-limits#outlook-service-limits
+ */
+const REQUESTS_AT_A_TIME = 3;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 

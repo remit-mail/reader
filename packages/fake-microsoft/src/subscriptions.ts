@@ -27,8 +27,6 @@ const refused = (message: string) =>
 export class Subscriptions {
 	readonly sent: ChangeReport[] = [];
 	readonly calls = new Calls();
-	/** How many of the next reports get lost. */
-	toLose = 0;
 	#all: Subscription[] = [];
 
 	constructor(readonly now: () => number) {}
@@ -154,11 +152,6 @@ export class Subscriptions {
 			outcome: "Sending",
 		};
 		this.sent.push(report);
-		if (this.toLose > 0) {
-			this.toLose -= 1;
-			report.outcome = "Lost";
-			return;
-		}
 		const resource = `Users/${account}/Events/${eventId}`;
 		const { outcome } = await this.calls.post(new URL(one.notificationUrl), {
 			headers: { "content-type": "application/json; charset=utf-8" },

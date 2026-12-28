@@ -3,6 +3,7 @@ import {
 	CANCELLED_DATE_PARAMETER,
 	isResolvableZone,
 	momentProperty,
+	onlyEvent,
 	PROVIDER_EVENT_PROPERTY,
 	PROVIDER_GUEST_PARAMETER,
 	plainText,
@@ -207,17 +208,6 @@ const readEvent = (event: ICAL.Component): GoogleEvent => {
 		recurrence: recurrence.length > 0 ? recurrence : undefined,
 		attendees: guests.length > 0 ? guests : undefined,
 	});
-};
-
-const onlyEvent = (icalData: string): ICAL.Component => {
-	const events = new ICAL.Component(ICAL.parse(icalData)).getAllSubcomponents(
-		"vevent",
-	);
-	const [event] = events;
-	if (!event || events.length > 1) {
-		throw new Error(`one part has one VEVENT, and this has ${events.length}`);
-	}
-	return event;
 };
 
 /** One part of an event, as remit stores it. */

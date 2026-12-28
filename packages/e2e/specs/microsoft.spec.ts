@@ -20,6 +20,8 @@ const signIn = async (page: Page): Promise<void> => {
 	await page.getByRole("button", { name: "Add account" }).first().click();
 	await page.getByRole("button", { name: /^Microsoft/ }).click();
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
+	await page.getByRole("checkbox", { name: "Mail", exact: true }).check();
+	await page.getByRole("checkbox", { name: "Calendar", exact: true }).check();
 	// The list of steps has an entry with the same words.
 	await page
 		.getByRole("button", { name: "Sign in with Microsoft", exact: true })

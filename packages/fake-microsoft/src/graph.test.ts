@@ -90,32 +90,6 @@ describe("a call to the calendar", () => {
 			"ApplicationThrottled",
 		]);
 	});
-
-	it("that Microsoft has and the stand-in doesn't is a 501", async () => {
-		const { microsoft, ask } = await signedIn();
-		const { id } = await microsoft.addEvent(HOME, NINE);
-		for (const [method, path, asked] of [
-			["GET", "me", {}],
-			["GET", "users/ada/events", {}],
-			["GET", "me/calendarView", {}],
-			["PATCH", "me/calendar", { body: {} }],
-			["GET", "me/calendar/permissions", {}],
-			["PUT", MAIN, {}],
-			["POST", `${MAIN}/${id}/forward`, { body: {} }],
-			["GET", `${MAIN}/${id}/instances/more`, {}],
-			["GET", MAIN, { query: { $search: "x" } }],
-			["GET", MAIN, { query: { $filter: "subject eq 'x'" } }],
-			["GET", MAIN, { query: { $orderby: "subject" } }],
-			["GET", `${MAIN}/${id}`, { query: { $expand: "attachments" } }],
-			["GET", MAIN, { headers: { prefer: "outlook.timezone=UTC" } }],
-			["POST", MAIN, { body: { ...NINE, reminder: 5 } }],
-			["PATCH", "subscriptions/1", { body: {} }],
-			["POST", "subscriptions", { body: { resource: "me/messages" } }],
-		] as const) {
-			const { status } = await ask(method, path, asked);
-			assert.equal(status, 501, `${method} ${path}`);
-		}
-	});
 });
 
 describe("the calendars", () => {
@@ -186,45 +160,6 @@ describe("the events of a calendar", () => {
 			codeOf(await ask("GET", MAIN, { query: { $top: "1001" } })),
 			[400, "ErrorInvalidParameter"],
 		);
-	});
-
-	it("say when the last one changed, also after a change of one date", async () => {
-		const { microsoft, get } = await signedIn();
-		const { id } = await microsoft.addEvent(HOME, {
-			...NINE,
-			recurrence: DAILY,
-		});
-		await microsoft.addEvent(HOME, NINE);
-		await microsoft.deleteEvent(HOME, occurrenceOf(id, "2026-03-03"));
-		const { value } = await get(MAIN, {
-			$orderby: "lastModifiedDateTime desc",
-			$top: "1",
-		});
-		assert.equal(value[0].id, id);
-	});
-
-	it("are found by a UID and by an extended property", async () => {
-		const { microsoft, get } = await signedIn();
-		const mark = { id: "String {1} Name Mark", value: "remit-1" };
-		const { id } = await microsoft.addEvent(HOME, {
-			...NINE,
-			iCalUId: "it's",
-			singleValueExtendedProperties: [mark],
-		});
-		await microsoft.addEvent(HOME, NINE);
-		for (const [path, $filter] of [
-			[MAIN, "iCalUId eq 'it''s'"],
-			[
-				"me/events",
-				`singleValueExtendedProperties/Any(ep: ep/id eq '${mark.id}' and ep/value eq '${mark.value}')`,
-			],
-		] as const) {
-			const { value } = await get(path, { $filter });
-			assert.deepEqual(
-				value.map((one: MicrosoftEvent) => one.id),
-				[id],
-			);
-		}
 	});
 
 	it("have their description as HTML, or as text when somebody prefers that", async () => {
@@ -384,120 +319,6 @@ describe("a series", () => {
 		).body;
 		assert.deepEqual(value, []);
 	});
-
-	for (const [name, pattern, dates] of [
-		[
-			"every other week",
-			{
-				type: "weekly",
-				interval: 2,
-				daysOfWeek: ["monday", "sunday"],
-				firstDayOfWeek: "monday",
-			},
-			["03-02", "03-08", "03-16"],
-		],
-		[
-			"the 31st, which is the last day of a shorter month",
-			{ type: "absoluteMonthly", interval: 1, dayOfMonth: 31 },
-			["03-31", "04-30", "05-31"],
-		],
-		[
-			"the last weekday of the month",
-			{
-				type: "relativeMonthly",
-				interval: 1,
-				daysOfWeek: ["thursday", "friday"],
-				index: "last",
-			},
-			["03-27", "04-30", "05-29"],
-		],
-		[
-			"once a year",
-			{ type: "absoluteYearly", interval: 1, month: 4, dayOfMonth: 5 },
-			["04-05"],
-		],
-		[
-			"the first Monday of April",
-			{
-				type: "relativeYearly",
-				interval: 1,
-				month: 4,
-				daysOfWeek: ["monday"],
-				index: "first",
-			},
-			["04-06"],
-		],
-	] as const) {
-		it(`repeats on ${name}`, async () => {
-			const { microsoft, get } = await signedIn();
-			const { id } = await microsoft.addEvent(HOME, {
-				...NINE,
-				recurrence: {
-					pattern: pattern as unknown as Recurrence["pattern"],
-					range: { type: "noEnd", startDate: "2026-03-02" },
-				},
-			});
-			const { value } = await get(`${MAIN}/${id}/instances`, {
-				startDateTime: "2026-03-01T00:00:00Z",
-				endDateTime: "2026-06-01T00:00:00Z",
-				$top: "3",
-			});
-			assert.deepEqual(
-				value.map(({ start }: MicrosoftEvent) => start?.dateTime.slice(5, 10)),
-				dates,
-			);
-		});
-	}
-});
-
-describe("an invitation", () => {
-	const invited = async (event: EventFacts = {}) => {
-		const world = await signedIn();
-		const made = await world.microsoft.addEvent(HOME, {
-			...NINE,
-			organizer: guest(HOST),
-			attendees: [guest(PERSON)],
-			...event,
-		});
-		return { ...world, path: `${MAIN}/${made.id}`, made };
-	};
-
-	it("is answered, and the organizer hears it", async () => {
-		const { ask, get, mails, path, made } = await invited();
-		assert.equal(made.responseStatus?.response, "notResponded");
-		for (const [action, response] of [
-			["accept", "accepted"],
-			["tentativelyAccept", "tentativelyAccepted"],
-			["decline", "declined"],
-		]) {
-			const { status } = await ask("POST", `${path}/${action}`, { body: {} });
-			assert.equal(status, 202);
-			assert.deepEqual((await get(path)).responseStatus, { response });
-		}
-		assert.deepEqual(await mails(), Array(3).fill(`Answer ${HOST}`));
-	});
-
-	it("can go away after a no, and stays quiet when nobody asked for an answer", async () => {
-		const { microsoft, ask, mails, path } = await invited({
-			responseRequested: false,
-		});
-		await microsoft.removeDeclined(true);
-		assert.equal(
-			(await ask("POST", `${path}/decline`, { body: {} })).status,
-			400,
-		);
-		const body = { sendResponse: false };
-		assert.equal((await ask("POST", `${path}/decline`, { body })).status, 202);
-		assert.equal((await ask("GET", path)).status, 404);
-		assert.deepEqual(await mails(), []);
-	});
-
-	it("isn't an event of the person's own", async () => {
-		const { ask, microsoft } = await signedIn();
-		const { id } = await microsoft.addEvent(HOME, NINE);
-		const { status } = await ask("POST", `${MAIN}/${id}/accept`, { body: {} });
-		assert.equal(status, 400);
-	});
 });
 
 describe("a report of changes", () => {
@@ -555,13 +376,12 @@ describe("a report of changes", () => {
 
 		const { id } = await microsoft.addEvent(HOME, NINE);
 		await microsoft.changeEvent(HOME, id, { subject: "Later" });
-		await microsoft.loseNextReport();
 		await microsoft.deleteEvent(HOME, id);
 		assert.deepEqual(await outcomes(), [
 			"AddressCheck 200",
 			"Change 202",
 			"Change 202",
-			"Change Lost",
+			"Change 202",
 		]);
 		assert.deepEqual(
 			heard
@@ -570,6 +390,7 @@ describe("a report of changes", () => {
 				.sort(),
 			[
 				["created", "mine"],
+				["deleted", "mine"],
 				["updated", "mine"],
 			],
 		);

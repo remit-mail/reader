@@ -28,30 +28,11 @@ export interface EventTime {
 	timeZone: string;
 }
 
-export type DayOfWeek =
-	| "sunday"
-	| "monday"
-	| "tuesday"
-	| "wednesday"
-	| "thursday"
-	| "friday"
-	| "saturday";
-
 export interface Recurrence {
 	pattern: {
-		type:
-			| "daily"
-			| "weekly"
-			| "absoluteMonthly"
-			| "relativeMonthly"
-			| "absoluteYearly"
-			| "relativeYearly";
+		/** The stand-in repeats `daily` only. */
+		type: string;
 		interval: number;
-		daysOfWeek?: DayOfWeek[];
-		firstDayOfWeek?: DayOfWeek;
-		dayOfMonth?: number;
-		month?: number;
-		index?: "first" | "second" | "third" | "fourth" | "last";
 	};
 	range: {
 		type: "endDate" | "noEnd" | "numbered";
@@ -187,7 +168,6 @@ export interface Controls extends SharedControls<SignInAnswer> {
 
 	/** Microsoft only calls `https` addresses. This sends those of one origin to a local server. */
 	routeReports(origin: string, to: string): void;
-	loseNextReport(times?: number): void;
 
 	messages(): GuestMessage[];
 	reports(): ChangeReport[];

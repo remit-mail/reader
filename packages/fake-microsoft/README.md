@@ -122,12 +122,16 @@ of them proves nothing about Microsoft, so check them with a real account.
   every calendar. A change of one date counts as a change of its series.
 - `me/events` finds events of every calendar by an extended property, and at once.
 - Another start or repeat of a series puts its changed and cancelled dates back.
-- A date on the 29th, 30th or 31st is on the last day of a month that is shorter.
 - The iCalendar UID of an invitation from elsewhere is its `iCalUId`.
 - Whether an event stays after a "no". `removeDeclined` does both.
 - Whether a whole day starts at midnight in UTC or in its own zone.
   `wholeDaysInTheirZone` does both.
+- A series that isn't daily gets a 501, so nothing here shows how Microsoft repeats one.
 - A second event with a `transactionId` that is known gets a 501, because nobody
   documents the answer.
-- Reports of `me/events` cover every calendar of the person, and end with the sign-in.
+- Reports of `me/events` cover the other calendars of the person's own too, and end with
+  the sign-in. For a calendar that somebody shares there are none, with
+  [the permission that Remit asks for](https://learn.microsoft.com/en-us/graph/outlook-get-shared-events-calendars).
+  The stand-in sends those all the same. In reality its changes come in when somebody
+  looks at the calendar.
 - The words of a refusal, and its code where the documentation has none.

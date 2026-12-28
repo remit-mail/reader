@@ -81,9 +81,6 @@ export class Microsoft extends StandIn<SignInAnswer> {
 		},
 		routeReports: (origin, to) =>
 			this.graph.subscriptions.calls.route(origin, to),
-		loseNextReport: (times = 1) => {
-			this.graph.subscriptions.toLose += times;
-		},
 		messages: () => this.graph.messages,
 		reports: () => this.graph.subscriptions.sent,
 	};

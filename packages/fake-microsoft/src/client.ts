@@ -32,7 +32,6 @@ export const connectFakeMicrosoft = (origin: string): FakeMicrosoft =>
 		removeDeclined: true,
 		wholeDaysInTheirZone: true,
 		routeReports: true,
-		loseNextReport: true,
 		messages: true,
 		reports: true,
 	});

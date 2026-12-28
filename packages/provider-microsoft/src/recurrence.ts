@@ -55,6 +55,8 @@ const codeOf = (name: string): string => {
  * The day after which a month can end. Microsoft moves a date to the last day of
  * a month that is shorter, and iCalendar leaves such a month out:
  * https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcical/7d3e3646-9f9b-4665-aca7-7f9260b74424
+ * Every month on the 29th or 30th, only February is shorter. ical.js has no rule
+ * for that: it doesn't count BYSETPOS over BYMONTHDAY. Remit leaves that date out.
  */
 const lastDayOf = (month = 0): number => (month === 2 ? 29 : 31);
 

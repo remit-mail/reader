@@ -2,6 +2,7 @@ import {
 	CALENDAR_PRODID,
 	civilInZone,
 	momentProperty,
+	onlyEvent,
 	plainText,
 	resolveTime,
 	serializeCalendar,
@@ -288,17 +289,6 @@ export interface EventValues
 	/** Dates that are left out. Microsoft has those apart from the event. */
 	leavesOutDates: boolean;
 }
-
-const onlyEvent = (icalData: string): ICAL.Component => {
-	const events = new ICAL.Component(ICAL.parse(icalData)).getAllSubcomponents(
-		"vevent",
-	);
-	const [event] = events;
-	if (!event || events.length > 1) {
-		throw new Error(`one part has one VEVENT, and this has ${events.length}`);
-	}
-	return event;
-};
 
 const readTime = (event: ICAL.Component, name: string): MicrosoftTime => {
 	const property = event.getFirstProperty(name);

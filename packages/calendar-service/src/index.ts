@@ -104,10 +104,12 @@ export {
 } from "./project.js";
 export {
 	CANCELLED_DATE_PARAMETER,
+	differing,
 	type EventPart,
 	keepEventDates,
 	type MergedEvent,
 	mergeEventParts,
+	onlyEvent,
 } from "./provider-event.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
