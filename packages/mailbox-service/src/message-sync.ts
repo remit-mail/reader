@@ -59,7 +59,7 @@ import {
 import { guardMailboxCursor, isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import { matchCursorRebuild, RebuildSide } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import { isReadAgain, type SyncChoice, type SyncLimit } from "./sync-limit.js";
+import { isReadAgain, listSince, type SyncChoice } from "./sync-limit.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
 	advanceChangeCursor,
@@ -83,7 +83,6 @@ import type {
 	ImapMessage,
 } from "./types.js";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const MESSAGE_SAVE_CONCURRENCY = 10;
 /** Few enough that this many messages at their bound fit in memory beside a full round. */
 const MESSAGES_PER_FETCH = 50;
@@ -215,10 +214,7 @@ interface SyncRound {
 	accountId: string;
 	accountConfigId: string;
 	roles: AccountFolderRoles;
-	/** The mail that the account reads, when it doesn't read all of it. */
-	wanted?: ReadonlySet<number>;
-	/** See {@link SyncChoice}. */
-	chosenAt?: number;
+	choice: SyncChoice;
 }
 
 type EnvelopedMessage = ImapMessage & { envelope: ImapEnvelope };
@@ -332,7 +328,7 @@ const highestOf = (uids: number[]): number =>
 
 /**
  * Where a full read of this folder begins. A folder that was never read has no
- * watermarks. With a limit it begins at its highest UID, or its older mail would
+ * watermarks. With a date it begins at its highest UID, or its older mail would
  * count as new.
  */
 const startOf = (
@@ -411,8 +407,8 @@ export class MessageSyncService {
 		 */
 		private messageFlagService?: IMessageFlagRepository,
 		/**
-		 * How far back the account reads its mail. Asked once a round has read its
-		 * folder. Without a limit, or when omitted, it reads all mail.
+		 * From when on the account reads its mail. Asked once a round has read its
+		 * folder. Without a date, or when omitted, it reads all mail.
 		 */
 		private readChoice: () => Promise<SyncChoice> = () => Promise.resolve({}),
 		/**
@@ -424,23 +420,26 @@ export class MessageSyncService {
 		this.log = logger ?? noopLogger;
 	}
 
-	/** The mail of the open folder that an account with this limit reads. */
+	/**
+	 * The mail of the open folder to read, for an account that doesn't read all of it.
+	 * See {@link listSince}: it can hold some mail from just before `from`.
+	 */
 	private async wantedUids(
-		limit: SyncLimit | undefined,
+		from: number | undefined,
 	): Promise<ReadonlySet<number> | undefined> {
-		if (!limit) return undefined;
-		return new Set(await this.connection.search([["SINCE", limit.askSince]]));
+		if (from === undefined) return undefined;
+		return new Set(await this.connection.search([["SINCE", listSince(from)]]));
 	}
 
-	/** With a limit the server also counts mail that Remit doesn't show. */
+	/** With a date the server also counts mail that Remit doesn't show. */
 	private unreadIn(
 		mailboxId: string,
 		status: ImapMailboxStatus,
-		limit: SyncLimit | undefined,
+		from: number | undefined,
 	): Promise<number> {
-		return limit
-			? this.messageService.countUnread(mailboxId)
-			: Promise.resolve(status.unseen);
+		return from === undefined
+			? Promise.resolve(status.unseen)
+			: this.messageService.countUnread(mailboxId);
 	}
 
 	/**
@@ -468,7 +467,8 @@ export class MessageSyncService {
 		batchSize = 50,
 	): Promise<SyncMessagesResult> {
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
-		const { limit, chosenAt } = await this.readChoice();
+		const choice = await this.readChoice();
+		const { from } = choice;
 		const mailboxPath = mailbox.fullPath;
 
 		// A mailbox whose cursor is already invalid (or a rebuild that crashed
@@ -477,7 +477,7 @@ export class MessageSyncService {
 		// variant of sync, not a special wipe path, so it runs here under the
 		// same mailbox lock the caller already holds.
 		if (isCursorRebuildNeeded(mailbox.cursorState)) {
-			return this.rebuildCursor(mailbox, accountId, limit);
+			return this.rebuildCursor(mailbox, accountId, from);
 		}
 
 		const connection = this.connection;
@@ -515,13 +515,12 @@ export class MessageSyncService {
 				status,
 				queueBodies,
 				batchSize,
-				limit,
-				chosenAt,
+				choice,
 			});
 		}
 
 		const allUids = await connection.search(["ALL"]);
-		const wanted = await this.wantedUids(limit);
+		const wanted = await this.wantedUids(from);
 		const { lastSyncUid, highWaterMarkUid } = startOf(mailbox, allUids, wanted);
 		const uids = selectUidsToSync(
 			allUids,
@@ -547,7 +546,7 @@ export class MessageSyncService {
 			// UIDVALIDITY axis, which is the one moment a mod-sequence watermark
 			// can be seeded without hiding unsynced history behind it. From the
 			// next round on, this mailbox takes the CHANGEDSINCE path above.
-			const unseenCount = await this.unreadIn(mailboxId, status, limit);
+			const unseenCount = await this.unreadIn(mailboxId, status, from);
 			const saved = await this.mailboxService.savePosition(mailbox, {
 				lastSyncUid,
 				highWaterMarkUid,
@@ -623,7 +622,7 @@ export class MessageSyncService {
 			accountConfigId,
 			applicable,
 			"Rewrite",
-			{ wanted, chosenAt },
+			choice,
 		);
 
 		const syncedMessageIds = syncedMessagesOf(outcomes).map((m) => m.messageId);
@@ -690,7 +689,7 @@ export class MessageSyncService {
 				(uid) => uid <= newHighWaterMark && uid >= newLastSyncUid,
 			),
 		);
-		const unseenCount = await this.unreadIn(mailboxId, status, limit);
+		const unseenCount = await this.unreadIn(mailboxId, status, from);
 		const saved = await this.mailboxService.savePosition(mailbox, {
 			lastSyncUid: newLastSyncUid,
 			highWaterMarkUid: newHighWaterMark,
@@ -752,7 +751,7 @@ export class MessageSyncService {
 
 	/**
 	 * The folder was moved on while this round read it, for example because a person
-	 * chose another number of months. The mail that was saved stays, and the next batch
+	 * chose another day. The mail that was saved stays, and the next batch
 	 * begins where the folder is now.
 	 */
 	private readAgainResult({
@@ -795,13 +794,13 @@ export class MessageSyncService {
 	 * watermarks are rebuilt, so a crash anywhere in between leaves the
 	 * mailbox paused rather than falling back to the stale axis.
 	 *
-	 * With a `limit` it reads back to the oldest row that is there, so older mail that
-	 * Remit still has gets its new UID. Only mail within the limit is left for sync.
+	 * With a date (`from`) it reads back to the oldest row that is there, so older mail that
+	 * Remit still has gets its new UID. Only mail from the date on is left for sync.
 	 */
 	private async rebuildCursor(
 		mailbox: MailboxItem,
 		accountId: string,
-		limit: SyncLimit | undefined,
+		from: number | undefined,
 	): Promise<SyncMessagesResult> {
 		const { mailboxId, fullPath: mailboxPath } = mailbox;
 
@@ -835,16 +834,13 @@ export class MessageSyncService {
 			continuationToken = page.continuationToken;
 		} while (continuationToken);
 
-		const wanted = await this.wantedUids(limit);
-		// A day more, because a server counts its days in a time zone of its own.
-		const readUids = limit
-			? await connection.search([
-					[
-						"SINCE",
-						new Date(Math.min(limit.askSince.getTime(), oldestRow - DAY_MS)),
-					],
-				])
-			: allUids;
+		const wanted = await this.wantedUids(from);
+		const readUids =
+			from === undefined
+				? allUids
+				: await connection.search([
+						["SINCE", listSince(Math.min(from, oldestRow))],
+					]);
 
 		const mails = new RebuildSide();
 		// The snapshot FETCH can drop a mail, and a UID nobody accounts for would be
@@ -907,7 +903,7 @@ export class MessageSyncService {
 			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
 			messageCount: status.messages,
-			unseenCount: await this.unreadIn(mailboxId, status, limit),
+			unseenCount: await this.unreadIn(mailboxId, status, from),
 			deletedCount: status.deletedCount,
 		});
 		if (!saved) return this.readAgainResult(mailbox);
@@ -956,8 +952,7 @@ export class MessageSyncService {
 		status: ImapMailboxStatus;
 		queueBodies: QueueBodies;
 		batchSize: number;
-		limit: SyncLimit | undefined;
-		chosenAt: number | undefined;
+		choice: SyncChoice;
 	}): Promise<SyncMessagesResult> {
 		const {
 			mailbox,
@@ -968,9 +963,9 @@ export class MessageSyncService {
 			status,
 			queueBodies,
 			batchSize,
-			limit,
-			chosenAt,
+			choice,
 		} = params;
+		const { from } = choice;
 		const mailboxId = mailbox.mailboxId;
 		const mailboxPath = mailbox.fullPath;
 
@@ -980,7 +975,7 @@ export class MessageSyncService {
 		// then dropped by position, without a lookup.
 		const changed = await connection.fetchChangedSince(cursor.modseq);
 
-		const wanted = await this.wantedUids(limit);
+		const wanted = await this.wantedUids(from);
 		const ordered = await this.withoutUnread(
 			mailbox,
 			dropAppliedPrefix(orderByModseq(changed.changes), cursor),
@@ -1027,7 +1022,7 @@ export class MessageSyncService {
 			accountConfigId,
 			applicable,
 			"FlagsOnly",
-			{ wanted, chosenAt },
+			choice,
 		);
 
 		const saveFailedUids = saveFailedUidsOf(outcomes);
@@ -1099,7 +1094,7 @@ export class MessageSyncService {
 			lastMessageSyncAt: Date.now(),
 			uidValidity: box.uidvalidity,
 			messageCount: status.messages,
-			unseenCount: await this.unreadIn(mailboxId, status, limit),
+			unseenCount: await this.unreadIn(mailboxId, status, from),
 			deletedCount: status.deletedCount,
 		});
 		if (!saved) return this.readAgainResult(mailbox);
@@ -1216,7 +1211,7 @@ export class MessageSyncService {
 		accountConfigId: string,
 		messages: EnvelopedMessage[],
 		known: "Rewrite" | "FlagsOnly",
-		choice: Pick<SyncRound, "wanted" | "chosenAt">,
+		choice: SyncChoice,
 	): Promise<{ outcomes: BatchOutcome[]; bodiesDownloaded: number }> {
 		const roles = await this.folderRolesFor(accountId, accountConfigId);
 		const { identities, bodiesDownloaded } = await identifySightings(
@@ -1236,7 +1231,7 @@ export class MessageSyncService {
 			messages.map(sightedMailOf),
 		);
 		if (messages.length > 0) await this.stopWhenRemoved();
-		const round = { mailbox, accountId, accountConfigId, roles, ...choice };
+		const round = { mailbox, accountId, accountConfigId, roles, choice };
 		const outcomes = await pMap(
 			messages,
 			(msg) =>
@@ -1278,7 +1273,7 @@ export class MessageSyncService {
 	 * the text.
 	 */
 	private async fileNewMail(
-		{ mailbox, accountId, accountConfigId, chosenAt }: SyncRound,
+		{ mailbox, accountId, accountConfigId, choice }: SyncRound,
 		stored: { messageId: string; msg: EnvelopedMessage }[],
 	): Promise<void> {
 		const { filterConfig } = this;
@@ -1286,7 +1281,7 @@ export class MessageSyncService {
 		const { mailboxId, createdAt, highWaterMarkUid } = mailbox;
 		const folder = {
 			createdAt,
-			readAgainFrom: chosenAt,
+			readAgainFrom: choice.chosenAt,
 			newFromUid: highWaterMarkUid > 0 ? highWaterMarkUid + 1 : undefined,
 		};
 		const arrived = stored.flatMap(({ messageId, msg }) => {
@@ -1356,7 +1351,7 @@ export class MessageSyncService {
 		const roles = await this.folderRolesFor(accountId, accountConfigId);
 		await this.stopWhenRemoved();
 		const outcome = await this.applySighting(
-			{ mailbox, accountId, accountConfigId, roles },
+			{ mailbox, accountId, accountConfigId, roles, choice: {} },
 			msg,
 			{ kind: "Moved", row },
 			"Rewrite",
@@ -1454,8 +1449,9 @@ export class MessageSyncService {
 				return landed(messageId, applied !== "Elsewhere");
 			}
 			case "NewMail":
-				// Older mail that Remit doesn't have, moved into this folder.
-				if (round.wanted?.has(uid) === false) return done;
+				// Older mail that Remit doesn't have: moved into this folder, or from just
+				// before the date.
+				if (internalDate < (round.choice.from ?? 0)) return done;
 				return landed(
 					identity.messageId,
 					await this.saveMessage(round, msg, identity.messageId, {

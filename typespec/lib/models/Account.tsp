@@ -317,10 +317,9 @@ model Account {
 // API Response Models
 // ============================================
 
-@doc("How much mail an account syncs: 0 for all of it, 1 to 600 for the mail of the last months.")
-@minValue(0)
-@maxValue(600)
-scalar SyncMonths extends int32;
+@doc("From which day on an account syncs its mail: the first moment of that day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty for all mail.")
+@pattern("^(\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$")
+scalar SyncFrom extends string;
 
 @doc("Sync trigger response")
 model SyncTriggerResponse {
@@ -505,8 +504,8 @@ model AccountResponse {
   @doc("Per-account appointment of each canonical role (Inbox, Drafts, Sent, Archive, Junk, Trash, All, Flagged) to at most one mailbox (RFC 032 exclusive-folder-appointment, issue #976). Always carries one entry per CanonicalMailboxRole member; an entry's `mailboxId` is a persisted user choice when set, or a server-proposed detection result when the user hasn't appointed that role yet. Write with PUT /accounts/{accountId}/folder-roles/{role}.")
   folderAppointments: FolderAppointment[];
 
-  @doc("How many months of mail this account syncs. 0 is all of it. With a limit, the unread number of a folder counts the mail in Remit, and its total stays that of the mail server.")
-  syncMonths: SyncMonths;
+  @doc("From which day on this account syncs its mail, by the time the mail server received it: the first moment of that day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty for all mail. The day is the date as written here. With a day, the unread number of a folder counts the mail in Remit, and its total stays that of the mail server. Always there, but an older server answers without it, so a newer client doesn't count on it.")
+  syncFrom?: SyncFrom;
 
   @doc("The sign-in with a provider. Absent when the account never signed in with one.")
   signIn?: AccountSignIn;
@@ -624,8 +623,8 @@ model CreateAccountInput {
   @secret
   smtpPassword?: string;
 
-  @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it, and so is leaving it out. Older mail stays on the mail server.")
-  syncMonths?: SyncMonths;
+  @doc("Sync only the mail that the mail server received from this day on: the first moment of the day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty is all mail, and so is leaving it out. Older mail stays on the mail server.")
+  syncFrom?: SyncFrom;
 }
 
 @doc("Input for updating an existing account")
@@ -681,8 +680,8 @@ model UpdateAccountInput {
   @doc("What the account is for: mail, a calendar or both. This replaces what it was. Refused when empty, for anything but `Mail` on an account that never signed in with a provider, and for a service that you gave no permission for at the provider. Signing in again in the app can add that one. Without `Mail`, Remit stops fetching mail and lets go of its own copy of it, a part at a time. Everything stays on the mail server, and a change that still waits is sent there first. With `Mail` again, Remit reads the mail again. Remit keeps its copy, hidden, when it can't reach the mailbox: that is while `connectionState` isn't `authenticated` or `lastError` is set.")
   syncedServices?: AccountService[];
 
-  @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it. Remit then stops fetching older mail, also while it still reads the account for the first time, and lets go of its own copy of it. Older mail stays on the mail server, and a larger number or 0 fetches it.")
-  syncMonths?: SyncMonths;
+  @doc("Sync only the mail that the mail server received from this day on: the first moment of the day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty is all mail. Remit then stops fetching older mail, also while it still reads the account for the first time, and lets go of its own copy of it. Older mail stays on the mail server, and an earlier day or all mail fetches it.")
+  syncFrom?: SyncFrom;
 
   @doc("Plain text email signature")
   signaturePlainText?: string;

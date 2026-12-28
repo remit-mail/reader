@@ -86,16 +86,22 @@ const accountSync = (w: World) => {
 	return syncMailboxes(event, smallBatches(w));
 };
 
+const ALL_MAIL = "";
+
+/** The day so many days ago, in a time zone an hour before UTC. */
+const daysAgo = (days: number): string =>
+	`${new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10)}T00:00:00+01:00`;
+
 /** What the settings page does. */
-const choose = async (w: World, syncMonths: number): Promise<void> => {
+const choose = async (w: World, syncFrom: string): Promise<void> => {
 	const { accountId, accountConfigId } = w.account;
 	const answer = await handlers.AccountDetailOperations_updateAccount(
 		{
-			request: { params: { accountId }, requestBody: { syncMonths } },
+			request: { params: { accountId }, requestBody: { syncFrom } },
 		} as never,
 		{ client: w.client, identity: { accountConfigId } } as never,
 	);
-	assert.equal((answer as { syncMonths: number }).syncMonths, syncMonths);
+	assert.equal((answer as { syncFrom: string }).syncFrom, syncFrom);
 };
 
 let sent = 0;
@@ -191,7 +197,7 @@ for (const condstore of [true, false]) {
 			assert.deepEqual(listed, [...mails.older.slice(-2), ...mails.newer]);
 			assert.deepEqual(await uidsWithText(w, inbox), []);
 
-			await choose(w, 3);
+			await choose(w, daysAgo(90));
 			await runJobs(w);
 
 			assert.deepEqual(await uidsIn(w, inbox), mails.newer);
@@ -202,7 +208,7 @@ for (const condstore of [true, false]) {
 			await accountSync(w);
 			assert.equal(await runJobs(w), 0, "a folder is read for ever");
 
-			await choose(w, 0);
+			await choose(w, ALL_MAIL);
 			await runJobs(w);
 
 			for (const [folder, { older, newer }] of [
@@ -219,7 +225,7 @@ for (const condstore of [true, false]) {
 	});
 }
 
-describe("a limit saved while the job for old mail stands still", () => {
+describe("a date saved while the job for old mail stands still", () => {
 	for (const job of ["got lost", "was stopped"]) {
 		it(`lets only newer mail get its text, to the last one, when the job ${job}`, async (t) => {
 			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -240,7 +246,7 @@ describe("a limit saved while the job for old mail stands still", () => {
 			await accountSync(w);
 			await listAll();
 			assert.deepEqual(await uidsIn(w, inbox), [...older, ...newer]);
-			await choose(w, 3);
+			await choose(w, daysAgo(90));
 			await listAll();
 			assert.deepEqual(await uidsIn(w, inbox), newer);
 			assert.deepEqual(await uidsWithText(w, inbox), []);
@@ -260,7 +266,7 @@ describe("a limit saved while the job for old mail stands still", () => {
 	}
 });
 
-describe("a limit saved while mail is off", () => {
+describe("a date saved while mail is off", () => {
 	it("counts once mail goes on", async () => {
 		const w = await store.world();
 		const { accountId } = w.account;
@@ -273,7 +279,7 @@ describe("a limit saved while mail is off", () => {
 			syncedServices: [AccountService.Calendar],
 		});
 		const asked = w.imap.log.length;
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		await runJobs(w);
 		assert.equal(w.imap.log.length, asked);
 		assert.deepEqual(await uidsWithText(w, inbox), []);
@@ -288,10 +294,10 @@ describe("a limit saved while mail is off", () => {
 	});
 });
 
-describe("an account with a limit from the start", () => {
+describe("an account with a date from the start", () => {
 	it("never fetches an older mail, also when somebody marks it elsewhere", async () => {
 		const w = await store.world();
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		w.queue.sent.length = 0;
 		const inbox = await w.folder("INBOX");
 		const { older, newer } = deliverMails(w, "INBOX", 4, 2);
@@ -319,7 +325,7 @@ describe("an account with a limit from the start", () => {
 
 	it("shows how many of the mails in Remit are unread", async () => {
 		const w = await store.world();
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		const inbox = await w.folder("INBOX");
 		const { newer } = deliverMails(w, "INBOX", 4, 3);
 		await runJobs(w);
@@ -333,11 +339,183 @@ describe("an account with a limit from the start", () => {
 	});
 });
 
+describe("mail around the first moment of the chosen day", () => {
+	const DAY = "2026-03-10T00:00:00-08:00";
+	const START = Date.parse(DAY);
+	const HOUR_MS = DAY_MS / 24;
+	const deliverAt = (w: World, path: string, at: number) =>
+		deliver(w, path, Date.now() - at);
+
+	for (const condstore of [true, false]) {
+		for (const zoneHours of [-12, 0, 14]) {
+			it(`is there from that moment on, and stays or stays away, on a server at UTC${zoneHours} ${condstore ? "with" : "without"} a change counter`, async (t) => {
+				t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+				const w = await store.world();
+				Object.assign(w.imap, { condstore, zoneHours });
+				const inbox = await w.folder("INBOX");
+				const before = [-40, -20, -1, -1 / 3600].map((hours) =>
+					deliverAt(w, "INBOX", START + hours * HOUR_MS),
+				);
+				const from = [0, 1, 20, 40].map((hours) =>
+					deliverAt(w, "INBOX", START + hours * HOUR_MS),
+				);
+				const isStill = async (uids: number[]) => {
+					assert.deepEqual(await uidsWithText(w, inbox), uids);
+					t.mock.timers.tick(DAY_MS);
+					w.imap.store("INBOX", before, ["\\Flagged"]);
+					await accountSync(w);
+					await runJobs(w);
+					await accountSync(w);
+					assert.equal(await runJobs(w), 0);
+					assert.deepEqual(await uidsWithText(w, inbox), uids);
+				};
+
+				await choose(w, DAY);
+				await runJobs(w);
+				await isStill(from);
+
+				await choose(w, ALL_MAIL);
+				await runJobs(w);
+				await isStill([...before, ...from]);
+
+				await choose(w, DAY);
+				await runJobs(w);
+				await isStill(from);
+			});
+		}
+	}
+
+	it("keeps its folder from being deleted when it is just too early", async () => {
+		const w = await store.world();
+		await choose(w, DAY);
+		await w.folder("INBOX");
+		const work = await w.folder("Work");
+		const early = deliverAt(w, "Work", START - HOUR_MS);
+		const shown = deliverAt(w, "Work", START);
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, work), [shown]);
+		// It came in after the last round.
+		const arrived = deliver(w, "Work", 0);
+
+		await w.client.mailboxQueue.deleteMailbox(
+			work.mailboxId,
+			w.account.accountId,
+			{ permanent: true },
+		);
+		const job = w.queued().at(-1) as unknown as MailboxManagementEvent;
+		await processMailboxManagement(job, w.ctx(), 1, async () => 3);
+
+		const { syncFailureReason } = await folderNow(w, work);
+		assert.match(syncFailureReason, /1 older message that Remit/);
+		assert.deepEqual(w.imap.uids("Work"), [early, shown, arrived]);
+	});
+});
+
+describe("the update of an account that had a number of months", () => {
+	const chosenBefore = (w: World, months: number) => {
+		const { accountConfigId, accountId } = w.account;
+		return w.client.accountSetting.upsert({
+			accountConfigId,
+			name: `AccountSyncMonths#${accountId}`,
+			value: { kind: "Number", value: months },
+		});
+	};
+	const update = () =>
+		store.runMigration("app", "20261228073328_sync_from_a_date");
+	const shown = async (w: World) =>
+		(
+			(await handlers.AccountDetailOperations_updateAccount(
+				{
+					request: {
+						params: { accountId: w.account.accountId },
+						requestBody: { displayName: "Mine" },
+					},
+				} as never,
+				{
+					client: w.client,
+					identity: { accountConfigId: w.account.accountConfigId },
+				} as never,
+			)) as { syncFrom: string }
+		).syncFrom;
+
+	it("takes nothing away and fetches nothing again", async (t) => {
+		t.mock.timers.enable({
+			apis: ["Date"],
+			now: Date.parse("2026-12-28T09:00:00Z"),
+		});
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		deliver(w, "INBOX", 2 * YEAR_MS);
+		// The first day of the account, for somebody far to the east and far to the west.
+		const firstDay = [
+			"2025-12-28T00:00:00+13:00",
+			"2025-12-28T23:59:59-11:00",
+		].map((at) => deliver(w, "INBOX", Date.now() - Date.parse(at)));
+		const newer = deliver(w, "INBOX", 0);
+		await choose(w, "2025-12-27T00:00:00Z");
+		await runJobs(w);
+		assert.deepEqual(await uidsWithText(w, inbox), [...firstDay, newer]);
+		await chosenBefore(w, 12);
+		const before = await rowsIn(w, inbox);
+		w.imap.log.length = 0;
+
+		update();
+
+		assert.equal(await shown(w), "2025-12-28T00:00:00+14:00");
+		await accountSync(w);
+		assert.equal(await runJobs(w), 0);
+		assert.deepEqual(await rowsIn(w, inbox), before);
+		assert.deepEqual(w.imap.commands("FETCH"), []);
+		assert.deepEqual(w.imap.commands("BODY"), []);
+
+		// The self-hosted update reads the folders once more, for mail that had aged out.
+		await w.client.mailbox.readAgain(w.account.accountId, "NewestDown");
+		await accountSync(w);
+		await runJobs(w);
+		assert.deepEqual(await rowsIn(w, inbox), before);
+		assert.deepEqual(w.imap.commands("BODY"), []);
+
+		// The same day in the time zone of the person.
+		await choose(w, "2025-12-28T00:00:00+13:00");
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), [...firstDay, newer]);
+	});
+
+	it("leaves mail that comes back where it is, and files new mail", async (t) => {
+		// The migration takes the time of the database, and no test can set that.
+		const now = Date.now();
+		const chosenAt = now - 90 * DAY_MS;
+		t.mock.timers.enable({ apis: ["Date"], now: chosenAt });
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await fileInto(w, "Invoice", await w.folder("Receipts"));
+		t.mock.timers.setTime(now);
+		const agedOut = deliver(w, "INBOX", 70 * DAY_MS, "Invoice");
+		const known = deliver(w, "INBOX", 0);
+		await choose(w, daysAgo(31));
+		await runJobs(w);
+		assert.deepEqual(await uidsIn(w, inbox), [known]);
+		t.mock.timers.setTime(chosenAt);
+		await chosenBefore(w, 1);
+		t.mock.timers.setTime(now);
+		deliver(w, "INBOX", 0, "Invoice");
+
+		update();
+		await w.client.mailbox.readAgain(w.account.accountId, "NewestDown");
+		await accountSync(w);
+		await runJobs(w);
+		await w.runChanges();
+
+		assert.deepEqual(await uidsIn(w, inbox), [agedOut, known]);
+		assert.deepEqual(w.imap.uids("INBOX"), [agedOut, known]);
+	});
+});
+
 describe("a choice while a batch runs", () => {
 	it("isn't undone by the position of that batch", async () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		const { older, newer } = deliverMails(w, "INBOX", 5, 2);
 		await accountSync(w);
 		let isChosen = false;
@@ -348,7 +526,7 @@ describe("a choice while a batch runs", () => {
 				) => {
 					if (!isChosen) {
 						isChosen = true;
-						await choose(w, 0);
+						await choose(w, ALL_MAIL);
 					}
 					return w.client.mailbox.savePosition(...write);
 				},
@@ -379,7 +557,7 @@ describe("new mail that waits when somebody chooses", () => {
 		// Remit can't reach the server for some days.
 		t.mock.timers.tick(3 * DAY_MS);
 
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		await runJobs(w);
 		assert.deepEqual(await uidsWithText(w, inbox), [known, waiting]);
 		await w.runChanges();
@@ -390,22 +568,22 @@ describe("new mail that waits when somebody chooses", () => {
 	});
 });
 
-describe("mail that a longer limit brings in", () => {
+describe("mail that an earlier date brings in", () => {
 	it("gets its text and labels, and stays where it is and unread", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const receipts = await w.folder("Receipts");
 		const labelId = await fileInto(w, "Invoice", receipts);
-		await choose(w, 3);
 		// A rule only looks at mail that is newer than the rule.
 		t.mock.timers.tick(DAY_MS);
 		const old = deliver(w, "INBOX", 0, "Invoice");
 		t.mock.timers.tick(YEAR_MS);
+		await choose(w, daysAgo(90));
 		await runJobs(w);
 		assert.deepEqual(await uidsIn(w, inbox), []);
 
-		await choose(w, 24);
+		await choose(w, daysAgo(730));
 		const arrived = deliver(w, "INBOX", -1000, "Invoice");
 		await runJobs(w);
 		assert.deepEqual(await uidsWithText(w, inbox), [old, arrived]);
@@ -456,7 +634,7 @@ describe("older mail that Remit still has, because a star waits", () => {
 		await runJob(w);
 		while ((await rowsIn(w, inbox)).length === 0) await runJob(w);
 		await star(w, (await rowsIn(w, inbox)).slice(0, 2));
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		await runJobs(w);
 		assert.deepEqual(await uidsIn(w, inbox), [...older.slice(-2), ...newer]);
 		return { w, inbox, archive, older, newer };
@@ -536,7 +714,7 @@ describe("letting go of the copy of older mail", () => {
 			);
 		assert.equal(await hasFile(), true);
 
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		await runJobs(w);
 
 		assert.deepEqual(await uidsIn(w, inbox), mails.newer);
@@ -546,7 +724,7 @@ describe("letting go of the copy of older mail", () => {
 		await accountSync(w);
 		assert.equal(await runJobs(w), 0);
 
-		await choose(w, 0);
+		await choose(w, ALL_MAIL);
 		await runJobs(w);
 
 		const ids = (rows: { messageId: string }[]) =>
@@ -576,7 +754,7 @@ describe("letting go of the copy of older mail", () => {
 		});
 		await w.client.trash.erase(accountId, [erased.messageId]);
 
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		await runJobs(w);
 		assert.deepEqual(await uidsIn(w, inbox), [
 			...mails.older.slice(0, 3),
@@ -598,21 +776,17 @@ describe("letting go of the copy of older mail", () => {
 		assert.ok(w.imap.messages("INBOX")[0]?.flags.includes("\\Flagged"));
 	});
 
-	it("takes mail that got too old, when nothing else is new in its folder", async (t) => {
+	it("never takes mail because time goes by", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-		const { w, inbox } = await arrange(0, 3);
-		await choose(w, 1);
-		await runJobs(w);
-		assert.equal((await rowsIn(w, inbox)).length, 3);
-
-		t.mock.timers.tick(40 * DAY_MS);
-		await accountSync(w);
+		const { w, inbox, mails } = await arrange(0, 3);
+		await choose(w, daysAgo(30));
 		await runJobs(w);
 
-		assert.deepEqual(await uidsIn(w, inbox), []);
+		t.mock.timers.tick(2 * YEAR_MS);
 		await accountSync(w);
 		assert.equal(await runJobs(w), 0);
-		assertOnlyRead(w);
+
+		assert.deepEqual(await uidsWithText(w, inbox), mails.newer);
 	});
 
 	it("goes on in another job when there is more", async () => {
@@ -631,7 +805,7 @@ describe("letting go of the copy of older mail", () => {
 			},
 		});
 		const ctx = smallBatches(w, { ...w.client, message });
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		while (isFirst) await runJob(w, ctx);
 		assert.equal((await rowsIn(w, inbox)).length, 4);
 		assert.equal(
@@ -656,14 +830,14 @@ describe("letting go of the copy of older mail", () => {
 				value: async (...ask: Parameters<IMessageRepository["letGo"]>) => {
 					if (!isChosen) {
 						isChosen = true;
-						await choose(w, 0);
+						await choose(w, ALL_MAIL);
 					}
 					return w.client.message.letGo(...ask);
 				},
 			},
 		});
 		const ctx = smallBatches(w, { ...w.client, message });
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		while (!isChosen) await runJob(w, ctx);
 		assert.deepEqual(await uidsIn(w, inbox), mails.newer);
 
@@ -679,7 +853,7 @@ describe("letting go of the copy of older mail", () => {
 describe("older mail that Remit doesn't show", () => {
 	const arrange = async (path: string, specialUse?: "Trash") => {
 		const w = await store.world();
-		await choose(w, 3);
+		await choose(w, daysAgo(90));
 		await w.folder("INBOX");
 		const folder = await w.folder(path, { specialUse });
 		const mails = deliverMails(w, path, 2, 1);

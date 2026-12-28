@@ -56,13 +56,13 @@ export const askForOldTexts = async (
 		return;
 	}
 	const { accountConfigId } = account;
-	const { limit } = await readSyncChoice(client.accountSetting, account);
+	const { from } = await readSyncChoice(client.accountSetting, account);
 	const missing = await client.message.listWithoutText(
 		{ accountConfigId, accountId },
 		{
 			lateAfterMs: TEXT_IS_LATE_AFTER_MS,
 			ownJobLostAfterMs: TEXT_JOB_LOST_SECONDS * 1000,
-			gotSince: limit?.tooOldBefore,
+			gotSince: from,
 			limit: config.bodyBatchSize,
 		},
 	);

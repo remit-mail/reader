@@ -8,6 +8,7 @@ import {
 	composeSettingName,
 	splitSettingName,
 } from "@remit/data-ports/account-settings";
+import { AccountSettingName } from "@remit/domain-enums";
 
 /**
  * RFC 032 Tier 1: the per-account display name and mute flag, and the
@@ -25,7 +26,7 @@ const ACCOUNT_OVERRIDE_NAMES = {
 	displayName: "AccountDisplayName",
 	muted: "AccountMuted",
 	composeLanguages: "AccountComposeLanguages",
-	syncMonths: "AccountSyncMonths",
+	syncFrom: AccountSettingName.AccountSyncFrom,
 } as const;
 
 const MAILBOX_OVERRIDE_NAMES = {
@@ -37,7 +38,7 @@ export interface AccountOverrides {
 	displayName?: string;
 	muted?: MutedFlag;
 	composeLanguages?: string[];
-	syncMonths?: number;
+	syncFrom?: string;
 }
 
 export interface MailboxOverrides {
@@ -60,12 +61,6 @@ const mutedValueOf = (item: AccountSettingItem): MutedFlag | undefined => {
 const stringListValueOf = (item: AccountSettingItem): string[] | undefined => {
 	const { value } = item;
 	if (value.kind === "StringList") return value.value;
-	return undefined;
-};
-
-const numberValueOf = (item: AccountSettingItem): number | undefined => {
-	const { value } = item;
-	if (value.kind === "Number") return value.value;
 	return undefined;
 };
 
@@ -104,11 +99,11 @@ export const groupAccountOverrides = (
 			byAccount.set(accountId, current);
 			continue;
 		}
-		if (base === ACCOUNT_OVERRIDE_NAMES.syncMonths) {
-			const syncMonths = numberValueOf(setting);
-			if (syncMonths === undefined) continue;
+		if (base === ACCOUNT_OVERRIDE_NAMES.syncFrom) {
+			const syncFrom = stringValueOf(setting);
+			if (syncFrom === undefined) continue;
 			const current = byAccount.get(accountId) ?? {};
-			current.syncMonths = syncMonths;
+			current.syncFrom = syncFrom;
 			byAccount.set(accountId, current);
 		}
 	}
@@ -123,7 +118,7 @@ export const loadAccountOverrides = async (
 	accountConfigId: string,
 	accountId: string,
 ): Promise<AccountOverrides> => {
-	const [displayName, muted, composeLanguages, syncMonths] = await Promise.all([
+	const [displayName, muted, composeLanguages, syncFrom] = await Promise.all([
 		accountSetting.get(
 			accountConfigId,
 			composeSettingName(ACCOUNT_OVERRIDE_NAMES.displayName, accountId),
@@ -138,7 +133,7 @@ export const loadAccountOverrides = async (
 		),
 		accountSetting.get(
 			accountConfigId,
-			composeSettingName(ACCOUNT_OVERRIDE_NAMES.syncMonths, accountId),
+			composeSettingName(ACCOUNT_OVERRIDE_NAMES.syncFrom, accountId),
 		),
 	]);
 	const overrides: AccountOverrides = {};
@@ -150,7 +145,7 @@ export const loadAccountOverrides = async (
 	if (displayNameValue !== undefined) overrides.displayName = displayNameValue;
 	if (mutedValue !== undefined) overrides.muted = mutedValue;
 	if (languagesValue !== undefined) overrides.composeLanguages = languagesValue;
-	if (syncMonths) overrides.syncMonths = numberValueOf(syncMonths);
+	if (syncFrom) overrides.syncFrom = stringValueOf(syncFrom);
 	return overrides;
 };
 

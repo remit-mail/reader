@@ -218,13 +218,13 @@ async function* filesOfCopy(
 			)
 			.map(({ accountId }) => accountId),
 	);
-	const tooOldBefore = new Map<string, number | undefined>();
+	const readsFrom = new Map<string, number | undefined>();
 	for (const account of accounts) {
-		const { limit } = await readSyncChoice(
+		const { from } = await readSyncChoice(
 			services.accountSettingService,
 			account,
 		);
-		tooOldBefore.set(account.accountId, limit?.tooOldBefore);
+		readsFrom.set(account.accountId, from);
 	}
 	// Read before the mail, so mail that a sync saves behind the walk still counts
 	// as missing.
@@ -295,7 +295,7 @@ async function* filesOfCopy(
 					syncsMail.has(accountId) &&
 					status === "active" &&
 					uid > 0 &&
-					internalDate >= (tooOldBefore.get(accountId) ?? 0),
+					internalDate >= (readsFrom.get(accountId) ?? 0),
 			),
 			deps,
 		);

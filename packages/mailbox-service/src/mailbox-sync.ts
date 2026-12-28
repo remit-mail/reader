@@ -143,7 +143,7 @@ export class MailboxSyncService {
 		private copy?: {
 			/** The unread mails that Remit has. The server also counts what it leaves out. */
 			countUnread: (mailboxId: string) => Promise<number>;
-			/** Whether Remit has mail that is too old now. The folder's round lets go of it. */
+			/** Whether Remit has mail from before the date. The folder's round lets go of it. */
 			hasMailToLetGo: (mailboxId: string) => Promise<boolean>;
 		},
 	) {

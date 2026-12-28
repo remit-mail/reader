@@ -675,7 +675,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 	});
 
-	it("leaves out the texts of mail that is too old for its account", async () => {
+	it("leaves out the texts of mail from before the day of its account", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
 		const { accountConfigId } = event;
 		const accountId = `${accountConfigId}-acc`;
@@ -686,7 +686,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		await repositories.accountSetting.upsert({
 			accountConfigId,
 			name: `AccountSyncMonths#${accountId}`,
-			value: { kind: "Number", value: 3 },
+			value: { kind: "String", value: "2025-12-28T00:00:00+01:00" },
 		});
 		await storage.deletePrefix(`accounts/${accountConfigId}/${accountId}/`);
 		asked.length = 0;

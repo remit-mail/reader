@@ -16,8 +16,9 @@ import {
 	MAIL_ON_ITS_WAY,
 } from "./mailbox-upstream.js";
 import { recognisedUids } from "./recognised-mail.js";
-import type { SyncLimit } from "./sync-limit.js";
 import type { IImapConnection, UidSet } from "./types.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A folder that moved on the server, and the path the server has it at now. */
 export interface RenamedFolder {
@@ -38,8 +39,8 @@ export interface FolderChangeDeps {
 		| "hasPlacementOnTheWay"
 	>;
 	account: Pick<AccountItem, "accountConfigId" | "accountId">;
-	/** How far back the account reads its mail, when it doesn't read all of it. */
-	limit?: SyncLimit;
+	/** From when on the account reads its mail, when it doesn't read all of it. */
+	from?: number;
 }
 
 /**
@@ -205,7 +206,7 @@ const countMail = async (
 
 /** Erases or moves all mail up to `lastUid`, and then its rows. */
 const takeMail = async (
-	{ connection, mailboxes, messages, account, limit }: FolderChangeDeps,
+	{ connection, mailboxes, messages, account, from }: FolderChangeDeps,
 	folder: MailboxItem,
 	{
 		uidValidity,
@@ -233,10 +234,12 @@ const takeMail = async (
 	const rows = (await messages.listAllByMailbox(mailboxId)).filter(
 		({ uid }) => uid > 0 && uid <= lastUid,
 	);
-	if (limit) {
-		// The person can't have seen this mail in Remit, so they didn't agree to it.
+	if (from !== undefined) {
+		// The person can't have seen this mail in Remit, so they didn't agree to it. Servers
+		// count days in their own time zone, and two days on, all mail is surely from after
+		// `from`.
 		const shown = new Set([
-			...(await connection.search([["SINCE", limit.askSince]])),
+			...(await connection.search([["SINCE", new Date(from + 2 * DAY_MS)]])),
 			...rows.map(({ uid }) => uid),
 		]);
 		const hidden = listed.filter((uid) => uid <= lastUid && !shown.has(uid));

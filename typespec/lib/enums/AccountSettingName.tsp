@@ -74,8 +74,8 @@ enum AccountSettingName {
   @doc("Whether mail of a single account may go to the classification service at one address. Stored per-account: the persisted name is composed as `OutsideClassification#<accountId>`. Map-valued: the `answer` (`OutsideClassificationAnswer`) and the `baseUrl` it was given for. An answer for another address doesn't count. Never exported.")
   OutsideClassification,
 
-  @doc("How many months of mail a single account syncs (`SyncMonths`). Stored per-account: the persisted name is composed as `AccountSyncMonths#<accountId>`. Number-valued; absent means 0, which is all mail.")
-  AccountSyncMonths,
+  @doc("From which moment on a single account syncs its mail (`SyncFrom`). Stored per-account, under the name that it had when it held a number of months, because the id of a row is a hash of its name: `AccountSyncMonths#<accountId>`. String-valued; empty and absent are all mail.")
+  AccountSyncFrom: "AccountSyncMonths",
 
   @doc("What a `Junk` verdict of kind `Spam` does (`SpamLabelPlacement`). String-valued; absent means `MoveToSpam`.")
   SpamPlacementSpam,

@@ -12,8 +12,8 @@ export interface AccountSettingsView {
 	displayName: string;
 	muted: MutedValue | null;
 	composeLanguages: string[];
-	/** 0 is all mail. */
-	syncMonths: number;
+	/** Empty is all mail. */
+	syncFrom: string;
 	signaturePlainText: string;
 	signatureHtml: string;
 	/** role → the mailbox appointed to it, and the path it had when appointed. */
@@ -53,7 +53,7 @@ export const emptyAccountSettings = (): AccountSettingsView => ({
 	displayName: "",
 	muted: null,
 	composeLanguages: [],
-	syncMonths: 0,
+	syncFrom: "",
 	signaturePlainText: "",
 	signatureHtml: "",
 	roles: new Map(),
@@ -69,9 +69,6 @@ const stringOf = (item: AccountSettingItem): string | undefined =>
 
 const stringListOf = (item: AccountSettingItem): string[] | undefined =>
 	item.value.kind === "StringList" ? item.value.value : undefined;
-
-const numberOf = (item: AccountSettingItem): number | undefined =>
-	item.value.kind === "Number" ? item.value.value : undefined;
 
 const mutedOf = (item: AccountSettingItem): MutedValue | undefined =>
 	item.value.kind === "MutedFlag" ? item.value.value : undefined;
@@ -147,9 +144,9 @@ export const readSettings = (settings: AccountSettingItem[]): SettingsView => {
 				if (value !== undefined) account(target).composeLanguages = value;
 				break;
 			}
-			case AccountSettingName.AccountSyncMonths: {
-				const value = numberOf(setting);
-				if (value !== undefined) account(target).syncMonths = value;
+			case AccountSettingName.AccountSyncFrom: {
+				const value = stringOf(setting);
+				if (value !== undefined) account(target).syncFrom = value;
 				break;
 			}
 			case AccountSettingName.AccountSignaturePlainText: {

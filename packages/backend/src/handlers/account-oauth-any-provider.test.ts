@@ -348,41 +348,57 @@ describe("a provider that only the host knows", () => {
 		assert.equal(await shown(), undefined);
 	});
 
-	it("keeps how far back the account reads its mail through the sign-in", async () => {
+	it("keeps from which day the account reads its mail through the sign-in", async () => {
 		const sub = randomUUID();
+		const DAY = "2025-12-28T00:00:00+01:00";
 		const shown = async () => {
 			const response = await request(sub, "GET", "/config");
 			const { accounts } = JSON.parse(
 				response.body,
 			) as ConfigDescriptionResponse;
-			return accounts.map(({ syncMonths }) => syncMonths);
+			return accounts.map(({ syncFrom }) => syncFrom);
 		};
-		await signIn(sub, { services: [Mail], syncMonths: 6 });
-		assert.deepEqual(await shown(), [6]);
+		await signIn(sub, { services: [Mail], syncFrom: DAY });
+		assert.deepEqual(await shown(), [DAY]);
 		// Signing in again without a choice changes nothing.
 		await signIn(sub, { services: [Mail] });
-		assert.deepEqual(await shown(), [6]);
+		assert.deepEqual(await shown(), [DAY]);
 
 		const { accountId } = await onlyAccount(sub);
 		const save = (body: unknown) =>
 			request(sub, "PATCH", `/accounts/${accountId}`, body);
-		for (const syncMonths of [-1, 601, 1.5, "3", null]) {
-			assert.equal((await save({ syncMonths })).statusCode, 400);
+		for (const syncFrom of [
+			12,
+			null,
+			"12",
+			"2025-12-28",
+			"2025-12-28T00:00:00",
+			"2025-13-01T00:00:00Z",
+		]) {
+			assert.equal((await save({ syncFrom })).statusCode, 400);
 			const start = await request(
 				sub,
 				"POST",
 				"/accounts/oauth/example/start",
 				{
-					syncMonths,
+					syncFrom,
 				},
 			);
 			assert.equal(start.statusCode, 400);
 		}
 		assert.equal((await save({ displayName: "Mine" })).statusCode, 200);
-		assert.deepEqual(await shown(), [6]);
-		const saved = await save({ syncMonths: 0 });
-		assert.equal((JSON.parse(saved.body) as AccountResponse).syncMonths, 0);
-		assert.deepEqual(await shown(), [0]);
+		assert.deepEqual(await shown(), [DAY]);
+		// In Beirut the clock skips midnight on this day.
+		for (const syncFrom of [
+			"2025-03-30T01:00:00+03:00",
+			"1970-01-01T00:00:00+00:00",
+		]) {
+			await signIn(sub, { services: [Mail], syncFrom });
+			assert.deepEqual(await shown(), [syncFrom]);
+		}
+		const saved = await save({ syncFrom: "" });
+		assert.equal((JSON.parse(saved.body) as AccountResponse).syncFrom, "");
+		assert.deepEqual(await shown(), [""]);
 	});
 
 	it("answers 404 to a start without a client, listed or not", async () => {

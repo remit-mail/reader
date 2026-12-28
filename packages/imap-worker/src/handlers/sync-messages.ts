@@ -301,7 +301,7 @@ const isUnlistedNow = async (
 };
 
 /**
- * Lets go of Remit's copy of mail that is too old for the account. The mail server
+ * Lets go of Remit's copy of mail from before the date of the account. The mail server
  * keeps it.
  *
  * @returns Whether there can be more
@@ -313,14 +313,14 @@ const letGoOfOlderMail = async (
 	lease: MailboxLease,
 	startedAt: number,
 ): Promise<boolean> => {
-	const { limit } = await readSyncChoice(client.accountSetting, account);
-	if (!limit) return false;
+	const { from } = await readSyncChoice(client.accountSetting, account);
+	if (from === undefined) return false;
 	const { letGo, hasMore } = await letGoOfMail(
 		client.message,
 		lease,
 		mailboxId,
 		startedAt,
-		limit.tooOldBefore,
+		from,
 	);
 	if (letGo === 0) return false;
 	log.info({ mailboxId, letGo, hasMore }, "Let go of the copy of older mail");

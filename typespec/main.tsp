@@ -1342,8 +1342,8 @@ namespace RemitApi {
     @doc("The account to add the sign-in to. Another mailbox is refused.")
     accountId?: UUID;
 
-    @doc("Sync only the mail of the last months, 1 to 600. 0 is all of it. It is saved before the first mail is read. Left out, it changes nothing.")
-    syncMonths?: SyncMonths;
+    @doc("Sync only the mail that the mail server received from this day on: the first moment of the day with the offset of the person's time zone, such as `2025-12-28T00:00:00+01:00`. Empty is all mail. It is saved before the first mail is read. Left out, it changes nothing.")
+    syncFrom?: SyncFrom;
   }
 
   model OAuthStartResponse {

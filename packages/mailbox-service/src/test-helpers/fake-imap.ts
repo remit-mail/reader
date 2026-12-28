@@ -160,6 +160,8 @@ export class FakeImapServer {
 	/** Folders the server holds but leaves out of LIST, as a folder without lookup rights is. */
 	readonly hiddenFromList = new Set<string>();
 	condstore = true;
+	/** The time zone in which this server counts its days, in hours from UTC. */
+	zoneHours = 0;
 	uidplus = true;
 	namespacePrefix = "";
 	connections = 0;
@@ -484,10 +486,11 @@ export class FakeImapConnection implements IImapConnection {
 			);
 		}
 		if (rest.length === 1 && Array.isArray(first) && first[0] === "SINCE") {
-			// IMAP only compares the day.
+			// IMAP only compares the day, in the time zone of the server.
 			const since = new Date(first[1]).setUTCHours(0, 0, 0, 0);
+			const zone = this.server.zoneHours * 60 * 60 * 1000;
 			return all.filter(
-				(uid) => Number(folder.messages.get(uid)?.internalDate) >= since,
+				(uid) => Number(folder.messages.get(uid)?.internalDate) + zone >= since,
 			);
 		}
 		const [since, before] = rest;

@@ -4,6 +4,7 @@ import {
 	type SqliteHandle,
 } from "@remit/drizzle-service/sqlite";
 import type { SqliteDatabasePaths } from "../../drizzle-service/src/databases.js";
+import { readAgedMailAgain } from "../../drizzle-service/src/read-aged-mail-again.js";
 
 /**
  * The committed migration sets of each database (#1420), as the migrate
@@ -52,6 +53,7 @@ export const applyMigrationSets = (
 	root: string,
 	log: (database: string) => void,
 ): void => {
+	readAgedMailAgain(databases);
 	for (const set of MIGRATION_SETS) {
 		log(set.database);
 		migrateSqlite(databases[set.database], {
