@@ -81,7 +81,9 @@ curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
       --tunnel-token-file ./tunnel.token
 ```
 
-The installer asks nothing. It is done when it says `reader is up.` The token is now in Remit's own settings, so remove the file:
+The installer asks nothing. On the way it warns that the volume `remit_sqlite_data` `already exists but was not created by Docker Compose`. Remit made that volume itself, so the warning is harmless. `remit restart` shows it too.
+
+The installer is done when it says `reader is up.` The token is now in Remit's own settings, so remove the file:
 
 ```bash
 rm tunnel.token
@@ -93,6 +95,8 @@ Check the connection with `remit status`. These two lines say that it works:
 Tunnel:    agent connected to the edge
 Serving:   HTTP 200, over the public path through the edge
 ```
+
+The last line says `Your mail accounts are left out, because you are not signed in.` That is no error. The line is about [your mail in the terminal](../command-line/), which you can set up later.
 
 Go on with "Make your account" below.
 
@@ -112,9 +116,9 @@ This way needs a public IP address that stays the same. A rented server has one.
          --origin https://mail.example.com
    ```
 
-It is done when it says `reader is up.` Remit gets the certificate from Let's Encrypt by itself, and renews it.
+It is done when it says `reader is up.` Remit gets the certificate from Let's Encrypt by itself, and renews it. You also get the warning about the volume and the line about your mail accounts, which the tunnel part explains. Both are harmless.
 
-At home, the installer and `remit status` say that the address belongs to another machine. That machine is your router, so this is as it has to be.
+At home, the installer and `remit status` say that the address belongs to another machine. That machine is your router, so this is as it has to be. If you see this on a rented server, compare the address in the message with the one of your server. If they differ, correct the `A` record, and set it to **DNS only** at Cloudflare.
 
 ## Make your account
 
@@ -132,17 +136,21 @@ To let somebody else in later, run `remit sign-up on`. Turn it off again when th
 
 ## Save the key
 
-Remit encrypts the passwords of your mail accounts with one key. Show it with:
+Remit encrypts the passwords of your mail accounts with one key. If you followed this page, this shows it:
 
 ```bash
-grep ^FAKE_KMS_DATAKEY= reader/.env
+grep ^FAKE_KMS_DATAKEY= /root/reader/.env
 ```
+
+Is Remit in another folder? `remit status` shows which one, after `Directory:`.
 
 Save that whole line in your password manager. The key is real, whatever its name says, and no other copy exists. If you lose it, you have to enter the password of every mail account again.
 
 Now [add your mail](../first-account/).
 
-Remit can offer an update right after the install. Install it, and Remit is on a numbered version from then on. [Updating](../updating/) explains how.
+Remit can offer an update right after the install. You find it in the app, in **Settings** > **Advanced**, under **Updates**. Press **Install** with the version number on it, and then **Install and restart**. Remit is on a numbered version from then on.
+
+Don't restart the server right after an update. When Remit says that the update worked, the part that installs updates still has to replace itself. Wait until the line `updater` in `remit status` shows the new version. [Updating](../updating/) says what else happens.
 
 ## When it doesn't work
 
@@ -150,12 +158,13 @@ Start with `remit status`. `remit logs` shows more, and Ctrl+C ends it.
 
 | What you see | What to do |
 |---|---|
-| `no connection to the edge`, or error 1033 from Cloudflare | Run `remit logs tunnel`. If it says `Provided Tunnel token is not valid`, copy the token again, put it in `tunnel.token` and run the installer again. |
+| `no connection to the edge`, `HTTP 530`, or error 1033 from Cloudflare | Run `remit logs tunnel`. If it says `Provided Tunnel token is not valid`, copy the token again, put it in `tunnel.token` and run the installer again. |
 | Error 502 from Cloudflare | The tunnel works, but its Service URL is wrong. Change it to `http://caddy:80`. |
 | The browser can't find the address | The domain isn't **Active** at Cloudflare yet, or the name in the route or the DNS record is different from yours. |
 | The page opens, but signing in fails with `Invalid origin` | You opened Remit at another address than the one after `--origin`. Run the installer again with the right one. |
 | A certificate error, with Let's Encrypt | Run `remit logs caddy`. It says why there is no certificate. Check ports 80 and 443, and the DNS record. |
 | It opens on mobile data, but not at home, with Let's Encrypt | Your router doesn't let you open your own public address from inside. Look for "NAT loopback" in its settings, or take the tunnel. |
+| `remit update --check` says `the updater is not running` | This happens when the server restarts right after an update. Run `remit restart`. If the message stays, run `cd /root/reader` and then `docker compose -f docker-compose.sqlite.yml --env-file .env up -d updater`. |
 
 ## You already have Remit, or want another address
 

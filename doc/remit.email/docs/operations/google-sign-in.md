@@ -74,10 +74,10 @@ For Personal mode, do this instead of the steps above:
 
 ## Put the id and the secret on your server
 
-They go in the file `.env` in the folder `reader`, where you installed Remit. Open it on the server:
+They go in the file `.env` in the folder where Remit is installed. `remit status` shows that folder after `Directory:`. If you followed the page about your own domain, open the file with:
 
 ```bash
-nano reader/.env
+nano /root/reader/.env
 ```
 
 Add these two lines at the end, with the id and the secret after the `=`. The id ends in `.apps.googleusercontent.com`.

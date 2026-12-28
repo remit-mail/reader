@@ -23,7 +23,7 @@ Two secrets carry the deployment. `BETTER_AUTH_SECRET` signs the session cookies
 
 Message content moves between your box and your mail server, over IMAP and SMTP. The box computes classification and search itself, unless you or somebody on your server sets up one of these:
 
-- **A classification service** gets the sender, receiver, subject, date and list headers of a mail, the outcome of the sender checks, and the first 1,500 words. You set one for the whole server in `.env`, or a person sets one in their settings. Mail that comes in through a Google sign-in goes there only after its person said yes to that service.
+- **A classification service** gets the sender, receiver, subject, date and list headers of a mail, the outcome of the sender checks, and the first 1,500 words. Each person connects one for their own mail, in **Settings** > **Mail classification**. Without one, the built-in rules sort the mail on your box. Mail that comes in through a Google sign-in goes there only after its person said yes to that service.
 - **An rspamd server** in `SPAM_PIPELINE` gets the full mail of every account, and nobody is asked. Use only one that you run yourself.
 - **An app that a person connects** through the [MCP connector](../operations/mcp/) reads what that person allows.
 
