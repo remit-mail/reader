@@ -293,7 +293,7 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   placementVerdict?: MessagePlacementVerdict;
 
-  @doc("Recorded when a standing filter moved this message at body-sync time (RFC 034). Absent means no filter moved it — a classifier move records `placementVerdict` instead, and a retroactive back-apply records neither. Drives the arbitrary-destination auto-moved badge and its undo.")
+  @doc("Recorded when a standing filter moved this message as it arrived (RFC 034). Absent means no filter moved it — a classifier move records `placementVerdict` instead, and a retroactive back-apply records neither. Drives the arbitrary-destination auto-moved badge and its undo.")
   @visibility(Lifecycle.Read)
   filterMove?: MessageFilterMove;
 

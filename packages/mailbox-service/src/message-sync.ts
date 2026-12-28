@@ -25,6 +25,8 @@ import {
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
 import {
 	AddressRole,
+	FilterState,
+	FromPlacement,
 	MailboxCursorState,
 	MessageKeywordFlag,
 	MessageSystemFlag,
@@ -34,7 +36,15 @@ import {
 import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
 import { addressBytesOf, ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
+import {
+	type FilterConfig,
+	FilterPipeline,
+	filterMoveReason,
+	filtersForArrival,
+} from "./filters/pipeline.js";
+import type { FilterMessage } from "./filters/rule.js";
 import { ENVELOPES_PER_FETCH } from "./find-mail.js";
+import { resolveFolderPlacement } from "./folder-placement.js";
 import {
 	identifySightings,
 	type MovedRow,
@@ -49,7 +59,7 @@ import {
 import { guardMailboxCursor, isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import { matchCursorRebuild, RebuildSide } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import type { SyncLimit } from "./sync-limit.js";
+import { isReadAgain, type SyncChoice, type SyncLimit } from "./sync-limit.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
 	advanceChangeCursor,
@@ -207,6 +217,8 @@ interface SyncRound {
 	roles: AccountFolderRoles;
 	/** The mail that the account reads, when it doesn't read all of it. */
 	wanted?: ReadonlySet<number>;
+	/** See {@link SyncChoice}. */
+	chosenAt?: number;
 }
 
 type EnvelopedMessage = ImapMessage & { envelope: ImapEnvelope };
@@ -340,6 +352,24 @@ const hasEnvelope = <T extends { envelope?: ImapEnvelope }>(
 	msg: T,
 ): msg is T & { envelope: ImapEnvelope } => msg.envelope !== undefined;
 
+/**
+ * What filters read of a mail before its text is there. Nothing when the text can say
+ * another sender: the server could not read it, or gives its domain encoded.
+ */
+const filterHeadersOf = ({
+	envelope,
+	listId = "",
+}: EnvelopedMessage): FilterMessage | undefined => {
+	const from = senderOf(envelope);
+	if (!from || from.includes("xn--")) return undefined;
+	return {
+		from,
+		fromName: envelope.from?.[0]?.name ?? "",
+		subject: envelope.subject ?? "",
+		listId,
+	};
+};
+
 export class MessageSyncService {
 	private log: SyncLogger;
 
@@ -384,8 +414,12 @@ export class MessageSyncService {
 		 * How far back the account reads its mail. Asked once a round has read its
 		 * folder. Without a limit, or when omitted, it reads all mail.
 		 */
-		private readLimit: () => Promise<SyncLimit | undefined> = () =>
-			Promise.resolve(undefined),
+		private readChoice: () => Promise<SyncChoice> = () => Promise.resolve({}),
+		/**
+		 * Supplied, new mail that a filter can place without the text is filed in the
+		 * round that first lists it. Omitted, every filter waits for the text.
+		 */
+		private filterConfig?: FilterConfig,
 	) {
 		this.log = logger ?? noopLogger;
 	}
@@ -434,7 +468,7 @@ export class MessageSyncService {
 		batchSize = 50,
 	): Promise<SyncMessagesResult> {
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
-		const limit = await this.readLimit();
+		const { limit, chosenAt } = await this.readChoice();
 		const mailboxPath = mailbox.fullPath;
 
 		// A mailbox whose cursor is already invalid (or a rebuild that crashed
@@ -482,6 +516,7 @@ export class MessageSyncService {
 				queueBodies,
 				batchSize,
 				limit,
+				chosenAt,
 			});
 		}
 
@@ -588,7 +623,7 @@ export class MessageSyncService {
 			accountConfigId,
 			applicable,
 			"Rewrite",
-			wanted,
+			{ wanted, chosenAt },
 		);
 
 		const syncedMessageIds = syncedMessagesOf(outcomes).map((m) => m.messageId);
@@ -922,6 +957,7 @@ export class MessageSyncService {
 		queueBodies: QueueBodies;
 		batchSize: number;
 		limit: SyncLimit | undefined;
+		chosenAt: number | undefined;
 	}): Promise<SyncMessagesResult> {
 		const {
 			mailbox,
@@ -933,6 +969,7 @@ export class MessageSyncService {
 			queueBodies,
 			batchSize,
 			limit,
+			chosenAt,
 		} = params;
 		const mailboxId = mailbox.mailboxId;
 		const mailboxPath = mailbox.fullPath;
@@ -990,7 +1027,7 @@ export class MessageSyncService {
 			accountConfigId,
 			applicable,
 			"FlagsOnly",
-			wanted,
+			{ wanted, chosenAt },
 		);
 
 		const saveFailedUids = saveFailedUidsOf(outcomes);
@@ -1179,7 +1216,7 @@ export class MessageSyncService {
 		accountConfigId: string,
 		messages: EnvelopedMessage[],
 		known: "Rewrite" | "FlagsOnly",
-		wanted: ReadonlySet<number> | undefined,
+		choice: Pick<SyncRound, "wanted" | "chosenAt">,
 	): Promise<{ outcomes: BatchOutcome[]; bodiesDownloaded: number }> {
 		const roles = await this.folderRolesFor(accountId, accountConfigId);
 		const { identities, bodiesDownloaded } = await identifySightings(
@@ -1199,7 +1236,7 @@ export class MessageSyncService {
 			messages.map(sightedMailOf),
 		);
 		if (messages.length > 0) await this.stopWhenRemoved();
-		const round = { mailbox, accountId, accountConfigId, roles, wanted };
+		const round = { mailbox, accountId, accountConfigId, roles, ...choice };
 		const outcomes = await pMap(
 			messages,
 			(msg) =>
@@ -1221,7 +1258,81 @@ export class MessageSyncService {
 				}),
 			{ concurrency: MESSAGE_SAVE_CONCURRENCY },
 		);
+		await this.fileNewMail(
+			round,
+			messages.flatMap((msg, at) => {
+				const outcome = outcomes[at];
+				if (identities.get(msg.uid)?.kind !== "NewMail") return [];
+				if (outcome?.kind !== "saved") return [];
+				return outcome.rows.map(({ messageId }) => ({ messageId, msg }));
+			}),
+		);
 		return { outcomes, bodiesDownloaded };
+	}
+
+	/**
+	 * Moves the new mail that a filter can place without its text, before the cursor
+	 * moves. The rest waits for its text.
+	 *
+	 * An error fails the round. The next one knows the mail already, and leaves it to
+	 * the text.
+	 */
+	private async fileNewMail(
+		{ mailbox, accountId, accountConfigId, chosenAt }: SyncRound,
+		stored: { messageId: string; msg: EnvelopedMessage }[],
+	): Promise<void> {
+		const { filterConfig } = this;
+		if (!filterConfig) return;
+		const { mailboxId, createdAt, highWaterMarkUid } = mailbox;
+		const folder = {
+			createdAt,
+			readAgainFrom: chosenAt,
+			newFromUid: highWaterMarkUid > 0 ? highWaterMarkUid + 1 : undefined,
+		};
+		const arrived = stored.flatMap(({ messageId, msg }) => {
+			const { uid } = msg;
+			const internalDate = msg.internalDate.getTime();
+			const headers = filterHeadersOf(msg);
+			return headers && !isReadAgain({ internalDate, uid }, folder)
+				? [{ messageId, internalDate, headers }]
+				: [];
+		});
+		if (arrived.length === 0) return;
+		const placement = await resolveFolderPlacement(
+			this.mailboxSpecialUseService,
+			accountId,
+			mailboxId,
+		);
+		if (placement === FromPlacement.Other) return;
+
+		const pipeline = new FilterPipeline(filterConfig, this.log);
+		const filters = await pipeline.prepare(
+			accountConfigId,
+			accountId,
+			await filterConfig.filterService.listByAccountAndState(
+				accountConfigId,
+				FilterState.Active,
+			),
+		);
+		const placed = arrived.flatMap(({ messageId, internalDate, headers }) => {
+			const { move } = pipeline.decide(
+				filtersForArrival(filters, { placement, internalDate }),
+				headers,
+			);
+			return move ? [{ messageId, ...move }] : [];
+		});
+		for (const [filterId, mails] of Map.groupBy(placed, (m) => m.filterId)) {
+			const [{ destinationMailboxId }] = mails;
+			await filterConfig.moveMails(
+				accountId,
+				mails.map(({ messageId }) => messageId),
+				{
+					to: destinationMailboxId,
+					from: mailboxId,
+					reason: filterMoveReason(filterId, mailboxId, destinationMailboxId),
+				},
+			);
+		}
 	}
 
 	/**

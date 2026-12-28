@@ -18,10 +18,15 @@ export interface FilterMessage {
 	from: string;
 	fromName: string;
 	subject: string;
-	text: string;
 	listId: string;
-	classifierScores: readonly ClassifierScoreItem[];
+	/** Absent while only the headers of the mail are there. */
+	text?: string;
+	/** Absent until the text is there, which they come from. */
+	classifierScores?: readonly ClassifierScoreItem[];
 }
+
+/** `undefined`: not known yet, because it depends on the text. */
+export type FilterAnswer = boolean | undefined;
 
 type HeaderTest = Extract<FilterTestItem, { test: "header" }>;
 type AddressTest = Extract<FilterTestItem, { test: "address" }>;
@@ -106,20 +111,24 @@ const addressMatches = (
 const testWords = (test: HasWordsTest): string[] =>
 	test.words.flatMap((word) => word.split(/\s+/)).filter(Boolean);
 
-const hasWordsMatches = (test: HasWordsTest, msg: FilterMessage): boolean => {
+const hasWordsMatches = (
+	test: HasWordsTest,
+	msg: FilterMessage,
+): FilterAnswer => {
 	const words = testWords(test);
 	if (words.length === 0) return false;
-	const fields = [msg.from, msg.fromName, msg.subject, msg.text];
-	return words.every((word) =>
+	const fields = [msg.from, msg.fromName, msg.subject, msg.text ?? ""];
+	const holdsAll = words.every((word) =>
 		fields.some((field) => fold(field).includes(fold(word))),
 	);
+	return holdsAll || (msg.text === undefined ? undefined : false);
 };
 
 const classificationMatches = (
 	test: ClassificationTest,
 	msg: FilterMessage,
-): boolean =>
-	msg.classifierScores.some(
+): FilterAnswer =>
+	msg.classifierScores?.some(
 		(score) => score.confident && score.label === test.label,
 	);
 
@@ -127,17 +136,27 @@ export const evaluateTest = (
 	test: FilterTestItem,
 	msg: FilterMessage,
 	getDomain: GetDomain,
-): boolean => {
+): FilterAnswer => {
 	switch (test.test) {
-		case "allof":
-			return (
-				test.tests.length > 0 &&
-				test.tests.every((child) => evaluateTest(child, msg, getDomain))
+		case "allof": {
+			if (test.tests.length === 0) return false;
+			const answers = test.tests.map((child) =>
+				evaluateTest(child, msg, getDomain),
 			);
-		case "anyof":
-			return test.tests.some((child) => evaluateTest(child, msg, getDomain));
-		case "not":
-			return !evaluateTest(test.operand, msg, getDomain);
+			if (answers.includes(false)) return false;
+			return answers.includes(undefined) ? undefined : true;
+		}
+		case "anyof": {
+			const answers = test.tests.map((child) =>
+				evaluateTest(child, msg, getDomain),
+			);
+			if (answers.includes(true)) return true;
+			return answers.includes(undefined) ? undefined : false;
+		}
+		case "not": {
+			const answer = evaluateTest(test.operand, msg, getDomain);
+			return answer === undefined ? undefined : !answer;
+		}
 		case "header":
 			return headerMatches(test, msg);
 		case "address":
@@ -153,7 +172,7 @@ export const evaluateRule = (
 	rule: FilterRuleV1Item,
 	msg: FilterMessage,
 	getDomain: GetDomain,
-): boolean => evaluateTest(rule.test, msg, getDomain);
+): FilterAnswer => evaluateTest(rule.test, msg, getDomain);
 
 export interface RuleNarrowing {
 	terms: ThreadMessageFieldTerm[];

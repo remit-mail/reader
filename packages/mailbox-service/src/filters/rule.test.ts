@@ -68,6 +68,30 @@ describe("evaluateRule", () => {
 		);
 	});
 
+	it("doesn't know yet what only the text can say, through every node", () => {
+		const { text, classifierScores, ...headers } = message;
+		const yes = subject("failed");
+		const no = subject("passed");
+		const inText: FilterTestItem = { test: "hasWords", words: ["scan"] };
+		const scored: FilterTestItem = {
+			test: "classification",
+			label: "Newsletter",
+		};
+		const answers: [FilterTestItem, boolean | undefined][] = [
+			[inText, undefined],
+			[scored, undefined],
+			[{ test: "hasWords", words: ["failed", "GitHub"] }, true],
+			[{ test: "not", operand: inText }, undefined],
+			[{ test: "allof", tests: [inText, yes] }, undefined],
+			[{ test: "allof", tests: [inText, no] }, false],
+			[{ test: "anyof", tests: [inText, no] }, undefined],
+			[{ test: "anyof", tests: [inText, yes] }, true],
+		];
+		for (const [test, answer] of answers) {
+			assert.equal(matches(test, headers), answer, JSON.stringify(test));
+		}
+	});
+
 	it("matches nothing with an empty allof or anyof", () => {
 		assert.equal(matches({ test: "allof", tests: [] }), false);
 		assert.equal(matches({ test: "anyof", tests: [] }), false);

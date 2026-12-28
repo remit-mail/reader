@@ -5,6 +5,7 @@ import {
 	type ILabelMailboxRepository,
 	type IMailboxRepository,
 	type IMessageLabelRepository,
+	type MoveReason,
 } from "@remit/data-ports";
 import {
 	FilterDisabledReason,
@@ -62,6 +63,21 @@ export const moveDestination = (
 		? filter.actionMailboxId
 		: prepared.labelFolders.get(filter.actionLabelId);
 
+/** What a mail that a filter moves keeps about it. */
+export const filterMoveReason = (
+	filterId: string,
+	sourceMailboxId: string,
+	destinationMailboxId: string,
+): MoveReason => ({
+	movedByRemit: true,
+	filterMove: {
+		filterId,
+		sourceMailboxId,
+		destinationMailboxId,
+		decidedAt: Date.now(),
+	},
+});
+
 export interface PreparedFilters {
 	filters: readonly FilterItem[];
 	getDomain: GetDomain;
@@ -90,12 +106,23 @@ export class FilterPipeline {
 		private readonly log: FilterLogger,
 	) {}
 
+	/**
+	 * Without the text of the mail, a filter can be not known yet. One that moves or
+	 * stops then ends the walk, because it could decide what the filters after it do.
+	 * So a move that is found without the text is the one that the text gives too.
+	 */
 	decide(prepared: PreparedFilters, msg: FilterMessage): FilterDecision {
 		const labels: FilterDecision["labels"] = [];
 		const seenLabels = new Set<string>();
 		let move: FilterDecision["move"];
 		for (const filter of orderFilters(prepared.filters)) {
-			if (!evaluateRule(filter.rule, msg, prepared.getDomain)) continue;
+			const answer = evaluateRule(filter.rule, msg, prepared.getDomain);
+			if (answer === false) continue;
+			const destinationMailboxId = moveDestination(prepared, filter);
+			if (answer === undefined) {
+				if (destinationMailboxId !== undefined || filter.stop) break;
+				continue;
+			}
 			if (
 				filter.actionLabelId !== FILTER_NO_ACTION &&
 				!seenLabels.has(filter.actionLabelId)
@@ -106,7 +133,6 @@ export class FilterPipeline {
 					filterId: filter.filterId,
 				});
 			}
-			const destinationMailboxId = moveDestination(prepared, filter);
 			if (!move && destinationMailboxId !== undefined) {
 				move = { destinationMailboxId, filterId: filter.filterId };
 			}
@@ -199,12 +225,12 @@ export class FilterPipeline {
 }
 
 /**
- * The filters a stored body is matched against. A filter acts on new mail:
- * mail that arrived in Inbox or Junk, the folders mail is delivered to, after
- * its rule or action was last set. Mail filed anywhere else, or delivered
- * before the rule existed, is never moved by a body sync, which also runs for
- * every old message a resync fetches again; applying a rule to existing mail
- * is the organize job's.
+ * The filters a mail is matched against, when it is first listed and when its text
+ * is stored. A filter acts on new mail: mail that arrived in Inbox or Junk, the
+ * folders mail is delivered to, after its rule or action was last set. Mail filed
+ * anywhere else, or delivered before the rule existed, is never moved by a sync,
+ * which also runs for every old message a resync fetches again; applying a rule to
+ * existing mail is the organize job's.
  */
 export const filtersForArrival = (
 	prepared: PreparedFilters,
