@@ -397,7 +397,7 @@ export const signIn = async (
 
 /**
  * Exchange the session cookie for the RS256 bearer token the backend verifies.
- * The command line and scripts present such a token; the browser sends its cookie.
+ * Scripts and this suite present such a token; the browser sends its cookie.
  */
 export const fetchBearerToken = async (cookie: string): Promise<string> => {
 	const response = await fetch(`${baseUrl}/api/auth/token`, {
