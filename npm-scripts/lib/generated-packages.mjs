@@ -2,7 +2,7 @@
 // `typespec/tspconfig.yaml`'s per-emitter `emitter-output-dir`/`package-name`
 // options are the source of this dir -> package-name mapping; root
 // `package.json` pins each as `file:build/<dir>`, which is how a workspace
-// package's plain `"*"` dependency on one of these names actually resolves
+// package's `">=0.0.0"` dependency on one of these names actually resolves
 // locally (npm hoists the `file:` target into root `node_modules`). None of
 // this is a registry artifact — it exists only after `npm run codegen` (or
 // `make`) has run in this tree.
