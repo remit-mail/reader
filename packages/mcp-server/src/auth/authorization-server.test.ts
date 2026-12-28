@@ -98,6 +98,7 @@ const app = (request: Request, clientIp: string): Promise<Response> => {
 	return handler(new Request(request, { headers }));
 };
 let mainSessionToken: string;
+let mainCookie: string;
 let ownerId: string;
 let mainJwt: string;
 let connectedAccessToken: string;
@@ -116,12 +117,19 @@ const MCP_CONFIG: McpAuthConfig = {
 	signInEnabled: true,
 };
 
+const sqliteAuthOn = (origin: string): McpAuthServer =>
+	createSqliteMcpAuth({ ...MCP_CONFIG, origin }, database.db, {
+		url: MAIN_ORIGIN,
+		auth: mainAuth,
+	});
+
 const buildApp = (
-	server: McpAuthServer = createSqliteMcpAuth(MCP_CONFIG, database.db),
+	server: McpAuthServer = sqliteAuthOn(MCP_ORIGIN),
+	origin = MCP_ORIGIN,
 ): { auth: McpAuth; handler: McpRequestHandler } => ({
 	auth: server.auth,
 	handler: createMcpApp({
-		origin: MCP_ORIGIN,
+		origin,
 		appUrl: MAIN_ORIGIN,
 		authRoutes: server.routes,
 		verifier: createBetterAuthTokenVerifier(server.auth),
@@ -166,12 +174,11 @@ before(async () => {
 	};
 	mainSessionToken = signedUp.token;
 	ownerId = signedUp.user.id;
-	const cookie = signUp.headers
-		.getSetCookie()
-		.map((value) => value.split(";")[0])
-		.join("; ");
+	mainCookie = cookiesOf(signUp);
 	const minted = await mainAuth.handler(
-		new Request(`${MAIN_ORIGIN}/api/auth/token`, { headers: { cookie } }),
+		new Request(`${MAIN_ORIGIN}/api/auth/token`, {
+			headers: { cookie: mainCookie },
+		}),
 	);
 	assert.equal(minted.status, 200);
 	mainJwt = ((await minted.json()) as { token: string }).token;
@@ -268,8 +275,11 @@ const locationOf = (response: Response): URL => {
 	return new URL(location, MCP_ORIGIN);
 };
 
-const register = async (redirectUris: string[]): Promise<Response> =>
-	call("/auth/oauth2/register", {
+const register = async (
+	redirectUris: string[],
+	send = call,
+): Promise<Response> =>
+	send("/auth/oauth2/register", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
@@ -281,8 +291,8 @@ const register = async (redirectUris: string[]): Promise<Response> =>
 		}),
 	});
 
-const registerClient = async (): Promise<string> => {
-	const response = await register([CALLBACK]);
+const registerClient = async (send = call): Promise<string> => {
+	const response = await register([CALLBACK], send);
 	assert.equal(response.status, 201, await response.clone().text());
 	const { client_id } = (await response.json()) as { client_id: string };
 	return client_id;
@@ -905,6 +915,15 @@ describe("the MCP authorization server", () => {
 		assert.equal(toLogin.searchParams.get("return_to"), page);
 	});
 
+	it("asks for a sign-in on an address of its own, also with a session of the app", async () => {
+		const toLogin = locationOf(
+			await call("/device?user_code=ABCD-EFGH", {
+				headers: { cookie: mainCookie },
+			}),
+		);
+		assert.equal(toLogin.pathname, "/login");
+	});
+
 	it("disconnecting an app kills its access and refresh tokens and spares the others", async () => {
 		const mint = async (id: string) => {
 			const { verifier, challenge } = pkce();
@@ -1239,6 +1258,143 @@ describe("a host that authenticates the browser itself", () => {
 		);
 		assert.equal(response.status, 403);
 		assert.match(await response.text(), /This account is disabled\./);
+	});
+});
+
+describe("the connector on the address of the app", () => {
+	const ELSEWHERE = "https://evil.example";
+	const PEER_HERE = "203.0.113.120";
+	let here: ReturnType<typeof buildApp>;
+
+	before(() => {
+		here = buildApp(sqliteAuthOn(MAIN_ORIGIN), MAIN_ORIGIN);
+	});
+
+	const send = (
+		path: string,
+		cookie: string,
+		init: RequestInit = {},
+	): Promise<Response> => {
+		const headers = new Headers(init.headers);
+		if (cookie) headers.set("cookie", cookie);
+		headers.set("x-remit-client-ip", PEER_HERE);
+		return here.handler(
+			new Request(new URL(path, MAIN_ORIGIN), { ...init, headers }),
+		);
+	};
+	const post = (
+		path: string,
+		cookie: string,
+		fields: Record<string, string>,
+		origin = MAIN_ORIGIN,
+	): Promise<Response> =>
+		send(path, cookie, {
+			method: "POST",
+			headers: { origin },
+			body: new URLSearchParams(fields),
+		});
+
+	const pairDevice = async (
+		onCode: (userCode: string) => Promise<void>,
+	): Promise<string> => {
+		let userCode = "";
+		const result = await deviceLogin(MAIN_ORIGIN, {
+			fetch: (input, init) => send(String(input), "", init),
+			print: (line) => {
+				userCode = /enter the code (\S+)$/.exec(line)?.[1] ?? userCode;
+			},
+			sleep: () => onCode(userCode),
+		});
+		assert.ok(result.ok, JSON.stringify(result));
+		const verified = await createBetterAuthTokenVerifier(here.auth).verify(
+			result.accessToken,
+			mcpResource(MAIN_ORIGIN),
+		);
+		assert.ok(verified.ok, JSON.stringify(verified));
+		return verified.principal.userId;
+	};
+
+	it("shows a signed-in browser the question of a device, and refuses an answer from another address", async () => {
+		const pairedAs = await pairDevice(async (userCode) => {
+			const question = await send(`/device?user_code=${userCode}`, mainCookie);
+			assert.equal(question.status, 200);
+			assert.match(await question.text(), /Read your mail, drafts and outbox/);
+
+			const answer = { user_code: userCode, action: "approve" };
+			const foreign = await post("/device", mainCookie, answer, ELSEWHERE);
+			assert.equal(foreign.status, 403);
+			const approved = await post("/device", mainCookie, answer);
+			assert.equal(approved.status, 200, await approved.clone().text());
+		});
+		assert.equal(pairedAs, ownerId);
+	});
+
+	it("shows a signed-in browser the question of an assistant, and leaves no sign-in of its own behind", async () => {
+		const clientId = await registerClient((path, init) => send(path, "", init));
+		const authorized = await send(
+			authorizeUrl(clientId, pkce().challenge, { withResource: false }),
+			mainCookie,
+		);
+		const toConsent = locationOf(authorized);
+		assert.equal(toConsent.pathname, "/consent");
+		const question = await send(`/consent${toConsent.search}`, mainCookie);
+		assert.match(await question.text(), /Read your mail, drafts and outbox/);
+
+		const answer = { accept: "true", oauth_query: toConsent.search.slice(1) };
+		const foreign = await post("/consent", mainCookie, answer, ELSEWHERE);
+		assert.equal(foreign.status, 403);
+		const allowed = await post("/consent", mainCookie, answer);
+		const callback = locationOf(allowed);
+		assert.equal(`${callback.origin}${callback.pathname}`, CALLBACK);
+		assert.ok(callback.searchParams.get("code"));
+		assert.deepEqual(
+			[authorized, question, allowed].flatMap((response) =>
+				response.headers.getSetCookie(),
+			),
+			[],
+		);
+	});
+
+	it("refuses the form to anybody but the person who is signed in to the app", async () => {
+		const email = "second@remit.test";
+		await mainAuth.api.signUpEmail({
+			body: { email, password: PASSWORD, name: "Second" },
+		});
+		const refused = await post("/login", mainCookie, {
+			email,
+			password: PASSWORD,
+		});
+		assert.equal(refused.status, 403);
+		assert.match(await refused.text(), /Sign out of the app first/);
+		assert.deepEqual(refused.headers.getSetCookie(), []);
+
+		const same = await post("/login", mainCookie, {
+			email: EMAIL,
+			password: PASSWORD,
+		});
+		assert.equal(locationOf(same).pathname, "/device");
+	});
+
+	it("keeps the form for somebody who isn't signed in", async () => {
+		const pairedAs = await pairDevice(async (userCode) => {
+			const page = `/device?user_code=${userCode}`;
+			const toLogin = locationOf(await send(page, ""));
+			assert.equal(toLogin.pathname, "/login");
+			assert.equal((await send(`/login${toLogin.search}`, "")).status, 200);
+			const signedIn = await post("/login", "", {
+				email: EMAIL,
+				password: PASSWORD,
+				return_to: page,
+			});
+			const cookie = cookiesOf(signedIn);
+			assert.equal((await send(page, cookie)).status, 200);
+			const approved = await post("/device", cookie, {
+				user_code: userCode,
+				action: "approve",
+			});
+			assert.equal(approved.status, 200, await approved.clone().text());
+		});
+		assert.equal(pairedAs, ownerId);
 	});
 });
 
