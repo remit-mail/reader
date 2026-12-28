@@ -99,6 +99,7 @@ const connect = (
 		);
 	};
 
+	const imap = overrides.imapServer ?? IMAP_SERVER;
 	return {
 		key: "microsoft",
 		name: "Microsoft",
@@ -148,7 +149,7 @@ const connect = (
 			sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
 		},
 		mailServer: {
-			imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
+			imapHosts: [imap.host, "imap-mail.outlook.com"],
 			// It writes its header without a name, and doesn't document that it
 			// removes one a sender wrote:
 			// https://learn.microsoft.com/en-us/defender-office-365/message-headers-eop-mdo#authentication-results-message-header
@@ -158,7 +159,7 @@ const connect = (
 			spamCheckKeepsOutOf: [],
 		},
 		mail: {
-			imap: overrides.imapServer ?? IMAP_SERVER,
+			imap,
 			smtp: overrides.smtpServer ?? SMTP_SERVER,
 			// https://learn.microsoft.com/en-us/troubleshoot/exchange/send-emails/smtp-submission-improvements
 			// An administrator can switch it off for a mailbox, and then doesn't want
