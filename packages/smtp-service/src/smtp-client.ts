@@ -289,8 +289,8 @@ const classifySmtpError = (
 	) {
 		// The server's own words, when it gave any: a 535 reading
 		// "SmtpClientAuthentication is disabled for the Tenant" is not a
-		// failure signing in again clears, and the account card can only
-		// say so if the text survives the classification.
+		// failure signing in again clears, and the message can only say so
+		// if the text survives the classification.
 		return new SmtpConnectionError(
 			"auth",
 			error.response
