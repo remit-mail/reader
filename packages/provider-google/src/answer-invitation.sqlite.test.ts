@@ -131,7 +131,7 @@ beforeEach(async () => {
 afterEach(() => google.close());
 
 const deliver = (job: Parameters<typeof processEvent>[0]): Promise<void> =>
-	processEvent(job, jobContext(), 1, async () => 3);
+	processEvent(job, jobContext(), 1);
 
 const read = (): Promise<void> =>
 	deliver({

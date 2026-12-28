@@ -133,22 +133,13 @@ describe("filing a sent message", () => {
 		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.queued);
 	});
 
-	it("keeps the row and redelivers a refused APPEND within the budget", async () => {
-		const a = await arrange();
-		a.w.imap.failNext.APPEND = new Error("Connection reset");
-
-		await assert.rejects(run(a), /Connection reset/);
-
-		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.sent);
-	});
-
-	it("settles the row as unfiled on the last attempt instead of dead-lettering it", async () => {
+	it("settles the row as unfiled at once when the server refuses the copy", async () => {
 		const a = await arrange();
 		a.w.imap.failNext.APPEND = Object.assign(new Error("Command failed"), {
 			responseText: "Mailbox is full",
 		});
 
-		await run(a, 3);
+		await run(a);
 
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);
@@ -174,7 +165,7 @@ describe("filing a sent message", () => {
 			file.outboxAttachmentId,
 		);
 
-		await run(a, 3);
+		await run(a);
 
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);

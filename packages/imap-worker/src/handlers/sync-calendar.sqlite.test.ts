@@ -130,8 +130,7 @@ beforeEach(async () => {
 	calendar = await connect();
 });
 
-const run = (job: WorkerEvent, ctx = contextFor()) =>
-	processEvent(job, ctx, 1, async () => 3);
+const run = (job: WorkerEvent, ctx = contextFor()) => processEvent(job, ctx, 1);
 
 const job = (
 	{ calendarId }: { calendarId?: string } = calendar,

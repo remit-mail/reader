@@ -178,7 +178,6 @@ describe("a folder sync that fails without saying that the folder is gone", () =
 					syncEvent(w, old.mailboxId),
 					w.ctx({ pool }),
 					receiveCount,
-					async () => 4,
 				),
 				/Connection not available/,
 			);

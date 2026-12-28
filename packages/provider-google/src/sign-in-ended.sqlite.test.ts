@@ -131,7 +131,7 @@ const signInState = async () =>
 	})?.state;
 
 const run = (job: WorkerEvent, delivery = 1): Promise<void> =>
-	processEvent(job, w.ctx({ oauth }), delivery, async () => DELIVERIES);
+	processEvent(job, w.ctx({ oauth }), delivery);
 
 const mailSync = (mailboxId: string): WorkerEvent => ({
 	type: "SYNC_MESSAGES",

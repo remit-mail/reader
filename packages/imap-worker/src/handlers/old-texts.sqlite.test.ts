@@ -439,7 +439,7 @@ describe("switching mail off during a first read", () => {
 		w.client.account.update(w.account.accountId, { syncedServices: [service] });
 
 	const run = (w: World, job: WorkerEvent, ctx = smallBatches(w)) =>
-		processEvent(job, ctx, 1, async () => 3);
+		processEvent(job, ctx, 1);
 
 	const firstRead = async () => {
 		const w = await store.world();

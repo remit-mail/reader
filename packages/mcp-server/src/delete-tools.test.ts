@@ -50,17 +50,10 @@ beforeEach(async () => {
 			await processMailboxManagement(
 				last as unknown as MailboxEvent,
 				mine.ctx(),
-				1,
-				async () => 3,
 			);
 		}
 		if (last?.type === "MOVE_MAIL") {
-			await processEvent(
-				last as unknown as WorkerEvent,
-				mine.ctx(),
-				1,
-				async () => 3,
-			);
+			await processEvent(last as unknown as WorkerEvent, mine.ctx(), 1);
 		}
 		return {};
 	});

@@ -25,7 +25,7 @@ export const isMailboxPresentUpstream = (error: unknown): boolean => {
 	);
 };
 
-/** The reason of a folder change whose last attempt ended without an answer. */
+/** The reason of a folder change that ended without an answer. */
 export const CUT_OFF =
 	"The change was cut off before it was finished. Try again";
 

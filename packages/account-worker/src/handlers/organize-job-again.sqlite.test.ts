@@ -4,6 +4,7 @@ import type { RemitClient } from "@remit/backend/client";
 import { filterRuleFromClauses } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { noopLogger } from "@remit/logger";
+import { endLostChanges } from "@remit/mailbox-service";
 import {
 	moverFor,
 	openStore,
@@ -60,29 +61,23 @@ describe("an organize job that runs again", () => {
 					} as unknown as RemitClient<"sync">,
 				},
 			);
-		/** Where the list and a search show the mail. */
-		const shownIn = async (): Promise<string[]> => {
-			const shown = [];
+		const listedIn = async (): Promise<string[]> => {
+			const listed = [];
 			for (const { fullPath, mailboxId } of [inbox, target]) {
-				const listed = await store.threadMessage.listByMailbox(
+				const { items } = await store.threadMessage.listByMailbox(
 					accountConfigId,
 					mailboxId,
 				);
-				const found = await store.threadMessage.searchByMailbox(
-					accountConfigId,
-					mailboxId,
-					{ query: "friend" },
-				);
-				if (listed.items.length > 0) shown.push(`list: ${fullPath}`);
-				if (found.items.length > 0) shown.push(`search: ${fullPath}`);
+				if (items.length > 0) listed.push(fullPath);
 			}
-			return shown;
+			return listed;
 		};
-		return { run, shownIn, queue };
+		const job = () => store.organizeJobRequest.get(organizeJobId);
+		return { run, listedIn, queue, job, inbox };
 	};
 
-	it("sends the move again of a mail that the run before it listed elsewhere", async (t) => {
-		const { run, shownIn, queue } = await arrange();
+	it("has failed when it was cut off, and its mail is listed where it is", async (t) => {
+		const { run, listedIn, queue, job, inbox } = await arrange();
 		const { listIn } = store.message;
 		await new Promise<void>((stopped) => {
 			t.mock.method(
@@ -97,14 +92,15 @@ describe("an organize job that runs again", () => {
 			void run();
 		});
 		t.mock.restoreAll();
-		assert.deepEqual(await shownIn(), ["list: Receipts", "search: Receipts"]);
-		assert.equal(queue.sent.length, 0);
+		assert.deepEqual(await listedIn(), ["Receipts"]);
 
 		await run();
 
-		assert.deepEqual(
-			queue.sent.map(({ body }) => body.type),
-			["MOVE_MAIL"],
-		);
+		const { state, errorMessage } = await job();
+		assert.equal(state, "Failed");
+		assert.match(String(errorMessage), /Start it again for the rest/);
+		assert.equal(queue.sent.length, 0);
+		await endLostChanges(store.message, [inbox.mailboxId], Date.now());
+		assert.deepEqual(await listedIn(), ["INBOX"]);
 	});
 });

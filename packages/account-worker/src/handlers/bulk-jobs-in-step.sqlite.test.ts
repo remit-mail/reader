@@ -23,7 +23,7 @@ import {
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
-import { backApplyNeverSpam, endLostChanges } from "@remit/mailbox-service";
+import { backApplyNeverSpam } from "@remit/mailbox-service";
 import {
 	moverFor,
 	openStore,
@@ -232,51 +232,10 @@ const outOfSpam: Job = async ({ client }, { account }) => {
 	);
 };
 
-const sendLost = ({ client }: Host, { account, junk }: Seeded) =>
-	endLostChanges(
-		{
-			message: client.message,
-			mailbox: client.mailbox,
-			queue: client.queues.sync,
-		},
-		account.accountId,
-		[junk.mailboxId],
-		Date.now(),
-	);
-
 const copyOf = (seeded: Seeded): Seeded => {
 	const file = newFile();
 	copyFileSync(seeded.file, file);
 	return { ...seeded, file };
-};
-
-/** Where each mail is and what the jobs say. */
-const look = async ({ file, account, mails, jobs }: Seeded) => {
-	const store = await openLocal(file);
-	const placed = [];
-	for (const messageId of mails) {
-		const [row] = await store.message.get([messageId]);
-		if (!row) continue;
-		const listing = await store.threadMessage.getByMessageId(
-			account.accountConfigId,
-			messageId,
-		);
-		placed.push({
-			messageId,
-			mailboxId: row.mailboxId,
-			uid: row.uid,
-			listedIn: listing.mailboxId,
-			from: row.originalMailboxId,
-			labels: (await store.messageLabel.listByMessageId(messageId)).length,
-		});
-	}
-	const { organizeJobRequest } = store;
-	const states = {
-		move: (await organizeJobRequest.get(jobs.move)).state,
-		filter: (await organizeJobRequest.get(jobs.filter)).state,
-	};
-	await store.close();
-	return { placed, states };
 };
 
 const pushedOn = (queue: RecordingQueue): Set<unknown> =>
@@ -327,128 +286,4 @@ describe("the calls of a bulk job over 100 mails, while the app database and the
 		const { calls } = await callsOf(inbox, organize("label"));
 		assert.ok(calls < 50, `${calls} calls`);
 	});
-});
-
-describe("a bulk job that moves mail and runs again", () => {
-	const MAILS = 12;
-	interface Kind {
-		name: string;
-		place: "INBOX" | "Junk";
-		job: Job;
-		labels: number;
-		/** The job a person can follow, which ends as complete. */
-		followed?: "move" | "filter";
-	}
-	const kinds: Kind[] = [
-		{
-			name: "a move",
-			place: "INBOX",
-			job: organize("move"),
-			labels: 0,
-			followed: "move",
-		},
-		{
-			name: "a label and a move by a filter",
-			place: "INBOX",
-			job: organize("filter"),
-			labels: 1,
-			followed: "filter",
-		},
-		{
-			name: "a sender's mail out of spam",
-			place: "Junk",
-			job: outOfSpam,
-			labels: 0,
-		},
-	];
-
-	const assertFinished = async (
-		seeded: Seeded,
-		{ place, labels, followed }: Kind,
-		queue: RecordingQueue,
-		when: string,
-	): Promise<void> => {
-		const [from, to] =
-			place === "Junk"
-				? [seeded.junk, seeded.inbox]
-				: [seeded.inbox, seeded.target];
-		const { placed, states } = await look(seeded);
-		if (followed) assert.equal(states[followed], "Complete", when);
-		assert.deepEqual(
-			placed,
-			seeded.mails.map((messageId, index) => ({
-				messageId,
-				mailboxId: from.mailboxId,
-				uid: index + 1,
-				listedIn: to.mailboxId,
-				from: from.mailboxId,
-				labels,
-			})),
-			when,
-		);
-		assert.deepEqual(pushedOn(queue), new Set(seeded.mails), when);
-	};
-
-	for (const kind of kinds) {
-		const { name, place, job } = kind;
-		it(`finishes ${name} that was cut off at any step`, async () => {
-			const seeded = await seed(MAILS, place);
-			let ended = false;
-			let steps = 0;
-			for (; !ended; steps += 1) {
-				const when = `cut off after ${steps} steps`;
-				const run = copyOf(seeded);
-				const queue = recordingQueue();
-				const first = hostOver(run.file, queue);
-				ended = await Promise.race([
-					first.remote.stopAfter(steps).then(() => false),
-					job(first, run).then(() => true),
-				]);
-				first.remote.close();
-
-				const second = hostOver(run.file, queue);
-				await job(second, run);
-				// Only a job with a row knows that it was cut off. For the other the
-				// scheduler sends what was lost.
-				if (!kind.followed) await sendLost(second, run);
-				second.remote.close();
-
-				await assertFinished(run, kind, queue, when);
-			}
-			assert.ok(steps > 15, `only ${steps} steps`);
-		});
-
-		it(`finishes ${name} when the queue refused a batch and a part of the next`, async () => {
-			const run = copyOf(await seed(MAILS + 10, place));
-			const queue = recordingQueue();
-			let batches = 0;
-			const refusing: RecordingQueue = {
-				...queue,
-				fifo: {
-					...queue.fifo,
-					sendBatch: async (messages) => {
-						batches += 1;
-						if (batches === 1) throw new Error("The queue is away");
-						const refused = new Set(batches === 2 ? [0, 3] : []);
-						await queue.fifo.sendBatch(
-							messages.filter((_, at) => !refused.has(at)),
-						);
-						return { refused };
-					},
-				},
-			};
-			for (const fault of [/The queue is away/, /refused the move of 2/]) {
-				const host = hostOver(run.file, refusing);
-				await assert.rejects(job(host, run), fault);
-				host.remote.close();
-			}
-			assert.equal(pushedOn(queue).size, 8);
-
-			const last = hostOver(run.file, refusing);
-			await job(last, run);
-			last.remote.close();
-
-			await assertFinished(run, kind, queue, "after the refusals");
-		});
-	}
 });

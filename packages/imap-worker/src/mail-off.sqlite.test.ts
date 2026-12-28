@@ -71,7 +71,7 @@ const smallBatches = (
 
 const runAt = async (w: World, at: number, ctx = smallBatches(w)) => {
 	const [{ body }] = w.queue.sent.splice(at, 1);
-	await processEvent(body as never, ctx, 1, async () => 3);
+	await processEvent(body as never, ctx, 1);
 	return String(body.type);
 };
 
@@ -106,12 +106,7 @@ const tick = (w: World) =>
 		log: w.log,
 		offlineIntervalMs: 12 * HOUR_MS,
 		tickIntervalMs: 5 * MINUTE_MS,
-		endLostChanges: (account, now) =>
-			endLostChangesOf(
-				{ client: w.client, queue: w.queues.mailboxes },
-				account,
-				now,
-			),
+		endLostChanges: (account, now) => endLostChangesOf(w.client, account, now),
 	});
 
 const ask = (w: World, job: Record<string, unknown>) => {

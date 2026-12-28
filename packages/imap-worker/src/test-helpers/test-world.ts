@@ -442,10 +442,10 @@ const createWorld = async (
 			!moves.includes(sent) && !erases.includes(sent);
 		queue.sent.splice(0, queue.sent.length, ...queue.sent.filter(isLeft));
 		for (const { body } of moves) {
-			await handleMoveMail(body as never, ctx(overrides), 1);
+			await handleMoveMail(body as never, ctx(overrides));
 		}
 		for (const { body } of erases) {
-			await handleEraseMail(body as never, ctx(overrides), 1);
+			await handleEraseMail(body as never, ctx(overrides));
 		}
 	};
 

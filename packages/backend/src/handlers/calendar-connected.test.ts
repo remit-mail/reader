@@ -910,7 +910,7 @@ describe("a refused edit in a connected calendar", () => {
 });
 
 describe("an edit whose job can't be queued", () => {
-	it("tells the person, stays with its change, and goes out when they save again", async () => {
+	it("tells the person, is taken back, and goes out when they save again", async () => {
 		const object = await arrived();
 		const ifMatch = { "if-match": object.etag };
 		const edit = (headers = {}) =>
@@ -925,13 +925,11 @@ describe("an edit whose job can't be queued", () => {
 		);
 
 		assert.equal((await handleError(error)).statusCode, 500);
-		assert.equal((await stored(object)).summary, "Retro");
-		const change = await openChange(object);
-		assert.equal(change.state, "Pending");
-		assert.match(change.baseIcalData, /SUMMARY:Planning/);
+		assert.equal((await stored(object)).summary, "Planning");
+		assert.equal(await changeOf(object), null);
 
 		beforeSend = async () => {};
-		await edit();
+		await edit(ifMatch);
 		assert.equal(jobs.length, 1);
 		await assertQueued(object);
 	});
