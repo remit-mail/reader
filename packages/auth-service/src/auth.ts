@@ -77,14 +77,15 @@ const SIGNING_OUT_COOKIE = "remit-signing-out";
 const SESSION_PATHS: ReadonlySet<string> = new Set(["/token", "/get-session"]);
 
 /**
- * The kill switch, then two checks on the paths that carry a session forward:
- * the person is not signing out, and is not disabled. A sign-in that commits its session just after a disable
- * would otherwise keep minting tokens; here that user's sessions go and the
- * mint is refused.
+ * The kill switch, which still lets a person sign out, then two checks on the
+ * paths that carry a session forward: the person is not signing out, and is not
+ * disabled. A sign-in that commits its session just after a disable would
+ * otherwise keep minting tokens; here that user's sessions go and the mint is
+ * refused.
  */
 const gate = (store: IdentityStore, signInEnabled: boolean) =>
 	createAuthMiddleware(async (ctx) => {
-		if (!signInEnabled && ctx.path !== "/jwks") {
+		if (!signInEnabled && !["/jwks", "/sign-out"].includes(ctx.path)) {
 			throw new APIError("FORBIDDEN", { ...SIGN_IN_DISABLED });
 		}
 		if (!SESSION_PATHS.has(ctx.path)) return;

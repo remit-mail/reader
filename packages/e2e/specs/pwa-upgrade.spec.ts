@@ -4,6 +4,9 @@
  * of the app and plays the other versions. The next one is this build with another
  * commit and a later time, in the three places where a browser reads them. The
  * first one is from before the service worker, and answers 404 for all it lacks.
+ *
+ * This is the browser's side only. A server that goes back also needs its
+ * databases from before the update (deploy/vps/README.md, "Rollback").
  */
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -144,7 +147,7 @@ test("an open tab moves to the new version by itself, and one with a half-writte
 	await context.close();
 });
 
-test("after going back to a version without a service worker, the browser opens the app of that version", async ({
+test("when the server went back to a version without a service worker, the browser opens the app of that version", async ({
 	browser,
 }) => {
 	const context = await browser.newContext(
