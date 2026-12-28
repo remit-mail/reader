@@ -28,6 +28,10 @@
       "types": "./src/handlers/send-calendar-change.ts",
       "default": "./src/handlers/send-calendar-change.ts"
     },
+    "./test-helpers/provider-mail": {
+      "types": "./src/test-helpers/provider-mail.ts",
+      "default": "./src/test-helpers/provider-mail.ts"
+    },
     "./test-helpers/test-world": {
       "types": "./src/test-helpers/test-world.ts",
       "default": "./src/test-helpers/test-world.ts"

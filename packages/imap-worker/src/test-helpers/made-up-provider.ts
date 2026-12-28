@@ -37,6 +37,7 @@ export class MadeUpProvider {
 	readonly reads: { calendarId: string; cursor: string }[] = [];
 	/** Without one, as here, remit doesn't ask for reports of changes. */
 	client?: SignInClient;
+	reportsCover: "Calendar" | "Account" = "Calendar";
 	/** Each request for reports, with how many reads went before it. */
 	readonly watches: (WatchRequest & { calendarId: string; after: number })[] =
 		[];
@@ -166,8 +167,12 @@ export class MadeUpProvider {
 				});
 				return this.watch();
 			},
+			reportsCover: this.reportsCover,
 			readNotification: () => {
 				throw new Error("a read gets no call from the provider");
+			},
+			takesInvitations: () => {
+				throw new Error("a read answers no invitation");
 			},
 		};
 		return {

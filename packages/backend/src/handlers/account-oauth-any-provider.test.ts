@@ -25,6 +25,7 @@ import {
 	createAccessTokenService,
 	type ListedProvider,
 	RefreshTokenError,
+	type SignInGrant,
 } from "@remit/mail-oauth-service";
 import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import { resolveConnectionCredentials } from "@remit/mailbox-service";
@@ -33,6 +34,7 @@ import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { letInAtEveryImapServer } from "./imap-login-fixture.js";
 import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 
 const WEB_ORIGIN = "https://mail.example.com";
@@ -42,6 +44,7 @@ const { Mail, Calendar } = AccountService;
 let refreshToken: string;
 let ended: Set<string>;
 let email: string;
+let smtp: SignInGrant["smtp"];
 
 const giving = madeUpProvider().signIn;
 const example: ListedProvider = {
@@ -58,6 +61,7 @@ const example: ListedProvider = {
 				...(await giving.redeem(code, services)),
 				email,
 				refreshToken,
+				smtp,
 			}),
 			refresh: async (token, service) => {
 				if (ended.has(token)) {
@@ -145,6 +149,7 @@ before(async () => {
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
 	({ client, cleanup } = await createCalendarSqliteClient(providers));
+	await letInAtEveryImapServer(client);
 	handler = telemetryHandler(
 		client,
 		testApiConfig({
@@ -164,6 +169,7 @@ beforeEach(() => {
 	refreshToken = "first-token";
 	ended = new Set();
 	email = EMAIL;
+	smtp = undefined;
 });
 
 after(() => {
@@ -172,6 +178,26 @@ after(() => {
 });
 
 describe("a provider that only the host knows", () => {
+	it("sends the mail of a person through a server of their own", async () => {
+		const sub = randomUUID();
+		smtp = {
+			host: "smtp-personal.example.test",
+			port: 587,
+			tls: false,
+			startTls: true,
+		};
+
+		await signIn(sub, { services: [Mail] });
+
+		const { imapHost, smtpHost, smtpPort, smtpTls, smtpStartTls } =
+			await onlyAccount(sub);
+		assert.equal(imapHost, "imap.example.test");
+		assert.deepEqual(
+			{ host: smtpHost, port: smtpPort, tls: smtpTls, startTls: smtpStartTls },
+			smtp,
+		);
+	});
+
 	it("signs a person in, asks for it again when it ended, and keeps the account", async () => {
 		const sub = randomUUID();
 

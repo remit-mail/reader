@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import {
+	ChangeMessageVisibilityCommand,
 	DeleteMessageCommand,
 	ReceiveMessageCommand,
 	type ReceiveMessageCommandOutput,
@@ -11,7 +12,6 @@ import type {
 	SQSEvent,
 	SQSHandler,
 } from "aws-lambda";
-import { readEarlyTry } from "./early-try.js";
 import {
 	clearHeartbeats,
 	createHeartbeat,
@@ -49,8 +49,6 @@ export interface QueuePollerTarget {
 	 * its own. One when it is left out.
 	 */
 	readonly loops?: number;
-	/** Whether a failed job gets an early try (see early-try.ts). */
-	readonly triesEarly?: boolean;
 }
 
 export interface RunQueuePollerOptions {
@@ -70,9 +68,8 @@ export interface RunQueuePollerOptions {
 // sidecar — the same total work either way.
 const DEFAULT_MAX_MESSAGES = 1;
 /**
- * What a handler has before the queue redelivers the record underneath it.
- * Exported because a handler that budgets its own wait has to agree with it;
- * `deploy/vps/queues.json` sets the same number on the queue itself, and this
+ * How long the queue keeps a record back after its handler failed or its worker
+ * died. `deploy/vps/queues.json` sets the same number on the queue itself, and this
  * is the one that applies wherever a target passes no override.
  */
 export const DEFAULT_VISIBILITY_TIMEOUT_SECONDS = 300;
@@ -100,10 +97,6 @@ const pollTarget = async (
 	// (and, against real SQS, its cost) every loop iteration while traffic is
 	// continuous.
 	const LONG_POLL_WAIT_SECONDS = 20;
-
-	const giveBack = target.triesEarly
-		? await readEarlyTry(sqs, target.queueUrl)
-		: undefined;
 
 	while (!isShuttingDown()) {
 		// Top of the receive attempt, before the long poll: this loop's own file,
@@ -207,9 +200,26 @@ const pollTarget = async (
 			})),
 		};
 
-		const result = (await target.handler(event, lambdaContext, () => {})) as
-			| SQSBatchResponse
-			| undefined;
+		// The hold is renewed while the handler runs, so a long job is not given to
+		// another loop, and one whose worker died comes back after a single hold.
+		const renewal = setInterval(
+			() =>
+				Promise.all(
+					messages.map(({ receiptHandle }) =>
+						sqs.send(
+							new ChangeMessageVisibilityCommand({
+								QueueUrl: target.queueUrl,
+								ReceiptHandle: receiptHandle,
+								VisibilityTimeout: visibilityTimeout,
+							}),
+						),
+					),
+				),
+			(visibilityTimeout * 1000) / 3,
+		);
+		const result = (await Promise.resolve(
+			target.handler(event, lambdaContext, () => {}),
+		).finally(() => clearInterval(renewal))) as SQSBatchResponse | undefined;
 
 		const failedIds = new Set(
 			(result?.batchItemFailures ?? []).map((f) => f.itemIdentifier),
@@ -229,16 +239,6 @@ const pollTarget = async (
 				),
 			),
 		);
-
-		// Only now: the handler is done with the job, so no second worker can get one
-		// that still runs.
-		if (giveBack) {
-			await Promise.all(
-				messages
-					.filter((m) => failedIds.has(m.messageId))
-					.map((m) => giveBack({ ...m, receiveCount: Number(m.receiveCount) })),
-			);
-		}
 
 		log.info(
 			{

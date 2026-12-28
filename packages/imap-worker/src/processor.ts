@@ -49,13 +49,13 @@ const handleEvent = async (
 ): Promise<void> => {
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
-			return syncMailboxes(event, ctx, receiveCount);
+			return syncMailboxes(event, ctx);
 		case "SYNC_CALENDAR":
 			return syncCalendar(event, ctx);
 		case "PUSH_CALENDAR_CHANGE":
 			return sendCalendarChange(event, ctx);
 		case "SYNC_MESSAGES":
-			return syncMessages(event, ctx, receiveCount);
+			return syncMessages(event, ctx);
 		case "SYNC_MESSAGE_BODY":
 			return syncMessageBody(event, ctx, receiveCount);
 		case "MAILBOX_CREATE":

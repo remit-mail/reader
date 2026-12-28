@@ -36,12 +36,27 @@ let handler: ReturnType<typeof telemetryHandler>;
 let jobs: RecordingQueue;
 let calendar: CalendarCollectionItem;
 
+const calendarReport = () => ({
+	accountConfigId: calendar.accountConfigId,
+	id: calendar.calendarId,
+});
+
 /** A call as the provider makes it, without a login. */
 const report = async (
 	text: string | undefined,
-	{ began = false, provider = "example" } = {},
+	{
+		began = false,
+		provider = "example",
+		texts,
+		query = null,
+	}: {
+		began?: boolean;
+		provider?: string;
+		texts?: string[];
+		query?: Record<string, string> | null;
+	} = {},
 ) => {
-	const { statusCode, body } = await handler(
+	const { statusCode, headers, body } = await handler(
 		{
 			httpMethod: "POST",
 			path: `/calendar-notifications/${provider}`,
@@ -49,20 +64,30 @@ const report = async (
 				...(began && { "X-Began": "yes" }),
 				...(text !== undefined && { "X-Signed-Text": text }),
 			},
-			queryStringParameters: null,
-			body: null,
+			queryStringParameters: query,
+			body: texts ? JSON.stringify(texts) : null,
 			requestContext: {},
 		} as unknown as APIGatewayProxyEvent,
 		{ awsRequestId: randomUUID(), functionName: "test" },
 	);
-	return { statusCode, body };
+	return { statusCode, headers, body };
 };
 
 before(async () => {
 	_resetForTest();
 	const calendar = {
-		readNotification: (headers) =>
-			headers.has("x-began") ? null : (headers.get("x-signed-text") ?? ""),
+		reportsCover: "Calendar",
+		readNotification: ({ headers, query, body }) => {
+			const answer = query.get("validationToken");
+			if (answer !== null) return { kind: "AddressCheck", answer };
+			const texts = body ? JSON.parse(body) : [headers.get("x-signed-text")];
+			return {
+				kind: "Reports",
+				signedTexts: headers.has("x-began")
+					? []
+					: texts.map((text: string | null) => text ?? ""),
+			};
+		},
 	} as AccountProvider["calendar"];
 	const providers = async () => [
 		{ provider: madeUpProvider({ calendar }), client: CLIENT },
@@ -116,6 +141,7 @@ beforeEach(async () => {
 				accountConfigId,
 				accountId,
 				remoteCalendarId: "team@example.com",
+				remoteAddress: "team@example.com",
 				displayName: "Team",
 				color: CalendarColor.Cal1,
 				timezone: "Europe/Amsterdam",
@@ -132,7 +158,7 @@ beforeEach(async () => {
 
 describe("a report of a change", () => {
 	it("starts one read of the calendar that remit signed for", async () => {
-		const { statusCode } = await report(signReport(calendar, CLIENT));
+		const { statusCode } = await report(signReport(calendarReport(), CLIENT));
 
 		assert.equal(statusCode, 204);
 		const { accountConfigId, accountId, calendarId } = calendar;
@@ -143,7 +169,7 @@ describe("a report of a change", () => {
 	});
 
 	it("starts nothing without the right text, and always gets the same answer", async () => {
-		const right = signReport(calendar, CLIENT);
+		const right = signReport(calendarReport(), CLIENT);
 		const [config, id, signature] = right.split(".");
 		const wrong = [
 			undefined,
@@ -156,13 +182,14 @@ describe("a report of a change", () => {
 			`${right}x`,
 			`${right}.`,
 			`é${right.slice(1)}`,
-			signReport(calendar, { ...CLIENT, clientSecret: "another" }),
+			signReport(calendarReport(), { ...CLIENT, clientSecret: "another" }),
 			// The state of a sign-in goes to anybody who starts one.
 			signText("oauth-state-signing", `${config}.${id}`, CLIENT.clientSecret),
 		];
 		const answers = new Set<string>();
 		for (const text of wrong) {
-			answers.add(JSON.stringify(await report(text)));
+			const { statusCode, body } = await report(text);
+			answers.add(JSON.stringify({ statusCode, body }));
 		}
 
 		assert.deepEqual(
@@ -173,14 +200,45 @@ describe("a report of a change", () => {
 	});
 
 	it("starts nothing when it only says that the reports began", async () => {
-		const text = signReport(calendar, CLIENT);
+		const text = signReport(calendarReport(), CLIENT);
 
 		assert.equal((await report(text, { began: true })).statusCode, 204);
 		assert.deepEqual(jobs.sent, []);
 	});
 
+	it("about an account starts what a refresh of it starts", async () => {
+		const { accountConfigId, accountId, calendarId } = calendar;
+		await client.calendarCollection.update(accountConfigId, calendarId, {
+			syncCursor: "cursor",
+		});
+
+		const text = signReport({ accountConfigId, id: accountId }, CLIENT);
+		const { statusCode } = await report(text);
+
+		assert.equal(statusCode, 204);
+		assert.deepEqual(
+			jobs.sent.map(({ body }) => [body.accountId, body.calendarId]),
+			[
+				[accountId, undefined],
+				[accountId, calendarId],
+			],
+		);
+	});
+
+	it("counts by itself when one call brings several", async () => {
+		const right = signReport(calendarReport(), CLIENT);
+
+		const mixed = await report(undefined, { texts: ["forged", right, right] });
+		assert.equal(mixed.statusCode, 204);
+		assert.equal(jobs.sent.length, 1);
+
+		const forged = await report(undefined, { texts: ["forged", ""] });
+		assert.equal(forged.statusCode, 401);
+		assert.equal(jobs.sent.length, 1);
+	});
+
 	it("isn't there for a provider that reports none", async () => {
-		const text = signReport(calendar, CLIENT);
+		const text = signReport(calendarReport(), CLIENT);
 		for (const provider of ["mail-only", "unknown"]) {
 			assert.equal((await report(text, { provider })).statusCode, 404);
 		}
@@ -218,7 +276,7 @@ describe("a report of a change", () => {
 		it(`starts nothing for a ${what}`, async () => {
 			await happens();
 
-			const { statusCode } = await report(signReport(calendar, CLIENT));
+			const { statusCode } = await report(signReport(calendarReport(), CLIENT));
 
 			assert.equal(statusCode, 204);
 			assert.deepEqual(jobs.sent, []);
@@ -229,9 +287,24 @@ describe("a report of a change", () => {
 		jobs.answer(async () => {
 			throw new Error("the queue is down");
 		});
-		const { statusCode } = await report(signReport(calendar, CLIENT));
+		const { statusCode } = await report(signReport(calendarReport(), CLIENT));
 		jobs.answer(async () => ({}));
 
 		assert.equal(statusCode, 500);
+	});
+});
+
+describe("a check of the address", () => {
+	it("gets its own text back, which no browser takes for a page", async () => {
+		const validationToken = "<b>50%25, é+</b>";
+		const { statusCode, headers, body } = await report(undefined, {
+			query: { validationToken },
+		});
+
+		assert.equal(statusCode, 200);
+		assert.equal(body, validationToken);
+		assert.equal(headers?.["Content-Type"], "text/plain; charset=utf-8");
+		assert.equal(headers?.["X-Content-Type-Options"], "nosniff");
+		assert.deepEqual(jobs.sent, []);
 	});
 });

@@ -1,11 +1,37 @@
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
-import { ApiError } from "./errors.js";
 import type { SignIn } from "./sign-in.js";
 import type { MailServers, MailStore, SentMail } from "./types.js";
 
-const MAIL_SCOPES = ["https://mail.google.com/"];
-const SENT = "[Gmail]/Sent Mail";
-const REFUSED = Buffer.from('{"status":"400"}').toString("base64");
+export interface Refusal {
+	/** What the server says first, before the client gives up. */
+	challenge?: string;
+	/** Without its tag, for IMAP. */
+	answer: string;
+}
+
+/** What differs between the mail servers of providers. */
+export interface MailDialect {
+	greetings: Record<keyof MailServers, string>;
+	/** The answer to a login that is good. */
+	welcome: string;
+	/** The permission a token needs for each server. */
+	scopes: Record<keyof MailServers, string>;
+	/** The answer to a token that lets nobody in. */
+	refusals: Record<keyof MailServers, Refusal>;
+	sentFolder: string;
+	/** Finds nothing on a search for a header, as if no mail has it. */
+	ignoresHeaderSearch?: boolean;
+	/** Why the server doesn't let this person in, whose token is good. */
+	refuses?(account: string, server: keyof MailServers): Refusal | undefined;
+	/** A mail as the server files it in Sent. */
+	copyOf(account: string, content: string): string;
+	/** Without this it always files one. */
+	filesCopy?(account: string): boolean;
+}
+
+interface FiledMail extends SentMail {
+	at: number;
+}
 
 /** One character per byte, so a mail stays as it came. */
 const BYTES = "latin1";
@@ -38,19 +64,32 @@ const passOn = async (
 	for await (const line of lines) say(line);
 };
 
-const headerOf = (content: string, name: string): string | undefined =>
+const headerOf = (content: string, name: string): string =>
 	new RegExp(`^${name}:\\s*(.*)$`, "im")
 		.exec(content.split("\r\n\r\n")[0] ?? "")?.[1]
-		?.trim();
+		?.trim() ?? "";
+
+const quoted = (value: string): string =>
+	`"${value.replace(/["\\]/g, "\\$&")}"`;
+
+/** `01-Dec-2026 12:00:00 +0000`, as IMAP writes the time a mail came in. */
+const imapTime = (time: number): string => {
+	const [, day, month, year, clock] = new Date(time).toUTCString().split(" ");
+	return `${day}-${month}-${year} ${clock} +0000`;
+};
 
 /**
- * Gmail's IMAP and SMTP server: a login with a token, a mail that goes out, and
- * the copy of it that Gmail files in Sent by itself.
+ * A provider's IMAP and SMTP server: a login with a token, a mail that goes out,
+ * and the copy of it that the provider files in Sent by itself.
  */
 export class Mail {
 	readonly sent: SentMail[] = [];
 	readonly refusals: (keyof MailServers)[] = [];
+	/** A copy's place in Sent is its number. */
+	readonly #filed: FiledMail[] = [];
 	readonly #sockets = new Set<Socket>();
+	/** The IMAP connections of the people who are signed in. */
+	readonly #sessions = new Map<Socket, string>();
 	readonly #servers = {
 		imap: this.#serverFor((socket) => this.#imap(socket)),
 		smtp: this.#serverFor((socket) => this.#smtp(socket)),
@@ -58,6 +97,7 @@ export class Mail {
 
 	constructor(
 		private readonly signIn: SignIn,
+		private readonly dialect: MailDialect,
 		private readonly store?: MailStore,
 	) {}
 
@@ -88,6 +128,12 @@ export class Mail {
 		for (const socket of this.#sockets) socket.destroy();
 	}
 
+	hangUp(account: string): void {
+		for (const [socket, signedIn] of this.#sessions) {
+			if (signedIn === account) socket.destroy();
+		}
+	}
+
 	#serverFor(serve: (socket: Socket) => Promise<void>) {
 		return createServer((socket) => {
 			this.#sockets.add(socket);
@@ -96,6 +142,7 @@ export class Mail {
 				.catch(() => {})
 				.finally(() => {
 					this.#sockets.delete(socket);
+					this.#sessions.delete(socket);
 					socket.destroySoon();
 				});
 		});
@@ -107,19 +154,19 @@ export class Mail {
 		return refused >= 0;
 	}
 
-	/** The person whose token this is, when it lets them in here. */
-	#login(sasl = ""): string | undefined {
+	/** The person whose token this is, or why it lets nobody in here. */
+	#login(server: keyof MailServers, sasl = ""): string | Refusal {
 		const [user, authorization] = Buffer.from(sasl, "base64")
 			.toString()
 			.split("\x01")
 			.map((field) => field.replace(/^(user|auth)=/, ""));
-		try {
-			const account = this.signIn.authorized(authorization, MAIL_SCOPES);
-			return account === user ? account : undefined;
-		} catch (error) {
-			if (error instanceof ApiError) return undefined;
-			throw error;
-		}
+		const { scopes, refusals, refuses } = this.dialect;
+		const grant = this.signIn.grantOf(authorization);
+		const isIn =
+			grant?.account.email === user && grant?.scopes.includes(scopes[server]);
+		return isIn && user !== undefined
+			? (refuses?.(user, server) ?? user)
+			: refusals[server];
 	}
 
 	/** A session of this person at the store. */
@@ -153,7 +200,8 @@ export class Mail {
 		const lines = linesOf(socket);
 		const takesNoLogin = this.#takesNoLogin("imap");
 		let account: string | undefined;
-		say("* OK Gimap ready");
+		const { greetings, refusals, sentFolder } = this.dialect;
+		say(`* OK ${greetings.imap}`);
 		for await (const line of lines) {
 			const [, tag, name = "", rest = ""] =
 				/^(\S+) (UID \S+|\S+) ?(.*)$/i.exec(line) ?? [];
@@ -163,12 +211,20 @@ export class Mail {
 				say("* CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2 SPECIAL-USE");
 				done();
 			} else if (command === "AUTHENTICATE") {
-				if (!takesNoLogin) account = this.#login(rest.split(" ")[1]);
-				if (account === undefined) {
-					say(`+ ${REFUSED}`);
-					await lines.next();
-					say(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials`);
-				} else if (this.store) {
+				const login = takesNoLogin
+					? refusals.imap
+					: this.#login("imap", rest.split(" ")[1]);
+				if (typeof login === "object") {
+					if (login.challenge) {
+						say(`+ ${login.challenge}`);
+						await lines.next();
+					}
+					say(`${tag} NO ${login.answer}`);
+					continue;
+				}
+				account = login;
+				this.#sessions.set(socket, account);
+				if (this.store) {
 					const store = await this.#atStore(this.store, account);
 					done();
 					socket.once("close", store.hangUp);
@@ -186,19 +242,35 @@ export class Mail {
 				say(`${tag} BAD Not signed in`);
 			} else if (command === "LIST" || command === "LSUB") {
 				say(`* ${command} (\\HasNoChildren) "/" "INBOX"`);
-				say(`* ${command} (\\HasNoChildren \\Sent) "/" "${SENT}"`);
+				say(`* ${command} (\\HasNoChildren \\Sent) "/" "${sentFolder}"`);
 				done();
-			} else if (command === "EXAMINE" && rest.includes(SENT)) {
+			} else if (command === "EXAMINE" && rest.includes(sentFolder)) {
 				say(`* ${this.#sentOf(account).length} EXISTS`);
 				say("* FLAGS (\\Seen)");
 				say("* OK [UIDVALIDITY 1]");
 				say(`${tag} OK [READ-ONLY] ${command} completed`);
-			} else if (command === "UID SEARCH" && /Message-ID/i.test(rest)) {
-				const wanted = /"?(<[^>]*>)"?$/.exec(rest)?.[1];
-				const found = this.#sentOf(account).flatMap(({ content }, index) =>
-					headerOf(content, "Message-ID") === wanted ? [index + 1] : [],
+			} else if (command === "UID SEARCH" && /^(HEADER|SINCE) /.test(rest)) {
+				const [key, field = "", wanted] = rest.replaceAll('"', "").split(" ");
+				const isFound = (mail: FiledMail): boolean =>
+					key === "SINCE"
+						? mail.at >= Date.parse(`${field} UTC`)
+						: !this.dialect.ignoresHeaderSearch &&
+							headerOf(mail.content, field) === wanted;
+				const found = this.#sentOf(account).flatMap((mail, index) =>
+					isFound(mail) ? [index + 1] : [],
 				);
 				say(["* SEARCH", ...found].join(" "));
+				done();
+			} else if (command === "UID FETCH" && rest.includes("ENVELOPE")) {
+				const mails = this.#sentOf(account);
+				for (const uid of (rest.split(" ")[0] ?? "").split(",").map(Number)) {
+					const mail = mails[uid - 1];
+					if (!mail) continue;
+					const field = (name: string) => quoted(headerOf(mail.content, name));
+					say(
+						`* ${uid} FETCH (UID ${uid} RFC822.SIZE ${mail.content.length} INTERNALDATE "${imapTime(mail.at)}" ENVELOPE (${field("Date")} ${field("Subject")} NIL NIL NIL NIL NIL NIL NIL ${field("Message-ID")}))`,
+					);
+				}
 				done();
 			} else if (command === "UID FETCH" && rest.includes("BODY.PEEK[]")) {
 				const uid = Number.parseInt(rest, 10);
@@ -222,21 +294,29 @@ export class Mail {
 		const takesNoLogin = this.#takesNoLogin("smtp");
 		let account: string | undefined;
 		let to: string[] = [];
-		say("220 smtp.gmail.com ESMTP");
+		const { greetings, refusals, welcome } = this.dialect;
+		say(`220 ${greetings.smtp}`);
 		for await (const line of lines) {
 			const command = line.split(/[ :]/)[0]?.toUpperCase();
 			if (command === "EHLO") {
-				say("250-smtp.gmail.com at your service");
+				say(`250-${greetings.smtp}`);
 				say("250-8BITMIME");
 				say("250-AUTH XOAUTH2");
 				say("250 SMTPUTF8");
 			} else if (command === "AUTH") {
-				if (!takesNoLogin) account = this.#login(line.split(" ")[2]);
-				if (account === undefined) {
-					say(`334 ${REFUSED}`);
-					await lines.next();
-					say("535 5.7.8 Username and Password not accepted");
-				} else say("235 2.7.0 Accepted");
+				const login = takesNoLogin
+					? refusals.smtp
+					: this.#login("smtp", line.split(" ")[2]);
+				if (typeof login === "object") {
+					if (login.challenge) {
+						say(`334 ${login.challenge}`);
+						await lines.next();
+					}
+					say(login.answer);
+					continue;
+				}
+				account = login;
+				say(welcome);
 			} else if (command === "QUIT") {
 				say("221 2.0.0 closing connection");
 				return;
@@ -257,21 +337,19 @@ export class Mail {
 					if (value === ".") break;
 					mail.push(`${value.replace(/^\./, "")}\r\n`);
 				}
-				const content = [
-					`Return-Path: <${account}>\r\n`,
-					"Received: from remit.example by smtp.gmail.com with ESMTPSA\r\n",
-					...mail,
-				].join("");
+				const content = this.dialect.copyOf(account, mail.join(""));
 				const sent = { account, to, content };
-				if (this.store) await this.#fileInStore(this.store, sent);
+				if (this.dialect.filesCopy?.(account) ?? true) {
+					if (this.store) await this.#fileInStore(this.store, sent);
+					this.#filed.push({ ...sent, at: this.signIn.now() });
+				}
 				this.sent.push(sent);
 				say("250 2.0.0 OK");
 			} else say(`502 5.5.1 The stand-in doesn't cover ${line}`);
 		}
 	}
 
-	/** A copy's place in Sent is its number. */
-	#sentOf(account: string): SentMail[] {
-		return this.sent.filter((mail) => mail.account === account);
+	#sentOf(account: string): FiledMail[] {
+		return this.#filed.filter((mail) => mail.account === account);
 	}
 }

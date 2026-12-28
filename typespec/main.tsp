@@ -1019,13 +1019,24 @@ namespace RemitApi {
 
   @route("/calendar-notifications/{provider}")
   namespace CalendarNotificationOperations {
-    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing. A provider can also check first that this address wants its reports: that call gets its own text back and starts nothing.")
     @extension("x-remit-scope", "calendar")
     @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
     @useAuth(NoAuth)
     @post
-    op receiveCalendarNotification(@path provider: String64):
+    op receiveCalendarNotification(
+      @path provider: String64,
+
+      @doc("The text of an address check, which goes back as it is.")
+      @query(#{ explode: true })
+      validationToken?: String2048,
+
+      @doc("The reports, in the provider's own format.")
+      @body
+      report?: unknown,
+    ):
       | CalendarNoContent
+      | CalendarAddressCheck
       | NotFoundError
       | UnauthorizedError;
   }
@@ -1376,7 +1387,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again. Answers 404 for a provider this instance doesn't have.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail starts only after a login at the IMAP server, and takes the place of an app password only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again. Answers 404 for a provider this instance doesn't have.")
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.
     @extension("x-remit-other-query", true)

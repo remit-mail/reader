@@ -36,7 +36,12 @@ export type CalendarAccount = Pick<
 	AccountItem,
 	"accountId" | "accountConfigId" | "syncedServices" | "deletedAt"
 > &
-	Partial<Pick<AccountItem, "authType" | "oauthRefreshTokenHash">>;
+	Partial<
+		Pick<
+			AccountItem,
+			"authType" | "oauthRefreshTokenHash" | "oauthTokenUpdatedAt"
+		>
+	>;
 
 export interface CalendarStoreConformanceHarness {
 	createStore(): Promise<ICalendarStore>;
@@ -85,6 +90,7 @@ export function calendarStoreConformance(
 						accountConfigId: account.accountConfigId,
 						accountId: account.accountId,
 						remoteCalendarId: REMOTE_CALENDAR_ID,
+						remoteAddress: "harbour@example.com",
 						displayName: "Harbour",
 						color: "Cal2",
 						timezone: "Europe/Amsterdam",
@@ -251,6 +257,7 @@ export function calendarStoreConformance(
 				assert.equal(calendar.source, CalendarSource.Connected);
 				assert.equal(calendar.accountId, account.accountId);
 				assert.equal(calendar.remoteCalendarId, REMOTE_CALENDAR_ID);
+				assert.equal(calendar.remoteAddress, "harbour@example.com");
 				assert.equal(calendar.displayName, "Harbour");
 				assert.equal(calendar.color, "Cal2");
 				assert.equal(calendar.timezone, "Europe/Amsterdam");
@@ -550,15 +557,20 @@ export function calendarStoreConformance(
 			}
 
 			test("when the account got another sign-in and the work was for that one", async () => {
-				const signedInWith = (oauthRefreshTokenHash: string) =>
-					harness.saveAccount({ ...account, oauthRefreshTokenHash });
-				const refreshTokenHash = "first";
-				await signedInWith(refreshTokenHash);
-				await store.commit([asRead({ refreshTokenHash })]);
+				const signedIn = (oauthTokenUpdatedAt: number, token: string) =>
+					harness.saveAccount({
+						...account,
+						oauthTokenUpdatedAt,
+						oauthRefreshTokenHash: token,
+					});
+				await signedIn(1, "first");
+				// The provider can replace the token of a sign-in.
+				await signedIn(1, "second");
+				await store.commit([asRead({ signedInAt: 1 })]);
 
-				await signedInWith("second");
+				await signedIn(2, "third");
 
-				await writesNothing([asRead({ refreshTokenHash }), ...work()]);
+				await writesNothing([asRead({ signedInAt: 1 }), ...work()]);
 				await store.commit([asRead(), ...work()]);
 			});
 

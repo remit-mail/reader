@@ -1,29 +1,12 @@
 import { randomUUID } from "node:crypto";
+import {
+	type Account,
+	SignIn as BaseSignIn,
+	type Grant,
+	unsignedToken,
+} from "@remit/fake-provider";
 import { ApiError, notCovered, SignInError } from "./errors.js";
 import type { SignInAnswer } from "./types.js";
-
-export interface Client {
-	id: string;
-	secret: string;
-}
-
-interface Account {
-	email: string;
-	id: string;
-	/** Everything this person ever gave the client and didn't take back. */
-	granted: Set<string>;
-}
-
-interface Grant {
-	account: Account;
-	scopes: string[];
-}
-
-interface Code extends Grant {
-	redirectUri: string;
-	offline: boolean;
-	nonce?: string;
-}
 
 const ISSUER = "https://accounts.google.com";
 const TOKEN_SECONDS = 3600;
@@ -41,58 +24,18 @@ const COVERED_PARAMETERS = [
 	"nonce",
 ];
 
-const encoded = (value: unknown) =>
-	Buffer.from(JSON.stringify(value)).toString("base64url");
-
 /** Google names the `email` permission by its long name once it is given. */
 const asGranted = (scope: string) =>
 	scope === "email" || scope === "profile"
 		? `https://www.googleapis.com/auth/userinfo.${scope}`
 		: scope;
 
-export class SignIn {
-	readonly #accounts = new Map<string, Account>();
-	readonly #answers: SignInAnswer[] = [];
-	readonly #codes = new Map<string, Code>();
-	readonly #refreshTokens = new Map<string, Grant>();
-	readonly #accessTokens = new Map<string, Grant & { until: number }>();
-
-	constructor(
-		readonly client: Client,
-		readonly now: () => number,
-	) {}
-
-	addAccount(email: string, id: string) {
-		this.#accounts.set(email, { email, id, granted: new Set() });
-	}
-
-	hasAccount(email: string) {
-		return this.#accounts.has(email);
-	}
-
-	answerNext(answer: SignInAnswer) {
-		this.#answers.push(answer);
-	}
-
+export class SignIn extends BaseSignIn<SignInAnswer> {
 	accessTokenOf(email: string, scopes: string[]): string {
-		return this.#accessToken({ account: this.#account(email), scopes })
+		return this.#accessToken({ account: this.account(email), scopes })
 			.access_token;
 	}
 
-	end(email: string) {
-		this.#account(email).granted.clear();
-		for (const tokens of [
-			this.#codes,
-			this.#refreshTokens,
-			this.#accessTokens,
-		]) {
-			for (const [token, grant] of tokens) {
-				if (grant.account.email === email) tokens.delete(token);
-			}
-		}
-	}
-
-	/** Google's consent page, with the person's answer already in. Returns where the browser goes. */
 	authorize(query: URLSearchParams): string {
 		for (const name of query.keys()) {
 			if (!COVERED_PARAMETERS.includes(name)) {
@@ -127,13 +70,13 @@ export class SignIn {
 		if (state !== null) back.searchParams.set("state", state);
 		back.searchParams.set("iss", ISSUER);
 
-		const answer = this.#answers.shift() ?? {};
+		const answer = this.nextAnswer();
 		if (answer.refuse) {
 			back.searchParams.set("error", "access_denied");
 			return back.href;
 		}
 
-		const account = this.#whoSignsIn(answer, query.get("login_hint"));
+		const account = this.whoSignsIn(answer, query.get("login_hint"));
 		const consents =
 			prompts.includes("consent") ||
 			!asked.every((scope) => account.granted.has(scope));
@@ -149,7 +92,7 @@ export class SignIn {
 		for (const scope of given) account.granted.add(scope);
 
 		const code = `4/${randomUUID()}`;
-		this.#codes.set(code, {
+		this.codes.set(code, {
 			account,
 			scopes,
 			redirectUri,
@@ -165,10 +108,7 @@ export class SignIn {
 	}
 
 	token(form: URLSearchParams) {
-		if (
-			form.get("client_id") !== this.client.id ||
-			form.get("client_secret") !== this.client.secret
-		) {
+		if (!this.isClient(form)) {
 			throw new SignInError(401, "invalid_client", "Unauthorized");
 		}
 		const grantType = form.get("grant_type");
@@ -183,10 +123,8 @@ export class SignIn {
 
 	/** The address of the person whose token this is. */
 	authorized(header: string | undefined, scopes: string[]): string {
-		const grant = this.#accessTokens.get(
-			header?.match(/^Bearer (.+)$/)?.[1] ?? "",
-		);
-		if (grant === undefined || grant.until <= this.now()) {
+		const grant = this.grantOf(header);
+		if (grant === undefined) {
 			throw new ApiError(
 				401,
 				"authError",
@@ -205,36 +143,16 @@ export class SignIn {
 		return grant.account.email;
 	}
 
-	#account(email: string): Account {
-		const account = this.#accounts.get(email);
-		if (account === undefined) throw new Error(`no account ${email}`);
-		return account;
-	}
-
-	#whoSignsIn(answer: SignInAnswer, hint: string | null): Account {
-		if (answer.account !== undefined) return this.#account(answer.account);
-		const accounts = [...this.#accounts.values()];
-		const hinted = accounts.find(({ email, id }) =>
-			[email, id].includes(hint ?? ""),
-		);
-		const only = accounts.length === 1 ? accounts[0] : undefined;
-		const account = hinted ?? only;
-		if (account === undefined) {
-			throw new Error("say who signs in with nextSignIn({ account })");
-		}
-		return account;
-	}
-
 	#redeem(form: URLSearchParams) {
 		const code = form.get("code") ?? "";
-		const grant = this.#codes.get(code);
+		const grant = this.codes.get(code);
 		if (grant === undefined) {
 			throw new SignInError(400, "invalid_grant", "Malformed auth code.");
 		}
 		if (form.get("redirect_uri") !== grant.redirectUri) {
 			throw new SignInError(400, "redirect_uri_mismatch", "Bad Request");
 		}
-		this.#codes.delete(code);
+		this.codes.delete(code);
 		const { account, scopes, offline, nonce } = grant;
 		return {
 			...this.#accessToken({ account, scopes }),
@@ -248,7 +166,7 @@ export class SignIn {
 	}
 
 	#refresh(form: URLSearchParams) {
-		const grant = this.#refreshTokens.get(form.get("refresh_token") ?? "");
+		const grant = this.refreshTokens.get(form.get("refresh_token") ?? "");
 		if (grant === undefined) {
 			throw new SignInError(
 				400,
@@ -259,28 +177,24 @@ export class SignIn {
 		return this.#accessToken(grant);
 	}
 
-	#accessToken({ account, scopes }: Grant) {
-		const token = `ya29.${randomUUID()}`;
-		const until = this.now() + TOKEN_SECONDS * 1000;
-		this.#accessTokens.set(token, { account, scopes, until });
+	#accessToken(grant: Grant) {
 		return {
-			access_token: token,
+			access_token: this.newAccessToken(grant, "ya29.", TOKEN_SECONDS),
 			expires_in: TOKEN_SECONDS,
-			scope: scopes.map(asGranted).join(" "),
+			scope: grant.scopes.map(asGranted).join(" "),
 			token_type: "Bearer",
 		};
 	}
 
 	#refreshToken(grant: Grant) {
 		const token = `1//${randomUUID()}`;
-		this.#refreshTokens.set(token, grant);
+		this.refreshTokens.set(token, grant);
 		return token;
 	}
 
-	/** Its signature is no signature. */
 	#idToken({ id, email }: Account, scopes: string[], nonce?: string) {
 		const iat = Math.floor(this.now() / 1000);
-		const claims = {
+		return unsignedToken({
 			iss: ISSUER,
 			azp: this.client.id,
 			aud: this.client.id,
@@ -289,7 +203,6 @@ export class SignIn {
 			...(nonce !== undefined && { nonce }),
 			iat,
 			exp: iat + TOKEN_SECONDS,
-		};
-		return `${encoded({ alg: "RS256", typ: "JWT" })}.${encoded(claims)}.unsigned`;
+		});
 	}
 }

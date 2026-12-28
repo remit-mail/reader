@@ -166,6 +166,11 @@ const googlePort = process.env.E2E_GOOGLE_PORT;
 export const googleOrigin =
 	googlePort === undefined ? undefined : `http://127.0.0.1:${googlePort}`;
 
+/** The stand-in for Microsoft (`packages/fake-microsoft`), on the same lane. */
+const microsoftPort = process.env.E2E_MICROSOFT_PORT;
+export const microsoftOrigin =
+	microsoftPort === undefined ? undefined : `http://127.0.0.1:${microsoftPort}`;
+
 /**
  * The folder with the SQLite files of the deployment. Only the source-built
  * lane has it on this host; on the image lane it is inside a volume.

@@ -7,8 +7,9 @@ the queue and a read-only look at the database, are below. It does not need the
 monorepo installed: its own `npm ci` pulls Playwright, an IMAP client and the
 generated API client from `build/remit-client`, so `make` has to have run. The
 generated client only writes the calendar seed; the specs assert the contract
-through the suite's own client in `src/api.ts`. The driver of the stand-in for
-Google comes from `packages/fake-google`, which is no part of the app either.
+through the suite's own client in `src/api.ts`. The drivers of the
+stand-ins come from `packages/fake-google` and `packages/fake-microsoft`, which are
+no part of the app either. Those two do need the install of the monorepo.
 
 ## Two stacks, one suite
 
@@ -80,19 +81,16 @@ each skipped test carries in the report. Today that is
 switch the packaged connector on or off or look for it at the app's own address.
 On this stack the connector always runs, on a port of its own.
 
-Both also get a stand-in for Microsoft's token endpoint
-(`docker/test/fake-microsoft/token-server.mjs`), which the backend reaches through
-`MSOAUTH_OVERRIDES`. A spec intercepts the browser's trip to
-login.microsoftonline.com and answers it with a redirect to the callback whose
-code carries the scopes the person consented to; the stand-in redeems that code
-for exactly those scopes. That is how a Microsoft sign-in runs end to end with no
-Microsoft account.
-
 The source stack also gets a stand-in for Google (`packages/fake-google`), which
 signs people in and holds their calendars. `GOOGLE_OAUTH_OVERRIDES` points the app
 at it, and `src/google.ts` drives it. Google reports a change only to an `https`
 address. So the worker that asks for reports has the address `https://remit.test`,
 and the stand-in sends them to the stack.
+
+It gets one for Microsoft too (`packages/fake-microsoft`), with its sign-in page,
+its calendars and its mail servers. It reports changes as the one for Google does. The
+mailboxes are in Dovecot, so a spec seeds and reads them like
+any other. `MSOAUTH_OVERRIDES` points the app at it, and `src/microsoft.ts` drives it.
 
 The specs block the app's service worker, because it answers before `page.route`
 does. The three `pwa*.spec.ts` files run it (`src/pwa.ts`). `pwa-upgrade.spec.ts`
@@ -121,12 +119,13 @@ npm run e2e:test         # run the suite against whichever stack is up
 between runs, and it reads its configuration from the generated env whichever
 lane wrote it, so it needs no argument to know which one it is talking to.
 
-The source stack needs the monorepo installed and generated (`npm ci && make`). Twelve ports move it if something else is in the
+The source stack needs the monorepo installed and generated (`npm ci && make`). Fourteen ports move it if something else is in the
 way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_SMTP_PORT`, `E2E_SMTP_HTTP_PORT`, `E2E_SMTP_REJECT_PORT`,
 `E2E_SMTP_REJECT_HTTP_PORT`, `SERVER_PORT`, `QUEUE_SIDECAR_PORT`,
-`E2E_MSOAUTH_TOKEN_PORT`, `E2E_MCP_PORT`, `E2E_GOOGLE_PORT`. Setting
-`E2E_DEV_SLOT` instead derives all twelve from the slot name, which is how several
+`E2E_MCP_PORT`, `E2E_GOOGLE_PORT`, `E2E_MICROSOFT_PORT`, `E2E_MICROSOFT_IMAP_PORT`,
+`E2E_MICROSOFT_SMTP_PORT`. Setting
+`E2E_DEV_SLOT` instead derives all fourteen from the slot name, which is how several
 lanes share one host.
 
 ## Against an outside address

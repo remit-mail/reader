@@ -1,13 +1,15 @@
+import { ProviderError } from "@remit/fake-provider";
+
 /** An answer in the shape of Google's Calendar API errors. */
-export class ApiError extends Error {
+export class ApiError extends ProviderError {
 	constructor(
-		readonly status: number,
+		status: number,
 		readonly reason: string,
 		message: string,
 		readonly domain = "global",
 		readonly location?: string,
 	) {
-		super(message);
+		super(status, message);
 	}
 
 	body() {
@@ -23,13 +25,13 @@ export class ApiError extends Error {
 }
 
 /** An answer in the shape of the OAuth 2.0 errors of the sign-in. */
-export class SignInError extends Error {
+export class SignInError extends ProviderError {
 	constructor(
-		readonly status: number,
+		status: number,
 		readonly code: string,
 		message: string,
 	) {
-		super(message);
+		super(status, message);
 	}
 
 	body() {

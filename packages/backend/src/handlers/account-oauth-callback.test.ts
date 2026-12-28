@@ -35,6 +35,7 @@ import { testApiConfig } from "../config/test-config.js";
 import { type OAuthState, signState } from "../oauth-state.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { letInAtEveryImapServer } from "./imap-login-fixture.js";
 
 const CLIENT_SECRET = "callback-test-client-secret";
 const WEB_ORIGIN = "https://mail.example.com";
@@ -164,6 +165,7 @@ before(async () => {
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
 	({ client, cleanup } = await createCalendarSqliteClient());
+	await letInAtEveryImapServer(client);
 	handler = telemetryHandler(
 		client,
 		testApiConfig({

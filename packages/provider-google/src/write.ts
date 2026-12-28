@@ -1,4 +1,4 @@
-import { calendarAddressOf } from "@remit/calendar-service";
+import { calendarAddressOf, differing } from "@remit/calendar-service";
 import {
 	AccessTokenRefusedError,
 	type AccountProvider,
@@ -69,14 +69,6 @@ const valuesOf = (
 		}),
 	]);
 };
-
-const differing = (
-	one: Map<string, string>,
-	other: Map<string, string>,
-): string[] =>
-	[...new Set([...one.keys(), ...other.keys()])].filter(
-		(name) => one.get(name) !== other.get(name),
-	);
 
 /** Google's own list with only these guests changed. Everybody else stays. */
 const guestsWith = (
@@ -260,7 +252,9 @@ export const googleCalendarWriter = (
 				return CHANGED;
 			}
 			if (sentBefore) {
-				return refused("Google didn't answer, and your change isn't there.");
+				return refused(
+					"Google didn't answer. Your change can still arrive, so look before you do it again.",
+				);
 			}
 			const sent = await send(token, theirs.at, {
 				method: "PATCH",

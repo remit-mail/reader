@@ -21,6 +21,27 @@ export const CANCELLED_DATE_PARAMETER = "x-remit-cancelled";
 
 export type EventPart = Pick<RemotePart, "at" | "state" | "icalData">;
 
+/** The VEVENT of one part. */
+export const onlyEvent = (icalData: string): ICAL.Component => {
+	const events = new ICAL.Component(ICAL.parse(icalData)).getAllSubcomponents(
+		"vevent",
+	);
+	const [event] = events;
+	if (!event || events.length > 1) {
+		throw new Error(`one part has one VEVENT, and this has ${events.length}`);
+	}
+	return event;
+};
+
+/** What two versions of a part have different, by the words of the provider. */
+export const differing = (
+	one: Map<string, string>,
+	other: Map<string, string>,
+): string[] =>
+	[...new Set([...one.keys(), ...other.keys()])].filter(
+		(name) => one.get(name) !== other.get(name),
+	);
+
 export interface MergedEvent {
 	/** Null when nothing of the event is left. */
 	icalData: string | null;

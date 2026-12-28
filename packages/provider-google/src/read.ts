@@ -183,6 +183,8 @@ export const googleCalendarReader = (call = googleCaller()) => {
 				if (entry.accessRole === "freeBusyReader") continue;
 				calendars.push({
 					calendarId: entry.id,
+					// The calendar of a person has their address as its id.
+					address: entry.id,
 					name: entry.summaryOverride ?? entry.summary ?? "",
 					color: entry.backgroundColor ?? "",
 					timezone: entry.timeZone ?? "",

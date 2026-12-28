@@ -1,3 +1,4 @@
+import { Calls } from "@remit/fake-provider";
 import type { Calendar } from "./calendar.js";
 import { ApiError, notCovered } from "./errors.js";
 import type { ChangeReport } from "./types.js";
@@ -32,9 +33,8 @@ export class Reports {
 	limitSeconds = 30 * DAY;
 	/** How many of the next calls get lost. */
 	toLose = 0;
-	readonly routes = new Map<string, string>();
+	readonly calls = new Calls();
 	readonly #channels = new Map<string, Channel>();
-	readonly #closing = new AbortController();
 
 	constructor(readonly now: () => number) {}
 
@@ -90,10 +90,6 @@ export class Reports {
 		}
 	}
 
-	close() {
-		this.#closing.abort();
-	}
-
 	async #call(channel: Channel, state: ChangeReport["state"]) {
 		const { id, calendar, address, token, until, resourceUri } = channel;
 		const report: ChangeReport = {
@@ -110,34 +106,18 @@ export class Reports {
 			report.outcome = "Lost";
 			return;
 		}
-		const to = this.routes.get(address.origin);
-		if (to === undefined) {
-			report.outcome = "NoRoute";
-			return;
-		}
-		report.outcome = await fetch(
-			new URL(`${address.pathname}${address.search}`, to),
-			{
-				method: "POST",
-				redirect: "manual",
-				signal: this.#closing.signal,
-				headers: {
-					"user-agent": "APIs-Google",
-					"x-goog-channel-id": id,
-					...(token !== undefined && { "x-goog-channel-token": token }),
-					"x-goog-channel-expiration": new Date(until).toUTCString(),
-					"x-goog-resource-id": calendar.resourceId,
-					"x-goog-resource-uri": resourceUri,
-					"x-goog-resource-state": state,
-					"x-goog-message-number": String(channel.messages),
-				},
+		const { outcome } = await this.calls.post(address, {
+			headers: {
+				"user-agent": "APIs-Google",
+				"x-goog-channel-id": id,
+				...(token !== undefined && { "x-goog-channel-token": token }),
+				"x-goog-channel-expiration": new Date(until).toUTCString(),
+				"x-goog-resource-id": calendar.resourceId,
+				"x-goog-resource-uri": resourceUri,
+				"x-goog-resource-state": state,
+				"x-goog-message-number": String(channel.messages),
 			},
-		).then(
-			async (response) => {
-				await response.arrayBuffer();
-				return response.status;
-			},
-			() => "Unreachable" as const,
-		);
+		});
+		report.outcome = outcome;
 	}
 }

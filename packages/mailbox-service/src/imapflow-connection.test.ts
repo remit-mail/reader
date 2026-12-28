@@ -435,6 +435,25 @@ describe("ImapFlowConnection CONDSTORE (reader#20)", () => {
 	});
 });
 
+describe("ImapFlowConnection flags", () => {
+	it("leaves out a row without flags, which is no mail without marks", async () => {
+		const connection = buildConnectionWithClient({
+			fetch: () =>
+				(async function* () {
+					yield { uid: 1, flags: new Set(["\\Seen"]) };
+					yield { uid: 2 };
+					yield { uid: 3, flags: new Set() };
+				})(),
+		});
+		Object.assign(connection, { currentMailbox: "INBOX" });
+
+		assert.deepEqual(await connection.fetchFlags([1, 2, 3]), [
+			{ uid: 1, flags: ["\\Seen"] },
+			{ uid: 3, flags: [] },
+		]);
+	});
+});
+
 describe("ImapFlowConnection message envelopes (issue #72)", () => {
 	const fetchRows = async (
 		rows: Array<Record<string, unknown>>,
@@ -673,6 +692,50 @@ describe("ImapFlowConnection.getMailboxStatus", () => {
 			(error: unknown) =>
 				error instanceof MailConnectionError && error.kind === "network",
 		);
+	});
+});
+
+describe("ImapFlowConnection.readListedStatuses", () => {
+	const status = {
+		messages: 3,
+		recent: 0,
+		unseen: 1,
+		uidNext: 9,
+		uidValidity: 7n,
+		highestModseq: 12n,
+	};
+	const listing = (capabilities: string[], listed: unknown[]) =>
+		buildConnectionWithClient({
+			usable: true,
+			capabilities: new Map(capabilities.map((name) => [name, true])),
+			mailbox: false,
+			mailboxOpen: async (path: string) => fakeMailbox(path, 3),
+			list: async () => listed,
+		});
+
+	it("gives no answer for a folder without a status, and none for the open folder", async () => {
+		const connection = listing(
+			["LIST-STATUS", "CONDSTORE"],
+			[
+				{ path: "INBOX", status },
+				{ path: "Open", status },
+				{ path: "Refused" },
+				{ path: "Failed", status: false },
+				{ path: "Gone", status: { error: new Error("Mailbox doesn't exist") } },
+			],
+		);
+		await connection.openBox("Open");
+
+		assert.deepEqual(
+			[...(await connection.readListedStatuses())],
+			[["INBOX", { ...status, uidValidity: 7, highestModseq: "12" }]],
+		);
+	});
+
+	it("asks nothing of a server without LIST-STATUS", async () => {
+		const connection = listing(["CONDSTORE"], [{ path: "INBOX", status }]);
+
+		assert.equal((await connection.readListedStatuses()).size, 0);
 	});
 });
 

@@ -155,6 +155,7 @@ const connect = (
 			readChanges: reader.readChanges,
 			...googleCalendarWriter(reader, callCalendar),
 			...googleCalendarReports(callCalendar),
+			takesInvitations: sameGoogleMailbox,
 		},
 		mailServer: {
 			imapHosts: [imap.host, "imap.googlemail.com"],
