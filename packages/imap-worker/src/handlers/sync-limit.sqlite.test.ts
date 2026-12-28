@@ -621,8 +621,8 @@ describe("letting go of the copy of older mail", () => {
 		const message: IMessageRepository = Object.create(w.client.message, {
 			letGo: {
 				value: async (...ask: Parameters<IMessageRepository["letGo"]>) => {
-					const [mailboxId, , before] = ask;
-					const went = await w.client.message.letGo(mailboxId, 2, before);
+					const [mailboxId, , ...dates] = ask;
+					const went = await w.client.message.letGo(mailboxId, 2, ...dates);
 					// As many as one job takes.
 					const all = isFirst ? 1000 : went;
 					isFirst = false;

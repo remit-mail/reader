@@ -233,7 +233,7 @@ describe("message lookups without sqlite_stat1", () => {
 		});
 		const issued = await statementsIssuedDuring(async () => {
 			await repos.message.hasMailToLetGo(mailboxId, 10);
-			await repos.message.letGo(mailboxId, 100, 10);
+			await repos.message.letGo(mailboxId, 100, Date.now(), 10);
 		});
 		const accesses = queryPlan(sqlite, issued).filter((detail) =>
 			/^(SCAN|SEARCH) (?!json_each)/.test(detail),
@@ -262,6 +262,25 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.deepEqual(
 			plan.filter((detail) => /TEMP B-TREE/.test(detail)),
 			[],
+		);
+	});
+
+	test("idsWithTraces searches by mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.idsWithTraces("config", ["a", "b"]),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) =>
+				/^(SCAN|SEARCH) (message_label|calendar)/.test(detail),
+			),
+			[
+				"SEARCH message_label USING COVERING INDEX message_label_by_message_id (message_id=?)",
+				"SEARCH calendar_suggestion USING COVERING INDEX calendar_suggestion_by_message (account_config_id=? AND message_id=?)",
+			],
 		);
 	});
 

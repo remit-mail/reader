@@ -22,6 +22,7 @@ import type { OpenTestStores } from "../test-stores.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const { Pending, Accepted, Superseded } = CalendarSuggestionState;
+const LATER = Number.MAX_SAFE_INTEGER;
 
 export const removedMailSuite = (open: OpenTestStores): void => {
 	describe("what a removed mail takes along", () => {
@@ -226,7 +227,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			const elsewhere = await mailIn(await folder("Other"), 1);
 			assert.equal(await repos.message.hasMailToLetGo(mailboxId, 10), true);
 
-			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 1);
+			assert.equal(await repos.message.letGo(mailboxId, 100, LATER, 10), 1);
 
 			assert.equal(await isThere(older), false);
 			assert.deepEqual(
@@ -237,8 +238,12 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				labels: 1,
 				invitations: [Accepted],
 			});
+			assert.deepEqual(
+				await repos.message.idsWithTraces(accountConfigId, [older, "bare"]),
+				new Set([older]),
+			);
 			assert.ok((await isThere(atTheDate)) && (await isThere(elsewhere)));
-			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 0);
+			assert.equal(await repos.message.letGo(mailboxId, 100, LATER, 10), 0);
 			assert.equal(await repos.message.hasMailToLetGo(mailboxId, 10), false);
 		});
 
@@ -253,8 +258,8 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			// The server no longer had it, so nothing waits any more.
 			await repos.message.leaveToRounds(place);
 
-			assert.equal(await repos.message.letGo(mailboxId, 2), 2);
-			assert.equal(await repos.message.letGo(mailboxId, 2), 1);
+			assert.equal(await repos.message.letGo(mailboxId, 2, LATER), 2);
+			assert.equal(await repos.message.letGo(mailboxId, 2, LATER), 1);
 
 			assert.deepEqual(await repos.message.listAllByMailbox(mailboxId), []);
 		});
@@ -274,7 +279,10 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			];
 
 			for (const before of [10, undefined]) {
-				assert.equal(await repos.message.letGo(mailboxId, 100, before), 0);
+				assert.equal(
+					await repos.message.letGo(mailboxId, 100, LATER, before),
+					0,
+				);
 				assert.equal(
 					await repos.message.hasMailToLetGo(mailboxId, before),
 					false,
@@ -292,8 +300,25 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			await repos.message.listBack(erasing, mailboxId, "delete");
 			for (const change of changes) await repos.flagPush.delete(change);
 
-			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 3);
-			assert.equal(await repos.message.letGo(target, 100, 10), 1);
+			assert.equal(await repos.message.letGo(mailboxId, 100, LATER, 10), 3);
+			assert.equal(await repos.message.letGo(target, 100, LATER, 10), 1);
+		});
+
+		test("mail that changed since the job began stays, also when nothing waits any more", async () => {
+			const mailboxId = await folder("Undone");
+			const target = await folder("Undone target");
+			const undone = await mailIn(mailboxId, 1);
+			const [mail] = await repos.message.get([undone]);
+			assert.ok(mail);
+			await repos.message.listIn(undone, mailboxId, target);
+			await repos.message.listIn(undone, target, mailboxId);
+
+			assert.equal(
+				await repos.message.letGo(mailboxId, 100, mail.updatedAt - 1, 10),
+				0,
+			);
+			assert.equal(await repos.message.hasMailToLetGo(mailboxId, 10), true);
+			assert.equal(await repos.message.letGo(mailboxId, 100, LATER, 10), 1);
 		});
 
 		for (const change of ["move", "erase", "star"]) {
@@ -324,7 +349,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 					}
 				};
 
-				assert.equal(await repos.message.letGo(mailboxId, 100, 10), 1);
+				assert.equal(await repos.message.letGo(mailboxId, 100, LATER, 10), 1);
 
 				assert.equal(await isThere(beside), false);
 				assert.equal(await isThere(changed), true);
@@ -377,7 +402,7 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 				});
 			}
 
-			assert.equal(await repos.message.letGo(mailboxId, 100, 10), 1);
+			assert.equal(await repos.message.letGo(mailboxId, 100, LATER, 10), 1);
 
 			const placeOf = ({
 				mailboxId,

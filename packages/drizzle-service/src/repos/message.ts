@@ -359,9 +359,16 @@ const isWaiting = sql`${messageTable.status} IN ('moving', 'deleting')`;
  * Mail whose copy may go, because no change of it waits for the mail server: no move
  * or erase, and no read, star or spam mark.
  */
-const mayGo = (db: Pick<RepositoryDb, "select">, before: number | undefined) =>
+const mayGo = (
+	db: Pick<RepositoryDb, "select">,
+	before: number | undefined,
+	unchangedSince?: number,
+) =>
 	and(
 		before === undefined ? undefined : lt(messageTable.internalDate, before),
+		unchangedSince === undefined
+			? undefined
+			: lte(messageTable.updatedAt, unchangedSince),
 		sql`not (${isWaiting})`,
 		notExists(
 			db
@@ -1137,12 +1144,14 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	async letGo(
 		mailboxId: string,
 		limit: number,
+		unchangedSince: number,
 		before?: number,
 	): Promise<number> {
+		const may = mayGo(this.db, before, unchangedSince);
 		const rows = await this.db
 			.select({ messageId: messageTable.messageId })
 			.from(messageTable)
-			.where(and(eq(messageTable.mailboxId, mailboxId), mayGo(this.db, before)))
+			.where(and(eq(messageTable.mailboxId, mailboxId), may))
 			.limit(Math.min(limit, MAIL_DELETE_BATCH_SIZE));
 		const messageIds = rows.map(({ messageId }) => messageId);
 		if (messageIds.length === 0) return 0;
@@ -1152,7 +1161,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const going = and(
 			inList(messageTable.messageId, messageIds),
 			sql`+${messageTable.mailboxId} = ${mailboxId}`,
-			mayGo(this.db, before),
+			may,
 		);
 		const goingIds = this.db
 			.select({ messageId: messageTable.messageId })
@@ -1339,6 +1348,29 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			]),
 		);
 		return [...byId.values()];
+	}
+
+	async idsWithTraces(
+		accountConfigId: string,
+		messageIds: readonly string[],
+	): Promise<Set<string>> {
+		if (messageIds.length === 0) return new Set();
+		const rows = await union(
+			this.db
+				.select({ messageId: messageLabelTable.messageId })
+				.from(messageLabelTable)
+				.where(inList(messageLabelTable.messageId, messageIds)),
+			this.db
+				.select({ messageId: calendarSuggestionTable.messageId })
+				.from(calendarSuggestionTable)
+				.where(
+					and(
+						eq(calendarSuggestionTable.accountConfigId, accountConfigId),
+						inList(calendarSuggestionTable.messageId, messageIds),
+					),
+				),
+		);
+		return new Set(rows.map(({ messageId }) => messageId));
 	}
 
 	async listRowsToRebuild(

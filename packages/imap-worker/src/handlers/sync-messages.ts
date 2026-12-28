@@ -296,6 +296,7 @@ const letGoOfOlderMail = async (
 	account: AccountItem,
 	mailboxId: string,
 	lease: MailboxLease,
+	startedAt: number,
 ): Promise<boolean> => {
 	const { limit } = await readSyncChoice(client.accountSetting, account);
 	if (!limit) return false;
@@ -303,6 +304,7 @@ const letGoOfOlderMail = async (
 		client.message,
 		lease,
 		mailboxId,
+		startedAt,
 		limit.tooOldBefore,
 	);
 	if (letGo === 0) return false;
@@ -325,6 +327,7 @@ const syncMailboxMessages = async (
 	ctx: ProcessContext,
 	onConnected: () => void,
 ): Promise<void> => {
+	const startedAt = Date.now();
 	const { log, metrics, config } = ctx;
 	const { account: accountService, mailbox: mailboxService } = ctx.client;
 	const emit = emitFrom(ctx);
@@ -456,7 +459,7 @@ const syncMailboxMessages = async (
 		return;
 	}
 
-	if (await letGoOfOlderMail(ctx, account, mailboxId, lease)) {
+	if (await letGoOfOlderMail(ctx, account, mailboxId, lease, startedAt)) {
 		await emitMailboxResync(emit, { accountId: event.accountId, mailboxId });
 		return;
 	}

@@ -4,12 +4,12 @@ import { letGoOfMail } from "./let-go.js";
 
 const folderOf = (mails: number) => {
 	let left = mails;
-	const asked: (number | undefined)[] = [];
+	const asked: unknown[] = [];
 	return {
 		asked,
 		left: () => left,
-		letGo: async (_mailboxId: string, limit: number, before?: number) => {
-			asked.push(before);
+		letGo: async (_mailboxId: string, limit: number, ...dates: unknown[]) => {
+			asked.push(dates);
 			const went = Math.min(limit, left);
 			left -= went;
 			return went;
@@ -18,7 +18,7 @@ const folderOf = (mails: number) => {
 };
 
 describe("letGoOfMail", () => {
-	it("goes on until nothing is left, with the date it got", async () => {
+	it("goes on until nothing is left, with the dates it got", async () => {
 		const folder = folderOf(250);
 		let renewed = 0;
 		const lease = {
@@ -27,19 +27,18 @@ describe("letGoOfMail", () => {
 			},
 		};
 
-		assert.deepEqual(await letGoOfMail(folder, lease, "folder", 9), {
+		assert.deepEqual(await letGoOfMail(folder, lease, "folder", 20, 9), {
 			letGo: 250,
 			hasMore: false,
 		});
-		assert.deepEqual(new Set(folder.asked), new Set([9]));
-		assert.equal(renewed, folder.asked.length);
+		assert.deepEqual(folder.asked, Array(renewed).fill([20, 9]));
 	});
 
 	it("stops at 1,000 mails and says that there can be more", async () => {
 		const folder = folderOf(1500);
 		const lease = { renew: async () => {} };
 
-		assert.deepEqual(await letGoOfMail(folder, lease, "folder"), {
+		assert.deepEqual(await letGoOfMail(folder, lease, "folder", 20), {
 			letGo: 1000,
 			hasMore: true,
 		});
@@ -56,7 +55,7 @@ describe("letGoOfMail", () => {
 			},
 		};
 
-		await assert.rejects(letGoOfMail(folder, lease, "folder"), /lost/);
+		await assert.rejects(letGoOfMail(folder, lease, "folder", 20), /lost/);
 		assert.equal(folder.left(), 300);
 	});
 });

@@ -112,10 +112,16 @@ export interface IMessageRepository {
 	/**
 	 * Forget the copy of up to `limit` mails of this folder that the mail server keeps:
 	 * those that it got before `before`, or any without it. Mail with a change that
-	 * still waits stays. Labels and answers to invitations stay stored, and come back
-	 * with the mail. Resolves with how many went, and 0 means that nothing may go now.
+	 * still waits stays, and so does mail that changed after `unchangedSince`.
+	 * Labels and answers to invitations stay stored, and come back with the mail.
+	 * Resolves with how many went, and 0 means that nothing may go now.
 	 */
-	letGo(mailboxId: string, limit: number, before?: number): Promise<number>;
+	letGo(
+		mailboxId: string,
+		limit: number,
+		unchangedSince: number,
+		before?: number,
+	): Promise<number>;
 	/** Whether {@link letGo} finds a mail that may go now. */
 	hasMailToLetGo(mailboxId: string, before?: number): Promise<boolean>;
 	/** Rows in this folder with one of these UIDs. */
@@ -143,6 +149,11 @@ export interface IMessageRepository {
 		sentDates: number[],
 		messageIds: string[],
 	): Promise<IdentityCandidate[]>;
+	/** Those of these ids that labels or invitations are stored under, with or without a row. */
+	idsWithTraces(
+		accountConfigId: string,
+		messageIds: readonly string[],
+	): Promise<Set<string>>;
 	/** Active rows of a Junk folder from `fromEmail` that nothing has placed (no spam report, no user move, no Remit move), highest uid first. */
 	listSenderJunk(
 		junkMailboxId: string,
