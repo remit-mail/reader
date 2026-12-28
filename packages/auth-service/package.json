@@ -22,10 +22,6 @@
       "types": "./src/schema/auth-schema-sqlite.ts",
       "default": "./src/schema/auth-schema-sqlite.ts"
     },
-    "./people": {
-      "types": "./src/people.ts",
-      "default": "./src/people.ts"
-    },
     "./connected-apps": {
       "types": "./src/connected-apps.ts",
       "default": "./src/connected-apps.ts"
