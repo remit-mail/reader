@@ -2,7 +2,6 @@ import type { IMessageRepository } from "@remit/data-ports";
 import { buildBodyPartKey, type StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import { uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -145,7 +144,7 @@ export const resolveExhaustedBodySyncFailures = async (
 
 	const rows = await deps.messageService.get(failedMessageIds);
 	const stillHere = rows.filter(
-		(row) => row.uid > 0 && uidMailboxIdOf(row) === mailboxId,
+		(row) => row.uid > 0 && row.mailboxId === mailboxId,
 	);
 	if (stillHere.length === 0) {
 		return { departedMessageIds, brokenMessageIds };

@@ -1,20 +1,9 @@
 namespace RemitImap;
 
-@doc("""
-  Sync status for message move/delete operations. Read it as a pair with
-  `MessageStatus`, never alone — the placement states and the transitions
-  between them are `docs/architecture/imap-mutations.md` R3.
-  """)
+@doc("Of a mail this is always `pending`. `status` and `abandonedMutation` say what waits and what was not made.")
 enum MessageSyncStatus {
-  @doc("Synced with IMAP server. On a `deleting` row whose `abandonedMutation` is `delete`: a worker claimed the mail to erase it, and only the server's answer ends that.")
   synced: "synced",
-
-  @doc("Pending sync to IMAP server. On an `active` row this says nothing by itself: an ordinary inbound sync writes it and nothing later promotes it. A mail whose move or delete was refused has it too, and `abandonedMutation` then names that change.")
   pending: "pending",
-
-  @doc("On a `moving` or `deleting` row: a transient attempt failed and a redelivery is coming. NOT a give-up: the move and delete handlers write this and re-throw for the queue, leaving `status` at its in-flight value, and a dependent mutation waits on it. On an `active` row: the mutation gave up and the row was put back, and nobody knows whether it arrived. The next rounds of its folders keep the row, move it or remove it.")
   failed: "failed",
-
-  @doc("Written by earlier versions only. A round of the folder treats the row like any other.")
   abandoned: "abandoned",
 }

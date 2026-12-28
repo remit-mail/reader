@@ -495,7 +495,6 @@ const changedFolder = async (
 	change: FolderChange,
 	path = "Projects",
 ): Promise<{ messageId: string }> => {
-	const { accountId, accountConfigId } = w.account;
 	const inbox = await w.folder("INBOX");
 	const folder = await w.folder(path);
 	const coming = await w.message(inbox);
@@ -516,17 +515,13 @@ const changedFolder = async (
 	const plain = mails.find((one) => one.uid === uid);
 	assert.ok(plain && plain.bodyStorageKey === undefined);
 	const { messageId } = plain;
-	for (const [mail, from, to] of [
-		[coming, inbox, folder],
-		[leaving, folder, inbox],
+	for (const [mail, to] of [
+		[coming, folder],
+		[leaving, inbox],
 	] as const) {
-		await w.client.messageMove.moveMessage(
-			accountConfigId,
-			mail.messageId,
-			to.mailboxId,
-			accountId,
-			from.mailboxId,
-		);
+		await w.client.moveMails(w.account.accountId, [mail.messageId], {
+			to: to.mailboxId,
+		});
 	}
 	change(w.imap, path);
 	await processEvent(

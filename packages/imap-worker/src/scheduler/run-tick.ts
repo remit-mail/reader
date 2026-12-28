@@ -46,10 +46,8 @@ export interface RunSchedulerTickDeps {
 	 * both real entry points pass it.
 	 */
 	sweepAttachments?: (account: AccountItem) => Promise<void>;
-	redriveStrandedPlacements: (
-		account: AccountItem,
-		now: number,
-	) => Promise<number>;
+	/** Resolves with the number of mails that are listed again as not deleted. */
+	endLostChanges: (account: AccountItem, now: number) => Promise<number>;
 }
 
 export interface SchedulerTickResult {
@@ -58,8 +56,8 @@ export interface SchedulerTickResult {
 	skipped: number;
 	swept: number;
 	sweepFailed: number;
-	redriven: number;
-	redriveFailed: number;
+	notErased: number;
+	lostChangesFailed: number;
 }
 
 /**
@@ -126,8 +124,8 @@ export const runSchedulerTick = async (
 	let skipped = 0;
 	let swept = 0;
 	let sweepFailed = 0;
-	let redriven = 0;
-	let redriveFailed = 0;
+	let notErased = 0;
+	let lostChangesFailed = 0;
 
 	do {
 		const page = await accountService.listAllAccountsPage({
@@ -195,30 +193,27 @@ export const runSchedulerTick = async (
 			sweepFailed += outcomes.filter((ok) => !ok).length;
 		}
 
-		// Contained like the sweep, and for the same reason: a failed re-drive
-		// costs one account this tick, never the scheduler. Eligible accounts
-		// only, since a re-driven event needs a connection to settle anything.
-		const redrives = await pMap(
+		// Contained like the sweep, and for the same reason: a failure costs one
+		// account this tick, never the scheduler. Eligible accounts only, since a
+		// move that is sent again needs a connection.
+		const checks = await pMap(
 			page.items.filter(isEligible),
 			(account) =>
-				deps.redriveStrandedPlacements(account, now).then(
+				deps.endLostChanges(account, now).then(
 					(count) => count,
 					(error: unknown) => {
 						log.error(
 							{ accountId: account.accountId, error },
-							"Stranded placement re-drive failed for account",
+							"Looking for lost moves and erases failed for account",
 						);
 						return null;
 					},
 				),
 			{ concurrency: SCHEDULER_ENQUEUE_CONCURRENCY },
 		);
-		for (const count of redrives) {
-			if (count === null) {
-				redriveFailed += 1;
-				continue;
-			}
-			redriven += count;
+		for (const count of checks) {
+			if (count === null) lostChangesFailed += 1;
+			else notErased += count;
 		}
 
 		cursor = page.cursor ?? undefined;
@@ -231,8 +226,8 @@ export const runSchedulerTick = async (
 			skipped,
 			swept,
 			sweepFailed,
-			redriven,
-			redriveFailed,
+			notErased,
+			lostChangesFailed,
 		},
 		"Scheduled-sync tick complete",
 	);
@@ -243,7 +238,7 @@ export const runSchedulerTick = async (
 		skipped,
 		swept,
 		sweepFailed,
-		redriven,
-		redriveFailed,
+		notErased,
+		lostChangesFailed,
 	};
 };

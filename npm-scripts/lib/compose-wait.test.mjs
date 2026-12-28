@@ -92,6 +92,7 @@ const WAITED_STACKS = [
 // Where those live. Another `--wait` added anywhere fails the inventory
 // test below rather than quietly going uncovered.
 const WAIT_CALLERS = [
+	".github/workflows/ci.yml",
 	"npm-scripts/e2e-up.sh",
 	"npm-scripts/e2e-dev-up.sh",
 	"package.json",

@@ -57,8 +57,7 @@ const alreadyDenormalized = (
  * must never disagree with the Message row it mirrors.
  *
  * More than one row per messageId is schema-legal but not normally produced,
- * and this iterates for the same reason `message-move.ts` does (see the model
- * stated at its `deleteThreadMessagesForMessage`): the key permits it and
+ * and this iterates because the key permits it and
  * nothing enforces otherwise. It is NOT the second mailbox a message appears
  * in — `deriveMessageId` and `deriveThreadMessageId` are both
  * mailbox-independent, so INBOX and Archive resolve to one row, and a copy

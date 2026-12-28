@@ -6,8 +6,6 @@ import {
 	MailboxCursorState,
 	MessageKeywordFlag,
 	MessageMutation,
-	MessageStatus,
-	MessageSyncStatus,
 	MessageSystemFlag,
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -15,7 +13,6 @@ import { ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
 import { ENVELOPES_PER_FETCH } from "./find-mail.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
-import { MessageMoveService } from "./message-move.js";
 import { MessageSyncService, type QueueBodies } from "./message-sync.js";
 import { SyncWarningService } from "./sync-warning.js";
 import {
@@ -26,12 +23,14 @@ import {
 import {
 	beforeNext,
 	messageAtUid,
+	moverFor,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
 	type Store,
 	seedAccount,
 	seedMailbox,
+	settleMove,
 	silentLog,
 } from "./test-helpers/test-store.js";
 
@@ -99,20 +98,12 @@ const syncService = (on = connection) =>
 		store.messageFlag,
 	);
 
-const userMoves = () =>
-	new MessageMoveService({
-		messageService: store.message,
-		mailboxService: store.mailbox,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		threadMessageService: store.threadMessage,
-		addressService: store.address,
-		queue: capture.fifo,
-	});
+const userMovesToReceipts = (messageId: string) =>
+	moverFor(store)(account.accountId, [messageId], { to: receipts.mailboxId });
 
 const flagQueue = () =>
 	new FlagQueueService({
 		messageFlagService: store.messageFlag,
-		messageService: store.message,
 		threadMessageService: store.threadMessage,
 		markerService: store.flagPush,
 		flagPushService: flagPushService(),
@@ -432,6 +423,18 @@ describe("a message the database already holds, sighted in another folder", () =
 		);
 	});
 
+	it("follows a mail that took a \\Deleted mark along to its new folder", async () => {
+		const { uid, message } = await arrive(inbox);
+		imap.store("INBOX", [uid], [MessageSystemFlag.Deleted]);
+		const filed = await serverMove(inbox, uid, receipts);
+		assert.ok(imap.messages("Receipts")[0].flags.includes("\\Deleted"));
+
+		await sync(receipts);
+
+		const row = await store.message.get(message.messageId);
+		assert.deepEqual([row.mailboxId, row.uid], [receipts.mailboxId, filed]);
+	});
+
 	it("holds the watermark when the folder it came from cannot be asked", async () => {
 		const { uid, message } = await arrive(inbox);
 		await serverMove(inbox, uid, junk);
@@ -471,25 +474,6 @@ describe("a message the database already holds, sighted in another folder", () =
 			junk.mailboxId,
 		);
 	});
-
-	it("holds a row whose own move has not settled", async () => {
-		const { uid, message } = await arrive(inbox);
-		await userMoves().moveMessage(
-			account.accountConfigId,
-			message.messageId,
-			receipts.mailboxId,
-			account.accountId,
-			inbox.mailboxId,
-		);
-		await serverMove(inbox, uid, junk);
-
-		await sync(junk);
-
-		const row = await store.message.get(message.messageId);
-		assert.equal(row.mailboxId, receipts.mailboxId);
-		assert.equal(row.status, "moving");
-		assert.equal((await stored(junk)).highWaterMarkUid, 0);
-	});
 });
 
 describe("a sighting that is out of date by the time it is applied", () => {
@@ -513,17 +497,6 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		return { uid, messageId: message.messageId };
 	};
 
-	const userMovesToReceipts = (messageId: string) =>
-		userMoves().moveMessages(
-			account.accountConfigId,
-			[messageId],
-			receipts.mailboxId,
-			account.accountId,
-		);
-
-	const settleMove = (messageId: string, filed: number) =>
-		store.message.updateUid(messageId, filed, receipts.mailboxId);
-
 	const rowsOf = async (mailbox: MailboxItem) =>
 		(await store.message.listAllByMailbox(mailbox.mailboxId)).map(
 			({ messageId, uid }) => ({ messageId, uid }),
@@ -536,7 +509,7 @@ describe("a sighting that is out of date by the time it is applied", () => {
 			afterFetch(async () => {
 				await userMovesToReceipts(messageId);
 				filed = await serverMove(inbox, uid, receipts);
-				if (settled) await settleMove(messageId, filed);
+				if (settled) await settleMove(store, messageId, filed);
 				imap.store("Receipts", [filed], [MessageSystemFlag.Flagged]);
 				await syncService(imap.connection()).syncMessages(
 					receipts.mailboxId,
@@ -553,7 +526,7 @@ describe("a sighting that is out of date by the time it is applied", () => {
 			assert.equal(result.cursorStalled, false);
 			// A row in flight binds to nothing, so its star comes after the move.
 			if (!settled) {
-				await settleMove(messageId, filed);
+				await settleMove(store, messageId, filed);
 				await sync(receipts);
 			}
 			const thread = await threadOf(messageId);
@@ -605,7 +578,7 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		beforeNext(store.threadMessage, "findByMessageId", async () => {
 			const filed = await serverMove(inbox, uid, receipts);
 			assert.equal(filed, uid);
-			await settleMove(messageId, filed);
+			await settleMove(store, messageId, filed);
 			await starInReceipts(filed);
 		});
 
@@ -614,26 +587,16 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		await assertStarredAndUnread(messageId);
 	});
 
-	it("still brings a change that it held back for a move that then failed", async () => {
-		const { uid, messageId } = await changedInInbox();
-		beforeNext(store.threadMessage, "findByMessageId", () =>
-			userMovesToReceipts(messageId),
-		);
-		await sync(inbox);
-		assert.equal((await threadOf(messageId)).isRead, false);
-
-		await store.message.updateUid(messageId, uid, inbox.mailboxId);
-		await sync(inbox);
-
-		assert.equal((await threadOf(messageId)).isRead, true);
-	});
-
 	it("takes no other mail at a reused uid for the message that moved", async () => {
 		const { uid, messageId } = await changedInInbox();
 		const before = await stored(inbox);
 		afterFetch(async () => {
 			await userMovesToReceipts(messageId);
-			await settleMove(messageId, await serverMove(inbox, uid, receipts));
+			await settleMove(
+				store,
+				messageId,
+				await serverMove(inbox, uid, receipts),
+			);
 			imap.setUidValidity("INBOX", 99);
 			imap.deliver("INBOX", eml({ "Message-ID": "<other@example.com>" }), {
 				uid,
@@ -664,7 +627,7 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		const { uid, messageId } = await changedInInbox();
 		afterFetch(async () => {
 			await userMovesToReceipts(messageId);
-			await settleMove(messageId, imap.deliver("Receipts", SPAMMER));
+			await settleMove(store, messageId, imap.deliver("Receipts", SPAMMER));
 			imap.store("INBOX", [uid], [MessageSystemFlag.Deleted]);
 		});
 
@@ -680,7 +643,11 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		const stayed = imap.deliver("INBOX", SPAMMER);
 		afterFetch(async () => {
 			await userMovesToReceipts(messageId);
-			await settleMove(messageId, await serverMove(inbox, uid, receipts));
+			await settleMove(
+				store,
+				messageId,
+				await serverMove(inbox, uid, receipts),
+			);
 		});
 
 		const result = await sync(inbox);
@@ -751,7 +718,11 @@ describe("a sighting that is out of date by the time it is applied", () => {
 	describe("in a folder recreated meanwhile", () => {
 		const recreateInbox = async (messageId: string, uid: number) => {
 			await userMovesToReceipts(messageId);
-			await settleMove(messageId, await serverMove(inbox, uid, receipts));
+			await settleMove(
+				store,
+				messageId,
+				await serverMove(inbox, uid, receipts),
+			);
 			imap.setUidValidity("INBOX", 99);
 		};
 
@@ -886,7 +857,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		} = await seeded();
 		const flags = new FlagQueueService({
 			messageFlagService: store.messageFlag,
-			messageService: store.message,
 			threadMessageService: store.threadMessage,
 			markerService: store.flagPush,
 			flagPushService: flagPushService(),
@@ -915,7 +885,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 
 		await new FlagQueueService({
 			messageFlagService: store.messageFlag,
-			messageService: store.message,
 			threadMessageService: store.threadMessage,
 			markerService: store.flagPush,
 			flagPushService: flagPushService(),
@@ -978,27 +947,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			(await stored(inbox)).highestModseq,
 			imap.highestModseq("INBOX").toString(),
 		);
-	});
-
-	it("queues no body job for a mail that a permanent delete took off the list", async () => {
-		const {
-			uids: [uid],
-			messages: [message],
-		} = await seeded();
-		await store.message.transitionPlacement(
-			message.messageId,
-			{},
-			{ status: MessageStatus.deleting },
-		);
-		await store.threadMessage.deleteMany([await threadOf(message.messageId)]);
-		imap.store("INBOX", [uid], [MessageSystemFlag.Seen]);
-
-		const queued: number[] = [];
-		await sync(inbox, 50, async (messages) => {
-			queued.push(...messages.map((row) => row.uid));
-		});
-
-		assert.deepEqual(queued, []);
 	});
 
 	it("moves no watermark when the fetch dropped a row, then applies it", async () => {
@@ -1255,15 +1203,12 @@ describe("a UIDVALIDITY change", () => {
 		imap.deliver("INBOX", eml({ "Message-ID": "<a@example.com>" }));
 		await settle(inbox);
 		const { messageId } = await messageAtUid(store, inbox, 1);
-		await store.message.transitionPlacement(
-			messageId,
-			{ uid: 1 },
-			{
-				uid: 0,
-				syncStatus: MessageSyncStatus.abandoned,
-				abandonedMutation: MessageMutation.move,
-			},
-		);
+		const { mailboxId } = inbox;
+		await store.message.listIn(messageId, mailboxId, receipts.mailboxId);
+		await store.message.listBack(messageId, receipts.mailboxId, "move");
+		await store.message.renumberUids(mailboxId, [
+			{ messageId, uid: 1, newUid: 0 },
+		]);
 		imap.renumber("INBOX", 777);
 
 		await sync(inbox);
@@ -1271,7 +1216,6 @@ describe("a UIDVALIDITY change", () => {
 
 		const row = await messageAtUid(store, inbox, 1);
 		assert.equal(row.messageId, messageId);
-		assert.equal(row.syncStatus, MessageSyncStatus.synced);
 		assert.equal(row.abandonedMutation, MessageMutation.none);
 	});
 
@@ -1367,33 +1311,24 @@ describe("a UIDVALIDITY change", () => {
 	});
 
 	it("gives mails that share a UID their own again after the update", async () => {
-		for (const folder of [inbox, receipts]) {
-			for (const Subject of ["a", "b"]) {
-				imap.deliver(
-					folder.fullPath,
-					eml({ Subject, Date: "Tue, 14 Nov 2023 22:13:20 +0000" }),
-				);
-			}
-			await settle(folder);
+		for (const Subject of ["a", "b"]) {
+			imap.deliver(
+				"INBOX",
+				eml({ Subject, Date: "Tue, 14 Nov 2023 22:13:20 +0000" }),
+			);
 		}
+		await settle(inbox);
 		const [a, b] = await store.message.listAllByMailbox(inbox.mailboxId);
 		assert.ok(a && b);
 		await store.message.renumberUids(inbox.mailboxId, [
 			{ messageId: a.messageId, uid: 1, newUid: 2 },
 		]);
-		await userMoves().moveMessage(
-			account.accountConfigId,
-			a.messageId,
-			receipts.mailboxId,
-			account.accountId,
-			inbox.mailboxId,
-		);
 
 		store.runMailMigration(
 			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
 		);
 		assert.equal(
-			(await stored(receipts)).cursorState,
+			(await stored(inbox)).cursorState,
 			MailboxCursorState.cursor_invalid,
 		);
 		await sync(inbox);

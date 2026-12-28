@@ -25,9 +25,10 @@ const REQUIRED_KEYS: ReadonlyArray<keyof RemitClient> = [
 	"bodySync",
 	"flagQueue",
 	"mailboxQueue",
-	"messageMove",
+	"moveMails",
 	"outboxQueue",
 	"spamReport",
+	"trash",
 	"createConnectionScope",
 ] as const;
 

@@ -16,7 +16,7 @@ import {
 	SYNC_MESSAGES_PENDING,
 } from "./emit.js";
 import type { SyncMessagesEvent } from "./events.js";
-import { emitMailboxResync, emitMoveResync } from "./handlers/message-move.js";
+import { emitMailboxResync, emitMoveResync } from "./handlers/emit-resync.js";
 import { emitSyncMessagesEvents } from "./handlers/sync-mailboxes.js";
 import { recordingMetrics } from "./test-helpers/process-context.js";
 import { workerQueuesOn } from "./test-helpers/worker-queues.js";

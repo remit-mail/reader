@@ -1,10 +1,8 @@
 import type {
 	IMessageFlagPushRepository,
 	IMessageFlagRepository,
-	IMessageRepository,
 	IThreadMessageRepository,
 	MessageFlagPushItem,
-	MessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag, StarColor } from "@remit/domain-enums";
@@ -59,7 +57,6 @@ export interface UpdateFlagsResult {
  */
 export interface FlagQueueConfig {
 	messageFlagService: IMessageFlagRepository;
-	messageService: IMessageRepository;
 	threadMessageService: IThreadMessageRepository;
 	markerService: IMessageFlagPushRepository;
 	flagPushService: FlagPushService;
@@ -70,11 +67,10 @@ export interface FlagQueueConfig {
  * Marks a mail as read, unread or starred: the change is recorded for the mail
  * server, then shown in the app, then sent. The list row has what the person sees,
  * and `message_flag` has what the server said last. The unread count of a folder
- * stays the server's own, and `applyPendingMoveCountPrediction` adds what still waits.
+ * stays the server's own, and `withPendingUnseenCounts` adds what still waits.
  */
 export class FlagQueueService {
 	private messageFlagService: IMessageFlagRepository;
-	private messageService: IMessageRepository;
 	private threadMessageService: IThreadMessageRepository;
 	private markerService: IMessageFlagPushRepository;
 	private flagPushService: FlagPushService;
@@ -83,13 +79,11 @@ export class FlagQueueService {
 	constructor(config: FlagQueueConfig) {
 		const {
 			messageFlagService,
-			messageService,
 			threadMessageService,
 			markerService,
 			flagPushService,
 		} = config;
 		this.messageFlagService = messageFlagService;
-		this.messageService = messageService;
 		this.threadMessageService = threadMessageService;
 		this.markerService = markerService;
 		this.flagPushService = flagPushService;
@@ -130,7 +124,6 @@ export class FlagQueueService {
 		accountId: string,
 		accountConfigId: string,
 		messageId: string,
-		mailboxId: string,
 		flagName: FlippedFlag,
 		operation: FlagPushOperationValue,
 	): Promise<MessageFlagPushItem | undefined> => {
@@ -138,16 +131,17 @@ export class FlagQueueService {
 			accountConfigId,
 			messageId,
 		);
+		if (!listing) throw new NotFoundError(`Message not found: ${messageId}`);
 		const present =
-			flagName === MessageSystemFlag.Seen ? listing?.isRead : listing?.hasStars;
-		const changes = (operation === "add") !== (present ?? false);
+			flagName === MessageSystemFlag.Seen ? listing.isRead : listing.hasStars;
+		const changes = (operation === "add") !== present;
 
 		return changes
 			? this.flagPushService.record({
 					accountId,
 					accountConfigId,
 					messageId,
-					mailboxId,
+					mailboxId: listing.mailboxId,
 					flagName,
 					operation,
 				})
@@ -158,14 +152,13 @@ export class FlagQueueService {
 	private setRead = async (
 		accountId: string,
 		accountConfigId: string,
-		{ messageId, mailboxId }: MessageItem,
+		messageId: string,
 		isRead: boolean,
 	): Promise<boolean> => {
 		const marker = await this.flipFlag(
 			accountId,
 			accountConfigId,
 			messageId,
-			mailboxId,
 			MessageSystemFlag.Seen,
 			isRead ? "add" : "remove",
 		);
@@ -180,12 +173,10 @@ export class FlagQueueService {
 		messageId: string,
 		accountId: string,
 	): Promise<void> => {
-		const message = await this.messageService.get(messageId);
-
 		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			message,
+			messageId,
 			true,
 		);
 
@@ -200,12 +191,10 @@ export class FlagQueueService {
 		messageId: string,
 		accountId: string,
 	): Promise<void> => {
-		const message = await this.messageService.get(messageId);
-
 		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			message,
+			messageId,
 			false,
 		);
 
@@ -231,11 +220,9 @@ export class FlagQueueService {
 		accountId: string,
 		input: UpdateFlagsInput,
 	): Promise<UpdateFlagsResult> => {
-		const message = await this.messageService.get(messageId);
-
 		// Handle isRead -> \Seen flag
 		if (input.isRead !== undefined) {
-			await this.setRead(accountId, accountConfigId, message, input.isRead);
+			await this.setRead(accountId, accountConfigId, messageId, input.isRead);
 		}
 
 		// `hasStars` is the boolean of record (the byStarred index sort key) and
@@ -263,7 +250,6 @@ export class FlagQueueService {
 				accountId,
 				accountConfigId,
 				messageId,
-				message.mailboxId,
 				MessageSystemFlag.Flagged,
 				starred ? "add" : "remove",
 			);

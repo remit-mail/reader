@@ -17,7 +17,6 @@ import {
 	FILTER_NO_ACTION,
 	filterRuleFromClauses,
 	type MailboxItem,
-	type MessageItem,
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
@@ -45,18 +44,20 @@ import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { guardConnectionCursor } from "./mailbox-cursor.js";
-import { PlacementMoveService } from "./placement-move.js";
 import { QuarantineService } from "./quarantine.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
+	listedMail,
 	messageAtUid,
+	moverFor,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
 	type Store,
 	seedAccount,
 	seedMailbox,
+	settleMove,
 	silentLog,
 	spamConfigFor,
 	syncFolder,
@@ -193,17 +194,9 @@ interface Wiring {
 
 const bodySync = (wiring: Wiring = {}): BodySyncService => {
 	const { store } = world;
-	const placementMoveService = new PlacementMoveService({
-		messageService: store.message,
-		markerService: store.placementMove,
-		addressService: store.address,
-		mailboxSpecialUseService: store.mailboxSpecialUse,
-		mailboxService: store.mailbox,
-		queue: world.queue,
-	});
+	const moveMails = moverFor(store, world.queue);
 	const flagQueueService = new FlagQueueService({
 		messageFlagService: store.messageFlag,
-		messageService: store.message,
 		threadMessageService: store.threadMessage,
 		markerService: store.flagPush,
 		flagPushService: new FlagPushService({
@@ -225,7 +218,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 		wiring.placement
 			? {
 					mailboxSpecialUseService: store.mailboxSpecialUse,
-					placementMoveService,
+					moveMails,
 					junkRescueService: store.junkRescue,
 				}
 			: undefined,
@@ -235,7 +228,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 					messageLabelService: store.messageLabel,
 					mailboxService: store.mailbox,
 					labelMailboxService: store.labelMailbox,
-					placementMoveService,
+					moveMails,
 				}
 			: undefined,
 		wiring.quarantine
@@ -347,7 +340,7 @@ const flagSender = async (email: string, flags: AddressFlags) => {
 	);
 };
 
-const messageRow = (messageId: string) => world.store.message.get(messageId);
+const messageRow = (messageId: string) => listedMail(world.store, messageId);
 
 const threadRows = (messageId: string) =>
 	world.store.threadMessage.findAllByMessageId(
@@ -599,13 +592,9 @@ describe("placement follows the sender's flags", () => {
 		assert.equal(row.mailboxId, world.junk.mailboxId);
 		assert.equal(row.movedByRemit, true);
 		assert.ok(row.placementDecidedAt);
-		assert.equal(
-			(await world.store.placementMove.find(messageId))?.state,
-			"queued",
-		);
 		assert.deepEqual(
 			world.queue.sent.map((event) => event.body.type),
-			["PLACEMENT_MOVE_PUSH"],
+			["MOVE_MAIL"],
 		);
 	});
 
@@ -618,7 +607,7 @@ describe("placement follows the sender's flags", () => {
 			(await messageRow(messageId)).mailboxId,
 			world.inbox.mailboxId,
 		);
-		assert.equal(await world.store.placementMove.find(messageId), null);
+		assert.deepEqual(world.queue.sent, []);
 	});
 
 	it("rescues from Junk when vip was set after blocked", async () => {
@@ -942,18 +931,17 @@ describe("a text that was asked for because it got lost", () => {
 });
 
 describe("reading a message the mail server no longer holds", () => {
-	const gone = async (
-		placement?: Pick<MessageItem, "status" | "syncStatus">,
-	) => {
+	const startMove = (messageId: string) =>
+		world.store.message.listIn(
+			messageId,
+			world.inbox.mailboxId,
+			world.travel.mailboxId,
+		);
+
+	const gone = async (isMoving = false) => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);
-		if (placement) {
-			await world.store.message.transitionPlacement(
-				messageId,
-				{ status: "active" },
-				placement,
-			);
-		}
+		if (isMoving) await startMove(messageId);
 		world.imap.expunge("INBOX", uid);
 		const outcome = await read(bodySync(), messageId).then(
 			() => assert.fail("expected the read to be refused"),
@@ -971,24 +959,10 @@ describe("reading a message the mail server no longer holds", () => {
 	});
 
 	it("answers 409 and deletes nothing while our own move is in flight", async () => {
-		const { messageId, outcome } = await gone({
-			status: "moving",
-			syncStatus: "pending",
-		});
+		const { messageId, outcome } = await gone(true);
 
 		assert.ok(outcome instanceof MessagePlacementUnsettledError);
 		assert.equal(outcome.statusCode, 409);
-		assert.equal((await threadRows(messageId)).length, 1);
-	});
-
-	// Nothing is under way for such a row, so a wait would have no end.
-	it("answers 404 and keeps the row when a move, delete or search ended without the mail", async () => {
-		const { messageId, outcome } = await gone({
-			status: "active",
-			syncStatus: "abandoned",
-		});
-
-		assert.ok(outcome instanceof MessageGoneFromServerError);
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 
@@ -996,16 +970,7 @@ describe("reading a message the mail server no longer holds", () => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);
 		world.imap.deliver("Travel", PERSONAL, { uid });
-		await world.store.message.transitionPlacement(
-			messageId,
-			{ status: "active" },
-			{
-				status: "moving",
-				mailboxId: world.travel.mailboxId,
-				originalMailboxId: world.inbox.mailboxId,
-				originalUid: uid,
-			},
-		);
+		await startMove(messageId);
 
 		await assert.rejects(
 			read(bodySync(), messageId, world.travel),
@@ -1024,11 +989,8 @@ describe("reading a message the mail server no longer holds", () => {
 		const { uid } = await messageRow(messageId);
 		world.imap.expunge("INBOX", uid);
 		world.imap.onFetchBody = async () => {
-			await world.store.message.transitionPlacement(
-				messageId,
-				{ status: "active" },
-				{ mailboxId: world.travel.mailboxId, uid: 99 },
-			);
+			await startMove(messageId);
+			await settleMove(world.store, messageId);
 		};
 
 		await assert.rejects(

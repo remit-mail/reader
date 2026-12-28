@@ -2,13 +2,12 @@ import { getClient } from "@remit/backend/client";
 import { createLogger } from "@remit/logger";
 import { installNodeLogger, withTelemetry } from "@remit/logger-lambda/node";
 import type { ScheduledHandler } from "aws-lambda";
-import { lambdaEmitEvent } from "../lambda-context.js";
 import type { WorkerQueues } from "../queues.js";
 import { sqsWorkerQueues, workerQueueUrlsFromEnv } from "../sqs-queues.js";
 import { getOfflineIntervalMs, getTickIntervalMs } from "./config.js";
 import {
 	buildAttachmentSweep,
-	redriveStrandedPlacements,
+	endLostChangesOf,
 	runSchedulerTick,
 } from "./tick.js";
 
@@ -49,16 +48,8 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 			// to block storage, so nothing refuses an upload against a draft that is
 			// already gone and this sweep is the only thing that collects it.
 			sweepAttachments: buildAttachmentSweep(client, log),
-			redriveStrandedPlacements: (account, tickNow) =>
-				redriveStrandedPlacements(
-					{
-						client,
-						emit: lambdaEmitEvent(queues, client.mailboxLock),
-						log,
-					},
-					account,
-					tickNow,
-				),
+			endLostChanges: (account, tickNow) =>
+				endLostChangesOf({ client, queue: queues.mailboxes }, account, tickNow),
 		});
 	});
 

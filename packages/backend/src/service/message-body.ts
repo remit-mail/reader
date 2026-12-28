@@ -49,7 +49,7 @@ const refuseUnreadable = (error: unknown): never => {
  * mail cannot be parsed or has too much text for this server.
  */
 export const backfillMessageBody = async (
-	client: RemitClient<"sync" | "messageManagement">,
+	client: RemitClient<"sync">,
 	accountConfigId: string,
 	mailbox: MailboxItem,
 	messageId: string,
@@ -116,7 +116,7 @@ export const tooLargeForHost = () =>
 		"This message is too large for this server to show. You can still open it in another mail app.",
 	);
 
-type BodyClient = RemitClient<"sync" | "messageManagement" | "body">;
+type BodyClient = RemitClient<"sync" | "body">;
 type Description = Awaited<ReturnType<BodyClient["message"]["describe"]>>;
 
 /** The least that is left of a text once its transfer encoding is taken off. */
@@ -140,7 +140,7 @@ const leastTextBytes = (parts: Description["bodyPart"]): number =>
  * mail whose parts say that its text is too large is not fetched for it.
  */
 export const withFetchedBody = async (
-	client: RemitClient<"sync" | "messageManagement">,
+	client: RemitClient<"sync">,
 	accountConfigId: string,
 	accountId: string,
 	description: Description,

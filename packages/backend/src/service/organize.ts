@@ -23,7 +23,6 @@ import {
 	moveDestination,
 	outcomesOf,
 	ownedAccount,
-	PlacementMoveService,
 	type PreparedFilters,
 	type RuleNarrowing,
 	ruleNarrowing,
@@ -469,31 +468,6 @@ export const buildOrganizeMatchDeps = (
 		}),
 });
 
-/**
- * The exclusive-move arm of a back-apply, wired exactly like the body-sync
- * placement mover (`sync-message-body.ts`): the local-first
- * {@link PlacementMoveService} over the shared message-management queue. A move
- * commits locally (marker + ThreadMessage + Message row) and enqueues a
- * `PLACEMENT_MOVE_PUSH` for the reconciler; its marker state engine makes a
- * redelivered job idempotent (mirrors #1297).
- */
-export const buildOrganizeMoveService = (
-	client: RemitClient<"messageManagement">,
-): PlacementMoveService =>
-	new PlacementMoveService({
-		messageService: client.message,
-		markerService: client.placementMove,
-		addressService: client.address,
-		mailboxSpecialUseService: client.mailboxSpecialUse,
-		mailboxService: client.mailbox,
-		queue: client.queues.messageManagement,
-	});
-
-export interface ApplyOrganizeDeps {
-	client: RemitClient<never>;
-	moveService: PlacementMoveService;
-}
-
 export interface ApplyOrganizeResult {
 	applied: number;
 	failed: number;
@@ -502,102 +476,72 @@ export interface ApplyOrganizeResult {
 }
 
 /**
- * Apply the back-apply action to every matched message, reusing the index-time
- * apply plumbing: an idempotent MessageLabel upsert (additive) with
- * `appliedByFilterId` deliberately ABSENT — this path attributes to no filter,
- * exactly like a hand-applied label (RFC 034 Decision 3.3) — and an idempotent
- * folder move (exclusive). One poisoned message never fails the batch; it is
- * counted as failed and the pass continues.
+ * Applies the action to every matched mail: an idempotent label with no
+ * `appliedByFilterId`, as if a person had put it there (RFC 034 Decision 3.3), and
+ * the move. A mail that can't have its label is counted as failed and stays where
+ * it is, and the pass goes on.
  *
- * Every requested move happens. A standing filter acts at exactly two moments —
- * when a message is first seen, and when the user presses "run rules now" — and
- * holds no claim on that message afterwards, so it never arbitrates against a
- * later user-initiated apply (reader #497). Cross-filter precedence stays where
- * two filters collide over the same message at the same trigger
- * (`FilterPipeline`), and `applied` therefore counts moves
- * that actually happened.
+ * Every requested move happens. A standing filter acts when a mail is first seen and
+ * when the person presses "run rules now", and holds no claim on it afterwards
+ * (reader #497).
  */
 export const applyOrganize = async (
-	deps: ApplyOrganizeDeps,
+	client: RemitClient<"sync">,
 	accountConfigId: string,
 	messageIds: readonly string[],
-	predicate: OrganizePredicate,
+	{ actionLabelId, actionMailboxId }: OrganizePredicate,
 ): Promise<ApplyOrganizeResult> => {
-	const { client, moveService } = deps;
-	const applyLabel =
-		predicate.actionLabelId !== FILTER_NO_ACTION &&
-		predicate.actionLabelId !== "";
-	const applyMove =
-		predicate.actionMailboxId !== FILTER_NO_ACTION &&
-		predicate.actionMailboxId !== "";
+	const result: ApplyOrganizeResult = { applied: 0, failed: 0, failures: [] };
 
-	const folderAccountId =
-		applyLabel && applyMove
-			? await client.mailbox.resolveAccountId(predicate.actionMailboxId)
-			: undefined;
-
-	const sourceOf = async (messageId: string) => {
-		const { mailboxId } = await client.message.get(messageId);
-		const accountId = await client.mailbox.resolveAccountId(mailboxId);
-		if (!accountId) {
-			throw new Error(`Cannot resolve owning account for mailbox ${mailboxId}`);
+	/** Resolves with the mails that have the label. */
+	const label = async (mails: readonly string[]): Promise<string[]> => {
+		if (actionLabelId === FILTER_NO_ACTION || actionLabelId === "") {
+			return [...mails];
 		}
-		return { mailboxId, accountId };
-	};
-
-	const applyLabelTo = async (messageId: string): Promise<void> => {
-		if (!applyLabel) return;
-		await client.messageLabel.apply({
-			messageId,
-			labelId: predicate.actionLabelId,
-			accountConfigId,
+		const ended = await settleSideBySide(mails, (messageId) =>
+			client.messageLabel.apply({
+				messageId,
+				labelId: actionLabelId,
+				accountConfigId,
+			}),
+		);
+		return ended.flatMap((end, index) => {
+			const messageId = mails[index];
+			if (end.status === "fulfilled") return [messageId];
+			const reason =
+				end.reason instanceof Error ? end.reason.message : String(end.reason);
+			logger.warn(
+				{ accountConfigId, messageId, reason },
+				"Organize could not apply its label to a message",
+			);
+			result.failed += 1;
+			result.failures.push(reason);
+			return [];
 		});
 	};
 
-	const applyWithMoves = () =>
-		moveService.moveSideBySide(
-			accountConfigId,
-			messageIds,
-			async (messageId) => {
-				const source = await sourceOf(messageId);
-				// A folder of another account is not this action's to fill: that mail is
-				// skipped, label and all, as if it had not matched.
-				if (applyLabel && source.accountId !== folderAccountId) return;
-				// The label goes first. A job that is cut off runs again, and by then it
-				// no longer finds a mail that has left the folder it looks in.
-				await applyLabelTo(messageId);
-				return [
-					messageId,
-					predicate.actionMailboxId,
-					source.accountId,
-					source.mailboxId,
-				];
-			},
-		);
+	if (actionMailboxId === FILTER_NO_ACTION || actionMailboxId === "") {
+		result.applied = (await label(messageIds)).length;
+		return result;
+	}
 
-	const result: ApplyOrganizeResult = {
-		applied: 0,
-		failed: 0,
-		failures: [],
-	};
-	// Per-message isolation: one poisoned message is counted, its reason kept
-	// for the job, and the pass continues.
-	const ended = applyMove
-		? await applyWithMoves()
-		: await settleSideBySide(messageIds, applyLabelTo);
-	for (const [index, end] of ended.entries()) {
-		if (end.status === "fulfilled") {
-			if (end.value !== "refused") result.applied += 1;
-			continue;
-		}
-		const reason =
-			end.reason instanceof Error ? end.reason.message : String(end.reason);
-		logger.warn(
-			{ accountConfigId, messageId: messageIds[index], reason },
-			"Organize could not apply its action to a message",
-		);
-		result.failed += 1;
-		result.failures.push(reason);
+	const accountId = await client.mailbox.resolveAccountId(actionMailboxId);
+	if (!accountId) {
+		throw new Error(`The folder ${actionMailboxId} no longer exists`);
+	}
+	const places = await client.message.placesOf(messageIds);
+	for (const [from, mails] of Map.groupBy(places, (mail) => mail.listedIn)) {
+		// A folder of another account is not this action's to fill: that mail is
+		// skipped, label and all, as if it had not matched.
+		if ((await client.mailbox.resolveAccountId(from)) !== accountId) continue;
+		// The label goes first. A job that is cut off runs again, and by then it
+		// no longer finds a mail that has left the folder it looks in.
+		const labelled = await label(mails.map(({ messageId }) => messageId));
+		const moved = await client.moveMails(accountId, labelled, {
+			to: actionMailboxId,
+			from,
+		});
+		result.applied += moved.length;
 	}
 	return result;
 };
@@ -705,9 +649,8 @@ export interface FilterBackApplyResult {
 }
 
 export interface FilterBackApplyDeps {
-	client: RemitClient<never>;
+	client: RemitClient<"sync">;
 	matchDeps: OrganizeMatchDeps;
-	moveService: PlacementMoveService;
 }
 
 /**
@@ -726,7 +669,7 @@ export const backApplyFilter = async (
 	filterId: string,
 	startPosition = "",
 ): Promise<FilterBackApplyResult | OrganizeMatchRejected> => {
-	const { client, matchDeps, moveService } = deps;
+	const { client, matchDeps } = deps;
 	const loaded = await loadFilter(client, accountConfigId, filterId);
 	if (loaded.rejected) return loaded;
 	const config = buildFilterConfig({
@@ -734,7 +677,7 @@ export const backApplyFilter = async (
 		messageLabelService: client.messageLabel,
 		mailboxService: client.mailbox,
 		labelMailboxService: client.labelMailbox,
-		placementMoveService: moveService,
+		moveMails: client.moveMails,
 	});
 	const pipeline = new FilterPipeline(config, logger);
 
@@ -825,12 +768,10 @@ export const backApplyFilter = async (
 		else mailsByFolder.set(folder, [messageId]);
 	}
 	for (const [actionMailboxId, mails] of mailsByFolder) {
-		const outcome = await applyOrganize(
-			{ client, moveService },
-			accountConfigId,
-			mails,
-			{ ...predicate, actionMailboxId },
-		);
+		const outcome = await applyOrganize(client, accountConfigId, mails, {
+			...predicate,
+			actionMailboxId,
+		});
 		result.applied += outcome.applied;
 		result.failed += outcome.failed;
 		result.failures.push(...outcome.failures);

@@ -186,7 +186,8 @@ describe("the texts of a folder that is read for the first time", () => {
 			await syncMessageBody(next, smallBatches(w), 1);
 		}
 
-		assert.equal((await w.row(row.messageId))?.mailboxId, receipts.mailboxId);
+		const [listing] = await w.threadRows(row.messageId);
+		assert.equal(listing?.mailboxId, receipts.mailboxId);
 		assert.equal((await withoutText(w, inbox)).length, 7);
 	});
 
@@ -304,7 +305,8 @@ describe("new mail whose own job", () => {
 		await accountSync(w);
 		await runTextJobs(w);
 
-		assert.equal((await w.row(messageId))?.mailboxId, receipts.mailboxId);
+		const [listing] = await w.threadRows(messageId);
+		assert.equal(listing?.mailboxId, receipts.mailboxId);
 	});
 });
 

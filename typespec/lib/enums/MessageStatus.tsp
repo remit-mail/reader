@@ -1,16 +1,16 @@
 namespace RemitImap;
 
-@doc("Message lifecycle status for move/delete operations")
+@doc("What a mail waits for.")
 enum MessageStatus {
-  @doc("Normal active message")
+  @doc("Nothing.")
   active: "active",
 
-  @doc("Marked for deletion, pending IMAP sync")
+  @doc("The mail server has to erase it.")
   deleting: "deleting",
 
-  @doc("Permanently deleted")
+  @doc("Not used any more.")
   deleted: "deleted",
 
-  @doc("Being moved, pending IMAP sync")
+  @doc("The mail server has to move it.")
   moving: "moving",
 }

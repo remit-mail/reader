@@ -100,6 +100,9 @@ const repositoriesWithFilter = (
 				uid: 1,
 				internalDate: 2_000,
 			}),
+			placesOf: async ([messageId]: string[]) => [
+				{ messageId, mailboxId: "mb-inbox", uid: 1, listedIn: "mb-inbox" },
+			],
 			update: async (messageId: string, input: UpdateMessageInput) => ({
 				messageId,
 				mailboxId: "mb-inbox",
@@ -126,7 +129,6 @@ const repositoriesWithFilter = (
 			incrementInboundCount: async () => {},
 		},
 		envelope: { listBodyParts: async () => [] },
-		placementMove: {},
 		outboxAttachment: {},
 		mailboxSpecialUse: {
 			findJunkMailbox: async () => null,
@@ -174,7 +176,6 @@ const readBodyThroughClient = async (
 			sync: recordingQueue().fifo,
 			accountFanout: recordingQueue(),
 			smtp: recordingQueue(),
-			messageManagement: recordingQueue(),
 			body: recordingQueue(),
 			calendar: recordingQueue(),
 		},

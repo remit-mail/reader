@@ -134,7 +134,6 @@ const seedSyncedAccount = async (): Promise<{
 		rfc822Size: 10,
 		internalDate: NOW,
 		status: "active",
-		syncStatus: "synced",
 	});
 	return { account, mailboxId: mailbox.mailboxId, messageId };
 };
@@ -142,7 +141,7 @@ const seedSyncedAccount = async (): Promise<{
 const tick = async (): Promise<{ enqueued: number; accountIds: string[] }> => {
 	const queue = recordingQueue();
 	const result = await runSchedulerTick({
-		redriveStrandedPlacements: async () => 0,
+		endLostChanges: async () => 0,
 		accountService: accounts,
 		queue: queue.fifo,
 		log: silentLogger,

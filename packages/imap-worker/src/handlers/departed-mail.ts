@@ -13,7 +13,6 @@ import {
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	isFolderMutationInFlight,
-	isGivenBack,
 	isReadToTheEnd,
 	mailFinderFor,
 	readSyncChoice,
@@ -23,7 +22,7 @@ import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessagesEvent } from "../events.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
-import { emitMailboxResync } from "./message-move.js";
+import { emitMailboxResync } from "./emit-resync.js";
 
 const UIDS_PER_READ = 5000;
 
@@ -130,7 +129,8 @@ export const removeDeparted = async (
 		wanted.length > 0 ? Number.POSITIVE_INFINITY : highWaterMarkUid + 1,
 	);
 	// A folder without a change counter reads that in every round.
-	const isOlderToRead = lowest < lastSyncUid && folder.highestModseq !== "0";
+	const isOlderToRead =
+		wanted.some((uid) => uid < lastSyncUid) && folder.highestModseq !== "0";
 	if (isOlderToRead) {
 		await mailboxService.update(accountId, mailboxId, { highestModseq: "0" });
 	} else if (highWaterMarkUid > 0 && lowest > lastSyncUid) {
@@ -277,9 +277,11 @@ const removeRows = async (
 	await lease.renew();
 	// A move or delete of ours that gave up may still have arrived, and its folder
 	// then lists the mail again under the same id. So its labels wait for it.
-	const mayReturn = left.filter(isGivenBack);
-	const isGone = left.filter((row) => !isGivenBack(row));
 	const { mailboxId } = folder;
+	const mayHaveArrived = (row: RowPlacement): boolean =>
+		row.abandonedMutation !== "none" || row.listedIn !== mailboxId;
+	const mayReturn = left.filter(mayHaveArrived);
+	const isGone = left.filter((row) => !mayHaveArrived(row));
 	await ctx.client.message.deleteErased(mailboxId, mayReturn, "MayReturn");
 	await ctx.client.message.deleteErased(mailboxId, isGone, "Gone");
 	await tellChangeUndone(ctx.client, account);

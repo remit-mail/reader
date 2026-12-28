@@ -17,6 +17,7 @@ import {
 	AuthResultVerdict,
 	ClassificationFailureKind,
 	MessageKeywordFlag,
+	MessageStatus,
 	RescanFailureCode,
 	SenderOverride,
 	SpamKind,
@@ -44,7 +45,6 @@ import {
 	type MessageCategoryDenormalizeDeps,
 } from "../message-category.js";
 import type { PlaceMessageDeps } from "../place-message.js";
-import { isPlacementUnsettled } from "../placement-settled.js";
 import { readMailSenderPlacement } from "../sender-placement.js";
 import {
 	decideSpamVerdict,
@@ -61,7 +61,7 @@ type FailureCode = (typeof RescanFailureCode)[keyof typeof RescanFailureCode];
 export const RESCAN_LIMIT = 10;
 
 export interface RescanDeps {
-	message: Pick<IMessageRepository, "get" | "update">;
+	message: Pick<IMessageRepository, "get" | "placesOf" | "update">;
 	messageFlag: Pick<IMessageFlagRepository, "hasFlag">;
 	messageLabel: Pick<
 		IMessageLabelRepository,
@@ -211,14 +211,16 @@ export class RescanService {
 				if (isNotFoundError(error)) return undefined;
 				throw error;
 			});
-		if (!message) return failed(messageId, RescanFailureCode.NotFound);
-		const [mailbox] = await deps.mailbox.get(account.accountId, [
-			message.mailboxId,
-		]);
+		const [place] = await deps.message.placesOf([messageId]);
+		if (!message || !place) {
+			return failed(messageId, RescanFailureCode.NotFound);
+		}
+		const { listedIn } = place;
+		const [mailbox] = await deps.mailbox.get(account.accountId, [listedIn]);
 		if (mailbox?.accountId !== account.accountId) {
 			return failed(messageId, RescanFailureCode.NotPermitted);
 		}
-		if (move && isPlacementUnsettled(message)) {
+		if (move && message.status !== MessageStatus.active) {
 			return failed(messageId, RescanFailureCode.NotSettled);
 		}
 		if (!message.bodyStorageKey) {
@@ -297,7 +299,7 @@ export class RescanService {
 			deps.spam.spamPipeline,
 			authentication.dmarc,
 		);
-		const { update, labels, junk } = await recordArrival(deps.spam, {
+		const { update, labels, junk, moved } = await recordArrival(deps.spam, {
 			account,
 			messageId,
 			gate: async () => gate,
@@ -315,6 +317,7 @@ export class RescanService {
 					? {
 							deps: deps.placement,
 							row: message,
+							listedIn,
 							parsed,
 							contentHash: contentHashOf(raw),
 							roles: await resolveFolderRoleMailboxes(
@@ -369,7 +372,7 @@ export class RescanService {
 				messageId,
 				verdict,
 				labels,
-				moved: update.movedByRemit === true,
+				moved,
 			},
 		};
 	}

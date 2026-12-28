@@ -24,7 +24,6 @@ import { MailboxRepo } from "./repos/i4-mailbox.js";
 import { MailboxLockRepo } from "./repos/i4-mailbox-lock.js";
 import { MailboxSpecialUseRepo } from "./repos/i4-mailbox-special-use.js";
 import { MessageFlagPushRepo } from "./repos/i4-message-flag-push.js";
-import { MessagePlacementMoveRepo } from "./repos/i4-message-placement-move.js";
 import { OrganizeJobRequestRepo } from "./repos/i4-organize-job-request.js";
 import { OutboxAttachmentRepo } from "./repos/i4-outbox-attachment.js";
 import { OutboxMessageRepo } from "./repos/i4-outbox-message.js";
@@ -90,7 +89,6 @@ export const composeSqliteRepositories = (
 		quarantine: new QuarantineRepo(mail.db),
 		syncWarning: new SyncWarningRepo(mail),
 		organizeJobRequest: new OrganizeJobRequestRepo(mail.db, app.db),
-		placementMove: new MessagePlacementMoveRepo(mail.db),
 		junkRescue: new JunkRescueRepo(mail.db),
 		flagPush: new MessageFlagPushRepo(mail.db),
 		filter: new FilterRepo(app.db, app.batch),

@@ -44,20 +44,15 @@ const SYNC_MESSAGES_PENDING_TTL_SECONDS = 300;
 const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 	switch (type) {
 		case "SYNC_MAILBOXES":
+		case "MOVE_MAIL":
+		case "ERASE_MAIL":
 			return fifo(queues.mailboxes);
 		case "SYNC_MESSAGES":
 			return fifo(queues.messages);
 		// SYNC_MESSAGE_BODY routes to the single standard body queue (#612).
 		case "SYNC_MESSAGE_BODY":
 			return standard(queues.body);
-		case "MESSAGE_DELETE":
-		case "MESSAGE_MOVE":
-		case "EMPTY_TRASH":
 		case "APPEND_SENT_MESSAGE":
-		// Rides messageMgmtQueue (issue #1271) rather than a dedicated queue — its
-		// payload carries only our message id (never a UID, unlike the legacy
-		// MESSAGE_MOVE event); per-event-type payload shape, same queue.
-		case "PLACEMENT_MOVE_PUSH":
 			return standard(queues.messageManagement);
 	}
 };

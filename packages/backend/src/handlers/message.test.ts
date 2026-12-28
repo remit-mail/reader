@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	MailboxNotSettledError,
-	MessagePlacementUnsettledError,
-} from "@remit/data-ports/errors";
+import { MailboxNotSettledError } from "@remit/data-ports/errors";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { NoJunkMailboxError } from "@remit/mailbox-service";
@@ -85,32 +82,6 @@ describe("settleSpamReportBulk", () => {
 		assert.match(reason, /no Junk folder/);
 		assert.match(reason, /Create one/);
 		assert.notEqual(reason, GENERIC_FAILURE_REASON);
-	});
-
-	// A refusal the move gate raises used to collapse to the generic retry copy,
-	// which is a dead end (#665). One reason reaches it now — a mutation still in
-	// flight — and it words the wait rather than the server's sentence.
-	it("words a placement refusal from its reason, never from the server's sentence", async () => {
-		const outcome = await settleSpamReportBulk(
-			["msg-1", "msg-2"],
-			async (messageId) => {
-				throw new MessagePlacementUnsettledError(
-					`Message ${messageId} was not acted on: its folder and uid do not name the same message`,
-					"acc-1",
-					messageId,
-					"in_flight",
-				);
-			},
-		);
-
-		const reasons = outcome.failures?.map((f) => f.reason) ?? [];
-		assert.equal(reasons.length, 2);
-		for (const reason of reasons) {
-			assert.match(reason ?? "", /try again in a moment/i);
-			assert.notEqual(reason, GENERIC_FAILURE_REASON);
-			assert.doesNotMatch(reason ?? "", /folder and uid/);
-			assert.doesNotMatch(reason ?? "", /acc-1/);
-		}
 	});
 
 	it("says that the folder is being deleted, not that the message is moving", async () => {
@@ -197,8 +168,8 @@ describe("MessageBulkOperations_notSpam never-spam back-apply (#1553)", () => {
 		const client = {
 			queues: { accountFanout },
 			message: {
-				get: async (messageIds: string[]) =>
-					messageIds.map((messageId) => ({ messageId, mailboxId: "junk-1" })),
+				placesOf: async (messageIds: string[]) =>
+					messageIds.map((messageId) => ({ messageId, listedIn: "junk-1" })),
 			},
 			account: {
 				listAllByAccountConfig: async () => [{ accountId: "acc-1" }],

@@ -111,6 +111,9 @@ const callToolJson = async (
 const labelFolder = async (name: string): Promise<{ labelId: string }> =>
 	(await callToolJson("create_label", { name })) as { labelId: string };
 
+const listedIn = async (messageId: string) =>
+	(await mine.client.message.placesOf([messageId]))[0]?.listedIn;
+
 describe("move_messages", () => {
 	it("moves messages into a folder through the mail app's move", async () => {
 		const { messageId } = await mine.message(inbox);
@@ -121,9 +124,7 @@ describe("move_messages", () => {
 		});
 
 		assert.equal(moved.moved, 1);
-		const row = await mine.row(messageId);
-		assert.equal(row?.mailboxId, receipts.mailboxId);
-		assert.equal(row?.status, MessageStatus.moving);
+		assert.equal(await listedIn(messageId), receipts.mailboxId);
 	});
 
 	it("moves messages into a label's folder and tags them", async () => {
@@ -137,7 +138,7 @@ describe("move_messages", () => {
 
 		await callToolJson("move_messages", { messageIds: [messageId], labelId });
 
-		assert.equal((await mine.row(messageId))?.mailboxId, mapped.mailboxId);
+		assert.equal(await listedIn(messageId), mapped.mailboxId);
 		const labels = await mine.client.messageLabel.listByMessageId(messageId);
 		assert.deepEqual(
 			labels.map((row) => row.labelId),
@@ -185,7 +186,7 @@ describe("trash_messages", () => {
 		assert.equal(kept?.mailboxId, trash.mailboxId);
 		assert.equal(kept?.uid, trashed.uid);
 		assert.equal(kept?.status, MessageStatus.active);
-		assert.equal((await mine.row(fresh.messageId))?.mailboxId, trash.mailboxId);
+		assert.equal(await listedIn(fresh.messageId), trash.mailboxId);
 	});
 });
 

@@ -174,23 +174,18 @@ describe("message objects follow the last row that references them", () => {
 		const inbox = await folder(accountId, "INBOX");
 		const kept = await message(accountId, inbox.mailboxId, 1);
 
-		assert.equal(
-			await repos.message.deleteIfPlacement(
-				kept.messageId,
-				{ uid: 2 },
-				"MayReturn",
-			),
-			false,
+		const { messageId } = kept;
+		await repos.message.deleteErased(
+			inbox.mailboxId,
+			[{ messageId, uid: 2 }],
+			"MayReturn",
 		);
 		assert.ok(await storage.retrieve(kept.bodyStorageKey));
 
-		assert.equal(
-			await repos.message.deleteIfPlacement(
-				kept.messageId,
-				{ uid: 1 },
-				"MayReturn",
-			),
-			true,
+		await repos.message.deleteErased(
+			inbox.mailboxId,
+			[{ messageId, uid: 1 }],
+			"MayReturn",
 		);
 		assert.equal(await storage.exists(kept.bodyStorageKey), false);
 	});
@@ -345,16 +340,16 @@ describe("message objects follow the last row that references them", () => {
 		const removed = await quarantined(accountId, inbox.mailboxId, 1);
 		const kept = await quarantined(accountId, inbox.mailboxId, 2);
 
-		await repos.message.deleteIfPlacement(
-			removed.messageId,
-			{ uid: 3 },
+		await repos.message.deleteErased(
+			inbox.mailboxId,
+			[{ messageId: removed.messageId, uid: 3 }],
 			"MayReturn",
 		);
 		assert.ok(await storage.exists(removed.uri));
 
-		await repos.message.deleteIfPlacement(
-			removed.messageId,
-			{ uid: 1 },
+		await repos.message.deleteErased(
+			inbox.mailboxId,
+			[{ messageId: removed.messageId, uid: 1 }],
 			"MayReturn",
 		);
 		assert.equal(await storage.exists(removed.uri), false);
@@ -424,7 +419,11 @@ describe("message objects follow the last row that references them", () => {
 			rowsAtDelete.push((await repos.message.get([messageId])).length);
 		};
 
-		await repos.message.deleteIfPlacement(messageId, { uid: 1 }, "MayReturn");
+		await repos.message.deleteErased(
+			inbox.mailboxId,
+			[{ messageId, uid: 1 }],
+			"MayReturn",
+		);
 		onDelete = async () => {};
 		assert.deepEqual(rowsAtDelete, [0]);
 		assert.equal(await storage.exists(uri), false);

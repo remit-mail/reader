@@ -124,13 +124,8 @@ describe("removing a message's last row removes its stored objects", () => {
 		const kept = await w.message(inbox);
 		await storeBody(w, deleted);
 		await storeBody(w, kept);
-		await w.client.messageMove.deleteMessage(
-			w.account.accountConfigId,
-			deleted.messageId,
-			w.account.accountId,
-			{ permanent: true },
-		);
-		const event = queuedEvent(w, "MESSAGE_DELETE");
+		await w.client.trash.erase(w.account.accountId, [deleted.messageId]);
+		const event = queuedEvent(w, "ERASE_MAIL");
 
 		await run(w, event);
 		await run(w, event);
@@ -148,12 +143,12 @@ describe("removing a message's last row removes its stored objects", () => {
 		const trashed = [await w.message(trash), await w.message(trash)];
 		const kept = await w.message(inbox);
 		for (const message of [...trashed, kept]) await storeBody(w, message);
-		await w.client.messageMove.emptyTrash(
+		await w.client.trash.emptyTrash(
 			w.account.accountConfigId,
 			w.account.accountId,
 		);
 
-		await run(w, queuedEvent(w, "EMPTY_TRASH"));
+		await run(w, queuedEvent(w, "ERASE_MAIL"));
 
 		for (const message of trashed) await assertGone(w, message);
 		await assertKept(w, kept);
@@ -209,12 +204,7 @@ describe("removing a message's last row removes its stored objects", () => {
 		w.refuseSends(new Error("connect ECONNREFUSED 127.0.0.1:9324"));
 
 		await assert.rejects(
-			w.client.messageMove.deleteMessage(
-				w.account.accountConfigId,
-				deleted.messageId,
-				w.account.accountId,
-				{ permanent: true },
-			),
+			w.client.trash.erase(w.account.accountId, [deleted.messageId]),
 			/ECONNREFUSED/,
 		);
 

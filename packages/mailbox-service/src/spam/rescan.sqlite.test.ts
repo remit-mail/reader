@@ -19,7 +19,6 @@ import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { BodySyncService } from "../body-sync.js";
 import { ensureLabel } from "../classification-labels.js";
 import { FlagPushService } from "../flag-push.js";
-import { MessageMoveService } from "../message-move.js";
 import { SpamReportService } from "../spam-report.js";
 import { SyncWarningService } from "../sync-warning.js";
 import { saveClassifierProvider } from "../test-helpers/classifier-stub.js";
@@ -27,7 +26,9 @@ import { eml, FakeImapServer } from "../test-helpers/fake-imap.js";
 import { closedPortBaseUrl } from "../test-helpers/stub-http-server.js";
 import {
 	arriveAt,
+	listedMail,
 	messageAtUid,
+	moverFor,
 	openStore,
 	recordingQueue,
 	rescanServiceFor,
@@ -427,14 +428,7 @@ describe("rescan", () => {
 			mailboxSpecialUseService: store.mailboxSpecialUse,
 			labelService: store.label,
 			messageLabelService: store.messageLabel,
-			messageMoveService: new MessageMoveService({
-				messageService: store.message,
-				mailboxService: store.mailbox,
-				mailboxSpecialUseService: store.mailboxSpecialUse,
-				threadMessageService: store.threadMessage,
-				addressService: store.address,
-				queue: queue.fifo,
-			}),
+			moveMails: moverFor(store, queue),
 			flagPushService: new FlagPushService({
 				markerService: store.flagPush,
 				queue: queue.fifo,
@@ -557,7 +551,7 @@ describe("rescan out of Junk", () => {
 				move,
 			});
 		const mailboxOf = async (messageId: string): Promise<string> =>
-			(await store.message.get(messageId)).mailboxId;
+			(await listedMail(store, messageId)).mailboxId;
 
 		const trusted = await inJunk("billing@supplier.example");
 		const stranger = await inJunk("desk@parcel-notice.example");
@@ -567,7 +561,7 @@ describe("rescan out of Junk", () => {
 		assert.equal(await mailboxOf(trusted), junk.mailboxId);
 
 		await rescan([trusted, stranger], true);
-		const rescued = await store.message.get(trusted);
+		const rescued = await listedMail(store, trusted);
 		assert.equal(rescued.mailboxId, inbox.mailboxId);
 		assert.equal(rescued.placementVerdict?.action, PlacementAction.MoveToInbox);
 		assert.equal(rescued.placementVerdict?.fromPlacement, "junk");

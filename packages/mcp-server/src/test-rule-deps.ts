@@ -8,9 +8,9 @@ import {
 	type BodySyncCue,
 	fifoMailboxManagement,
 	MailboxQueueService,
-	MessageMoveService,
 } from "@remit/mailbox-service";
 import {
+	moverFor,
 	rescanServiceFor,
 	type Store,
 } from "@remit/mailbox-service/test-helpers/test-store";
@@ -98,14 +98,7 @@ export const testClient = (
 			messageService: store.message,
 			enqueue: fifoMailboxManagement(queue.fifo),
 		}),
-		messageMove: new MessageMoveService({
-			messageService: store.message,
-			mailboxService: store.mailbox,
-			mailboxSpecialUseService: store.mailboxSpecialUse,
-			threadMessageService: store.threadMessage,
-			addressService: store.address,
-			queue: queue.fifo,
-		}),
+		moveMails: moverFor(store, queue),
 		rescan: rescanServiceFor(store, storage, queue),
 		queues: { accountFanout: queue },
 	}) as never;

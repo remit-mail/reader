@@ -6,7 +6,6 @@ import type {
 	MessageItem,
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
-import { MessageStatus } from "@remit/domain-enums";
 import {
 	isStorageNotFoundError,
 	type StorageService,
@@ -28,7 +27,6 @@ import {
 	resolveSighting,
 	type SightedMail,
 } from "./mail-identity.js";
-import { uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /** A stored mail whose content can be held against that of a mail on the server. */
@@ -149,13 +147,10 @@ export const matchContent = async <T extends StoredMail>(
 /** The row of a mail that moved, and where it stood when that was found out. */
 export type MovedRow = Pick<
 	IdentityCandidate,
-	"messageId" | "status" | "mailboxId" | "uid"
+	"messageId" | "mailboxId" | "uid"
 >;
 
-type KnownRow = Pick<
-	MessageItem,
-	"messageId" | "status" | "bodyStorageKey" | "updatedAt"
->;
+type KnownRow = Pick<MessageItem, "messageId" | "bodyStorageKey" | "updatedAt">;
 
 /**
  * What each sighted UID of a batch is.
@@ -212,12 +207,6 @@ const groupByUid = <T extends { uid: number }>(
 	return byUid;
 };
 
-/** Whether `listByUids` of this folder gives the row, for the UID it has. */
-const isListedIn = (mailboxId: string, row: IdentityCandidate): boolean =>
-	row.status !== MessageStatus.deleted &&
-	row.mailboxId === mailboxId &&
-	uidMailboxIdOf(row) === mailboxId;
-
 /**
  * Tell which stored mail each fetched one is, for a whole batch at once: two
  * database reads however many mails it holds, and the ids of all new rows given
@@ -270,7 +259,7 @@ export const identifySightings = async (
 	const unlistedUids = new Set(unlisted.map((mail) => mail.uid));
 	const arrived = groupByUid(
 		candidates.filter(
-			(row) => unlistedUids.has(row.uid) && isListedIn(mailboxId, row),
+			(row) => row.mailboxId === mailboxId && unlistedUids.has(row.uid),
 		),
 	);
 	for (const [uid, rows] of arrived) {
@@ -302,12 +291,25 @@ export const identifySightings = async (
 		departures = await confirmDepartures(deps, accountId, mailbox, asked);
 	}
 	if (open.size > 0) {
-		const contested = stillUnlisted
-			.filter((mail) => [...open].some((row) => couldBeSameMail(mail, row)))
-			.map((mail) => mail.uid);
-		const held = await stillHeld(deps.connection, mailbox, contested);
-		for (const uid of contested) {
-			if (!held.has(uid)) identities.set(uid, { kind: "Left" });
+		const contested = stillUnlisted.filter((mail) =>
+			[...open].some((row) => couldBeSameMail(mail, row)),
+		);
+		const { held, marked } = await stillHeld(
+			deps.connection,
+			mailbox,
+			contested.map((mail) => mail.uid),
+		);
+		for (const mail of contested) {
+			if (held.has(mail.uid)) continue;
+			// A mail marked as deleted is what a move by copy leaves behind, when a row
+			// stands at the copy. Otherwise it is the mail itself, which took the mark along.
+			const isLeftBehind = [...open].some(
+				(row) =>
+					departures.held.has(row.messageId) && couldBeSameMail(mail, row),
+			);
+			if (!marked.has(mail.uid) || isLeftBehind) {
+				identities.set(mail.uid, { kind: "Left" });
+			}
 		}
 	}
 	const unknown = stillUnlisted.filter((mail) => !identities.has(mail.uid));

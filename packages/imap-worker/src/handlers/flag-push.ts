@@ -5,7 +5,6 @@ import {
 	MailboxCursorPausedError,
 	MailLeftFolderError,
 	RefusedForNowError,
-	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -51,10 +50,7 @@ export const handleFlagPush = async (
 		// move of this mail can have had it.
 		const connection = await scope.getConnection();
 		const mail = await message.get(messageId);
-		const folder = await mailbox.get(
-			accountId,
-			uidMailboxIdOf(mail) ?? mail.mailboxId,
-		);
+		const folder = await mailbox.get(accountId, mail.mailboxId);
 		const guarded = guardConnectionCursor(
 			connection,
 			{ mailboxService: mailbox },

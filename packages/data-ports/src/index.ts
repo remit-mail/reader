@@ -112,7 +112,6 @@ export type {
 	IMessageFlagPushRepository,
 } from "./interfaces/message-flag-push.js";
 export type { IMessageLabelRepository } from "./interfaces/message-label.js";
-export type { IMessagePlacementMoveRepository } from "./interfaces/message-placement-move.js";
 export type { IOrganizeJobRequestRepository } from "./interfaces/organize-job-request.js";
 export type {
 	CreateOutboxAttachmentInput,
@@ -262,6 +261,7 @@ export type {
 	MailboxSummary,
 	MailboxTransition,
 	MailboxTransitionWrite,
+	MailPlace,
 	MailWithoutFolder,
 	MessageBodyOrigin,
 	MessageData,
@@ -270,17 +270,15 @@ export type {
 	MessageFlagPushItem,
 	MessageItem,
 	MessageLabelItem,
-	MessagePlacementMoveItem,
 	MessageReferenceInput,
 	MessageReferenceItem,
 	MessageSpamVerdict,
+	MoveReason,
 	ObserveSenderSignerStandingInput,
 	OrganizeJobRequestItem,
 	OutboxAttachmentItem,
 	OutboxMessageItem,
 	OutboxSchedulingPartItem,
-	PlacementPredicate,
-	PlacementTransitionInput,
 	PositionedThreadMessage,
 	PutCalendarChangeInput,
 	PutCalendarFeedTokenInput,
@@ -290,7 +288,6 @@ export type {
 	PutDomainRegistrationInput,
 	PutLabelMailboxInput,
 	PutMessageFlagPushInput,
-	PutMessagePlacementMoveInput,
 	QuarantineItem,
 	QuarantineMimeNodeItem,
 	QuarantineUpsertInput,
@@ -306,6 +303,7 @@ export type {
 	SenderSignerStandingItem,
 	SentDateRange,
 	ServerFlagsWrite,
+	ServerPlace,
 	SightedMailWrite,
 	SpamLabelPlacementValue,
 	SpamReason,

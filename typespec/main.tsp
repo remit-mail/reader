@@ -1237,7 +1237,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Erase the messages in the Trash folder for good. Call `getTrash` first, ask the user with the number it gives, and hand over its `confirmation`: then only those messages are erased, and a message that reaches Trash later stays. Without `confirmation` every message in Trash is erased, also one that arrives before the mail server is asked.")
+    @doc("Erase the messages in the Trash folder for good. Call `getTrash` first, ask the user with the number it gives, and hand over its `confirmation`: then only those messages are erased, and a message that reaches Trash later stays. Without `confirmation` every message that is in Trash now is erased.")
     @extension("x-remit-scope", "mail:actions")
     @notCommand("The question has to say how many messages go, so that command is written by hand.")
     @toolEffect(ToolEffect.Destroy)
@@ -2025,7 +2025,7 @@ namespace RemitApi {
     ):
       | MessageBulkOperationResult
       | ValidationError
-      | DeleteMessagesConflict
+      | FolderRoleConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -2039,7 +2039,6 @@ namespace RemitApi {
     @route("/move")
     op moveMessages(@body input: MoveMessagesInput):
       | MessageBulkOperationResult
-      | MessagePlacementConflict
       | MailboxNotSettled
       | NotFoundError
       | ForbiddenError

@@ -1335,22 +1335,17 @@ export class ImapFlowConnection {
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
 
-		// Without MOVE, imapflow copies the mail and erases the original. A move
-		// that did nothing answers like one the server left out: unconfirmed.
-		if (
-			!client.capabilities.has("MOVE") &&
-			(await this.erasesOthers(client, uids))
-		) {
+		// A move that did nothing answers like one the server left out: unconfirmed.
+		const isOneStep = client.capabilities.has("MOVE");
+		if (!isOneStep && (await this.erasesOthers(client, uids))) {
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
 
 		const uidRange = uids.join(",");
-		const result = await client.messageMove(uidRange, destination, {
-			uid: true,
-		});
-
-		// messageMove returns false if no messages were moved
-		if (result === false) {
+		const result = isOneStep
+			? await client.messageMove(uidRange, destination, { uid: true })
+			: await this.copyAndErase(client, uidRange, destination);
+		if (!result) {
 			this.checkRefusal();
 			return { destination, uidValidity: 0, uidMap: new Map() };
 		}
@@ -1390,20 +1385,31 @@ export class ImapFlowConnection {
 			return Boolean(moved);
 		}
 
-		// Not `messageMove`, which copies and erases too: its `false` does not tell
-		// a refused copy from a refused erase.
 		const held = await this.search([["UID", uidSet]]);
 		if (held.length === 0) return true;
 		if (await this.erasesOthers(client, held)) {
 			throw new OtherMailMarkedError(currentMailbox);
 		}
+		return Boolean(await this.copyAndErase(client, uidSet, destination));
+	};
+
+	/**
+	 * Moves mail of the open folder on a server without MOVE. Not `messageMove`, which
+	 * copies and erases too: its `false` does not tell a refused copy from a refused
+	 * erase, and after that one another try would make a second copy.
+	 */
+	private copyAndErase = async (
+		client: ImapFlow,
+		uidSet: string,
+		destination: string,
+	) => {
+		const brokenOff = (cause?: unknown) =>
+			new MoveBrokenOffError(this.currentMailbox ?? "", destination, cause);
 		const copied = await client.messageCopy(uidSet, destination, { uid: true });
 		if (!copied && client.usable) {
 			this.checkRefusal();
 			return false;
 		}
-		const brokenOff = (cause?: unknown) =>
-			new MoveBrokenOffError(currentMailbox, destination, cause);
 		if (!copied) throw brokenOff();
 		const erased = await client
 			.messageDelete(uidSet, { uid: true })
@@ -1411,7 +1417,7 @@ export class ImapFlowConnection {
 				throw brokenOff(error);
 			});
 		if (!erased) throw brokenOff();
-		return true;
+		return copied;
 	};
 
 	/**

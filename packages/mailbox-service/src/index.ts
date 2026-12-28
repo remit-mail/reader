@@ -54,6 +54,16 @@ export {
 	resolveExhaustedBodySyncFailures,
 } from "./body-sync-terminal.js";
 export {
+	type ChangeMailDeps,
+	endLostChanges,
+	eraseMails,
+	type Move,
+	type MovedMail,
+	type MoveMails,
+	moveMails,
+	sendWaitingMoves,
+} from "./change-mail.js";
+export {
 	CLASSIFICATION_LABEL_NAMES,
 	type ClassificationLabelDeps,
 	ensureClassificationLabels,
@@ -118,8 +128,6 @@ export {
 	type MailSearch,
 	mailFinderFor,
 	type SearchedFolder,
-	type StrayRow,
-	strayRowsOf,
 } from "./find-mail.js";
 export { mergeSenderFlags } from "./find-sender.js";
 export {
@@ -193,6 +201,7 @@ export {
 	type RemitRootDeps,
 	reconcileRemitFolders,
 } from "./label-folders.js";
+export { listedFolderOf } from "./listed-folder.js";
 export { couldBeSameMail } from "./mail-identity.js";
 export {
 	guardConnectionCursor,
@@ -245,24 +254,6 @@ export {
 	type MessageCategoryDenormalizeInput,
 	type MessageCategoryValue,
 } from "./message-category.js";
-export {
-	confirmationOf,
-	type DeleteMessagesOutcome,
-	type DeleteOptions,
-	type MessageMoveConfig,
-	type MessageMoveLogger,
-	type MessageMoveQueueEvent,
-	MessageMoveService,
-	type MovedMessage,
-	type MoveMessagesOutcome,
-	type MoveOptions,
-	NoTrashMailboxError,
-	requireTrashMailbox,
-	StaleTrashAppointmentError,
-	TrashChangedError,
-	type TrashContents,
-	UnconfirmedTrashMailboxError,
-} from "./message-move.js";
 export { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 export {
 	type BodyPartMaterializer,
@@ -349,32 +340,6 @@ export {
 	withinOneAccount,
 } from "./ownership.js";
 export {
-	type PlacementMoveConfig,
-	type PlacementMoveLogger,
-	type PlacementMovePushEvent,
-	PlacementMoveService,
-} from "./placement-move.js";
-export {
-	type PlacementMoveTerminalOutcome,
-	type ResolveExhaustedPlacementMoveDeps,
-	type ResolveExhaustedPlacementMoveInput,
-	type ResolveExhaustedPlacementMoveResult,
-	resolveExhaustedPlacementMoveFailure,
-} from "./placement-move-terminal.js";
-export {
-	awaitsMoveBetween,
-	awaitsOwnErase,
-	carriesForeignUid,
-	isBeingErased,
-	isEmptiedLater,
-	isGivenBack,
-	isRefused,
-	type PlacementBinding,
-	placementBindingOf,
-	REFUSED_SYNC_STATUS,
-	uidMailboxIdOf,
-} from "./placement-settled.js";
-export {
 	type QuarantineContext,
 	QuarantinedUids,
 	type QuarantineFailure,
@@ -404,12 +369,6 @@ export {
 	type RemitRootLogger,
 	remitRootName,
 } from "./remit-root.js";
-export {
-	type RestoreSourcePlacementDeps,
-	type RestoreSourcePlacementInput,
-	type RestoreSourcePlacementOutcome,
-	restoreSourcePlacement,
-} from "./restore-source-placement.js";
 export { backfillSearchText } from "./search-text-backfill.js";
 export {
 	outcomesOf,
@@ -458,9 +417,17 @@ export {
 	SyncWarningService,
 } from "./sync-warning.js";
 export {
-	buildThreadMessageTrashUpdate,
-	type ThreadMessageRowState,
-} from "./thread-message-rows.js";
+	confirmationOf,
+	type EraseOptions,
+	NoTrashMailboxError,
+	requireTrashMailbox,
+	StaleTrashAppointmentError,
+	TrashChangedError,
+	type TrashContents,
+	type TrashDeps,
+	TrashService,
+	UnconfirmedTrashMailboxError,
+} from "./trash.js";
 export type {
 	FlatMailboxInfo,
 	IImapConnection,

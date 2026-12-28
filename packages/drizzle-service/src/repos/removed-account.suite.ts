@@ -607,7 +607,8 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			const moved = await mailWithoutFolder(accountConfigId, {
 				subject: "moved",
 			});
-			await repos.message.updateUid(moved, 2, mailboxId);
+			const from = await repos.message.get(moved);
+			await repos.message.saveMoved(moved, from, { mailboxId, uid: 2 });
 			const before = await everything();
 			const messageIds = [
 				moved,

@@ -13,7 +13,6 @@ import {
 	filterRuleFromClauses,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	createSqliteRepositories,
 	type DrizzleThreadMessageRepository,
@@ -26,7 +25,9 @@ import {
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
+import type { MoveMails } from "@remit/mailbox-service";
 import {
+	moverFor,
 	openStore,
 	type Store,
 	seedAccount,
@@ -34,10 +35,7 @@ import {
 	seedMessage,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { OrganizeJobEvent } from "../events.js";
-import {
-	type ProcessOrganizeJobDeps,
-	processOrganizeJob,
-} from "./organize-job.js";
+import { processOrganizeJob } from "./organize-job.js";
 
 interface Update {
 	state: string;
@@ -58,7 +56,6 @@ const jobClient = (
 	literalClauses: FilterClauses["literalClauses"],
 ): RemitClient =>
 	({
-		queues: { messageManagement: recordingQueue() },
 		organizeJobRequest: {
 			get: async () => ({
 				organizeJobId: "job-1",
@@ -224,7 +221,9 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 		[inbox]: INBOX,
 		[archive]: ARCHIVE,
 	};
+	const moves: Move[] = [];
 	const client = {
+		moveMails: recordingMoves(moves),
 		threadMessage,
 		organizeJobRequest: {
 			get: async () => ({
@@ -274,6 +273,11 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 				messageId,
 				mailboxId: mailboxOf[messageId],
 			}),
+			placesOf: async (messageIds: string[]) =>
+				messageIds.map((messageId) => ({
+					messageId,
+					listedIn: mailboxOf[messageId],
+				})),
 		},
 		mailbox: {
 			resolveAccountId: async (mailboxId: string) =>
@@ -300,32 +304,25 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 		archive,
 		updates,
 		filterUpdates,
-		moves: [],
+		moves,
 		labeled,
 		close: store.close,
 	};
 };
 
-const recordingMoves = (moves: Move[]) =>
-	({
-		moveSideBySide: (
-			_cfg: string,
-			mails: readonly string[],
-			filingOf: (mail: string) => Promise<[string, string]>,
-		) =>
-			Promise.allSettled(
-				mails.map(async (mail) => {
-					const [messageId, destinationMailboxId] = await filingOf(mail);
-					moves.push({ messageId, destinationMailboxId });
-				}),
-			),
-	}) as unknown as NonNullable<ProcessOrganizeJobDeps["moveService"]>;
+const recordingMoves =
+	(moves: Move[]): MoveMails =>
+	async (_accountId, messageIds, { to, from = "" }) => {
+		for (const messageId of messageIds) {
+			moves.push({ messageId, destinationMailboxId: to });
+		}
+		return messageIds.map((messageId) => ({ messageId, threadId: "", from }));
+	};
 
 const runFilterJob = (w: World) =>
 	processOrganizeJob(event, noopLogger, {
 		client: w.client,
 		matchDeps: buildOrganizeMatchDeps(w.client),
-		moveService: recordingMoves(w.moves),
 	});
 
 describe("processOrganizeJob for a filter job (#1354)", () => {
@@ -510,7 +507,6 @@ describe("processOrganizeJob for a source-folder job", () => {
 				rfc822Size: 100,
 				internalDate: uid,
 				status: "active",
-				syncStatus: "synced",
 			});
 			await repos.threadMessage.create({
 				accountConfigId,
@@ -542,8 +538,8 @@ describe("processOrganizeJob for a source-folder job", () => {
 		});
 		const client = {
 			...repos,
-			queues: { messageManagement: recordingQueue() },
-		} as unknown as RemitClient<"messageManagement">;
+			moveMails: moverFor(repos),
+		} as unknown as RemitClient<"sync">;
 
 		await processOrganizeJob(
 			{
@@ -620,13 +616,13 @@ describe("processOrganizeJob across capped batches", () => {
 
 	const runChain = async (
 		folder: Awaited<ReturnType<typeof promotionsFolder>>,
-		moveService?: ProcessOrganizeJobDeps["moveService"],
+		moveMails: MoveMails = moverFor(store),
 	) => {
 		const { accountConfigId } = folder.account;
 		const client = {
 			...store,
-			queues: { messageManagement: recordingQueue() },
-		} as unknown as RemitClient<"messageManagement">;
+			moveMails,
+		} as unknown as RemitClient<"sync">;
 		const selection: CreateOrganizeJobRequestInput = {
 			accountConfigId,
 			userId: "user-1",
@@ -654,7 +650,7 @@ describe("processOrganizeJob across capped batches", () => {
 					organizeJobId: job.organizeJobId,
 				},
 				noopLogger,
-				{ client, moveService, matchLimit: BATCH },
+				{ client, matchLimit: BATCH },
 			);
 			const finished = await store.organizeJobRequest.get(job.organizeJobId);
 			done.push(finished);
@@ -679,9 +675,9 @@ describe("processOrganizeJob across capped batches", () => {
 			],
 		);
 		assert.deepEqual(
-			moves.map((move) => move.messageId),
-			[...folder.messageIds].reverse(),
-			"every message once, newest first: nothing repeated, nothing skipped",
+			moves.map((move) => move.messageId).toSorted(),
+			folder.messageIds.toSorted(),
+			"every message once: nothing repeated, nothing skipped",
 		);
 	});
 

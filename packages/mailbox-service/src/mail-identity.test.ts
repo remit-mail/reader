@@ -179,36 +179,11 @@ describe("what a sighting of a mail is", () => {
 	});
 
 	it("waits for a mail our own move is bringing here", () => {
-		const moving = row({
-			status: "moving",
-			mailboxId: "archive",
-			originalMailboxId: "inbox",
-			originalUid: 5,
-		});
-		assert.equal(resolve(mail(), [moving]).kind, "NotYet");
-		assert.equal(resolve(mail({ rfc822Size: 101 }), [moving]).kind, "NotYet");
-	});
-
-	it("waits for a mail in flight to another folder", () => {
-		assert.equal(
-			resolve(mail(), [row({ status: "moving", mailboxId: "trash" })]).kind,
-			"NotYet",
-		);
-	});
-
-	it("is still the row that is moving out of this folder, at its old UID", () => {
-		const leaving = row({
-			status: "moving",
-			mailboxId: "trash",
-			uid: 9,
-			originalMailboxId: "archive",
-			originalUid: 9,
-		});
-		assert.equal(resolve(mail({ uid: 9 }), [leaving]).kind, "ThisRow");
-	});
-
-	it("never is a row that was given up on", () => {
-		assert.equal(resolve(mail(), [row({ status: "deleted" })]).kind, "NewMail");
+		const moving = row({ status: "moving", listedIn: "archive" });
+		const said = { held: [moving.messageId] };
+		assert.equal(resolve(mail(), [moving], said).kind, "NotYet");
+		const resized = mail({ rfc822Size: 101 });
+		assert.equal(resolve(resized, [moving], said).kind, "NotYet");
 	});
 });
 

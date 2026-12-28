@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { RemitClient } from "@remit/backend/client";
 import { filterRuleFromClauses } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { SearchIndex } from "@remit/drizzle-service";
 import { noopLogger } from "@remit/logger";
 import {
+	moverFor,
 	openStore,
 	type Store,
 	seedAccount,
@@ -47,6 +47,7 @@ describe("an organize job that runs again", () => {
 			startPosition: "",
 			ttl: 0,
 		});
+		const queue = recordingQueue();
 		const run = () =>
 			processOrganizeJob(
 				{ type: "OrganizeJob", accountConfigId, organizeJobId },
@@ -54,8 +55,9 @@ describe("an organize job that runs again", () => {
 				{
 					client: {
 						...store,
-						queues: { messageManagement: recordingQueue() },
-					} as unknown as RemitClient<"messageManagement">,
+						queues: { sync: queue.fifo },
+						moveMails: moverFor(store, queue),
+					} as unknown as RemitClient<"sync">,
 				},
 			);
 		/** Where the list and a search show the mail. */
@@ -76,44 +78,33 @@ describe("an organize job that runs again", () => {
 			}
 			return shown;
 		};
-		return { run, shownIn };
+		return { run, shownIn, queue };
 	};
 
-	it("shows a mail in its new folder, also when the run before it stopped right after the move", async (t) => {
-		const { run, shownIn } = await arrange();
-		const never = () => new Promise<never>(() => {});
-		const transitionPlacement = store.message.transitionPlacement;
+	it("sends the move again of a mail that the run before it listed elsewhere", async (t) => {
+		const { run, shownIn, queue } = await arrange();
+		const { listIn } = store.message;
 		await new Promise<void>((stopped) => {
 			t.mock.method(
 				store.message,
-				"transitionPlacement",
-				async (...args: Parameters<typeof transitionPlacement>) => {
-					await transitionPlacement.apply(store.message, args);
+				"listIn",
+				async (...args: Parameters<typeof listIn>) => {
+					await listIn.apply(store.message, args);
 					stopped();
-					return never();
+					return new Promise<never>(() => {});
 				},
 			);
 			void run();
 		});
 		t.mock.restoreAll();
-
 		assert.deepEqual(await shownIn(), ["list: Receipts", "search: Receipts"]);
-	});
-
-	it("lets a search find a mail in its new folder when the run before it stopped short of that", async (t) => {
-		const { run, shownIn } = await arrange();
-		await new Promise<void>((stopped) => {
-			t.mock.method(SearchIndex.prototype, "sync", () => {
-				stopped();
-				return new Promise<never>(() => {});
-			});
-			void run();
-		});
-		t.mock.restoreAll();
-		assert.deepEqual(await shownIn(), ["list: Receipts"]);
+		assert.equal(queue.sent.length, 0);
 
 		await run();
 
-		assert.deepEqual(await shownIn(), ["list: Receipts", "search: Receipts"]);
+		assert.deepEqual(
+			queue.sent.map(({ body }) => body.type),
+			["MOVE_MAIL"],
+		);
 	});
 });

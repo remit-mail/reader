@@ -6,10 +6,7 @@ import type {
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
-import {
-	MailboxNotSettledError,
-	MessagePlacementUnsettledError,
-} from "@remit/data-ports/errors";
+import { MailboxNotSettledError } from "@remit/data-ports/errors";
 import type { StarColor } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
@@ -34,7 +31,7 @@ export const getTrashFor = async (
 		ownedAccount(await client.account.get(accountId), accountConfigId, "read"),
 	);
 	const { messageCount, arrivingCount, confirmation } =
-		await client.messageMove.trashContents(accountId);
+		await client.trash.trashContents(accountConfigId, accountId);
 	return { messageCount, arrivingCount, confirmation };
 };
 
@@ -47,15 +44,11 @@ export const emptyTrashFor = async (
 	unwrap(
 		ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
 	);
-	return client.messageMove.emptyTrash(
-		accountConfigId,
-		accountId,
-		confirmation,
-	);
+	return client.trash.emptyTrash(accountConfigId, accountId, confirmation);
 };
 
 export const getRawMessageFor = async (
-	client: RemitClient<"sync" | "messageManagement">,
+	client: RemitClient<"sync">,
 	accountConfigId: string,
 	messageId: string,
 ): Promise<RawMessageResponse> => {
@@ -166,9 +159,6 @@ export const GENERIC_FAILURE_REASON =
 	"This message could not be processed. Please try again. If it keeps failing, report it.";
 
 const failureReason = (reason: unknown): string => {
-	if (reason instanceof MessagePlacementUnsettledError) {
-		return "This message is still being moved on the mail server. Try again in a moment.";
-	}
 	if (
 		reason instanceof NoJunkMailboxError ||
 		reason instanceof MailboxNotSettledError

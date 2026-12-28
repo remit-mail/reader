@@ -2,16 +2,15 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse } from "@remit/domain-enums";
-import { CHANGE_LOST_MS, PlacementMoveService } from "@remit/mailbox-service";
+import { CHANGE_LOST_MS } from "@remit/mailbox-service";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
-import type { FlagPushEvent, PlacementMovePushEvent } from "../events.js";
+import type { FlagPushEvent } from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleFlagPush } from "./flag-push.js";
-import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 
 const SEEN = "\\Seen";
@@ -162,26 +161,14 @@ describe("a read or star change", () => {
 			const junk = await w.folder("Junk", {
 				specialUse: MailboxSpecialUse.Junk,
 			});
-			await new PlacementMoveService({
-				messageService: w.client.message,
-				markerService: w.client.placementMove,
-				addressService: w.client.address,
-				mailboxSpecialUseService: w.client.mailboxSpecialUse,
-				mailboxService: w.client.mailbox,
-				queue: w.client.queues.messageManagement,
-			}).moveMessage(
-				w.account.accountConfigId,
-				message.messageId,
-				junk.mailboxId,
-				w.account.accountId,
-				inbox.mailboxId,
-			);
-			const move = lastJob<PlacementMovePushEvent>("PLACEMENT_MOVE_PUSH");
+			await w.client.moveMails(w.account.accountId, [message.messageId], {
+				to: junk.mailboxId,
+			});
 			const job = await read();
 
-			if (isMovedFirst) await handlePlacementMovePush(move, w.ctx(), 1);
+			if (isMovedFirst) await w.runChanges();
 			await push(job);
-			if (!isMovedFirst) await handlePlacementMovePush(move, w.ctx(), 1);
+			if (!isMovedFirst) await w.runChanges();
 
 			assert.deepEqual(isReadOnServer("Junk"), [true]);
 			assert.equal((await shown()).waiting, 0);

@@ -413,22 +413,10 @@ describe("reading mail", () => {
 			mailServer = {
 				getConnection: async () => imap.connection(),
 				disconnect: async () => {
-					const { mailboxId } = workTrash;
-					const { status, uid } = await store.message.get(messageId);
-					await store.message.transitionPlacement(
+					await store.message.listIn(
 						messageId,
-						{ status, mailboxId: workInbox.mailboxId, uid },
-						{ mailboxId },
-					);
-					const row = await store.threadMessage.getByMessageId(
-						accountConfigId,
-						messageId,
-					);
-					await store.threadMessage.update(
-						accountConfigId,
-						row.threadMessageId,
-						{ mailboxId },
-						{ composites: row },
+						workInbox.mailboxId,
+						workTrash.mailboxId,
 					);
 				},
 			};

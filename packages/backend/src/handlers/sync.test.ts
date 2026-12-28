@@ -33,7 +33,6 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				sync: queue.fifo,
 				accountFanout: queue,
 				smtp: queue,
-				messageManagement: queue,
 				body: queue,
 				calendar: queue,
 			},
@@ -125,7 +124,6 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			).syncMailboxes(
 				{ accountId },
 				imap.connection(),
-				async () => {},
 				async () => {},
 				async () => {},
 			);

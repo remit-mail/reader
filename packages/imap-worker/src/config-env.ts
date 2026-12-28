@@ -28,25 +28,15 @@ export const imapWorkerConfigFromEnv = (
 	return {
 		attempts: {
 			body: attemptBudget("BODY_SYNC_MAX_ATTEMPTS", attempts.body, env),
-			placementMove: attemptBudget(
-				"PLACEMENT_MOVE_MAX_ATTEMPTS",
-				attempts.placementMove,
-				env,
-			),
 			flagPush: attemptBudget("FLAG_PUSH_MAX_ATTEMPTS", attempts.flagPush, env),
 			appendSent: attemptBudget(
 				"APPEND_SENT_MAX_ATTEMPTS",
 				attempts.appendSent,
 				env,
 			),
-			messageMove: attemptBudget(
-				"MESSAGE_MOVE_MAX_ATTEMPTS",
-				attempts.messageMove,
-				env,
-			),
-			messageDelete: attemptBudget(
-				"MESSAGE_DELETE_MAX_ATTEMPTS",
-				attempts.messageDelete,
+			mailChange: attemptBudget(
+				"MAIL_CHANGE_MAX_ATTEMPTS",
+				attempts.mailChange,
 				env,
 			),
 		},
@@ -60,7 +50,7 @@ export const imapWorkerConfigFromEnv = (
 };
 
 /**
- * The mailbox queue tries a job once more than the other queues do. A move, delete
+ * The mailbox queue tries a job once more than the other queues do. A move, erase
  * or flag change settles on its last try, so it has to count to that one.
  * The same jobs can come from another queue, and there the usual budget holds.
  */
@@ -72,8 +62,7 @@ export const withTriesOfQueue = (
 	attempts: {
 		...config.attempts,
 		flagPush: tries,
-		messageMove: tries,
-		messageDelete: tries,
+		mailChange: tries,
 	},
 });
 

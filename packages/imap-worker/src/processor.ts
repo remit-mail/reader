@@ -1,15 +1,13 @@
 import { isSyncStopped } from "@remit/data-ports/errors";
 import { RefusedForNowError } from "@remit/mailbox-service";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
-import type { TriedBefore, WorkerEvent } from "./events.js";
+import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
 import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js";
-import { handleEmptyTrash } from "./handlers/empty-trash.js";
+import { handleEraseMail } from "./handlers/erase-mail.js";
 import { handleFlagPush } from "./handlers/flag-push.js";
 import { processMailboxManagement } from "./handlers/mailbox-management.js";
-import { handleMessageDelete } from "./handlers/message-delete.js";
-import { handleMessageMove } from "./handlers/message-move.js";
-import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
+import { handleMoveMail } from "./handlers/move-mail.js";
 import { sendCalendarChange } from "./handlers/send-calendar-change.js";
 import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
@@ -20,7 +18,7 @@ import { runLater } from "./run-later.js";
 type AccountEvent = Exclude<WorkerEvent, { type: "DELETE_ACCOUNT_OBJECTS" }>;
 
 export const processEvent = async (
-	event: WorkerEvent & TriedBefore,
+	event: WorkerEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
 	deliveryLimit: DeliveryLimit,
@@ -38,8 +36,7 @@ export const processEvent = async (
 		);
 		return;
 	}
-	const tries = event.triedBefore ? Math.max(receiveCount, 2) : receiveCount;
-	await handleEvent(event, ctx, tries, deliveryLimit).catch(
+	await handleEvent(event, ctx, receiveCount, deliveryLimit).catch(
 		(error: unknown) => {
 			if (error instanceof RefusedForNowError) {
 				return runLater(event, ctx, error);
@@ -74,16 +71,12 @@ const handleEvent = async (
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
 			return processMailboxManagement(event, ctx, receiveCount, deliveryLimit);
-		case "MESSAGE_DELETE":
-			return handleMessageDelete(event, ctx, receiveCount);
-		case "MESSAGE_MOVE":
-			return handleMessageMove(event, ctx, receiveCount);
-		case "PLACEMENT_MOVE_PUSH":
-			return handlePlacementMovePush(event, ctx, receiveCount);
+		case "MOVE_MAIL":
+			return handleMoveMail(event, ctx, receiveCount);
+		case "ERASE_MAIL":
+			return handleEraseMail(event, ctx, receiveCount);
 		case "FLAG_PUSH":
 			return handleFlagPush(event, ctx, receiveCount);
-		case "EMPTY_TRASH":
-			return handleEmptyTrash(event, ctx);
 		case "APPEND_SENT_MESSAGE":
 			return handleAppendSentMessage(event, ctx, receiveCount);
 		default:

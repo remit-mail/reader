@@ -8,7 +8,6 @@ import {
 	deleteAccountFor,
 	disconnectSignInFor,
 } from "@remit/backend/account-operations";
-import { MessageStatus } from "@remit/domain-enums";
 import {
 	accept,
 	confirmationOf,
@@ -22,12 +21,7 @@ import { z } from "zod";
 import type { McpDeps } from "./deps.js";
 import { plural } from "./folder-tools.js";
 import { readMessageRefs } from "./message-refs.js";
-import {
-	asJson,
-	notFoundRefusal,
-	refused,
-	unsettledRefusal,
-} from "./tool-result.js";
+import { asJson, notFoundRefusal, refused } from "./tool-result.js";
 
 const ERASE = {
 	readOnlyHint: false,
@@ -113,13 +107,16 @@ export const registerEraseTools = (
 			const emptied =
 				confirmation === undefined
 					? undefined
-					: await client.messageMove
+					: await client.trash
 							.emptyTrash(accountConfigId, accountId, confirmation)
 							.catch((error: unknown) => {
 								if (error instanceof TrashChangedError) return undefined;
 								throw error;
 							});
-			const contents = await client.messageMove.trashContents(accountId);
+			const contents = await client.trash.trashContents(
+				accountConfigId,
+				accountId,
+			);
 			const arriving =
 				contents.arrivingCount > 0
 					? { stillArriving: contents.arrivingCount }
@@ -191,10 +188,12 @@ export const registerEraseTools = (
 				"confirmed",
 				accountId,
 			);
-			const inTrash = (await client.message.get(ids))
+			const inTrash = (await client.message.placesOf(ids))
 				.filter(
-					({ mailboxId, status }) =>
-						mailboxId === trashMailboxId && status !== MessageStatus.deleting,
+					({ mailboxId, listedIn, isHidden }) =>
+						mailboxId === trashMailboxId &&
+						listedIn === trashMailboxId &&
+						!isHidden,
 				)
 				.map(({ messageId }) => messageId);
 			const place = await placeOf(accountId, trashMailboxId);
@@ -231,22 +230,14 @@ export const registerEraseTools = (
 					...without(inTrash),
 				});
 			}
-			const outcome = await client.messageMove
-				.deleteMessages(accountConfigId, inTrash, accountId, {
-					permanent: true,
-					expectedMailboxId: trashMailboxId,
-				})
-				.then(accept)
-				.catch(unsettledRefusal);
-			if (!outcome.ok) return refused(outcome.refusal);
-			const { refusedMessageIds, delayedMessageIds } = outcome.value;
-			const erased = inTrash.filter((id) => !refusedMessageIds.includes(id));
+			const erased = await client.trash.erase(accountId, inTrash, {
+				onlyInTrash: true,
+			});
 			return asJson({
 				erased: erased.length,
 				message: ERASING,
 				messages: erased.map(refOf),
 				...without(erased),
-				...(delayedMessageIds.length > 0 ? { delayed: delayedMessageIds } : {}),
 			});
 		},
 	);

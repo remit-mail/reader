@@ -407,17 +407,11 @@ describe("deleting a folder", () => {
 			specialUse: MailboxSpecialUse.Archive,
 		});
 		const arriving = await w.message(inbox);
-		for (const [id, from, to] of [
-			[message.messageId, work, inbox],
-			[arriving.messageId, inbox, work],
+		for (const [id, to] of [
+			[message.messageId, inbox],
+			[arriving.messageId, work],
 		] as const) {
-			await w.client.messageMove.moveMessage(
-				w.account.accountConfigId,
-				id,
-				to.mailboxId,
-				w.account.accountId,
-				from.mailboxId,
-			);
+			await w.client.moveMails(w.account.accountId, [id], { to: to.mailboxId });
 			const move = w.queued().at(-1) as never;
 
 			await assert.rejects(erase(), /still on its way/);
@@ -432,13 +426,9 @@ describe("deleting a folder", () => {
 		for (const isFirst of [false, true]) {
 			await arrange();
 			const target = await w.folder("Kept");
-			await w.client.messageMove.moveMessage(
-				w.account.accountConfigId,
-				message.messageId,
-				target.mailboxId,
-				w.account.accountId,
-				work.mailboxId,
-			);
+			await w.client.moveMails(w.account.accountId, [message.messageId], {
+				to: target.mailboxId,
+			});
 			const move = w.queued().at(-1) as never;
 			await erase({});
 			let job = lastJob();
@@ -465,13 +455,9 @@ describe("deleting a folder", () => {
 	it("stays while a mail still has to arrive in it, also when the server has none there", async () => {
 		await arrange();
 		const target = await w.folder("Target");
-		await w.client.messageMove.moveMessage(
-			w.account.accountConfigId,
-			message.messageId,
-			target.mailboxId,
-			w.account.accountId,
-			work.mailboxId,
-		);
+		await w.client.moveMails(w.account.accountId, [message.messageId], {
+			to: target.mailboxId,
+		});
 		const move = w.queued().at(-1) as never;
 		await w.client.mailboxQueue.deleteMailbox(
 			target.mailboxId,

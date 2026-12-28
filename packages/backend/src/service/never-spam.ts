@@ -9,7 +9,6 @@ import {
 	type NeverSpamGrant,
 } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
-import { buildOrganizeMoveService } from "./organize.js";
 
 export const requestNeverSpamBackApply = (
 	queue: QueueProducer<AccountFanoutEvent>,
@@ -25,7 +24,7 @@ export const requestNeverSpamBackApply = (
 		});
 
 export const runNeverSpamBackApply = (
-	client: RemitClient<"messageManagement" | "accountFanout">,
+	client: RemitClient<"sync" | "accountFanout">,
 	event: SenderNeverSpamBackApplyEvent,
 	now: number,
 ): Promise<NeverSpamBackApplyResult> =>
@@ -35,7 +34,7 @@ export const runNeverSpamBackApply = (
 			addressService: client.address,
 			mailboxSpecialUseService: client.mailboxSpecialUse,
 			messageService: client.message,
-			placementMoveService: buildOrganizeMoveService(client),
+			moveMails: client.moveMails,
 			fanoutQueue: client.queues.accountFanout,
 		},
 		event,

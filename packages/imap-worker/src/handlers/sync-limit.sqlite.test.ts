@@ -18,7 +18,6 @@ import type { MailboxManagementEvent } from "@remit/mailbox-service";
 import type { ProcessContext } from "../context.js";
 import type { SyncMailboxesEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
-import { handleEmptyTrash } from "./empty-trash.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
@@ -382,9 +381,12 @@ describe("new mail that waits when somebody chooses", () => {
 
 		await choose(w, 3);
 		await runJobs(w);
+		assert.deepEqual(await uidsWithText(w, inbox), [known, waiting]);
+		await w.runChanges();
 
 		assert.deepEqual(await uidsIn(w, inbox), [known]);
-		assert.deepEqual(await uidsIn(w, receipts), [waiting]);
+		assert.deepEqual(w.imap.uids("INBOX"), [known]);
+		assert.equal((await rowsIn(w, receipts)).length, 1);
 	});
 });
 
@@ -406,8 +408,12 @@ describe("mail that a longer limit brings in", () => {
 		await choose(w, 24);
 		const arrived = deliver(w, "INBOX", -1000, "Invoice");
 		await runJobs(w);
+		assert.deepEqual(await uidsWithText(w, inbox), [old, arrived]);
+		assertOnlyRead(w);
+		await w.runChanges();
 
-		assert.deepEqual(await uidsWithText(w, inbox), [old]);
+		assert.deepEqual(await uidsIn(w, inbox), [old]);
+		assert.deepEqual(w.imap.uids("INBOX"), [old]);
 		const [row] = await rowsIn(w, inbox);
 		assert.ok(row);
 		const labels = await w.client.messageLabel.listByMessageId(row.messageId);
@@ -417,13 +423,12 @@ describe("mail that a longer limit brings in", () => {
 		);
 		assert.deepEqual(row.spamVerdict, { state: "NotChecked" });
 		// The rule still files a mail that is new, and only that one counts for its sender.
-		assert.deepEqual(await uidsIn(w, receipts), [arrived]);
+		assert.equal((await rowsIn(w, receipts)).length, 1);
 		const { accountConfigId } = w.account;
 		const [sender] = await w.client.address.getAddress(accountConfigId, [
 			deriveAddressId(accountConfigId, "friend@example.com"),
 		]);
 		assert.equal(sender?.inboundCount, 1);
-		assertOnlyRead(w);
 	});
 });
 
@@ -521,11 +526,11 @@ describe("older mail that Remit doesn't show", () => {
 			"Trash",
 			MailboxSpecialUse.Trash,
 		);
-		await w.client.messageMove.emptyTrash(
+		await w.client.trash.emptyTrash(
 			w.account.accountConfigId,
 			w.account.accountId,
 		);
-		await handleEmptyTrash(w.queued().at(-1) as never, w.ctx());
+		await w.runChanges();
 
 		assert.deepEqual(w.imap.uids("Trash"), mails.older);
 		assert.deepEqual(await rowsIn(w, folder), []);

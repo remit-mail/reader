@@ -51,7 +51,7 @@ export const copyPartToDraft = (
 	});
 
 export const copyOutboxAttachmentFor = async (
-	client: RemitClient<"sync" | "messageManagement" | "body">,
+	client: RemitClient<"sync" | "body">,
 	config: ApiConfig,
 	accountConfigId: string,
 	outboxMessageId: string,

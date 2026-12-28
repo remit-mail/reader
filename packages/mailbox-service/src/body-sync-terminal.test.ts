@@ -13,6 +13,7 @@ import {
 	type Store,
 	seedAccount,
 	seedMailbox,
+	settleMove,
 	silentLog,
 	syncFolder,
 } from "./test-helpers/test-store.js";
@@ -114,7 +115,8 @@ describe("a body sync that exhausted its retries", () => {
 		const { messageId } = await arrive("moved");
 		const neighbour = await arrive("neighbour");
 		const travel = await seedMailbox(store, account, "Travel");
-		await store.message.updateUid(messageId, neighbour.uid, travel.mailboxId);
+		await store.message.listIn(messageId, inbox.mailboxId, travel.mailboxId);
+		await settleMove(store, messageId, neighbour.uid);
 
 		const result = await resolve([messageId]);
 

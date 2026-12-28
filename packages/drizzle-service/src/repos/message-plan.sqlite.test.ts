@@ -43,9 +43,9 @@ describe("message lookups without sqlite_stat1", () => {
 		const deletes = (
 			await statementsIssuedDuring(async () => {
 				await repos.message.deleteMany(["message"], "Gone");
-				await repos.message.deleteIfPlacement(
-					"message",
-					{ uid: 1 },
+				await repos.message.deleteErased(
+					"folder",
+					[{ messageId: "message", uid: 1 }],
 					"MayReturn",
 				);
 			})
@@ -90,21 +90,6 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("listStrandedPlacements reads only the rows with a placement pending", async () => {
-		const mailboxIds = Array.from({ length: 25 }, (_, i) => `folder-${i}`);
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.message.listStrandedPlacements(mailboxIds, 1),
-			),
-		);
-
-		assertPlanSearches(
-			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
-			"message_by_pending_placement",
-		);
-	});
-
 	for (const [name, read] of [
 		["listByUids", () => repos.message.listByUids("folder", [1, 2, 3])],
 		["listUids", () => repos.message.listUids("folder", 0, 10)],
@@ -134,7 +119,7 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.ok(!plan.some((detail) => /TEMP B-TREE/.test(detail)), String(plan));
 	});
 
-	test("listRowsToRebuild reads the folder's rows and the pending ones, never all mail", async () => {
+	test("listRowsToRebuild reads the folder's rows, never all mail", async () => {
 		const plan = queryPlan(
 			sqlite,
 			await selectsIssuedDuring(() =>
@@ -145,9 +130,8 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.deepEqual(
 			plan.filter((detail) => /^(SCAN|SEARCH) message /.test(detail)),
 			[
-				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=? AND rowid>?)",
-				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid>?)",
-				"SCAN message USING INDEX message_by_pending_placement",
+				"SEARCH message USING COVERING INDEX message_by_mailbox_id (mailbox_id=? AND uid=? AND rowid>?)",
+				"SEARCH message USING COVERING INDEX message_by_mailbox_id (mailbox_id=? AND uid>?)",
 				"SEARCH message USING INTEGER PRIMARY KEY (rowid=?)",
 			],
 		);
@@ -179,20 +163,6 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
-	test("listAllInOrLeaving reads the folder's rows and the pending ones, never all mail", async () => {
-		const plan = queryPlan(
-			sqlite,
-			await selectsIssuedDuring(() =>
-				repos.message.listAllInOrLeaving("folder"),
-			),
-		);
-
-		assert.deepEqual(
-			plan.filter((detail) => /^SCAN /.test(detail)),
-			["SCAN message USING INDEX message_by_pending_placement"],
-		);
-	});
-
 	test("hasPlacementOnTheWay reads only the pending rows, however big the folder is", async () => {
 		const plan = queryPlan(
 			sqlite,
@@ -201,9 +171,31 @@ describe("message lookups without sqlite_stat1", () => {
 			),
 		);
 
-		assert.deepEqual(plan, [
-			"SCAN message USING INDEX message_by_pending_placement",
-		]);
+		assert.deepEqual(
+			[...new Set(plan)],
+			[
+				"SCAN message USING INDEX message_by_pending_placement",
+				"SEARCH thread_message EXISTS USING INDEX thread_message_by_message_id (message_id=?)",
+			],
+		);
+	});
+
+	test("the places of a mail and of a folder's mail read no other mail", async () => {
+		for (const act of [
+			() => repos.message.placesOf(["message"]),
+			() => repos.message.placesIn("config", "folder"),
+			() => repos.message.listHidden("folder"),
+		]) {
+			const plan = queryPlan(sqlite, await selectsIssuedDuring(act));
+			assert.deepEqual(
+				plan.filter(
+					(detail) =>
+						/^SCAN (thread_)?message/.test(detail) &&
+						!detail.endsWith("message_by_pending_placement"),
+				),
+				[],
+			);
+		}
 	});
 
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {

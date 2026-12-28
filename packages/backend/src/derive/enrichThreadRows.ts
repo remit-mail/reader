@@ -159,15 +159,9 @@ const resolveMailboxAccounts = async (
 
 /**
  * Enrich a page of ThreadMessage rows with `senderTrust` and `muted` (both
- * derived from the From Address's flags map), `authenticity`, `autoMoved` and
- * `spamReport`, `placementVerdict` and `spamVerdict`, and the `status`/`syncStatus` pair an IMAP mutation leaves
- * behind together with the mutation an abandoned one names (all projected
- * straight from the Message row — no ThreadMessage
- * column of their own, see `deriveAutoMoved`). `toResponse` seeds that pair
- * with the ordinary inbound values, which the projection then overwrites; a
- * ThreadMessage row whose Message row is missing from the batch is broken in a
- * way this read path cannot report, and claiming a mutation it has no evidence
- * of would be worse.
+ * derived from the From Address's flags map), and with what the Message row says:
+ * `authenticity`, `autoMoved`, the spam verdicts and report, and which change waits
+ * for the mail server or was not made. A row without its Message row claims no change.
  *
  * `category` is not enriched: it is denormalized onto the ThreadMessage row
  * (shared with `Message.category`'s write-once value, see body-sync.ts) and
@@ -268,7 +262,6 @@ export const enrichThreadRows = async (
 			m.messageId,
 			{
 				status: m.status,
-				syncStatus: m.syncStatus,
 				abandonedMutation: m.abandonedMutation,
 			},
 		]),

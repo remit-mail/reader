@@ -1,4 +1,5 @@
 export { createEmitEvent, type EmitDeps, type EmitEvent } from "../emit.js";
+export { endLostChangesOf, type LostChangesDeps } from "../lost-changes.js";
 export { buildAttachmentSweep } from "./attachment-sweep.js";
 export {
 	DEFAULT_OFFLINE_INTERVAL_MS,
@@ -9,8 +10,3 @@ export {
 	runSchedulerTick,
 	type SchedulerTickResult,
 } from "./run-tick.js";
-export {
-	redriveStrandedPlacements,
-	type StrandedPlacementEvent,
-	type StrandedPlacementRedriveDeps,
-} from "./stranded-placement-redrive.js";

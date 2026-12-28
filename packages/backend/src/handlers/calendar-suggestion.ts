@@ -31,6 +31,7 @@ import {
 	FilterScope,
 	FilterState,
 } from "@remit/domain-enums";
+import { listedFolderOf } from "@remit/mailbox-service";
 import { pushCalendarChange } from "../service/calendar-change-push.js";
 import type { RemitClient } from "../service/data-client.js";
 import {
@@ -152,8 +153,9 @@ const accountEmailForMessage = async (
 	client: RemitClient<never>,
 	messageId: string,
 ): Promise<string> => {
-	const message = await client.message.get(messageId);
-	const accountId = await client.mailbox.resolveAccountId(message.mailboxId);
+	const accountId = await client.mailbox.resolveAccountId(
+		await listedFolderOf(client.message, messageId),
+	);
 	if (!accountId) {
 		throw new BadRequestError(
 			"The folder this invitation arrived in is gone, so there is no address to accept as.",

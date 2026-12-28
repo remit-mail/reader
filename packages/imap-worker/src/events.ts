@@ -5,16 +5,14 @@ import type {
 	SyncCalendarEvent,
 } from "@remit/data-ports/calendar-events";
 import type {
-	EmptyTrashEvent,
-	MessageDeleteEventV3 as MessageDeleteEvent,
-	MessageMoveEventV3 as MessageMoveEvent,
+	EraseMailEvent,
+	MoveMailEvent,
 } from "@remit/data-ports/mutation-events";
 import type { MailboxManagementEvent } from "@remit/mailbox-service";
 
 export type {
-	EmptyTrashEvent,
-	MessageDeleteEvent,
-	MessageMoveEvent,
+	EraseMailEvent,
+	MoveMailEvent,
 	PushCalendarChangeEvent,
 	SyncCalendarEvent,
 };
@@ -113,21 +111,6 @@ export interface AppendSentMessageEvent extends BaseEvent {
 }
 
 /**
- * Drains one pending placement-move marker (issue #1271, epic #1281) to
- * IMAP. Deliberately carries no UID and no destination — both are resolved
- * fresh from the Message row and the `MessagePlacementMove` marker at push
- * time (epic invariant 1), so this event stays valid across any amount of
- * queue delay or an unrelated UIDVALIDITY rebuild (#1272).
- *
- * Without a marker there is nothing to do.
- */
-export interface PlacementMovePushEvent extends BaseEvent {
-	type: "PLACEMENT_MOVE_PUSH";
-	accountConfigId: string;
-	messageId: string;
-}
-
-/**
  * One read, star or spam mark to send to the mail server. The change itself is on
  * its `MessageFlagPush` row.
  */
@@ -144,21 +127,13 @@ export interface DeleteAccountObjectsEvent {
 	continuationToken?: string;
 }
 
-/** On a job that is sent again, by `runLater` or by the scheduler. */
-export interface TriedBefore {
-	triedBefore?: true;
-}
-
 /** Union of all event types the worker can process (including non-IMAP ones). */
 export type WorkerEvent =
 	| ImapEvent
 	| CalendarJobEvent
 	| DeleteAccountObjectsEvent;
 
-export type MessageManagementEvent =
-	| MessageDeleteEvent
-	| MessageMoveEvent
-	| EmptyTrashEvent;
+export type MessageManagementEvent = MoveMailEvent | EraseMailEvent;
 
 export type ImapEvent =
 	| SyncMailboxesEvent
@@ -167,5 +142,4 @@ export type ImapEvent =
 	| MailboxManagementEvent
 	| MessageManagementEvent
 	| AppendSentMessageEvent
-	| PlacementMovePushEvent
 	| FlagPushEvent;

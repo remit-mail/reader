@@ -50,7 +50,7 @@ const callEmptyTrash = (
 				accountConfigId: deriveAccountConfigId(SUB),
 			}),
 		},
-		messageMove: { emptyTrash: serviceEmptyTrash },
+		trash: { emptyTrash: serviceEmptyTrash },
 	} as unknown as RemitClient;
 
 	return emptyTrash(

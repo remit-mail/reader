@@ -12,9 +12,12 @@ import { testApiConfig } from "../config/test-config.js";
 import { serveApi } from "../serve.js";
 import { createRemitClient } from "../service/create-remit-client.js";
 import { buildSharedDeps } from "../service/shared-deps.js";
-import { MessageBulkOperations } from "./message.js";
+import { MessageBulkOperations, MessageOperations } from "./message.js";
 
-const api = serveApi({ handlers: MessageBulkOperations, publicHandlers: {} });
+const api = serveApi({
+	handlers: { ...MessageBulkOperations, ...MessageOperations },
+	publicHandlers: {},
+});
 
 /**
  * A message the browser still lists in the inbox, after another mail client
@@ -38,7 +41,6 @@ const staleInboxRow = async (t: TestContext) => {
 				sync: queue.fifo,
 				accountFanout: queue,
 				smtp: queue,
-				messageManagement: queue,
 				body: queue,
 				calendar: queue,
 			},
@@ -48,13 +50,9 @@ const staleInboxRow = async (t: TestContext) => {
 		repositories: store,
 		storage: store.storage(),
 	});
-	const post = async (path: string, body: Record<string, unknown>) => {
-		const response = await api.handleFetch(
-			new Request(`https://reader.test/messages/${path}`, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(body),
-			}),
+	const send = (path: string, init?: RequestInit) =>
+		api.handleFetch(
+			new Request(`https://reader.test/messages/${path}`, init),
 			{
 				config: testApiConfig(),
 				client: async () => client,
@@ -70,8 +68,13 @@ const staleInboxRow = async (t: TestContext) => {
 			},
 			"delete-test",
 		);
-		return response;
-	};
+	const post = (path: string, body: Record<string, unknown>) =>
+		send(path, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	const open = async (id: string) => (await send(id)).json();
 	const postDelete = async (body: Record<string, unknown>, query = "") => {
 		const response = await post(`delete${query}`, body);
 		assert.equal(response.status, 200);
@@ -86,11 +89,54 @@ const staleInboxRow = async (t: TestContext) => {
 		messageId,
 		trashed,
 		inbox,
+		trash,
+		open,
 		post,
 		postDelete,
 		postMove,
 	};
 };
+
+/** Which of these messages the next erase takes. */
+const hidden = async (
+	store: Awaited<ReturnType<typeof openStore>>,
+	...messageIds: string[]
+): Promise<(boolean | undefined)[]> => {
+	const places = await store.message.placesOf(messageIds);
+	return messageIds.map(
+		(id) => places.find(({ messageId }) => messageId === id)?.isHidden,
+	);
+};
+
+it("a deleted message shows in Trash at once, also when it is opened", async (t) => {
+	const { store, account, inbox, trash, open, postDelete } =
+		await staleInboxRow(t);
+	const { message, threadMessage } = await seedMessage(
+		store,
+		account,
+		inbox,
+		1,
+		{ message: { bodyStorageKey: "stored" } },
+	);
+
+	const { successCount, messages } = await postDelete({
+		messageIds: [message.messageId],
+	});
+
+	assert.equal(successCount, 1);
+	assert.equal(messages[0].mailboxId, inbox.mailboxId);
+	assert.ok(
+		messages[0].link.endsWith(
+			`/${trash.mailboxId}/${threadMessage.threadId}/${message.messageId}`,
+		),
+	);
+	assert.equal(
+		(await open(message.messageId)).message.mailboxId,
+		trash.mailboxId,
+	);
+	const stored = await store.message.get(message.messageId);
+	assert.equal(stored.mailboxId, inbox.mailboxId);
+});
 
 describe("POST /messages/delete on a message another client moved to Trash", () => {
 	it("leaves it in Trash and counts it as not deleted", async (t) => {
@@ -107,7 +153,8 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 	});
 
 	it("erases it when the request says permanent", async (t) => {
-		const { queue, messageId, trashed, postDelete } = await staleInboxRow(t);
+		const { store, queue, messageId, trashed, postDelete } =
+			await staleInboxRow(t);
 
 		assert.deepEqual(
 			await postDelete({ messageIds: [messageId], permanent: true }),
@@ -115,9 +162,10 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 		);
 
 		assert.deepEqual(
-			queue.sent.map(({ body }) => [body.operation, body.mailboxId, body.uid]),
-			[["permanent_delete", trashed.mailboxId, trashed.uid]],
+			queue.sent.map(({ body }) => [body.type, body.mailboxId]),
+			[["ERASE_MAIL", trashed.mailboxId]],
 		);
+		assert.deepEqual(await hidden(store, messageId), [true]);
 	});
 
 	it("erases it only from the folder the request expects it in", async (t) => {
@@ -155,10 +203,11 @@ describe("POST /messages/delete with a confirmation", () => {
 			failureCount: 1,
 		});
 
-		assert.deepEqual(
-			queue.sent.map(({ body }) => [body.operation, body.messageId]),
-			[["permanent_delete", messageId]],
-		);
+		assert.equal(queue.sent.length, 1);
+		assert.deepEqual(await hidden(store, messageId, listed.messageId), [
+			true,
+			false,
+		]);
 		assert.deepEqual(await store.message.get(listed.messageId), listed);
 	});
 
@@ -228,17 +277,17 @@ describe("a selection with a message that is gone", () => {
 		};
 
 		it(`still does the ${action} of the others`, async (t) => {
-			const { queue, listed, send } = await selection(t);
+			const { store, queue, listed, send } = await selection(t);
+			const before = await store.message.placesOf([listed.messageId]);
 
 			const response = await send([GONE, listed.messageId]);
 
 			assert.equal(response.status, 200);
 			const { successCount, failureCount } = await response.json();
 			assert.deepEqual([successCount, failureCount], [1, 1]);
-			assert.deepEqual(
-				queue.sent.map(({ body }) => body.messageId),
-				[listed.messageId],
-			);
+			assert.equal(queue.sent.length, 1);
+			const after = await store.message.placesOf([listed.messageId]);
+			assert.notDeepEqual(after, before);
 		});
 
 		it(`says that a ${action} of only gone messages did nothing`, async (t) => {
@@ -305,11 +354,11 @@ describe("POST /messages/move", () => {
 			]),
 		);
 		assert.deepEqual(await store.message.get(messageId), trashed);
-		const moved = await store.message.get(archived.messageId);
-		assert.equal(moved.mailboxId, inbox.mailboxId);
+		const [moved] = await store.message.placesOf([archived.messageId]);
+		assert.equal(moved?.listedIn, inbox.mailboxId);
 		assert.deepEqual(
-			queue.sent.map(({ body }) => [body.messageId, body.sourceMailboxId]),
-			[[archived.messageId, archive.mailboxId]],
+			queue.sent.map(({ body }) => body.messageId),
+			[archived.messageId],
 		);
 	});
 

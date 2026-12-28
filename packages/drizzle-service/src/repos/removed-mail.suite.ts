@@ -14,7 +14,6 @@ import {
 } from "../sqlite-repositories.js";
 import { savedAccount } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
-import { MessageLabelRepo } from "./message-label.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const { Pending, Accepted, Superseded } = CalendarSuggestionState;
@@ -155,18 +154,12 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			test(`a delete that lost the row takes nothing when the mail is ${mail}`, async () => {
 				const messageId = await mailIn("inbox", 1);
 
-				const isRemoved = await repos.message.deleteIfPlacement(
-					messageId,
-					{ uid: 2 },
-					mail,
-				);
 				await repos.message.deleteErased(
 					"inbox",
 					[{ messageId, uid: 2 }],
 					mail,
 				);
 
-				assert.equal(isRemoved, false);
 				assert.deepEqual(await leftOf(messageId), EVERYTHING);
 			});
 		}
@@ -193,19 +186,13 @@ export const removedMailSuite = (open: OpenTestStores): void => {
 			assert.equal(created.outcome, "Created");
 			const { mailboxId } = created.mailbox;
 			const left = await mailIn(mailboxId, 2);
-			// Its UID is still one of the folder it is moving out of.
-			const arriving = await mailIn(mailboxId, 3, undefined, {
-				status: "moving",
-				originalMailboxId: "inbox",
-				originalUid: 3,
-			});
-
 			await repos.mailbox.deleteMailboxWithMail("account", mailboxId);
 
-			assert.deepEqual(await repos.message.get([left, arriving]), []);
-			const kept = { labels: 1, invitations: [Accepted] };
-			assert.deepEqual(await leftOf(left), kept);
-			assert.deepEqual(await leftOf(arriving), kept);
+			assert.deepEqual(await repos.message.get([left]), []);
+			assert.deepEqual(await leftOf(left), {
+				labels: 1,
+				invitations: [Accepted],
+			});
 		});
 	});
 };

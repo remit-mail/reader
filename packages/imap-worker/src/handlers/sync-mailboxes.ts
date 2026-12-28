@@ -48,11 +48,10 @@ import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { giveBackMailWaitingIn } from "./give-back-waiting.js";
+import { emitMailboxResync } from "./emit-resync.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
-import { emitMailboxResync } from "./message-move.js";
 import { askForOldTexts } from "./old-texts.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
@@ -238,7 +237,6 @@ const syncMailboxesForAccount = async (
 			{ accountId },
 			connection,
 			stop,
-			({ mailboxId }) => giveBackMailWaitingIn(client, log, account, mailboxId),
 			(renamed) =>
 				moveAppointmentLabels(client.accountSetting, account, renamed, log),
 		);

@@ -71,7 +71,7 @@ beforeEach(async () => {
 		if (worker === "settles" && last && isMailboxEvent(last)) {
 			await runWorker(last as unknown as MailboxEvent);
 		}
-		if (worker === "settles" && last?.type === "MESSAGE_MOVE") {
+		if (worker === "settles" && last?.type === "MOVE_MAIL") {
 			await processEvent(
 				last as unknown as WorkerEvent,
 				mine.ctx(),

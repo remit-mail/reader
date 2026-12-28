@@ -237,7 +237,6 @@ describe("saving a sighted mail", () => {
 			"mover",
 		);
 		assert.equal(listing?.mailboxId, archive.mailboxId);
-		assert.equal(listing?.uid, 9);
 	});
 
 	test("two body parts with one path become one row", async () => {
@@ -254,7 +253,7 @@ describe("saving a sighted mail", () => {
 		);
 	});
 
-	test("the UIDs of a folder change, in and on their way out of it, and nothing else does", async () => {
+	test("the UIDs of a folder change, also of a mail whose change waits, and nothing else does", async () => {
 		const place = (
 			messageId: string,
 			placement: { mailboxId: string; uid: number } & Partial<
@@ -267,7 +266,6 @@ describe("saving a sighted mail", () => {
 				rfc822Size: 100,
 				internalDate: DATE,
 				status: "active",
-				syncStatus: "synced",
 				...placement,
 			});
 		await place("stays", { mailboxId: "folder", uid: 1 });
@@ -276,27 +274,8 @@ describe("saving a sighted mail", () => {
 			uid: 2,
 			status: "deleting",
 		});
-		await place("leaving", {
-			mailboxId: "trash",
-			uid: 3,
-			status: "moving",
-			originalMailboxId: "folder",
-			originalUid: 3,
-		});
-		await place("coming", {
-			mailboxId: "folder",
-			uid: 4,
-			status: "moving",
-			originalMailboxId: "sent",
-			originalUid: 4,
-		});
+		await place("elsewhere", { mailboxId: "sent", uid: 4 });
 		await place("changed", { mailboxId: "folder", uid: 5 });
-		await place("deleted", {
-			mailboxId: "folder",
-			uid: 6,
-			status: "deleted",
-		});
-
 		await place("bare", { mailboxId: "folder", uid: 0 });
 		await place("bare too", { mailboxId: "folder", uid: 0 });
 		await place("bare last", { mailboxId: "folder", uid: 0 });
@@ -319,7 +298,6 @@ describe("saving a sighted mail", () => {
 				"bare last",
 				"stays",
 				"deleting",
-				"leaving",
 				"changed",
 			]);
 		}
@@ -327,31 +305,28 @@ describe("saving a sighted mail", () => {
 		await repos.message.renumberUids("folder", [
 			{ messageId: "stays", uid: 1, newUid: 11 },
 			{ messageId: "deleting", uid: 2, newUid: 12 },
-			{ messageId: "leaving", uid: 3, newUid: 0 },
-			{ messageId: "coming", uid: 4, newUid: 14 },
+			{ messageId: "elsewhere", uid: 4, newUid: 14 },
 			{ messageId: "changed", uid: 50, newUid: 15 },
 		]);
 
 		const after = await repos.message.get([
 			"stays",
 			"deleting",
-			"leaving",
-			"coming",
+			"elsewhere",
 			"changed",
 		]);
 		assert.deepEqual(
 			Object.fromEntries(
-				after.map(({ messageId, mailboxId, uid, originalUid, status }) => [
+				after.map(({ messageId, mailboxId, uid, status }) => [
 					messageId,
-					[mailboxId, uid, originalUid, status],
+					[mailboxId, uid, status],
 				]),
 			),
 			{
-				stays: ["folder", 11, undefined, "active"],
-				deleting: ["folder", 12, undefined, "deleting"],
-				leaving: ["trash", 0, 0, "moving"],
-				coming: ["folder", 4, 4, "moving"],
-				changed: ["folder", 5, undefined, "active"],
+				stays: ["folder", 11, "active"],
+				deleting: ["folder", 12, "deleting"],
+				elsewhere: ["sent", 4, "active"],
+				changed: ["folder", 5, "active"],
 			},
 		);
 	});

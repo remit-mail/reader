@@ -34,11 +34,10 @@ export interface AccountObjectStore {
 
 export interface AttemptBudgets {
 	readonly body: number;
-	readonly placementMove: number;
 	readonly flagPush: number;
 	readonly appendSent: number;
-	readonly messageMove: number;
-	readonly messageDelete: number;
+	/** Of a move and of an erase. */
+	readonly mailChange: number;
 }
 
 export interface ImapWorkerConfig {
@@ -80,11 +79,9 @@ export const defaultImapWorkerConfig: Omit<
 > = {
 	attempts: {
 		body: SYNC_WARNING_SURFACE_ATTEMPTS,
-		placementMove: 3,
 		flagPush: 3,
 		appendSent: 3,
-		messageMove: 3,
-		messageDelete: 3,
+		mailChange: 3,
 	},
 	headerBatchSize: 200,
 	mailboxFreshnessMs: DEFAULT_MAILBOX_FRESHNESS_MS,

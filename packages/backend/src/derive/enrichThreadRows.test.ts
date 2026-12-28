@@ -10,7 +10,6 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
-import { hasAbandonedDelete } from "@remit/data-ports/message-settlement";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -327,93 +326,36 @@ describe("enrichThreadRows — the mutation pair", () => {
 		...ownership,
 	});
 
-	const project = async (message: Partial<MessageItem>) => {
+	const project = async (client: EnrichClient) => {
 		const [result] = await enrichThreadRows(
 			[threadRow("tm-1", "msg-1")],
-			withMessage(message),
+			client,
 			"acc-1",
 		);
-		return result;
+		assert.ok(result);
+		const { status, syncStatus, abandonedMutation } = result;
+		return { status, syncStatus, abandonedMutation };
 	};
 
-	test("projects the pair an abandoned delete leaves behind, and what it gave up on", async () => {
-		const result = await project({
-			status: MessageStatus.active,
-			syncStatus: MessageSyncStatus.abandoned,
-			abandonedMutation: MessageMutation.delete,
-		});
-		assert.equal(result?.status, MessageStatus.active);
-		assert.equal(result?.syncStatus, MessageSyncStatus.abandoned);
-		assert.equal(result?.abandonedMutation, MessageMutation.delete);
-		assert.equal(
-			hasAbandonedDelete({
-				status: result?.status,
-				syncStatus: result?.syncStatus,
-				abandonedMutation: result?.abandonedMutation,
-			}),
-			true,
-		);
-	});
-
-	// Issue #1229. Both give-ups leave the same `status`/`syncStatus` pair, so
-	// the projection has to carry the third field or the client cannot tell a
-	// move that handed back from a delete that was refused.
-	test("projects a move that gave up as a move, never as a delete", async () => {
-		const result = await project({
-			status: MessageStatus.active,
-			syncStatus: MessageSyncStatus.abandoned,
-			abandonedMutation: MessageMutation.move,
-		});
-		assert.equal(result?.abandonedMutation, MessageMutation.move);
-		assert.equal(
-			hasAbandonedDelete({
-				status: result?.status,
-				syncStatus: result?.syncStatus,
-				abandonedMutation: result?.abandonedMutation,
-			}),
-			false,
-		);
-	});
-
-	test("projects a move mid-retry without calling it a give-up", async () => {
-		const result = await project({
-			status: MessageStatus.moving,
-			syncStatus: MessageSyncStatus.failed,
-		});
-		assert.equal(result?.status, MessageStatus.moving);
-		assert.equal(result?.syncStatus, MessageSyncStatus.failed);
-		assert.equal(
-			hasAbandonedDelete({
-				status: result?.status,
-				syncStatus: result?.syncStatus,
-				abandonedMutation: result?.abandonedMutation,
-			}),
-			false,
-		);
-	});
-
-	test("projects an ordinary inbound row", async () => {
-		const result = await project({
-			status: MessageStatus.active,
-			syncStatus: MessageSyncStatus.pending,
-		});
-		assert.equal(result?.status, MessageStatus.active);
-		assert.equal(result?.syncStatus, MessageSyncStatus.pending);
+	// The app shows `abandonedMutation` only while `syncStatus` isn't `synced`.
+	test("says which change was not made, and which one waits", async () => {
+		for (const [status, abandonedMutation] of [
+			[MessageStatus.active, MessageMutation.delete],
+			[MessageStatus.active, MessageMutation.move],
+			[MessageStatus.moving, MessageMutation.none],
+		] as const) {
+			assert.deepEqual(
+				await project(withMessage({ status, abandonedMutation })),
+				{ status, syncStatus: MessageSyncStatus.pending, abandonedMutation },
+			);
+		}
 	});
 
 	test("a row whose Message row is missing claims no mutation", async () => {
-		const [result] = await enrichThreadRows(
-			[threadRow("tm-1", "msg-1")],
-			buildClient([], []),
-			"acc-1",
-		);
-		assert.equal(
-			hasAbandonedDelete({
-				status: result?.status,
-				syncStatus: result?.syncStatus,
-				abandonedMutation: result?.abandonedMutation,
-			}),
-			false,
-		);
+		assert.deepEqual(await project(buildClient([], [])), {
+			status: MessageStatus.active,
+			syncStatus: MessageSyncStatus.pending,
+			abandonedMutation: MessageMutation.none,
+		});
 	});
 });

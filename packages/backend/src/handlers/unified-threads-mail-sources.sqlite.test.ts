@@ -131,7 +131,6 @@ const seedAccountWithInboxThread = async (
 		rfc822Size: 10,
 		internalDate: NOW,
 		status: "active",
-		syncStatus: "synced",
 	});
 	const threadId = randomUUID();
 	await client.threadMessage.create({

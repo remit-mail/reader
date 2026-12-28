@@ -184,27 +184,13 @@ export interface MessageSummary {
 	spamReport?: { reportedAt: number };
 }
 
-/** Where the row's own lifecycle stands. `moving` is the one a dependent write
- *  has to wait out: the row carries the destination mailbox with the SOURCE
- *  folder's uid until the mail server confirms the copy, so its folder and uid
- *  do not name the same message. */
+/** What a mail waits for: `moving` until the mail server has it where it is listed. */
 export type MessageStatus = "active" | "deleting" | "deleted" | "moving";
 
-/** Read it with `status`, never alone — every handler writes `failed` on an
- *  ordinary transient attempt before a redelivery that usually succeeds.
- *  `abandoned` is the give-up value: nothing is coming for that row
- *  (`docs/architecture/imap-mutations.md` R3). */
-export type MessageSyncStatus = "synced" | "pending" | "failed" | "abandoned";
-
-/**
- * One search hit, narrowed to what a spec reads off it: which message, and
- * whether the mutation it is under has settled. The pair is on every message
- * row of the read model since #1144.
- */
+/** One search hit, narrowed to what a spec reads off it. */
 export interface MatchingMessage {
 	messageId: string;
 	status: MessageStatus;
-	syncStatus: MessageSyncStatus;
 }
 
 export interface Filter {

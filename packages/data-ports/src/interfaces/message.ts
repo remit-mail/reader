@@ -3,16 +3,17 @@ import type {
 	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
+	MailPlace,
 	MailWithoutFolder,
 	MailWithoutText,
 	MessageDescription,
 	MessageItem,
-	PlacementPredicate,
-	PlacementTransitionInput,
+	MoveReason,
 	ResultList,
 	RowPlacement,
 	RowToRebuild,
 	ServerFlagsWrite,
+	ServerPlace,
 	SightedMailWrite,
 	UpdateMessageInput,
 } from "../types.js";
@@ -48,17 +49,6 @@ export interface IMessageRepository {
 	): Promise<Array<{ messageId: string; bodyStorageKey: string }>>;
 	delete(messageId: string, mail: RemovedMail): Promise<void>;
 	deleteMany(messageIds: string[], mail: RemovedMail): Promise<void>;
-	/**
-	 * Delete the row, its per-message subtree and its thread listings, only
-	 * while its placement still matches what the caller read (imap-mutations
-	 * R3). Resolves `false` when the predicate did not match and nothing was
-	 * deleted.
-	 */
-	deleteIfPlacement(
-		messageId: string,
-		expected: PlacementPredicate,
-		mail: RemovedMail,
-	): Promise<boolean>;
 	listByMailbox(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string },
@@ -104,45 +94,22 @@ export interface IMessageRepository {
 		},
 	): Promise<MailWithoutText[]>;
 	/**
-	 * Every row in this folder, and every row a move or delete of our own is
-	 * taking out of it, as one read: a row that settles meanwhile is never missed.
-	 * With a `uid`, only the rows that carry it.
-	 */
-	listAllInOrLeaving(mailboxId: string, uid?: number): Promise<MessageItem[]>;
-	/**
-	 * The first `limit` UIDs above `after`, in order, of the `active` rows whose own
-	 * UID is one of this folder.
+	 * The first `limit` UIDs above `after`, in order, of the `active` rows in this
+	 * folder.
 	 */
 	listUids(mailboxId: string, after: number, limit: number): Promise<number[]>;
-	/**
-	 * Whether a move or delete of our own that has not settled takes a mail into or
-	 * out of this folder.
-	 */
+	/** Whether a move that waits takes a mail into or out of this folder. */
 	hasPlacementOnTheWay(mailboxId: string): Promise<boolean>;
 	/**
-	 * Claim the mails of these rows right before they are erased (imap-mutations
-	 * R3). A mail is claimed with all its rows or not at all: every row that
-	 * stands in the folder with its UID, or is on its way out of it, has to be one
-	 * of `rows`, still `deleting` and unwritten since the caller read it. Resolves
-	 * with the rows it claimed.
-	 */
-	claimForErase(
-		mailboxId: string,
-		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid" | "updatedAt">>,
-	): Promise<MessageItem[]>;
-	/**
-	 * {@link deleteIfPlacement} for the rows of mail that is no longer in this folder,
-	 * each only while it still stands there at that UID.
+	 * Delete the rows of mail that is no longer in this folder, with their listings and
+	 * all that hangs off them, each only while it still stands there at that UID.
 	 */
 	deleteErased(
 		mailboxId: string,
 		rows: ReadonlyArray<Pick<MessageItem, "messageId" | "uid">>,
 		mail: RemovedMail,
 	): Promise<void>;
-	/**
-	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
-	 * still belongs to the folder it is moving out of, and a `deleted` row.
-	 */
+	/** Rows in this folder with one of these UIDs. */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
 	 * Where the `active` rows of {@link listByUids} stand, highest UID first. Any number
@@ -167,29 +134,12 @@ export interface IMessageRepository {
 		sentDates: number[],
 		messageIds: string[],
 	): Promise<IdentityCandidate[]>;
-	/**
-	 * Rows `moving` or `deleting` that nothing has written since `untouchedSince`.
-	 * A move belongs to its source folder, and to its destination once that is gone.
-	 */
-	listStrandedPlacements(
-		mailboxIds: readonly string[],
-		untouchedSince: number,
-	): Promise<MessageItem[]>;
 	/** Active rows of a Junk folder from `fromEmail` that nothing has placed (no spam report, no user move, no Remit move), highest uid first. */
 	listSenderJunk(
 		junkMailboxId: string,
 		fromEmail: string,
 		limit: number,
 	): Promise<MessageItem[]>;
-	/** Write a placement decision only while the row still matches `expected`. Resolves `false` when it did not and nothing was written. */
-	recordPlacementIf(
-		messageId: string,
-		expected: PlacementPredicate,
-		decided: Pick<
-			UpdateMessageInput,
-			"placementDecidedAt" | "placementVerdict"
-		>,
-	): Promise<boolean>;
 	/**
 	 * Examined mail in `mailboxIds` that arrived on or after `since`, grouped
 	 * by category and confident label, plus its spam reports no confident junk
@@ -208,29 +158,60 @@ export interface IMessageRepository {
 			Pick<ClassifierStatsItem["corrections"], "spamReportedNotJunk">
 	>;
 	describe(messageId: string): Promise<MessageDescription>;
-	updateUid(
-		messageId: string,
-		newUid: number,
-		newMailboxId: string,
-	): Promise<MessageItem>;
+	/** Where the server has these mails, and where they are listed. */
+	placesOf(messageIds: readonly string[]): Promise<MailPlace[]>;
+	/** The same, of every mail that this folder lists, the hidden ones too. */
+	placesIn(accountConfigId: string, mailboxId: string): Promise<MailPlace[]>;
 	/**
-	 * Move the row's placement from the state the caller read to the state it
-	 * decided on, as one conditional write (imap-mutations R3). The only writer
-	 * of `mailboxId`, `status`, `syncStatus`, `abandonedMutation`,
-	 * `originalMailboxId` and `originalUid`, apart from the settle in
-	 * {@link updateUid} and the claim in {@link saveSighted} — so a placement
-	 * written without a predicate is a type error rather than a convention.
-	 *
-	 * Resolves with the written row when the predicate matched, and with
-	 * `undefined` when it did not — someone else won, or the row is gone. The
-	 * loser re-reads and re-decides; it never blind-retries and never writes
-	 * anyway.
+	 * List a mail in another folder. That is all a move writes: the server still has the
+	 * mail where the row says. Only while `from` lists it, no erase of it was confirmed
+	 * and neither folder is being deleted. Resolves `false` when nothing was written.
 	 */
-	transitionPlacement(
+	listIn(
 		messageId: string,
-		expected: PlacementPredicate,
-		next: PlacementTransitionInput,
-	): Promise<MessageItem | undefined>;
+		from: string,
+		to: string,
+		reason?: MoveReason,
+	): Promise<boolean>;
+	/**
+	 * The mails of these folders whose move or erase waits for an answer, written last
+	 * at `since` or before. Their clock starts again, so another call doesn't get them.
+	 */
+	takeWaiting(
+		mailboxIds: readonly string[],
+		since: number,
+	): Promise<MailPlace[]>;
+	/** The job of these mails runs again later, so `takeWaiting` counts from now. */
+	keepWaiting(messageIds: readonly string[]): Promise<void>;
+	/** The server moved a mail. Its listing stays as the person wants it by now. */
+	saveMoved(
+		messageId: string,
+		from: ServerPlace,
+		to: ServerPlace,
+	): Promise<boolean>;
+	/**
+	 * The mail is no longer where its row says, and the server didn't say more. So no
+	 * change waits any more, and the rounds of the folders find the mail or remove it.
+	 * Until then its labels and its answers stay.
+	 */
+	leaveToRounds(place: MailPlace): Promise<void>;
+	/**
+	 * List a mail where the server has it, while `listedIn` still lists it. `notMade`
+	 * says which change the person hears was not made.
+	 */
+	listBack(
+		messageId: string,
+		listedIn: string,
+		notMade: "none" | "move" | "delete",
+	): Promise<boolean>;
+	/**
+	 * Take confirmed mails off the list, so that the next erase of this folder takes
+	 * them. Only those that the folder lists and the server has there. Resolves with
+	 * their ids. A mail that the server shows elsewhere later is listed again.
+	 */
+	hide(mailboxId: string, messageIds: readonly string[]): Promise<string[]>;
+	/** The mails of this folder whose erase was confirmed, see {@link hide}. */
+	listHidden(mailboxId: string): Promise<MailPlace[]>;
 	/**
 	 * Store a sighted mail on the row it was identified as: the row's placement
 	 * and everything stored about the mail, in one commit. The claim goes first
@@ -247,21 +228,16 @@ export interface IMessageRepository {
 	 * `false` when it doesn't and nothing was written.
 	 */
 	saveServerFlags(write: ServerFlagsWrite): Promise<boolean>;
-	/**
-	 * Every row whose UID this folder gave out: the rows that stand in it, and
-	 * the rows a move or delete of our own is taking out of it. A row without a UID
-	 * is one of them.
-	 */
+	/** Every row in this folder, also one without a UID. */
 	listRowsToRebuild(
 		mailboxId: string,
 		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<RowToRebuild>>;
 	/**
 	 * Give rows the UIDs their mail has now in this folder, each only while it
-	 * still carries the UID the caller read, in the message row and its listings.
-	 * It changes no other part of the placement, so a move or delete in flight
-	 * stays in flight. `newUid: 0` leaves a row without a UID: nobody could tell
-	 * which mail in the folder is its own.
+	 * still carries the UID the caller read. A change that waits for the server goes
+	 * on waiting. `newUid: 0` leaves a row without a UID: nobody could tell which
+	 * mail in the folder is its own.
 	 */
 	renumberUids(
 		mailboxId: string,

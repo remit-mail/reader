@@ -16,17 +16,9 @@ import type {
 } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
-import type {
-	EmptyTrashEvent,
-	MessageDeleteEvent,
-	MessageMoveEvent,
-	SyncMessageBodyEvent,
-} from "../events.js";
+import type { SyncMessageBodyEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
-import { handleEmptyTrash } from "./empty-trash.js";
 import { processMailboxManagement } from "./mailbox-management.js";
-import { handleMessageDelete } from "./message-delete.js";
-import { handleMessageMove } from "./message-move.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 const { Accepted, Pending } = CalendarSuggestionState;
@@ -176,43 +168,29 @@ const assertReturns = async (
 	assert.deepEqual(await leftOf(w, messageId), EVERYTHING);
 };
 
-const contextOver = (w: World, connection: IImapConnection) =>
-	w.ctx({
-		pool: w.connectVia(() => ({
-			getConnection: async () => connection,
-			disconnect: async () => {},
-		})),
-	});
+const over = (w: World, connection: IImapConnection) => ({
+	pool: w.connectVia(() => ({
+		getConnection: async () => connection,
+		disconnect: async () => {},
+	})),
+});
 
 const emptyTrash = async (
 	{ w }: Arranged,
 	beforeErase?: () => void,
 ): Promise<void> => {
 	const { accountConfigId, accountId } = w.account;
-	await w.client.messageMove.emptyTrash(accountConfigId, accountId);
+	await w.client.trash.emptyTrash(accountConfigId, accountId);
 	const connection: IImapConnection = w.imap.connection();
 	if (beforeErase) {
 		beforeNext(connection, "deleteMessages", async () => beforeErase());
 	}
-	await handleEmptyTrash(
-		last<EmptyTrashEvent>(w, "EMPTY_TRASH"),
-		contextOver(w, connection),
-	);
+	await w.runChanges(over(w, connection));
 };
 
 const deletePermanently = async (a: Arranged): Promise<void> => {
-	const { accountConfigId, accountId } = a.w.account;
-	await a.w.client.messageMove.deleteMessage(
-		accountConfigId,
-		a.messageId,
-		accountId,
-		{ permanent: true },
-	);
-	await handleMessageDelete(
-		last<MessageDeleteEvent>(a.w, "MESSAGE_DELETE"),
-		a.w.ctx(),
-		1,
-	);
+	await a.w.client.trash.erase(a.w.account.accountId, [a.messageId]);
+	await a.w.runChanges();
 };
 
 const deleteFolder = async (
@@ -227,7 +205,7 @@ const deleteFolder = async (
 	);
 	await processMailboxManagement(
 		last<MailboxDeleteEvent>(w, "MAILBOX_DELETE"),
-		contextOver(w, connection),
+		w.ctx(over(w, connection)),
 		1,
 		async () => 3,
 	);
@@ -283,21 +261,13 @@ const moveAndSync = async ({
 	uid,
 	messageId,
 }: Arranged): Promise<void> => {
-	await w.client.messageMove.moveMessage(
-		w.account.accountConfigId,
-		messageId,
-		folders.Old.mailboxId,
-		w.account.accountId,
-		folder.mailboxId,
-	);
+	await w.client.moveMails(w.account.accountId, [messageId], {
+		to: folders.Old.mailboxId,
+	});
 	if (w.imap.uids(folder.fullPath).includes(uid)) {
 		w.imap.expunge(folder.fullPath, uid);
 	}
-	await handleMessageMove(
-		last<MessageMoveEvent>(w, "MESSAGE_MOVE"),
-		w.ctx(),
-		1,
-	);
+	await w.runChanges();
 	await w.syncQueued();
 };
 
@@ -350,30 +320,21 @@ describe("a mail that comes back keeps its label and its answer", () => {
 	it("when another program takes it out of Trash while Trash is emptied", async () => {
 		const a = await arrange("Trash");
 		await emptyTrash(a, () => moveElsewhere(a, "Trash", "Archive"));
+		await a.w.syncQueued();
 		await assertReturns(a, a.folders.Archive);
 	});
 
 	it("when its row has no UID, it is deleted to Trash, and the server's search runs behind", async () => {
 		const a = await arrange("INBOX");
 		const { w, folder, uid, messageId } = a;
-		const { accountConfigId, accountId } = w.account;
 		await w.client.message.renumberUids(folder.mailboxId, [
 			{ messageId, uid, newUid: 0 },
 		]);
 		moveElsewhere(a, "INBOX", "Archive");
 		const connection: IImapConnection = w.imap.connection();
 		connection.search = async () => [];
-		await w.client.messageMove.deleteMessage(
-			accountConfigId,
-			messageId,
-			accountId,
-		);
-		const behind = contextOver(w, connection);
-		await handleMessageDelete(
-			last<MessageDeleteEvent>(w, "MESSAGE_DELETE"),
-			behind,
-			1,
-		);
+		await w.client.trash.moveToTrash(w.account.accountId, [messageId]);
+		await w.runChanges(over(w, connection));
 		await w.syncQueued();
 		await assertReturns(a, a.folders.Archive);
 	});

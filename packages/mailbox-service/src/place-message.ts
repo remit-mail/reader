@@ -9,6 +9,7 @@ import { isValidMessageId } from "@remit/data-ports/id";
 import { PlacementReason } from "@remit/domain-enums";
 import type { FolderRole } from "@remit/mail-oauth-service";
 import type { ParsedMail } from "mailparser";
+import type { MoveMails } from "./change-mail.js";
 import type { FolderRoleMailboxes } from "./folder-placement.js";
 import {
 	decidePlacement,
@@ -16,7 +17,6 @@ import {
 	type JunkExit,
 	placementVerdictRecord,
 } from "./heuristics/classifyPlacement.js";
-import type { PlacementMoveService } from "./placement-move.js";
 import type { SenderPlacement } from "./sender-placement.js";
 
 export interface PlaceMessageDeps {
@@ -24,7 +24,7 @@ export interface PlaceMessageDeps {
 		IMailboxSpecialUseRepository,
 		"findArchiveMailbox" | "listByMailboxId"
 	>;
-	placementMoveService: Pick<PlacementMoveService, "moveMessage">;
+	moveMails: MoveMails;
 	junkRescueService: IJunkRescueRepository;
 	log: { info(obj: Record<string, unknown>, msg: string): void };
 }
@@ -32,6 +32,8 @@ export interface PlaceMessageDeps {
 export interface PlaceMessageInput {
 	account: { accountId: string; accountConfigId: string };
 	message: MessageItem;
+	/** The folder that lists it. */
+	listedIn: string;
 	parsed: ParsedMail;
 	contentHash: string;
 	placement: FolderPlacement;
@@ -49,14 +51,14 @@ export interface PlaceMessageInput {
 
 export type PlacementUpdate = Pick<
 	UpdateMessageInput,
-	"placementDecidedAt" | "placementVerdict" | "movedByRemit"
+	"placementDecidedAt" | "placementVerdict"
 >;
 
 export type PlaceMessageResult =
 	| { state: "Skipped" }
 	/** Judged junk, and left where it is: the server empties Junk, or the text came late. */
 	| { state: "KeptFromJunk"; update: PlacementUpdate }
-	| { state: "Decided"; update: PlacementUpdate };
+	| { state: "Decided" | "Moved"; update: PlacementUpdate };
 
 /** A rescue is recorded by content hash; older records hold the Message-ID header. */
 const recordedIdentitiesOf = (
@@ -100,7 +102,8 @@ export const placeMessage = async (
 	deps: PlaceMessageDeps,
 	input: PlaceMessageInput,
 ): Promise<PlaceMessageResult> => {
-	const { account, message, placement, roles, sender, junk, now } = input;
+	const { account, message, listedIn, placement, roles, sender, junk, now } =
+		input;
 	const archiveMailbox = sender.autoArchive
 		? await deps.mailboxSpecialUseService.findArchiveMailbox(account.accountId)
 		: null;
@@ -128,7 +131,7 @@ export const placeMessage = async (
 					junk: roles.junkMailbox,
 					archive: archiveMailbox,
 				}[destination];
-	if (!input.move || !target || target.mailboxId === message.mailboxId) {
+	if (!input.move || !target || target.mailboxId === listedIn) {
 		return { state: "Decided", update: decided };
 	}
 
@@ -179,16 +182,14 @@ export const placeMessage = async (
 		},
 		"Placement verdict",
 	);
-	const outcome = await deps.placementMoveService.moveMessage(
-		account.accountConfigId,
-		message.messageId,
-		target.mailboxId,
-		account.accountId,
-		message.mailboxId,
-	);
-	if (outcome !== "filed") return { state: "Skipped" };
+	const moved = await deps.moveMails(account.accountId, [message.messageId], {
+		to: target.mailboxId,
+		from: listedIn,
+		reason: { ...decided, movedByRemit: true },
+	});
+	if (moved.length === 0) return { state: "Skipped" };
 	if (isRescue) {
 		await deps.junkRescueService.record(account.accountId, input.contentHash);
 	}
-	return { state: "Decided", update: { ...decided, movedByRemit: true } };
+	return { state: "Moved", update: decided };
 };

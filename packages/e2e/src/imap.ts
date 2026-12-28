@@ -217,6 +217,21 @@ export const describeServerMailboxes = async (
 	}
 };
 
+/** The UIDVALIDITY that the server gives a folder. */
+export const serverUidValidity = async (
+	user: string,
+	path: string,
+): Promise<number> => {
+	const client = await connect(user);
+	try {
+		const status = await client.status(path, { uidValidity: true });
+		if (!status) throw new Error(`the server gave no status of ${path}`);
+		return Number(status.uidValidity);
+	} finally {
+		await client.logout();
+	}
+};
+
 /** The paths of {@link describeServerMailboxes}, for a spec that only compares sets. */
 export const listServerMailboxes = async (user: string): Promise<string[]> => {
 	const mailboxes = await describeServerMailboxes(user);

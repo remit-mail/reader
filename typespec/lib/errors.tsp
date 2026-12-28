@@ -182,9 +182,9 @@ model MailboxNotSettled {
 }
 
 @doc("""
-  The same flat 409 body, for a message whose folder and uid do not name the same message.
+  The same flat 409 body, for a text that isn't here yet while the mail server is moving the message.
   
-  `code: "message_placement_unsettled"` — the message is mid-move, so its row names the destination folder while its uid still belongs to the source; acting on that pair would hit whatever the destination holds at that uid. `details` carries `accountId`, `messageId` and `reason`, which is `in_flight`: the move is still running, and the same request succeeds once it confirms.
+  `code: "message_placement_unsettled"` — `details` carries `accountId`, `messageId` and `reason`, which is always `in_flight`: the same request succeeds once the move is done.
   """)
 model MessagePlacementConflict {
   @statusCode statusCode: 409;
@@ -201,15 +201,6 @@ model MessagePlacementConflict {
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
 model CreateMessageDraftConflict is MessagePlacementConflict;
-
-@doc("""
-  The same flat 409 body, with the two codes this endpoint can answer with.
-  
-  `code: "folder_role_unresolved"` — as everywhere else, with `details` carrying `role`, `accountId` and `reason`.
-  
-  `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
-  """)
-model DeleteMessagesConflict is FolderRoleConflict;
 
 @doc("""
   The same flat 409 body, with the two codes this endpoint can answer with. Nothing was erased.

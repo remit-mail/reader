@@ -15,10 +15,11 @@ import {
 	ContentDisposition,
 	MediaType,
 	MessageCategory,
+	MessageSyncStatus,
 	SenderTrust,
 } from "@remit/domain-enums";
 import {
-	type MovedMessage,
+	type MovedMail,
 	moveMessagesTo,
 	ownedMessages,
 	ownedMessagesByAccount,
@@ -33,7 +34,7 @@ import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
-import { linkOfMessage, linkOfMoved } from "../derive/messageLink.js";
+import { linkOfMessage, messageLink } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
 	getRawMessageFor,
@@ -162,7 +163,7 @@ export const buildBodyPartResponses = (
 export const MessageOperations = {
 	MessageOperations_describeMessage: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+		ctx: HandlerContext<"sync" | "body">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { messageId } = context.request.params as { messageId: string };
@@ -207,14 +208,14 @@ export const MessageOperations = {
 		// `@remit/*` packages off the registry, not the local `build/` output.
 		const messageSummary = {
 			messageId: message.messageId,
-			mailboxId: message.mailboxId,
+			mailboxId: threadMessage?.mailboxId ?? message.mailboxId,
 			uid: message.uid,
 			rfc822Size: message.rfc822Size,
 			internalDate: message.internalDate,
 			messageIdHeader: threadMessage?.messageIdHeader,
 			authenticity: message.authenticity,
 			status: message.status,
-			syncStatus: message.syncStatus,
+			syncStatus: MessageSyncStatus.pending,
 			abandonedMutation: message.abandonedMutation,
 			spamVerdict: message.spamVerdict,
 			spamCleared: message.spamCleared,
@@ -317,7 +318,7 @@ export const MessageOperations = {
 
 	MessageOperations_getRawMessage: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement">,
+		ctx: HandlerContext<"sync">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { messageId } = context.request.params as { messageId: string };
@@ -326,7 +327,7 @@ export const MessageOperations = {
 
 	MessageOperations_getMessageText: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+		ctx: HandlerContext<"sync" | "body">,
 	) => {
 		const { messageId } = context.request.params as { messageId: string };
 		return getMessageTextFor(
@@ -349,7 +350,7 @@ export const MessageOperations = {
 
 	MessageOperations_createMessageDraft: async (
 		context: Context,
-		ctx: HandlerContext<"sync" | "messageManagement" | "body" | "smtp">,
+		ctx: HandlerContext<"sync" | "body" | "smtp">,
 	) => {
 		const { messageId } = context.request.params as { messageId: string };
 		return createMessageDraftFor(
@@ -366,26 +367,23 @@ export const MessageOperations = {
 >;
 
 /**
- * The messages a call moved, each with the folder it came from, and those that
- * leave later. Reads nothing: the moves are on their way by now, and a failure
- * here would hide them.
+ * The messages a call moved, each with the folder it came from. Reads nothing: the
+ * moves are on their way by now, and a failure here would hide them.
  */
 const movedOutcomes = (
 	{ publicOrigin }: ApiConfig,
-	moved: readonly MovedMessage[],
-	delayedMessageIds: string[],
-): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
-	...(moved.length > 0
+	moved: readonly MovedMail[],
+	trashMailboxId: string | undefined,
+): Pick<MessageBulkOperationResult, "messages"> =>
+	moved.length > 0
 		? {
-				messages: moved.map((message) => ({
-					messageId: message.messageId,
-					mailboxId: message.mailboxId,
-					...linkOfMoved(publicOrigin, message),
+				messages: moved.map((mail) => ({
+					messageId: mail.messageId,
+					mailboxId: mail.from,
+					link: messageLink(publicOrigin, mail, trashMailboxId),
 				})),
 			}
-		: {}),
-	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
-});
+		: {};
 
 export const MessageBulkOperations = {
 	MessageBulkOperations_updateFlags: async (
@@ -430,32 +428,27 @@ export const MessageBulkOperations = {
 		if (!found) return { successCount: 0, failureCount: messageIds.length };
 		const [accountId, presentIds] = found;
 
-		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
-		const { refusedMessageIds, trashed, delayedMessageIds } =
-			await client.messageMove.deleteMessages(
-				accountConfigId,
-				presentIds,
-				accountId,
-				{
-					permanent,
+		const { moved, trashMailboxId } = permanent
+			? { moved: [], trashMailboxId: undefined }
+			: await client.trash.moveToTrash(
+					accountId,
+					presentIds,
 					expectedMailboxId,
-					onlyInTrash: confirmation !== undefined,
-				},
-			);
-
-		// A row whose placement changed under the batch is reported, not dropped, and
-		// so is a message that is gone. The response already carries per-row counts, which is the honest shape
-		// for a batch that partly applied — a 409 over it would deny the deletes
-		// that did happen, and silence leaves the client's optimistic removal to
-		// reappear with nothing said (imap-mutations R3).
+				);
+		// The caller hears of a message that stayed, because the app had hidden it.
 		const deleted = new Set(
-			presentIds.filter((id) => !refusedMessageIds.includes(id)),
+			permanent
+				? await client.trash.erase(accountId, presentIds, {
+						expectedMailboxId,
+						onlyInTrash: confirmation !== undefined,
+					})
+				: moved.map(({ messageId }) => messageId),
 		);
 		const successCount = messageIds.filter((id) => deleted.has(id)).length;
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
+			...movedOutcomes(ctx.config, moved, trashMailboxId),
 		};
 	},
 
@@ -481,7 +474,7 @@ export const MessageBulkOperations = {
 				accountConfigId,
 				messageIds,
 				{ mailboxId: destinationMailboxId },
-				{ expectedMailboxId },
+				{ from: expectedMailboxId },
 			),
 		);
 		const moved = groups.flatMap((group) => group.moved);
@@ -491,11 +484,7 @@ export const MessageBulkOperations = {
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(
-				ctx.config,
-				moved,
-				groups.flatMap((group) => group.delayedMessageIds),
-			),
+			...movedOutcomes(ctx.config, moved, groups[0]?.trashMailboxId),
 		};
 	},
 

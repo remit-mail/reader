@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import type { MailboxManagementEvent } from "@remit/mailbox-service";
-import type { MessageDeleteEvent, SyncMessageBodyEvent } from "../events.js";
+import type { EraseMailEvent, SyncMessageBodyEvent } from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
+import { handleEraseMail } from "./erase-mail.js";
 import { processMailboxManagement } from "./mailbox-management.js";
-import { handleMessageDelete } from "./message-delete.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -67,18 +67,8 @@ describe("the raw file of a quarantined mail", () => {
 		const inbox = await w.folder("INBOX");
 		const erased = await quarantined(w, inbox);
 		const kept = await quarantined(w, inbox);
-		await w.client.messageMove.deleteMessage(
-			w.account.accountConfigId,
-			erased.messageId,
-			w.account.accountId,
-			{ permanent: true },
-		);
-
-		await handleMessageDelete(
-			lastEvent<MessageDeleteEvent>(w, "MESSAGE_DELETE"),
-			w.ctx(),
-			1,
-		);
+		await w.client.trash.erase(w.account.accountId, [erased.messageId]);
+		await w.runChanges();
 
 		assert.equal(await w.row(erased.messageId), undefined);
 		assert.equal(await rawFile(w, erased), null);
@@ -89,23 +79,15 @@ describe("the raw file of a quarantined mail", () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const erased = await quarantined(w, inbox);
-		await w.client.messageMove.deleteMessage(
-			w.account.accountConfigId,
-			erased.messageId,
-			w.account.accountId,
-			{ permanent: true },
-		);
-		const event = lastEvent<MessageDeleteEvent>(w, "MESSAGE_DELETE");
+		await w.client.trash.erase(w.account.accountId, [erased.messageId]);
+		const event = lastEvent<EraseMailEvent>(w, "ERASE_MAIL");
 		const away = t.mock.method(w.client.storage, "deleteKeys", async () => {
 			throw new Error("storage is away");
 		});
-		await assert.rejects(
-			handleMessageDelete(event, w.ctx(), 1),
-			/storage is away/,
-		);
+		await assert.rejects(handleEraseMail(event, w.ctx(), 1), /storage is away/);
 		away.mock.restore();
 
-		await handleMessageDelete(event, w.ctx(), 2);
+		await handleEraseMail(event, w.ctx(), 2);
 		assert.equal(await w.row(erased.messageId), undefined);
 		assert.deepEqual(await w.threadRows(erased.messageId), []);
 	});
