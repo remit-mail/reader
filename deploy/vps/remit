@@ -1469,8 +1469,13 @@ lock_acquire() {
 Install util-linux (or busybox's flock) and try again."
 	# A shell and the updater each have a STATE_DIR. The deployment directory is
 	# the one place both can lock.
-	exec 7<"$REMIT_DIR"
-	flock -n 7 || die "$UPDATE_RUNNING"
+	# The previous release's wrapper handed this run over with fd 7 still held.
+	# Opening it again would lose to a helper that outlives its command for a
+	# moment and holds it too, as BusyBox's timeout leaves behind.
+	if [ -z "${REMIT_UPDATE_HANDOFF:-}" ] || ! flock -n 7 2>/dev/null; then
+		exec 7<"$REMIT_DIR"
+		flock -n 7 || die "$UPDATE_RUNNING"
+	fi
 	# A brief guard serialises acquisition and any reclaim, so two starts that both
 	# find a dead holder cannot both break the lock. It is dropped the moment the
 	# run's own lock (fd 9) is held — fd 9 is what carries mutual exclusion for the

@@ -1095,6 +1095,12 @@ function updateFromPreCaddyWrapper(scenario, runId) {
 
 function updateFromWrapperListing(hostAssets, options, runId) {
 	const box = sandbox(options);
+	// BusyBox's timeout, as in the updater, leaves a watcher behind for a moment. It
+	// holds what the wrapper has open, the locks included.
+	writeExecutable(
+		join(box.dir, "bin", "timeout"),
+		'#!/bin/sh\nshift\n"$@"\n_rc=$?\nsleep 1 >/dev/null 2>&1 &\nexit $_rc\n',
+	);
 	const previous = join(box.dir, "previous-remit");
 	writeExecutable(
 		previous,
