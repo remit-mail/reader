@@ -13,8 +13,7 @@
  * What the settle has to produce is what this asserts: a row at `failed`
  * carrying the reason in plain words, the Send again button that status is
  * what unlocks, and a send that actually goes out once the account is
- * corrected. The stack's `SEND_MESSAGE_MAX_ATTEMPTS` is 1 (`e2e.env`), so the
- * first delivery is also the exhausted one.
+ * corrected.
  */
 
 import type { BrowserContext } from "@playwright/test";

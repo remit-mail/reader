@@ -26,3 +26,7 @@ DELETE FROM `message_flag_push`;
 UPDATE `mailbox` SET `sync_status` = 'failed',
 	`sync_failure_reason` = 'Remit was updated while this change was on its way.'
 WHERE `sync_status` IN ('pending', 'deleting');
+--> statement-breakpoint
+UPDATE `outbox_message` SET
+	`last_error` = 'This account needs its password before it can send. Open Settings → Accounts and enter it, then send this message again.'
+WHERE `status` = 'blocked' AND `last_error` LIKE '% This message then goes out by itself.';

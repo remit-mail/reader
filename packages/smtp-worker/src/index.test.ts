@@ -1,8 +1,7 @@
 /**
- * The delivery count the settle decision is made on comes from the queue, and
- * nothing between the record and the handler is allowed to drop it: a handler
- * that always sees 1 never reaches the settle at all, and the row dead-letters
- * at `sending` exactly as it did before #951.
+ * The delivery count comes from the queue, and nothing between the record and the
+ * handler is allowed to drop it: only a first delivery sends, so a handler that
+ * always sees 1 would send again what an earlier one may have sent.
  *
  * The processor is replaced here, so this file is about the wiring and not
  * about what the handler does with it — and replacing it is also what keeps

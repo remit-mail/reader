@@ -21,7 +21,6 @@ import {
 } from "@remit/data-ports/errors";
 import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
-import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
 import { inTurn } from "./in-turn.js";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import {
@@ -469,19 +468,6 @@ export class OutboxQueueService {
 		return ordered;
 	};
 
-	/** Order the send of every message that waits for the account's password. */
-	sendWaitingForPassword = async (accountId: string): Promise<void> => {
-		const blocked = await this.outboxMessageService.listByStatus(
-			accountId,
-			OutboxMessageStatus.blocked,
-		);
-		for (const message of blocked) {
-			if (message.lastError !== PASSWORD_NEEDED_TO_SEND) continue;
-			await this.enqueueSend(message);
-			await this.markQueued(message);
-		}
-	};
-
 	createAndSend = async (
 		input: CreateDraftInput,
 	): Promise<OutboxMessageItem> => {
@@ -704,7 +690,7 @@ export class OutboxQueueService {
 	 * Conditional on the row the job was ordered on, because the event may have
 	 * landed regardless — an error from `SendMessage` says the response was lost,
 	 * not that the broker refused it. Once the worker has had the row this write
-	 * does nothing, also when the worker put it back to `queued` for a retry.
+	 * does nothing.
 	 *
 	 * Never rejects. The enqueue failure is what went wrong and what the caller
 	 * has to hear; a settle that also fails would replace it with the wrong

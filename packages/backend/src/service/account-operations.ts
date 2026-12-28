@@ -198,22 +198,6 @@ export const triggerAccountSyncSafe = async (
 };
 
 /**
- * A mail that waited for the app password goes out through the sign-in that took
- * its place. Best-effort: the person can also send it again from the outbox.
- */
-export const sendWaitingForPasswordSafe = (
-	client: RemitClient<"smtp">,
-	accountId: string,
-): Promise<void> =>
-	fireAndForget(() => client.outboxQueue.sendWaitingForPassword(accountId), {
-		alert: "send_trigger_failed",
-		source: "sign_in",
-		message:
-			"Failed to order the mails that waited for a password (best-effort)",
-		ids: { accountId },
-	});
-
-/**
  * The first read of the calendars that a sign-in brings. Best-effort, as for the
  * mail: when it gets lost, the first look at the calendar asks for it again.
  */
@@ -633,7 +617,7 @@ type AccountEntityField = Exclude<
 >;
 
 export const updateAccountFor = async (
-	client: RemitClient<"smtp" | "sync">,
+	client: RemitClient<"sync">,
 	accountConfigId: string,
 	accountId: string,
 	input: UpdateAccountInput,
@@ -679,8 +663,6 @@ export const updateAccountFor = async (
 		);
 	}
 	if (answer) await accountSetting.upsertOfAccount(existing, answer);
-	if (input.password || input.smtpPassword)
-		await client.outboxQueue.sendWaitingForPassword(accountId);
 	const isMailOn = updated.syncedServices.includes(AccountService.Mail);
 	const isMailSwitched =
 		existing.syncedServices.includes(AccountService.Mail) !== isMailOn;

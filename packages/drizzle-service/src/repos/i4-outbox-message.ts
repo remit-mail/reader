@@ -371,9 +371,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> {
 		const { status, updatedAt } = outboxMessageTable;
-		const isGivenBack = input.status === OutboxMessageStatus.queued;
 		const isRefused =
-			isGivenBack ||
 			input.status === OutboxMessageStatus.failed ||
 			input.status === OutboxMessageStatus.blocked;
 		const [row] = await this.applyUpdate(
@@ -384,7 +382,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				eq(outboxMessageTable.claimedAt, claimedAt),
 				isNull(outboxMessageTable.sentAt),
 				or(
-					isGivenBack ? undefined : eq(status, OutboxMessageStatus.unfiled),
+					eq(status, OutboxMessageStatus.unfiled),
 					// A version from before `claimedAt` claims without writing it, and then
 					// the row still has the one of an earlier send.
 					and(
@@ -554,22 +552,6 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					}
 				: undefined,
 		);
-	}
-
-	async listByStatus(
-		accountId: string,
-		status: OutboxMessageItem["status"],
-	): Promise<OutboxMessageItem[]> {
-		const rows = await this.db
-			.select()
-			.from(outboxMessageTable)
-			.where(
-				and(
-					eq(outboxMessageTable.accountId, accountId),
-					eq(outboxMessageTable.status, status),
-				),
-			);
-		return rows.map(rowToOutboxMessage);
 	}
 
 	/**

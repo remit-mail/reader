@@ -188,7 +188,6 @@ const startSend = async (filedBy: FiledBy) => {
 					getSocket: (_request, callback) => {
 						callback(null, { connection: net.connect(smtp.port, "127.0.0.1") });
 					},
-					maxAttempts: DELIVERIES,
 					turns,
 					recordSmtpFailure: () => {},
 				},

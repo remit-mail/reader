@@ -38,17 +38,13 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import {
-	connectProvider,
-	type ListedProvider,
-} from "@remit/mail-oauth-service";
+import { type ListedProvider } from "@remit/mail-oauth-service";
 import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
 	readSyncChoice,
 } from "@remit/mailbox-service";
-import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import { outsideClassificationName } from "@remit/mailbox-service/classifier";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
 import {
@@ -1017,34 +1013,27 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(stored.oauthRefreshTokenHash, "stored");
 	});
 
-	it("shows that an account needs its password until it has one, and then sends its waiting mail", async () => {
+	it("shows that an account needs its password until it has one, and sends no mail by itself then", async () => {
 		const account = await seed({
 			passwordHash: undefined,
 			// A sync that was still running can leave this behind.
 			connectionState: ConnectionState.Authenticated,
 			lastError: "Connection closed",
 		});
-		const blocked = (lastError: string) =>
-			outboxMessages.create({
-				accountId: account.accountId,
-				accountConfigId: ACCOUNT_CONFIG_ID,
-				fromAddress: "person@example.com",
-				toAddresses: ["them@example.com"],
-				messageIdValue: "<m1@example.com>",
-				status: OutboxMessageStatus.blocked,
-				lastError,
-			});
-		const mail = await blocked(PASSWORD_NEEDED_TO_SEND);
-		const other = await blocked(
-			"This account has no mail server to send with.",
-		);
+		const { outboxMessageId } = await outboxMessages.create({
+			accountId: account.accountId,
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			fromAddress: "person@example.com",
+			toAddresses: ["them@example.com"],
+			messageIdValue: "<m1@example.com>",
+			status: OutboxMessageStatus.blocked,
+		});
 
 		const waiting = bodyOf<AccountResponse>(
 			await patch(account.accountId, appForm),
 		);
 		assert.equal(waiting.connectionState, ConnectionState.CredentialsMissing);
 		assert.equal(waiting.lastError, undefined);
-		assert.equal(sends.sent.length, 0);
 		assert.equal(syncs.sent.length, 0);
 
 		const ready = bodyOf<AccountResponse>(
@@ -1052,14 +1041,11 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		);
 		assert.equal(ready.connectionState, ConnectionState.NotAuthenticated);
 		assert.equal(ready.lastError, undefined);
-		assert.deepEqual(
-			sends.sent.map(({ body }) => [body.type, body.outboxMessageId]),
-			[["SEND_MESSAGE", mail.outboxMessageId]],
+		assert.deepEqual(sends.sent, []);
+		assert.equal(
+			(await outboxMessages.get(ACCOUNT_CONFIG_ID, outboxMessageId)).status,
+			OutboxMessageStatus.blocked,
 		);
-		const statusOf = async ({ outboxMessageId }: { outboxMessageId: string }) =>
-			(await outboxMessages.get(ACCOUNT_CONFIG_ID, outboxMessageId)).status;
-		assert.equal(await statusOf(mail), OutboxMessageStatus.queued);
-		assert.equal(await statusOf(other), OutboxMessageStatus.blocked);
 		assert.deepEqual(
 			syncs.sent.map(({ body }) => [body.type, body.accountId]),
 			[["SYNC_MAILBOXES", account.accountId]],

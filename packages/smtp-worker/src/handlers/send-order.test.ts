@@ -75,7 +75,6 @@ const openWorld = async () => {
 		getSocket: (_request, callback) => {
 			callback(null, { connection: net.connect(smtp.port, "127.0.0.1") });
 		},
-		maxAttempts: 3,
 		turns: new Map(),
 		recordSmtpFailure: () => {},
 	};
@@ -662,23 +661,6 @@ describe("a mail that an older version left on queued", () => {
 		await isAt(OutboxMessageStatus.sent, 1);
 	});
 
-	it("sends once when the first job is refused after the person sent it again, and retried last", async () => {
-		const job = await leftOnQueued();
-		update();
-		await press(job.outboxMessageId);
-
-		w.smtpAnswers.rcptResponse = "451 4.3.0 Try again later\r\n";
-		await assert.rejects(handleSendMessage(job, w.ctx, 1), /Try again later/);
-		await isAt(OutboxMessageStatus.queued, 0);
-		w.smtpAnswers.rcptResponse = undefined;
-
-		await w.deliver();
-		await isAt(OutboxMessageStatus.sent, 1);
-
-		await handleSendMessage(job, w.ctx, 2);
-		await isAt(OutboxMessageStatus.sent, 1);
-	});
-
 	it("asks the person once more when the first job is a dead letter after they sent it again", async () => {
 		const job = await leftOnQueued();
 		update();
@@ -732,10 +714,6 @@ describe("a person who signs in again in the middle of a send", () => {
 				serializeEncryptedPayload(sealed(refreshToken)),
 			),
 		});
-	const signInAgain = async () => {
-		await signIn("new");
-		await w.service().sendWaitingForPassword(w.account.accountId);
-	};
 
 	/** A send worker that does `meanwhile` right after its call number `step`. */
 	const worker = (
@@ -803,9 +781,9 @@ describe("a person who signs in again in the middle of a send", () => {
 				});
 				t.after(() => refusing.close());
 				const { ctx } = worker(oldSignIn, refusing.port);
-				const deliverAll = async () => {
+				const deliverAll = async (receiveCount: number) => {
 					for (const job of w.jobs.splice(0)) {
-						await handleSendMessage(job, ctx, 2);
+						await handleSendMessage(job, ctx, receiveCount);
 						await handleDeadSendMessage(job, ctx);
 					}
 				};
@@ -823,7 +801,7 @@ describe("a person who signs in again in the middle of a send", () => {
 						w.repos.outboxMessage.get(ACCOUNT_CONFIG_ID, outboxMessageId);
 					const later: Promise<void>[] = [];
 					const first = worker(oldSignIn, refusing.port, step, async () => {
-						await signInAgain();
+						await signIn("new");
 						if (other === "another") {
 							await handleSendMessage(job, { ...ctx, turns: new Map() }, 2);
 						} else {
@@ -834,7 +812,7 @@ describe("a person who signs in again in the middle of a send", () => {
 					// It throws when the other process took the row, and comes back.
 					await handleSendMessage(job, first.ctx, 1).catch(() => {});
 					await Promise.all(later);
-					await deliverAll();
+					await deliverAll(2);
 
 					reached = first.calls.count >= step;
 					const { status, lastError } = await row();
@@ -843,9 +821,9 @@ describe("a person who signs in again in the middle of a send", () => {
 					} else {
 						assert.match(String(lastError), /was not sent|to be reconnected/);
 						assert.equal(w.mails(), before, `step ${step}`);
-						await signInAgain();
+						await signIn("new");
 						await w.service().send(ACCOUNT_CONFIG_ID, outboxMessageId);
-						await deliverAll();
+						await deliverAll(1);
 					}
 					assert.equal((await row()).status, OutboxMessageStatus.sent);
 					assert.equal(w.mails(), before + 1, `step ${step}`);
