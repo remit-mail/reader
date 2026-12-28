@@ -11,6 +11,7 @@ export {
 	encryptRefreshToken,
 	hasSignInEnded,
 	hasStoredCredential,
+	isMailboxReachable,
 	type MissingCredential,
 	resolveConnectionCredentials,
 	type StoredCredentialFields,

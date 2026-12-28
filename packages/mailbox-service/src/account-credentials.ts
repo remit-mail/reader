@@ -140,6 +140,17 @@ export const shownConnection = (
 };
 
 /**
+ * Whether the last that Remit heard of this mailbox is that the server took its
+ * sign-in. One that is not reachable can be gone, and then Remit has the only copy.
+ */
+export const isMailboxReachable = (
+	account: Parameters<typeof shownConnection>[0],
+): boolean => {
+	const { connectionState, lastError } = shownConnection(account);
+	return connectionState === ConnectionState.Authenticated && !lastError;
+};
+
+/**
  * Why a send stopped at an account without a password. The message stays
  * `blocked` with this reason, and saving the password orders its send. Stored
  * messages carry this text, so another wording has to find the old one too.

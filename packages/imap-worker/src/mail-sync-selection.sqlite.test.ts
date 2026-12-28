@@ -143,6 +143,7 @@ const tick = async (): Promise<{ enqueued: number; accountIds: string[] }> => {
 	const result = await runSchedulerTick({
 		endLostChanges: async () => 0,
 		accountService: accounts,
+		mailboxService: mailboxes,
 		queue: queue.fifo,
 		log: silentLogger,
 		tickIntervalMs: 60_000,

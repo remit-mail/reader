@@ -33,6 +33,7 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { removeDeparted, removeGoneFolder } from "./departed-mail.js";
 import { emitMailboxResync } from "./emit-resync.js";
+import { foldersToEmpty, letGoOfFolder } from "./mail-off.js";
 import { askForOldTexts } from "./old-texts.js";
 
 const EVENT_EMIT_CONCURRENCY = 10;
@@ -84,7 +85,11 @@ export const syncMessages = async (
 		return;
 	}
 
-	if (isMailSyncDisabled(account, log)) {
+	const isMailOff = isMailSyncDisabled(account, log);
+	if (
+		isMailOff &&
+		!(await foldersToEmpty(mailboxService, account)).includes(event.mailboxId)
+	) {
 		return;
 	}
 
@@ -150,7 +155,7 @@ export const syncMessages = async (
 				"SYNC_MESSAGES",
 				event.accountId,
 				async (lease) => {
-					if (goneFolder) {
+					if (goneFolder && !isMailOff) {
 						await borrowed
 							.getConnection()
 							.then((connection) =>
@@ -163,6 +168,16 @@ export const syncMessages = async (
 						return;
 					}
 					try {
+						if (isMailOff) {
+							await letGoOfFolder(
+								ctx,
+								account,
+								event.mailboxId,
+								borrowed,
+								lease,
+							);
+							return;
+						}
 						await syncMailboxMessages(
 							event,
 							account,

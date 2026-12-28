@@ -39,6 +39,7 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 
 		await runSchedulerTick({
 			accountService: client.account,
+			mailboxService: client.mailbox,
 			queue: queues.mailboxes,
 			log,
 			tickIntervalMs: getTickIntervalMs(process.env),

@@ -42,6 +42,7 @@ import {
 	folderInAccount,
 	hasSignInEnded,
 	hasStoredCredential,
+	isMailboxReachable,
 	ownedAccount,
 	resolveConnectionCredentials,
 	saveSyncMonths,
@@ -680,13 +681,20 @@ export const updateAccountFor = async (
 	if (answer) await accountSetting.upsertOfAccount(existing, answer);
 	if (input.password || input.smtpPassword)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
-	const isNewChoice =
-		input.syncMonths !== undefined &&
-		(await saveSyncMonths(client, existing, input.syncMonths));
-	// Also when mail goes off: that sync ends the progress of a round that stopped.
+	const isMailOn = updated.syncedServices.includes(AccountService.Mail);
 	const isMailSwitched =
-		existing.syncedServices.includes(AccountService.Mail) !==
-		updated.syncedServices.includes(AccountService.Mail);
+		existing.syncedServices.includes(AccountService.Mail) !== isMailOn;
+	// Remit then lets go of its copy, unless that can be the only one. In this order: a
+	// round that still runs stops at the switch, and the time of the choice tells old
+	// mail from new when it is read again.
+	const givesUpCopy =
+		isMailSwitched && !isMailOn && isMailboxReachable(updated);
+	const isNewChoice =
+		(givesUpCopy || input.syncMonths !== undefined) &&
+		(await saveSyncMonths(client, existing, input.syncMonths));
+	if (givesUpCopy) await client.mailbox.forgetPositions(accountId);
+	// Also when mail goes off: that sync ends the progress of a round that stopped, and
+	// starts letting go.
 	if (getsMissingPassword || isNewChoice || isMailSwitched) {
 		await triggerAccountSyncSafe(
 			client,
