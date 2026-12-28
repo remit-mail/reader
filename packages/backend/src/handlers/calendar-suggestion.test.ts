@@ -365,7 +365,6 @@ const fileInThread = async (
 		threadId,
 		messageId,
 		mailboxId: "mbx-inbox",
-		uid: 1,
 		referenceOrder: 0,
 		internalDate: 1,
 		sentDate: 1,

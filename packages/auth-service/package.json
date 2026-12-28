@@ -22,10 +22,6 @@
       "types": "./src/schema/auth-schema-sqlite.ts",
       "default": "./src/schema/auth-schema-sqlite.ts"
     },
-    "./people": {
-      "types": "./src/people.ts",
-      "default": "./src/people.ts"
-    },
     "./connected-apps": {
       "types": "./src/connected-apps.ts",
       "default": "./src/connected-apps.ts"
@@ -50,10 +46,7 @@
     "better-auth": "^1.7.27",
     "drizzle-orm": "1.0.0-rc.5",
     "jose": "^6.2.3",
-    "@remit/data-ports": ">=0.0.0",
-    "@remit/drizzle-sqlite-schema": ">=0.0.0",
     "@remit/api-openapi-types": ">=0.0.0",
-    "@remit/domain-enums": ">=0.0.0",
     "@remit/drizzle-service": ">=0.0.0"
   },
   "license": "MIT",

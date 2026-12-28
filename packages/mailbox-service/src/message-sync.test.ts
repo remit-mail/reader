@@ -287,7 +287,6 @@ describe("a message the database already holds, sighted in another folder", () =
 		assert.equal(row.uid, moved);
 		const thread = await threadOf(message.messageId);
 		assert.equal(thread.mailboxId, junk.mailboxId);
-		assert.equal(thread.uid, moved);
 		assert.deepEqual(result.syncedMessageIds, [message.messageId]);
 		assert.equal(
 			(await address("sales@pharma.example")).flags.junkOnly?.value,
@@ -360,7 +359,6 @@ describe("a message the database already holds, sighted in another folder", () =
 		assert.notEqual(copyId, message.messageId);
 		const listing = await threadOf(copyId);
 		assert.equal(listing.mailboxId, receipts.mailboxId);
-		assert.equal(listing.uid, filed);
 		assert.equal(
 			listing.threadId,
 			(await threadOf(message.messageId)).threadId,
@@ -1310,7 +1308,7 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rebuilt.lastSyncUid, 300_001);
 	});
 
-	it("gives mails that share a UID their own again after the update", async () => {
+	it("gives mails that share a UID their own again", async () => {
 		for (const Subject of ["a", "b"]) {
 			imap.deliver(
 				"INBOX",
@@ -1324,13 +1322,9 @@ describe("a UIDVALIDITY change", () => {
 			{ messageId: a.messageId, uid: 1, newUid: 2 },
 		]);
 
-		store.runMailMigration(
-			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
-		);
-		assert.equal(
-			(await stored(inbox)).cursorState,
-			MailboxCursorState.cursor_invalid,
-		);
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
 		await sync(inbox);
 
 		assert.equal((await stored(inbox)).cursorState, MailboxCursorState.normal);

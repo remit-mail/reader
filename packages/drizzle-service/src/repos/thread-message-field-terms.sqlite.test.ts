@@ -45,7 +45,6 @@ function makeInput(
 		threadId: `t-${Math.random().toString(36).slice(2)}`,
 		messageId: `m-${Math.random().toString(36).slice(2)}`,
 		mailboxId: MAILBOX,
-		uid: 1,
 		referenceOrder: 0,
 		internalDate: OLD_DATE,
 		sentDate: OLD_DATE,

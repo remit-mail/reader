@@ -249,6 +249,20 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listNeverReadWithMail walks the folders of the account and not their mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.mailbox.listNeverReadWithMail("account"),
+			),
+		);
+		const accesses = plan.filter((detail) => /^(SCAN|SEARCH) /.test(detail));
+
+		assert.equal(accesses.length, 2, plan.join(" | "));
+		assert.match(accesses[0] ?? "", /^SEARCH mailbox USING .*account_id=\?/);
+		assert.match(accesses[1] ?? "", /^SEARCH message .*mailbox_id=\?/);
+	});
+
 	test("listByAccounts goes on from its token, and sorts nothing", async () => {
 		const plan = queryPlan(
 			sqlite,

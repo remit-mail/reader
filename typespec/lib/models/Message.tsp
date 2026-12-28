@@ -10,7 +10,6 @@ import "../enums/MessageClassificationState.tsp";
 import "../enums/MessageFlag.tsp";
 import "../enums/MessageMutation.tsp";
 import "../enums/MessageStatus.tsp";
-import "../enums/MessageSyncStatus.tsp";
 import "../enums/FromPlacement.tsp";
 import "../enums/PlacementAction.tsp";
 import "../enums/PlacementConfidence.tsp";
@@ -253,10 +252,6 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   status: MessageStatus = MessageStatus.active;
 
-  @doc("Always `pending` in the API. Nothing reads or writes the column, and it goes in a later release.")
-  @visibility(Lifecycle.Read)
-  syncStatus: MessageSyncStatus = MessageSyncStatus.synced;
-
   @doc("Which change of this mail was not made, so that the app can say so. The next change clears it.")
   @visibility(Lifecycle.Read)
   abandonedMutation: MessageMutation = MessageMutation.none;
@@ -264,10 +259,6 @@ model MessageRecord {
   @doc("The folder that listed the mail before the last move, so that Undo and \"not spam\" can put it back. Absent when nothing moved it, and when the move was not made.")
   @visibility(Lifecycle.Read)
   originalMailboxId?: UUID;
-
-  @doc("Nothing reads or writes this column. It goes in a later release.")
-  @visibility(Lifecycle.Read)
-  originalUid?: int64;
 
   @doc("Header-derived category. Defaults to `uncategorized`, a named value rather than absence. It covers two states — metadata-synced but not yet classified, and classified with nothing to say — and `classificationState` is what tells them apart.")
   @visibility(Lifecycle.Read)
@@ -403,7 +394,6 @@ model MessageSummaryResponse {
     | "messageIdHeader"
     | "authenticity"
     | "status"
-    | "syncStatus"
     | "abandonedMutation"
     | "spamVerdict"
     | "spamCleared"

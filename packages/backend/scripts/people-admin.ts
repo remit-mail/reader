@@ -39,15 +39,14 @@ const run = async (): Promise<void> => {
 	};
 	try {
 		if (command === "enable") {
-			const enabled = await people.enableByEmail(email);
-			if (!enabled.ok) return unknownEmail();
+			if (!people.enableByEmail(email)) return unknownEmail();
 			process.stdout.write(`${email} is enabled.\n`);
 			return;
 		}
-		const reset = await people.resetByEmail(email);
-		if (!reset.ok) return unknownEmail();
+		const resetUrl = await people.resetByEmail(email);
+		if (!resetUrl) return unknownEmail();
 		process.stdout.write(
-			`Password reset link for ${email}, valid 24 hours and once:\n${reset.value.resetUrl}\n`,
+			`Password reset link for ${email}, valid 24 hours and once:\n${resetUrl}\n`,
 		);
 		if (!config.signInEnabled) {
 			process.stdout.write(

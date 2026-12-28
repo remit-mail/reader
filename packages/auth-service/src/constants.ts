@@ -22,26 +22,13 @@ export const ACCOUNT_DISABLED = {
 export type AuditAction =
 	| "KillSwitchOn"
 	| "KillSwitchOff"
-	| "StepUpPassed"
-	| "StepUpFailed"
-	| "SessionsRevoked"
 	| "PasswordResetIssued"
 	| "PasswordResetRedeemed"
 	| "PasswordResetRefused"
-	| "UserDisabled"
 	| "UserEnabled"
-	| "SignInRefusedDisabled"
-	| "PeopleRequestRefused";
+	| "SignInRefusedDisabled";
 
-export type AuditOutcome =
-	| "Succeeded"
-	| "RefusedSelf"
-	| "RefusedCallerDisabled"
-	| "RefusedSignInOff"
-	| "RefusedForeignOrigin"
-	| "RefusedStepUp"
-	| "RefusedToken"
-	| "RefusedDisabled";
+export type AuditOutcome = "Succeeded" | "RefusedToken" | "RefusedDisabled";
 
 export interface AuditRecord {
 	actor: string;

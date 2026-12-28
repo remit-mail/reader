@@ -16,6 +16,7 @@ import {
 	and,
 	asc,
 	eq,
+	exists,
 	gt,
 	gte,
 	inArray,
@@ -350,6 +351,38 @@ export class MailboxRepo implements IMailboxRepository {
 					: {}),
 			})
 			.where(and(eq(mailboxTable.accountId, accountId), isFolderHere));
+	}
+
+	async forgetPositions(accountId: string): Promise<void> {
+		await this.db
+			.update(mailboxTable)
+			.set({
+				uidNext: 1,
+				lastSyncUid: 0,
+				highWaterMarkUid: 0,
+				highestModseq: "0",
+				lastMessageSyncAt: Date.now(),
+			})
+			.where(eq(mailboxTable.accountId, accountId));
+	}
+
+	async listNeverReadWithMail(accountId: string): Promise<string[]> {
+		const rows = await this.db
+			.select({ mailboxId: mailboxTable.mailboxId })
+			.from(mailboxTable)
+			.where(
+				and(
+					eq(mailboxTable.accountId, accountId),
+					eq(mailboxTable.highWaterMarkUid, 0),
+					exists(
+						this.db
+							.select({ one: sql`1` })
+							.from(messageTable)
+							.where(eq(messageTable.mailboxId, mailboxTable.mailboxId)),
+					),
+				),
+			);
+		return rows.map(({ mailboxId }) => mailboxId);
 	}
 
 	async stampCounted(

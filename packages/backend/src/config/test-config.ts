@@ -1,15 +1,5 @@
 import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
-import type { ApiConfig, AuthConfig } from "./api-config.js";
-
-export const testSelfHostAuth = (
-	overrides: Partial<Extract<AuthConfig, { mode: "BetterAuthJwt" }>> = {},
-): AuthConfig => ({
-	mode: "BetterAuthJwt",
-	contentSigningSecret: "s".repeat(32),
-	signIn: "Enabled",
-	selfSignUp: "Enabled",
-	...overrides,
-});
+import type { ApiConfig } from "./api-config.js";
 
 export const testApiConfig = (
 	overrides: Partial<ApiConfig> = {},

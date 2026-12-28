@@ -138,7 +138,6 @@ const seedAccountWithInboxThread = async (
 		threadId,
 		messageId,
 		mailboxId: mailbox.mailboxId,
-		uid: 1,
 		referenceOrder: 0,
 		internalDate: NOW,
 		sentDate: NOW,

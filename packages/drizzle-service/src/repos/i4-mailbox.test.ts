@@ -413,7 +413,6 @@ describe("MailboxRepo", () => {
 				threadId: randomId(),
 				messageId,
 				mailboxId,
-				uid,
 				referenceOrder: 0,
 				internalDate: 1700000000000,
 				sentDate: 1700000000000,

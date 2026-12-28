@@ -19,7 +19,6 @@ test("the modules the web client imports leave the API schemas out", async () =>
 	await import("./folder-role.js");
 	await import("./mailbox-name.js");
 	await import("./message-parts.js");
-	await import("./message-settlement.js");
 	await import("./quoted-message.js");
 	await import("./reply-envelope.js");
 	await import("./sync-warning-state.js");

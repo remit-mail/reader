@@ -22,7 +22,6 @@ const MIGRATIONS = resolve(
 	import.meta.dirname,
 	"../../../deploy/vps/migrations-sqlite",
 );
-const OPERATOR = "operator@remit.test";
 const PASSWORD = "correct horse battery staple";
 const PEER = "198.51.100.23";
 
@@ -31,7 +30,6 @@ let filename: string;
 let file: SqliteHandle;
 let auth: Auth;
 let people: PeopleAdmin;
-let operatorId: string;
 
 const post = (path: string, body: unknown, headers = {}) =>
 	auth.handler(
@@ -120,37 +118,12 @@ before(async () => {
 		store,
 		baseURL: ORIGIN,
 	});
-	operatorId = await signUp(OPERATOR);
 });
 
 after(() => {
 	people.close();
 	file.close();
 	rmSync(dir, { recursive: true, force: true });
-});
-
-describe("the legacy People password check", () => {
-	it("keeps the password limit without persisting a grant", async () => {
-		const request = {
-			callerId: operatorId,
-			targetId: operatorId,
-			clientIp: PEER,
-			action: "SignOut" as const,
-			password: PASSWORD,
-		};
-		const checked = await people.createStepUp(request);
-		assert.ok(checked.ok, JSON.stringify(checked));
-		for (let attempt = 0; attempt < 5; attempt++) {
-			assert.deepEqual(
-				await people.createStepUp({ ...request, password: "wrong password" }),
-				{ ok: false, refusal: "wrong_password" },
-			);
-		}
-		assert.deepEqual(await people.createStepUp(request), {
-			ok: false,
-			refusal: "step_up_locked",
-		});
-	});
 });
 
 describe("an active browser session", () => {
@@ -185,14 +158,7 @@ describe("a disabled account", () => {
 
 	before(async () => {
 		userId = await signUp(EMAIL);
-		const disabled = await people.updatePerson({
-			callerId: operatorId,
-			clientIp: PEER,
-			targetId: userId,
-			status: "Disabled",
-		});
-		assert.ok(disabled.ok);
-		assert.equal(disabled.value.status, "Disabled");
+		run("UPDATE auth_user SET disabled = 1 WHERE id = ?", userId);
 	});
 
 	it("is refused after a right password, with a record, and answers 401 to a wrong one", async () => {
@@ -211,7 +177,7 @@ describe("a disabled account", () => {
 	});
 
 	it("loses a session that raced the disable, at its next token mint", async () => {
-		assert.ok((await people.enableByEmail(EMAIL)).ok);
+		assert.ok(people.enableByEmail(EMAIL));
 		const signedIn = await signIn(EMAIL);
 		assert.equal(signedIn.status, 200);
 		const cookie = cookiesOf(signedIn);
@@ -229,7 +195,7 @@ describe("a disabled account", () => {
 	});
 
 	it("signs in again once enabled", async () => {
-		assert.ok((await people.enableByEmail(EMAIL)).ok);
+		assert.ok(people.enableByEmail(EMAIL));
 		assert.equal((await signIn(EMAIL)).status, 200);
 	});
 });
@@ -241,10 +207,13 @@ describe("a password reset link", () => {
 	let userId: string;
 	let token: string;
 
-	const tokenOf = (resetUrl: string): string => {
-		const found = resetUrl.split("/").at(-1);
-		assert.ok(found);
-		return found;
+	const issue = async (): Promise<string> => {
+		const resetUrl = await people.resetByEmail(EMAIL);
+		assert.ok(resetUrl);
+		const [link, token] = resetUrl.split(/\/(?=[^/]+$)/);
+		assert.equal(link, `${ORIGIN}/reset-password`);
+		assert.ok(token);
+		return token;
 	};
 
 	const redeem = (resetToken: string, newPassword = NEW_PASSWORD) =>
@@ -256,17 +225,7 @@ describe("a password reset link", () => {
 
 	before(async () => {
 		userId = await signUp(EMAIL);
-		const issued = await people.createPasswordReset({
-			callerId: operatorId,
-			clientIp: PEER,
-			targetId: userId,
-		});
-		assert.ok(issued.ok);
-		assert.equal(
-			issued.value.resetUrl,
-			`${ORIGIN}/reset-password/${tokenOf(issued.value.resetUrl)}`,
-		);
-		token = tokenOf(issued.value.resetUrl);
+		token = await issue();
 	});
 
 	it("is stored only as a digest", () => {
@@ -284,14 +243,9 @@ describe("a password reset link", () => {
 
 	it("stops the old password and every session at once", async () => {
 		assert.equal((await signIn(EMAIL)).status, 401);
-		const listed = await people.listPeople({
-			callerId: operatorId,
-			clientIp: PEER,
-		});
-		assert.ok(listed.ok);
-		assert.equal(
-			listed.value.find((person) => person.userId === userId)?.sessionCount,
-			0,
+		assert.deepEqual(
+			rows("SELECT id FROM auth_session WHERE user_id = ?", userId),
+			[],
 		);
 	});
 
@@ -318,47 +272,23 @@ describe("a password reset link", () => {
 	});
 
 	it("is refused past its expiry", async () => {
-		const issued = await people.resetByEmail(EMAIL);
-		assert.ok(issued.ok);
+		const expired = await issue();
 		run(
 			"UPDATE auth_verification SET expires_at = ? WHERE value = ?",
 			Math.floor(Date.now() / 1000) - 60,
 			userId,
 		);
-		assert.equal((await redeem(tokenOf(issued.value.resetUrl))).status, 400);
+		assert.equal((await redeem(expired)).status, 400);
 	});
 
 	it("dies when a newer one is issued, and the newer one survives", async () => {
-		const older = await people.resetByEmail(EMAIL);
-		const newer = await people.resetByEmail(EMAIL);
-		assert.ok(older.ok && newer.ok);
-		const newerToken = tokenOf(newer.value.resetUrl);
+		const older = await issue();
+		const newer = await issue();
 		assert.deepEqual(
 			rows("SELECT identifier FROM auth_verification WHERE value = ?", userId),
-			[{ identifier: resetIdentifierOf(newerToken) }],
+			[{ identifier: resetIdentifierOf(newer) }],
 		);
-		assert.equal((await redeem(tokenOf(older.value.resetUrl))).status, 400);
-		assert.equal((await redeem(newerToken)).status, 200);
-	});
-});
-
-describe("the remaining People administration capabilities", () => {
-	it("lists retained audit events and leaves unsupported capabilities absent", async () => {
-		const request = { callerId: operatorId, clientIp: PEER };
-		const audit = await people.listAudit(request);
-		assert.ok(audit.ok, JSON.stringify(audit));
-		assert.ok(audit.value.length > 0);
-		const newest = audit.value[0];
-		const oldest = audit.value.at(-1);
-		assert.ok(newest && oldest);
-		assert.ok(newest.occurredAt >= oldest.occurredAt);
-
-		for (const outcome of [
-			await people.invitePerson({ ...request, email: "invitee@remit.test" }),
-			await people.revokeInvite({ ...request, email: "invitee@remit.test" }),
-			await people.resetPersonFactors({ ...request, targetId: operatorId }),
-		]) {
-			assert.deepEqual(outcome, { ok: false, refusal: "not_found" });
-		}
+		assert.equal((await redeem(older)).status, 400);
+		assert.equal((await redeem(newer)).status, 200);
 	});
 });

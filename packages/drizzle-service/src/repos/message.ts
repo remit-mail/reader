@@ -65,11 +65,9 @@ import {
 import { resultList } from "../pagination.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
-import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
-	bodyStructureRefetchTable,
 	envelopeAddressTable,
 	envelopeTable,
 	messageFlagTable,
@@ -258,27 +256,11 @@ export function deleteMessageSubtree(
 				),
 			),
 		db
-			.delete(bodyStructureRefetchTable)
-			.where(
-				and(
-					inList(bodyStructureRefetchTable.messageId, messageIds),
-					guard?.(bodyStructureRefetchTable.messageId),
-				),
-			),
-		db
 			.delete(messageSearchTextTable)
 			.where(
 				and(
 					inList(messageSearchTextTable.messageId, messageIds),
 					guard?.(messageSearchTextTable.messageId),
-				),
-			),
-		db
-			.delete(messagePlacementMoveTable)
-			.where(
-				and(
-					inList(messagePlacementMoveTable.messageId, messageIds),
-					guard?.(messagePlacementMoveTable.messageId),
 				),
 			),
 		db

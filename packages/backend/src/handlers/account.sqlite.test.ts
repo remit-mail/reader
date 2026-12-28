@@ -46,6 +46,7 @@ import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-p
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
+	readSyncChoice,
 } from "@remit/mailbox-service";
 import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import { outsideClassificationName } from "@remit/mailbox-service/classifier";
@@ -276,6 +277,68 @@ describe("the services an account syncs", () => {
 		assert.deepEqual(await asked([AccountService.Calendar]), [sync]);
 		assert.deepEqual(await asked([AccountService.Calendar]), []);
 		assert.deepEqual(await asked(both), [sync]);
+	});
+
+	const both = [AccountService.Mail, AccountService.Calendar];
+	const readAccount = async () => {
+		const { accountId } = await seedAccount(AccountAuthType.Password);
+		await accounts.update(accountId, {
+			provider: madeUpProvider().key,
+			passwordHash: "stored",
+			grantedScopes: [AccountService.Calendar],
+			connectionState: ConnectionState.Authenticated,
+			syncedServices: both,
+		});
+		return accountId;
+	};
+
+	it("takes the steps that let go of the copy in their order, once mail goes off", async (t) => {
+		const accountId = await readAccount();
+		const before = await accounts.get(accountId);
+		const steps: string[] = [];
+		const { accountSetting, mailbox } = client;
+		const record = (step: string) => async () => {
+			const { syncedServices } = await accounts.get(accountId);
+			steps.push(`${step} with ${syncedServices}`);
+		};
+		t.mock.method(accountSetting, "upsertOfAccount", record("choice"));
+		t.mock.method(mailbox, "forgetPositions", record("positions"));
+		t.mock.method(syncs.fifo, "send", record("sync"));
+
+		await patchServices(accountId, both);
+		assert.deepEqual(steps, []);
+		await patchServices(accountId, [AccountService.Calendar]);
+		assert.deepEqual(steps.splice(0), [
+			"choice with Calendar",
+			"positions with Calendar",
+			"sync with Calendar",
+		]);
+		await patchServices(accountId, [AccountService.Calendar]);
+		assert.deepEqual(steps, []);
+		await patchServices(accountId, both);
+		assert.deepEqual(steps, ["sync with Mail,Calendar"]);
+
+		const after = await accounts.get(accountId);
+		assert.deepEqual({ ...after, updatedAt: before.updatedAt }, before);
+	});
+
+	it("keeps the number of months and the time of the switch when mail goes off", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const accountId = await readAccount();
+		const save = (input: object) =>
+			respond(() => updateAccount(context({ accountId }, input), caller()));
+		await save({ syncMonths: 3 });
+		t.mock.timers.tick(1000);
+
+		await patchServices(accountId, [AccountService.Calendar]);
+
+		const { accountConfigId } = await accounts.get(accountId);
+		const { limit, chosenAt } = await readSyncChoice(client.accountSetting, {
+			accountConfigId,
+			accountId,
+		});
+		assert.ok(limit);
+		assert.equal(chosenAt, Date.now());
 	});
 
 	it("saves a limit first and then asks for one sync, also when mail goes on with it", async (t) => {

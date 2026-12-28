@@ -14,7 +14,6 @@ import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	MessageMutation,
 	MessageStatus,
-	MessageSyncStatus,
 	SenderTrust,
 	StarColor,
 } from "@remit/domain-enums";
@@ -80,7 +79,6 @@ const toResponse = (
 	senderTrust: SenderTrust.Unknown,
 	muted: false,
 	status: MessageStatus.active,
-	syncStatus: MessageSyncStatus.pending,
 	abandonedMutation: MessageMutation.none,
 	spamVerdict: NOT_CHECKED,
 	spamCleared: false,

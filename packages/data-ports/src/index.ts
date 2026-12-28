@@ -161,12 +161,6 @@ export {
 	TEXT_SEARCH_COUNT_CAP,
 } from "./interfaces/thread-message.js";
 export { isListPosition } from "./list-position.js";
-export type { MessageSettlementFields } from "./message-settlement.js";
-export {
-	abandonedMutationOf,
-	hasAbandonedDelete,
-	hasAbandonedMove,
-} from "./message-settlement.js";
 export {
 	FILTER_NO_ACTION,
 	isSenderMuted,

@@ -94,7 +94,6 @@ export const createApiEventHandler =
 							})
 						: getIdentityFromEvent(event, localIdentity),
 				operator: async () => true,
-				peopleDirectory: async () => null,
 				connectedApps,
 			},
 			context.awsRequestId,

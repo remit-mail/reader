@@ -163,7 +163,6 @@ describe("executeThreadSearch", () => {
 		messageId: `m-${threadMessageId}`,
 		accountConfigId: ACCOUNT,
 		mailboxId: MAILBOX,
-		uid: 1,
 		referenceOrder: 0,
 		internalDate: 0,
 		sentDate: 0,

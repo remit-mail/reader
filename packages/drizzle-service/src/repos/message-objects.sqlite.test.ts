@@ -322,7 +322,6 @@ describe("message objects follow the last row that references them", () => {
 			threadId: randomId(),
 			messageId,
 			mailboxId,
-			uid,
 			referenceOrder: 0,
 			internalDate: 1700000000000,
 			sentDate: 1700000000000,

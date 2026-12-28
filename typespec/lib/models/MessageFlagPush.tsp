@@ -1,6 +1,5 @@
 import "typespec-electrodb-emitter";
 
-import "../enums/MessageFlagPushState.tsp";
 import "../enums/FlagPushOperation.tsp";
 
 namespace RemitImap;
@@ -51,10 +50,6 @@ model MessageFlagPush {
   @doc("Whether the server gets the flag or loses it.")
   @visibility(Lifecycle.Read)
   operation: FlagPushOperation;
-
-  @doc("Not read any more. It goes with the column.")
-  @visibility(Lifecycle.Read)
-  state: MessageFlagPushState = MessageFlagPushState.pending;
 
   @visibility(Lifecycle.Read)
   @createdAt

@@ -106,7 +106,6 @@ const throughFetch = async (request: Sent): Promise<Answer> => {
 		client: async () => client,
 		identity: async () => (request.signedIn ? USER : { kind: "anonymous" }),
 		operator: async () => true,
-		peopleDirectory: async () => null,
 		connectedApps: async () => null,
 	};
 	const response = await served.handleFetch(

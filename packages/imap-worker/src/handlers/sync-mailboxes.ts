@@ -50,6 +50,7 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { emitMailboxResync } from "./emit-resync.js";
 import { createImportedFolder } from "./imported-folder.js";
+import { foldersToEmpty, hearFromServer } from "./mail-off.js";
 import { moveAppointmentLabels } from "./mailbox-management.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 import { askForOldTexts } from "./old-texts.js";
@@ -83,7 +84,11 @@ export const syncMailboxes = async (
 		return;
 	}
 
-	if (isMailSyncDisabled(account, log) || isUnsyncableHost(account, log)) {
+	const isMailOff = isMailSyncDisabled(account, log);
+	const toEmpty = isMailOff
+		? await foldersToEmpty(mailboxService, account)
+		: [];
+	if ((isMailOff && toEmpty.length === 0) || isUnsyncableHost(account, log)) {
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.complete,
 			syncRequestedAt: event.timestamp,
@@ -92,6 +97,7 @@ export const syncMailboxes = async (
 	}
 
 	if (
+		!isMailOff &&
 		!event.explicitRequest &&
 		!isStale(account.lastSyncAt, Date.now(), ctx.config.mailboxFreshnessMs)
 	) {
@@ -141,6 +147,14 @@ export const syncMailboxes = async (
 		log,
 		async (credentials) => {
 			try {
+				if (isMailOff) {
+					await emptyFolders(ctx, account, credentials, toEmpty);
+					await accountService.update(accountId, {
+						syncPhase: SyncPhase.complete,
+						syncRequestedAt: event.timestamp,
+					});
+					return;
+				}
 				await syncMailboxesForAccount(
 					event,
 					account,
@@ -187,6 +201,25 @@ export const syncMailboxes = async (
 					: SyncPhase.error,
 			syncRequestedAt: event.timestamp,
 		});
+	}
+};
+
+/** Has the folders of an account with its mail off give up their mail, a job for each. */
+const emptyFolders = async (
+	ctx: ProcessContext,
+	account: AccountItem,
+	credentials: MailCredentials,
+	mailboxIds: readonly string[],
+): Promise<void> => {
+	const { client, log } = ctx;
+	const { accountId } = account;
+	const borrowed = ctx.pool.borrow(account, credentials);
+	await hearFromServer(borrowed).finally(() => borrowed.release());
+	await client.account.markAuthenticated(accountId);
+	await putBackLostFlagChanges(client, account, log);
+	const emit = emitFrom(ctx);
+	for (const mailboxId of mailboxIds) {
+		await emitMailboxResync(emit, { accountId, mailboxId });
 	}
 };
 

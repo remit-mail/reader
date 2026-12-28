@@ -117,7 +117,6 @@ const serveReports = async () => {
 				client: async () => w.client,
 				identity: async () => ({ kind: "anonymous" }),
 				operator: async () => false,
-				peopleDirectory: async () => null,
 				connectedApps: async () => null,
 			},
 			"report",

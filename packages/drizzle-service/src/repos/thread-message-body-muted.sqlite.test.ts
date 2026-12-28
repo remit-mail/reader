@@ -41,7 +41,6 @@ const makeInput = (
 		threadId: `t-${sequence}`,
 		messageId: `m-${sequence}`,
 		mailboxId: MAILBOX,
-		uid: sequence,
 		referenceOrder: 0,
 		internalDate: BASE_DATE,
 		sentDate: BASE_DATE,

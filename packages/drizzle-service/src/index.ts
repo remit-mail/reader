@@ -57,7 +57,6 @@ export {
 	type FlagPushOperation,
 	type MessageFlagPushItem,
 	MessageFlagPushRepo,
-	type MessageFlagPushState,
 	type PutMessageFlagPushInput,
 } from "./repos/i4-message-flag-push.js";
 export * from "./repos/i4-organize-job-request.js";
@@ -90,7 +89,6 @@ export * from "./schema/i4-config-import.js";
 export * from "./schema/i4-mailbox.js";
 export * from "./schema/i4-mailbox-lock.js";
 export * from "./schema/i4-message-flag-push.js";
-export * from "./schema/i4-message-placement-move.js";
 export * from "./schema/i4-organize-job-request.js";
 export * from "./schema/i4-outbox-message.js";
 export * from "./schema/message-data.js";

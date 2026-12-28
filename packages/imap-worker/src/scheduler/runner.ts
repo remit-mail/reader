@@ -85,6 +85,7 @@ const runLoop = async (): Promise<void> => {
 		tick: runSchedulerTick,
 		tickDeps: {
 			accountService: account,
+			mailboxService: client.mailbox,
 			queue: queues.mailboxes,
 			log,
 			tickIntervalMs,

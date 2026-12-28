@@ -7,6 +7,7 @@ import type {
 	AccountItem,
 	FifoQueueProducer,
 	IAccountRepository,
+	IMailboxRepository,
 } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import { hasStoredCredential } from "@remit/mailbox-service/account-credentials";
@@ -18,6 +19,7 @@ import {
 	isUnsyncableHost,
 } from "../account-check.js";
 import { isStale } from "../freshness.js";
+import { foldersToEmpty } from "../handlers/mail-off.js";
 import {
 	SCHEDULER_ENQUEUE_CONCURRENCY,
 	SCHEDULER_PAGE_SIZE,
@@ -48,12 +50,15 @@ export interface RunSchedulerTickDeps {
 	sweepAttachments?: (account: AccountItem) => Promise<void>;
 	/** Resolves with the number of mails that are listed again as not deleted. */
 	endLostChanges: (account: AccountItem, now: number) => Promise<number>;
+	mailboxService: Pick<IMailboxRepository, "listNeverReadWithMail">;
 }
 
 export interface SchedulerTickResult {
 	scanned: number;
 	enqueued: number;
 	skipped: number;
+	/** The accounts with mail off that still have to let go of mail. */
+	emptying: number;
 	swept: number;
 	sweepFailed: number;
 	notErased: number;
@@ -96,6 +101,11 @@ const isEligible = (account: AccountItem): boolean => {
 	return true;
 };
 
+const isOff = (account: AccountItem): boolean =>
+	!isAccountDeleted(account, silentLogger) &&
+	isMailSyncDisabled(account, silentLogger) &&
+	!isUnsyncableHost(account, silentLogger);
+
 /**
  * One tick of the periodic mailbox-sync scheduler (#1247, restructured
  * #1251). Pages through every account (never loading the whole account base
@@ -118,14 +128,31 @@ export const runSchedulerTick = async (
 		deps;
 	const now = deps.now ?? Date.now();
 
+	const enqueue = ({ accountId }: AccountItem) =>
+		triggerAccountSync({
+			queue,
+			accountId,
+			dedupId: buildScheduledSyncDedupId(accountId, now, tickIntervalMs),
+		});
+
 	let cursor: string | undefined;
 	let scanned = 0;
 	let enqueued = 0;
 	let skipped = 0;
+	let emptying = 0;
 	let swept = 0;
 	let sweepFailed = 0;
 	let notErased = 0;
 	let lostChangesFailed = 0;
+
+	const goOnEmptying = async (account: AccountItem): Promise<number> => {
+		const left = await foldersToEmpty(deps.mailboxService, account);
+		if (left.length === 0) return 0;
+		const count = await deps.endLostChanges(account, now);
+		await enqueue(account);
+		emptying += 1;
+		return count;
+	};
 
 	do {
 		const page = await accountService.listAllAccountsPage({
@@ -141,20 +168,7 @@ export const runSchedulerTick = async (
 		);
 		skipped += page.items.length - due.length;
 
-		await pMap(
-			due,
-			(account) =>
-				triggerAccountSync({
-					queue,
-					accountId: account.accountId,
-					dedupId: buildScheduledSyncDedupId(
-						account.accountId,
-						now,
-						tickIntervalMs,
-					),
-				}),
-			{ concurrency: SCHEDULER_ENQUEUE_CONCURRENCY },
-		);
+		await pMap(due, enqueue, { concurrency: SCHEDULER_ENQUEUE_CONCURRENCY });
 		enqueued += due.length;
 
 		if (deps.sweepAttachments) {
@@ -194,12 +208,18 @@ export const runSchedulerTick = async (
 		}
 
 		// Contained like the sweep, and for the same reason: a failure costs one
-		// account this tick, never the scheduler. Eligible accounts only, since a
-		// move that is sent again needs a connection.
+		// account this tick, never the scheduler. Only for an account that can be
+		// connected to, since a move that is sent again needs that.
+		//
+		// An account with mail off comes back here until its mail is gone, so a lost
+		// job or a change that still waited keeps none of it.
 		const checks = await pMap(
-			page.items.filter(isEligible),
+			page.items.filter((account) => isEligible(account) || isOff(account)),
 			(account) =>
-				deps.endLostChanges(account, now).then(
+				(isOff(account)
+					? goOnEmptying(account)
+					: deps.endLostChanges(account, now)
+				).then(
 					(count) => count,
 					(error: unknown) => {
 						log.error(
@@ -224,6 +244,7 @@ export const runSchedulerTick = async (
 			scanned,
 			enqueued,
 			skipped,
+			emptying,
 			swept,
 			sweepFailed,
 			notErased,
@@ -236,6 +257,7 @@ export const runSchedulerTick = async (
 		scanned,
 		enqueued,
 		skipped,
+		emptying,
 		swept,
 		sweepFailed,
 		notErased,

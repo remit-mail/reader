@@ -44,7 +44,6 @@ describe("thread-message search by sender trust and DKIM (sqlite)", () => {
 			threadId: `t-${sequence}`,
 			messageId: `m-${sequence}`,
 			mailboxId: JUNK,
-			uid: sequence,
 			referenceOrder: 0,
 			internalDate: sentDate,
 			sentDate,

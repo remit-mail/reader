@@ -32,7 +32,6 @@ export {
 	createPeopleDirectory,
 	type PeopleAdmin,
 	type PeopleConfig,
-	type PeopleDirectory,
 } from "./people.js";
 export {
 	type AuthFetchHandler,

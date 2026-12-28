@@ -54,7 +54,6 @@ describe("Empty Trash with the question first, as the app asks it", () => {
 					email: "person@example.com",
 				}),
 				operator: async () => false,
-				peopleDirectory: async () => null,
 				connectedApps: async () => null,
 			},
 			"test",

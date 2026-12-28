@@ -44,7 +44,6 @@ describe("finding the row of a sighted mail", () => {
 			threadId: messageId,
 			messageId,
 			mailboxId,
-			uid,
 			messageIdHeader: `<${messageId}@example.com>`,
 			fromEmail: "sender@example.com",
 			subject: "Hello",

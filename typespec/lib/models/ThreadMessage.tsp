@@ -5,7 +5,6 @@ import "typespec-electrodb-emitter";
 import "../enums/MessageCategory.tsp";
 import "../enums/MessageMutation.tsp";
 import "../enums/MessageStatus.tsp";
-import "../enums/MessageSyncStatus.tsp";
 import "../enums/SenderTrust.tsp";
 import "../enums/StarColor.tsp";
 import "../scalars/string.tsp";
@@ -154,11 +153,6 @@ model ThreadMessage {
   @visibility(Lifecycle.Read)
   mailboxId: UUID;
 
-  @doc("IMAP UID within mailbox")
-  @visibility(Lifecycle.Read)
-  @minValue(1)
-  uid: int64;
-
   @doc("RFC 2822 Message-ID header value (without angle brackets)")
   @visibility(Lifecycle.Read)
   messageIdHeader?: string;
@@ -277,9 +271,6 @@ model ThreadMessageResponse {
 
   @doc("What waits for the mail server, from the underlying Message: `moving` or `deleting` when it still has to make a move or an erase, and `active` when nothing waits.")
   status: MessageStatus;
-
-  @doc("Always `pending`. It stays for apps that show `abandonedMutation` only while this is not `synced`.")
-  syncStatus: MessageSyncStatus;
 
   @doc("Which change of the mail was not made, from the underlying Message. The mail is listed where the mail server has it.")
   abandonedMutation: MessageMutation;

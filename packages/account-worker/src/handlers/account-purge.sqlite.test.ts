@@ -167,7 +167,6 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 			threadId: `thread-${accountId}-${uid}`,
 			messageId: await storeMessage(accountId, mailboxId, uid),
 			mailboxId,
-			uid,
 			referenceOrder: 0,
 			internalDate: uid,
 			sentDate: uid,

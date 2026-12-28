@@ -8,6 +8,7 @@ const RESULT: SchedulerTickResult = {
 	scanned: 0,
 	enqueued: 0,
 	skipped: 0,
+	emptying: 0,
 	swept: 0,
 	sweepFailed: 0,
 	notErased: 0,
