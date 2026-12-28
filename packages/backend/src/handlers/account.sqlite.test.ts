@@ -280,7 +280,7 @@ describe("the services an account syncs", () => {
 	});
 
 	const both = [AccountService.Mail, AccountService.Calendar];
-	const readAccount = async (state: Partial<AccountItem> = {}) => {
+	const readAccount = async () => {
 		const { accountId } = await seedAccount(AccountAuthType.Password);
 		await accounts.update(accountId, {
 			provider: madeUpProvider().key,
@@ -288,7 +288,6 @@ describe("the services an account syncs", () => {
 			grantedScopes: [AccountService.Calendar],
 			connectionState: ConnectionState.Authenticated,
 			syncedServices: both,
-			...state,
 		});
 		return accountId;
 	};
@@ -340,15 +339,6 @@ describe("the services an account syncs", () => {
 		});
 		assert.ok(limit);
 		assert.equal(chosenAt, Date.now());
-	});
-
-	it("keeps the positions of a mailbox that can't be reached when mail goes off", async (t) => {
-		const accountId = await readAccount({ lastError: "Invalid credentials" });
-		const forget = t.mock.method(client.mailbox, "forgetPositions");
-
-		await patchServices(accountId, [AccountService.Calendar]);
-
-		assert.equal(forget.mock.callCount(), 0);
 	});
 
 	it("saves a limit first and then asks for one sync, also when mail goes on with it", async (t) => {

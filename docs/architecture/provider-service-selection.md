@@ -21,10 +21,10 @@ The mail list, the unified inbox and search read their accounts through `listMai
 An account that stops syncing mail lets go of Remit's copy of it, and the mail server keeps everything. The switch puts the position of every folder back to never read (`forgetPositions`). That is what marks a folder to empty, so no job, column or timer is added for it:
 
 - `SYNC_MAILBOXES` asks for one `SYNC_MESSAGES` per folder that is at that position and holds mail, and that job calls `letGoOfMail` instead of reading. Both ask the mail server first, and without an answer no mail goes.
-- The scheduler tick asks again as long as there is such a folder, so a job that got lost and a mail whose change still waited are covered.
+- The scheduler tick asks again as long as there is such a folder and Remit can reach the mailbox, so a job that got lost and a mail whose change still waited are covered.
 - Folder rows stay, and so do folder roles, rules, labels and answers to invitations. When mail is on again, the ordinary round reads the folders from their newest mail down, and each mail gets the id that it had. Mail from before the switch counts as old mail: no rule, spam check or sender count acts on it.
 
-A mailbox that Remit can't reach keeps its copy, hidden, because it can be the only one (`isMailboxReachable`). So does an account whose mail was off before this existed, until somebody switches mail on and off again.
+A mailbox that Remit can't reach keeps its copy, hidden, because it can be the only one (`isMailboxReachable`). That also holds halfway: once a job that empties a folder has stored a `lastError`, nothing asks again and the rest stays. So does the copy of an account whose mail was off before this existed. Both go when somebody switches mail on and off again.
 
 Apart from that the mail sync worker skips an account without `Mail`. The send path refuses one with `mail_sync_off`, naming the toggle rather than the SMTP configuration.
 
