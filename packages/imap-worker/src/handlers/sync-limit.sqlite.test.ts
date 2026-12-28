@@ -39,7 +39,12 @@ const smallBatches = (w: World, client = w.client): ProcessContext => {
 	const ctx = w.ctx({ client });
 	return {
 		...ctx,
-		config: { ...ctx.config, bodyBatchSize: 2, headerBatchSize: 3 },
+		config: {
+			...ctx.config,
+			bodyBatchSize: 2,
+			bodyProcessConcurrency: 1,
+			headerBatchSize: 3,
+		},
 	};
 };
 
