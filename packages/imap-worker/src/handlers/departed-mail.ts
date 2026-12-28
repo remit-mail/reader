@@ -15,6 +15,7 @@ import {
 	isFolderMutationInFlight,
 	isReadToTheEnd,
 	mailFinderFor,
+	readSyncChoice,
 } from "@remit/mailbox-service";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
@@ -45,6 +46,10 @@ export interface Round {
  * folder waits behind the inbox and Junk, where the filters or the spam check can
  * move a mail that comes in as new. So a mail that another program moved there takes
  * its row along instead, and Remit moves nothing.
+ *
+ * With a limit on how old the mail is, the server is still asked for all mail, so an
+ * older mail never looks like one that left. An older mail whose row has no UID can't be
+ * looked for, because no round reads it, so its row stays.
  */
 export const removeDeparted = async (
 	round: Round,
@@ -57,6 +62,7 @@ export const removeDeparted = async (
 	const batchSize = ctx.config.headerBatchSize;
 	const folder = await mailboxService.get(accountId, mailboxId);
 	if (isCursorRebuildNeeded(folder.cursorState)) return;
+	const { limit } = await readSyncChoice(ctx.client.accountSetting, account);
 
 	const stored = await storedUidsOf(ctx, mailboxId);
 	const guarded = guardConnectionCursor(
@@ -85,10 +91,13 @@ export const removeDeparted = async (
 	const unlisted = stored
 		.filter((uid) => !listed.has(uid) && (uid > 0 || isAllRead))
 		.reverse();
-	const rows = await messageService.listActivePlacements(
+	const placed = await messageService.listActivePlacements(
 		mailboxId,
 		unlisted.slice(0, 2 * batchSize),
 		2 * batchSize,
+	);
+	const rows = placed.filter(
+		({ uid, internalDate }) => uid > 0 || internalDate >= (limit?.from ?? 0),
 	);
 	const isUidShared = rows.some(
 		({ uid }, at) => uid > 0 && uid === rows[at - 1]?.uid,
@@ -110,17 +119,21 @@ export const removeDeparted = async (
 
 	// A server can show only the newest mails of a folder, and more of them later. So
 	// what it shows below the lowest UID of today is mail that is still to be read.
+	// With a limit that is only the mail within it.
 	const { lastSyncUid, highWaterMarkUid } = folder;
-	const lowest = [...listed].reduce(
+	const wanted = limit
+		? await guarded.search([["SINCE", limit.askSince]])
+		: [...listed];
+	const lowest = wanted.reduce(
 		(low, uid) => Math.min(low, uid),
-		listed.size > 0 ? Number.POSITIVE_INFINITY : highWaterMarkUid + 1,
+		wanted.length > 0 ? Number.POSITIVE_INFINITY : highWaterMarkUid + 1,
 	);
 	// A folder without a change counter reads that in every round.
 	const isOlderToRead = lowest < lastSyncUid && folder.highestModseq !== "0";
 	if (isOlderToRead) {
 		await mailboxService.update(accountId, mailboxId, { highestModseq: "0" });
 	} else if (highWaterMarkUid > 0 && lowest > lastSyncUid) {
-		await mailboxService.update(accountId, mailboxId, { lastSyncUid: lowest });
+		await mailboxService.savePosition(folder, { lastSyncUid: lowest });
 	}
 
 	if (gone.length > 0) await removeRows(round, folder, gone);

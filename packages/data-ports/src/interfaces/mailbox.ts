@@ -38,6 +38,22 @@ export interface IMailboxRepository {
 	 */
 	stampUnchanged(seen: MailboxItem, at: number): Promise<void>;
 	/**
+	 * Write how far a sync round read a folder, as one conditional write. It writes
+	 * nothing once another round or {@link readAgain} moved the folder on since `seen`,
+	 * because the position of this round is old then. A {@link stampUnchanged} in
+	 * between moved nothing.
+	 *
+	 * @returns Whether it was written
+	 */
+	savePosition(seen: MailboxItem, input: UpdateMailboxInput): Promise<boolean>;
+	/**
+	 * Have message sync read every folder of the account again. A round that runs
+	 * meanwhile can't undo it, because its {@link savePosition} writes nothing then.
+	 * `NewestDown` starts each folder again at its newest mail, and `News` leaves it
+	 * where it is. Rows that are there stay as they are.
+	 */
+	readAgain(accountId: string, from: "NewestDown" | "News"): Promise<void>;
+	/**
 	 * Move `initialSyncCompletedAt` of these folders up to `at`, as one conditional
 	 * write, for a sync round that counts them as done from its start. A folder
 	 * whose message sync has not finished keeps its own stamp. `updatedAt` stays as

@@ -195,7 +195,8 @@ const readBodyThroughClient = async (
 			fullPath: "INBOX",
 			uidValidity: 1,
 			placement: "inbox",
-			createdAt: 0,
+			// Later than the mail, so only the filters run, not the spam check or classifier.
+			createdAt: 3_000,
 		},
 		async () => connection,
 	);

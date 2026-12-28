@@ -23,6 +23,7 @@ import {
 	openStoredPart,
 	type PartFilter,
 	readStoredParts,
+	readSyncChoice,
 	resolveFolderPlacement,
 	type StoredParts,
 	withoutPictures,
@@ -77,6 +78,12 @@ export const backfillMessageBody = async (
 			accountId,
 			mailboxId,
 		),
+		readAgainFrom: (
+			await readSyncChoice(client.accountSetting, {
+				accountConfigId,
+				accountId,
+			})
+		).chosenAt,
 	};
 	const scope = await client.createConnectionScope(accountId);
 	const connection = guardConnectionCursor(

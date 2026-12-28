@@ -92,6 +92,45 @@ const transitionSet = (
 const touchedAt = (now: number): SQL =>
 	sql`CASE WHEN ${mailboxTable.syncStatus} IN ('pending', 'deleting') THEN ${mailboxTable.updatedAt} ELSE ${now} END`;
 
+/** The columns that a write of these fields changes. */
+const columnsOf = (
+	input: UpdateMailboxInput,
+): Partial<typeof mailboxTable.$inferInsert> => {
+	const updates: Partial<typeof mailboxTable.$inferInsert> = {};
+
+	if (input.namespaceType !== undefined)
+		updates.namespaceType = input.namespaceType;
+	if (input.namespacePrefix !== undefined)
+		updates.namespacePrefix = input.namespacePrefix;
+	if (input.hierarchyDelimiter !== undefined)
+		updates.hierarchyDelimiter = input.hierarchyDelimiter;
+	if (input.fullPath !== undefined) updates.fullPath = input.fullPath;
+	if (input.uidValidity !== undefined) updates.uidValidity = input.uidValidity;
+	if (input.uidNext !== undefined) updates.uidNext = input.uidNext;
+	if (input.highestModseq !== undefined)
+		updates.highestModseq = input.highestModseq;
+	if (input.messageCount !== undefined)
+		updates.messageCount = input.messageCount;
+	if (input.unseenCount !== undefined) updates.unseenCount = input.unseenCount;
+	if (input.deletedCount !== undefined)
+		updates.deletedCount = input.deletedCount;
+	if (input.totalSize !== undefined) updates.totalSize = input.totalSize;
+	if (input.lastSyncUid !== undefined) updates.lastSyncUid = input.lastSyncUid;
+	if (input.highWaterMarkUid !== undefined)
+		updates.highWaterMarkUid = input.highWaterMarkUid;
+	if (input.lastMessageSyncAt !== undefined)
+		updates.lastMessageSyncAt = input.lastMessageSyncAt;
+	if (input.initialSyncCompletedAt !== undefined)
+		updates.initialSyncCompletedAt = input.initialSyncCompletedAt;
+	if (input.parentMailboxId !== undefined)
+		updates.parentMailboxId = input.parentMailboxId;
+	if (input.cursorState !== undefined) updates.cursorState = input.cursorState;
+	if (input.specialUse !== undefined) updates.specialUse = input.specialUse;
+	if (input.statusRefused !== undefined)
+		updates.statusRefused = input.statusRefused;
+	return updates;
+};
+
 export function rowToMailbox(
 	row: typeof mailboxTable.$inferSelect,
 ): MailboxItem {
@@ -225,43 +264,7 @@ export class MailboxRepo implements IMailboxRepository {
 		input: UpdateMailboxInput,
 		remove?: (keyof UpdateMailboxInput)[],
 	): Promise<MailboxItem> {
-		const updates: Partial<typeof mailboxTable.$inferInsert> = {};
-
-		if (input.namespaceType !== undefined)
-			updates.namespaceType = input.namespaceType;
-		if (input.namespacePrefix !== undefined)
-			updates.namespacePrefix = input.namespacePrefix;
-		if (input.hierarchyDelimiter !== undefined)
-			updates.hierarchyDelimiter = input.hierarchyDelimiter;
-		if (input.fullPath !== undefined) updates.fullPath = input.fullPath;
-		if (input.uidValidity !== undefined)
-			updates.uidValidity = input.uidValidity;
-		if (input.uidNext !== undefined) updates.uidNext = input.uidNext;
-		if (input.highestModseq !== undefined)
-			updates.highestModseq = input.highestModseq;
-		if (input.messageCount !== undefined)
-			updates.messageCount = input.messageCount;
-		if (input.unseenCount !== undefined)
-			updates.unseenCount = input.unseenCount;
-		if (input.deletedCount !== undefined)
-			updates.deletedCount = input.deletedCount;
-		if (input.totalSize !== undefined) updates.totalSize = input.totalSize;
-		if (input.lastSyncUid !== undefined)
-			updates.lastSyncUid = input.lastSyncUid;
-		if (input.highWaterMarkUid !== undefined)
-			updates.highWaterMarkUid = input.highWaterMarkUid;
-		if (input.lastMessageSyncAt !== undefined)
-			updates.lastMessageSyncAt = input.lastMessageSyncAt;
-		if (input.initialSyncCompletedAt !== undefined)
-			updates.initialSyncCompletedAt = input.initialSyncCompletedAt;
-		if (input.parentMailboxId !== undefined)
-			updates.parentMailboxId = input.parentMailboxId;
-		if (input.cursorState !== undefined)
-			updates.cursorState = input.cursorState;
-		if (input.specialUse !== undefined) updates.specialUse = input.specialUse;
-		if (input.statusRefused !== undefined)
-			updates.statusRefused = input.statusRefused;
-
+		const updates = columnsOf(input);
 		if (remove) {
 			for (const field of remove) {
 				if (field === "specialUse") updates.specialUse = null;
@@ -300,6 +303,53 @@ export class MailboxRepo implements IMailboxRepository {
 					eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
 				),
 			);
+	}
+
+	async savePosition(
+		seen: MailboxItem,
+		input: UpdateMailboxInput,
+	): Promise<boolean> {
+		const saved = await this.db
+			.update(mailboxTable)
+			.set({ ...columnsOf(input), updatedAt: touchedAt(Date.now()) })
+			.where(
+				and(
+					eq(mailboxTable.accountId, seen.accountId),
+					eq(mailboxTable.mailboxId, seen.mailboxId),
+					or(
+						eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
+						// What `stampUnchanged` leaves, and it moves no position.
+						eq(
+							mailboxTable.lastMessageSyncAt,
+							mailboxTable.initialSyncCompletedAt,
+						),
+					),
+					isFolderHere,
+				),
+			)
+			.returning({ mailboxId: mailboxTable.mailboxId });
+		return saved.length > 0;
+	}
+
+	async readAgain(
+		accountId: string,
+		from: "NewestDown" | "News",
+	): Promise<void> {
+		const { highWaterMarkUid } = mailboxTable;
+		await this.db
+			.update(mailboxTable)
+			.set({
+				uidNext: 1,
+				lastMessageSyncAt: Date.now(),
+				...(from === "NewestDown"
+					? {
+							// A folder that was never read has no newest mail to start at.
+							lastSyncUid: sql`CASE WHEN ${highWaterMarkUid} = 0 THEN 0 ELSE ${highWaterMarkUid} + 1 END`,
+							highestModseq: "0",
+						}
+					: {}),
+			})
+			.where(and(eq(mailboxTable.accountId, accountId), isFolderHere));
 	}
 
 	async stampCounted(

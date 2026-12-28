@@ -416,6 +416,15 @@ export class AccountRemovedError extends NotFoundError {
 }
 
 /**
+ * The person removed the account or switched its mail off while a sync of it ran.
+ * The sync ends there, and it is no failure.
+ */
+export const isSyncStopped = (
+	error: unknown,
+): error is AccountRemovedError | MailSyncOffError =>
+	error instanceof AccountRemovedError || error instanceof MailSyncOffError;
+
+/**
  * The holder of a mailbox lock renewed after its lease lapsed and another
  * holder took the lock, so it must stop before it writes beside that holder.
  */

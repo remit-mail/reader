@@ -19,7 +19,7 @@
 		"build": "npm run test:typecheck"
 	},
 	"dependencies": {
-		"@remit/logger": "*",
+		"@remit/logger": ">=0.0.0",
 		"@types/aws-lambda": "^8.10.162",
 		"prom-client": "^15.1.3"
 	},

@@ -8,6 +8,7 @@ import {
 	MoveBrokenOffError,
 	type MovedMail,
 	moveMails,
+	sendWaitingMoves,
 } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { EraseMailEvent, MoveMailEvent } from "../events.js";
@@ -559,6 +560,28 @@ describe("a change whose job was lost", () => {
 		assert.equal(await s.place(m), "Trash/1 listed in Trash");
 		assert.equal(await s.notMade(m), "delete");
 		assert.deepEqual(s.jobs(), []);
+	});
+
+	it("keeps an erase waiting while a bulk job sends its moves again", async () => {
+		const s = await setup();
+		const erased = await s.w.message(s.trash);
+		const moved = await s.w.message(s.inbox);
+		await s.erase(s.trash, erased);
+		await s.move(moved, s.projects);
+		s.jobs();
+		const { message, mailbox } = s.w.client;
+		await sendWaitingMoves(
+			{ message, mailbox, queue: s.w.queue.fifo } as Parameters<
+				typeof sendWaitingMoves
+			>[0],
+			s.w.account.accountId,
+			[s.trash.mailboxId, s.inbox.mailboxId],
+		);
+		assert.equal(await s.place(erased), "Trash/1 listed in nothing");
+		assert.deepEqual(
+			s.jobs().map(({ type }) => type),
+			["MOVE_MAIL"],
+		);
 	});
 
 	it("is found by the scheduler after an hour, also in a folder that is gone", async () => {

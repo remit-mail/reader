@@ -17,6 +17,7 @@ import type {
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
 } from "../events.js";
+import { processEvent } from "../processor.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
@@ -265,7 +266,7 @@ describe("mailbox discovery round identity", () => {
 		);
 	});
 
-	it("records the event timestamp when discovery fails before the discovering phase", async (t) => {
+	it("says error only once a second try failed as well", async (t) => {
 		const store = await openStore();
 		t.after(store.close);
 		const world = await store.world();
@@ -279,7 +280,19 @@ describe("mailbox discovery round identity", () => {
 			disconnect: async () => {},
 		}));
 
-		await assert.rejects(syncMailboxes(event, world.ctx({ pool })), error);
+		const tryNumber = (receiveCount: number) =>
+			processEvent(event, world.ctx({ pool }), receiveCount, async () => 4);
+
+		await assert.rejects(tryNumber(1), error);
+
+		const { syncPhase, syncRequestedAt, lastError } = world.account;
+		assert.partialDeepStrictEqual(await world.client.account.get(accountId), {
+			syncPhase,
+			syncRequestedAt,
+			lastError,
+		});
+
+		await assert.rejects(tryNumber(2), error);
 
 		const stored = await world.client.account.get(accountId);
 		assert.equal(stored.syncPhase, SyncPhase.error);
@@ -812,16 +825,25 @@ describe("mail that stayed without its text", () => {
 		return row;
 	};
 
+	/** Runs the jobs for old mail, each of which asks for the next one. */
+	const runAll = async (world: World, jobs: SyncMessageBodyEvent[]) => {
+		const ran: SyncMessageBodyEvent[] = [];
+		for (let next = jobs; next.length > 0; next = askedFor(world)) {
+			for (const job of next) await syncMessageBody(job, world.ctx(), 1);
+			ran.push(...next);
+		}
+		return ran;
+	};
+
 	it("gets it later, where it is, in a round that finds nothing new", async (t) => {
 		const world = await settledWorld(t);
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-
-		assert.deepEqual(await round(world), []);
 		t.mock.timers.tick(DAY_MS + 1000);
+
 		const jobs = await round(world);
-		assert.equal(jobs.length, 3);
+		assert.equal(jobs.length, 1);
 		assert.deepEqual(await round(world), []);
-		for (const job of jobs) await syncMessageBody(job, world.ctx(), 1);
+		assert.equal((await runAll(world, jobs)).length, 3);
 
 		for (const path of ["INBOX", "Sent", "Archive"]) {
 			const row = await mailIn(world, path);
@@ -834,11 +856,11 @@ describe("mail that stayed without its text", () => {
 		assert.deepEqual(await round(world), []);
 	});
 
-	it("is asked for again a day later when that request got lost", async (t) => {
+	it("is asked for again in the next round when the queue refused that request", async (t) => {
 		const world = await settledWorld(t);
 		await makeWaitingFolders(world);
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-		t.mock.timers.tick(DAY_MS + 1000);
+		t.mock.timers.tick(2 * 60 * 60 * 1000);
 		world.queue.answer(async () => {
 			throw new Error("queue down");
 		});
@@ -846,12 +868,10 @@ describe("mail that stayed without its text", () => {
 		world.queue.answer(async () => {});
 		world.queue.sent.length = 0;
 
-		assert.deepEqual(await round(world), []);
-		t.mock.timers.tick(DAY_MS + 1000);
-		assert.equal((await round(world)).length, 3);
+		assert.equal((await runAll(world, await round(world))).length, 3);
 	});
 
-	it("is not asked for again when each delivery of that request died on it", async (t) => {
+	it("is left alone for a day when each delivery of that request died on it", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -872,9 +892,9 @@ describe("mail that stayed without its text", () => {
 				).catch(reject);
 			});
 
-		const jobs = await round(world);
-		assert.equal(jobs.length, 3);
-		for (const job of jobs) {
+		for (let folder = 0; folder < 3; folder++) {
+			const [job, ...others] = await round(world);
+			assert.deepEqual(others, []);
 			for (let count = 1; count <= attempts.body; count++) {
 				await dieOn(job, count);
 			}
@@ -882,13 +902,15 @@ describe("mail that stayed without its text", () => {
 				job.mailboxId,
 			);
 			assert.equal(warning.attempts, attempts.body);
+			t.mock.timers.tick(61 * 60 * 1000);
 		}
 
-		t.mock.timers.tick(30 * DAY_MS);
 		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS);
+		assert.equal((await round(world)).length, 1);
 	});
 
-	it("is asked for once more when every job for it failed, and not again when that fails too", async (t) => {
+	it("is asked for once a day while every job for it fails", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -940,11 +962,11 @@ describe("mail that stayed without its text", () => {
 		t.mock.timers.tick(120_000);
 		assert.deepEqual(await round(world), []);
 		t.mock.timers.tick(DAY_MS);
-		await failJobs(await round(world));
-
-		assert.deepEqual(await round(world), []);
-		t.mock.timers.tick(30 * DAY_MS);
-		assert.deepEqual(await round(world), []);
+		for (let day = 0; day < 3; day++) {
+			await failJobs(await round(world));
+			assert.deepEqual(await round(world), []);
+			t.mock.timers.tick(DAY_MS + 1000);
+		}
 	});
 
 	it("is asked for once when its move was given back and the mail is gone", async (t) => {

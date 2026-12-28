@@ -1,5 +1,4 @@
 import type { ConnectedApps } from "@remit/auth-service/connected-apps";
-import type { PeopleDirectory } from "@remit/auth-service/people";
 import type {
 	APIGatewayProxyEvent,
 	APIGatewayProxyResult,
@@ -8,7 +7,10 @@ import type {
 import type { Request as OpenAPIRequest } from "openapi-backend";
 import { getIdentityFromEvent } from "./auth.js";
 import type { ApiConfig } from "./config/api-config.js";
-import { identityFromSelfHostRequest } from "./jwt-auth.js";
+import {
+	type FindSessionPerson,
+	identityFromSelfHostRequest,
+} from "./jwt-auth.js";
 import { normalizeRequest } from "./request.js";
 import type { ServedApi } from "./serve.js";
 import type { RemitClient } from "./service/data-client.js";
@@ -18,8 +20,9 @@ import type { HandlerIdentity } from "./types.js";
 export interface ApiEventHandlerOptions<K extends QueueName> {
 	config: ApiConfig;
 	localIdentity: HandlerIdentity;
+	/** Who a session cookie belongs to. Only a self-hosted server asks. */
+	sessionPerson: FindSessionPerson;
 	client: () => Promise<RemitClient<K>>;
-	peopleDirectory: () => Promise<PeopleDirectory | null>;
 	connectedApps: () => Promise<ConnectedApps | null>;
 }
 
@@ -71,8 +74,8 @@ export const createApiEventHandler =
 		{
 			config,
 			localIdentity,
+			sessionPerson,
 			client,
-			peopleDirectory,
 			connectedApps,
 		}: ApiEventHandlerOptions<NoInfer<K>>,
 	): ApiEventHandler =>
@@ -84,10 +87,14 @@ export const createApiEventHandler =
 				client,
 				identity: async () =>
 					config.auth.mode === "BetterAuthJwt"
-						? identityFromSelfHostRequest(event, localIdentity)
+						? identityFromSelfHostRequest(event, {
+								localIdentity,
+								publicOrigin: config.publicOrigin,
+								sessionPerson,
+							})
 						: getIdentityFromEvent(event, localIdentity),
 				operator: async () => true,
-				peopleDirectory,
+				peopleDirectory: async () => null,
 				connectedApps,
 			},
 			context.awsRequestId,

@@ -264,15 +264,17 @@ describe("leaving a folder", () => {
 
 	for (const step of ["UID STORE", "UID EXPUNGE"]) {
 		it(`says so too when the server copied the mail and refuses ${step}`, async () => {
-			const { connection, state, folders } = await mailServer("UIDPLUS");
-			state.refuses = step;
+			for (const move of [
+				(c: ImapFlowConnection) => c.moveOut(ALL, "Other"),
+				(c: ImapFlowConnection) => c.moveMessages([1, 2, 3], "Other"),
+			]) {
+				const { connection, state, folders } = await mailServer("UIDPLUS");
+				state.refuses = step;
 
-			await assert.rejects(
-				connection.moveOut(ALL, "Other"),
-				MoveBrokenOffError,
-			);
+				await assert.rejects(move(connection), MoveBrokenOffError);
 
-			assert.deepEqual([...(folders.Other ?? [])], [1, 2, 3]);
+				assert.deepEqual([...(folders.Other ?? [])], [1, 2, 3]);
+			}
 		});
 	}
 

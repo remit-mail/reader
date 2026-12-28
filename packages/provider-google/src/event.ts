@@ -46,10 +46,6 @@ export interface GoogleEvent {
 	attendees?: GoogleGuest[];
 	/** Google left guests out of the list. */
 	attendeesOmitted?: boolean;
-	extendedProperties?: {
-		private?: Record<string, string>;
-		shared?: Record<string, string>;
-	};
 	hangoutLink?: string;
 	conferenceData?: {
 		entryPoints?: {

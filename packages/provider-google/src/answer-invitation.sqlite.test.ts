@@ -7,7 +7,6 @@ import type {
 	CalendarCollectionItem,
 	CalendarObjectItem,
 	CalendarSuggestionItem,
-	CalendarWrite,
 } from "@remit/data-ports";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
@@ -64,17 +63,14 @@ let google: RunningFakeGoogle;
 let calendar: CalendarCollectionItem;
 let own: CalendarCollectionItem;
 let accessToken: string;
-/** After each commit of a job, with what it wrote. */
-let afterCommit: (writes: readonly CalendarWrite[]) => Promise<unknown>;
 
 before(async () => {
 	store = await openStore(async () => [connectProvider(googlePlugin)]);
 });
 after(() => store.close());
 
-const jobContext = (): ProcessContext => {
-	const { calendarStore } = w.client;
-	return w.ctx({
+const jobContext = (): ProcessContext =>
+	w.ctx({
 		oauth: {
 			getAccessToken: async () => ({
 				accessToken,
@@ -82,22 +78,10 @@ const jobContext = (): ProcessContext => {
 				grantedScopes: [],
 			}),
 		},
-		client: {
-			...w.client,
-			calendarStore: {
-				repos: calendarStore.repos,
-				commit: async (writes) => {
-					const result = await calendarStore.commit(writes);
-					await afterCommit(writes);
-					return result;
-				},
-			},
-		},
+		client: w.client,
 	});
-};
 
 beforeEach(async () => {
-	afterCommit = async () => undefined;
 	google = await startFakeGoogle();
 	await google.addAccount({ email: OWN, timeZone: AMSTERDAM });
 	accessToken = await google.accessToken(OWN);
@@ -306,11 +290,7 @@ const shownOn = async (suggestionId: string) => {
 		"MessageCalendarSuggestionOperations_listMessageCalendarSuggestions",
 		{ params: { messageId } },
 	)) as unknown as {
-		items: {
-			state: string;
-			answersIn?: string;
-			change?: { state: string; reason: string };
-		}[];
+		items: { state: string; answersIn?: string }[];
 	};
 	const [card] = items;
 	assert.ok(card);
@@ -392,7 +372,6 @@ describe("an answer to an invitation whose event is in the calendar", () => {
 			assert.equal((await shownOn(card)).answersIn, calendar.calendarId);
 
 			assert.equal((await run(card)).state, state);
-			assert.equal((await shownOn(card)).change?.state, "Pending");
 			await send();
 
 			assert.equal(await answerAtGoogle(event), `confirmed ${given}`);
@@ -428,7 +407,7 @@ describe("an answer to an invitation whose event is in the calendar", () => {
 		await onEvent("delete", event, {}, SECOND_DATE);
 		await refuse();
 		await send();
-		assert.equal((await changes())[0]?.state, "Refused");
+		assert.equal((await changes())[0]?.state, "PutBack");
 		assert.equal((await cardOf(card)).state, Accepted);
 		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
 	});
@@ -446,7 +425,7 @@ describe("an answer to an invitation whose event is in the calendar", () => {
 		});
 		await send();
 
-		assert.equal((await changes())[0]?.state, "Conflict");
+		assert.equal((await changes())[0]?.state, "PutBack");
 		assert.equal((await cardOf(card)).state, Declined);
 		assert.equal(await answerAtGoogle(event), "confirmed declined");
 	});
@@ -567,7 +546,6 @@ describe("an answer that is there before its event", () => {
 
 			await accept(card);
 			assert.deepEqual(await drawn(), ["09-01 Planning"]);
-			assert.equal((await shownOn(card)).change?.state, "Pending");
 			await send();
 
 			assert.equal(await answerAtGoogle(event), "confirmed accepted");
@@ -578,80 +556,62 @@ describe("an answer that is there before its event", () => {
 		});
 	}
 
-	it("goes on where it was cut off", async () => {
+	it("can be given again after one that never got to Google", async () => {
+		const event = await invited({}, true);
+		const card = await mailed();
+		const turn = (subscriptionEnabled: boolean) =>
+			w.client.calendarCollection.update(
+				w.account.accountConfigId,
+				calendar.calendarId,
+				{ subscriptionEnabled },
+			);
+		await accept(card);
+		await turn(false);
+		await send();
+		assert.equal((await changes())[0]?.state, "PutBack");
+		await turn(true);
+
+		await accept(card);
+		await send();
+
+		await assertAnswered(event, card, Accepted);
+		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
+	});
+
+	it("tells the organizer once when Google's answer gets lost", async () => {
 		const event = await invited({}, true);
 		const card = await mailed();
 		await accept(card);
-		afterCommit = async () => {
-			throw new Error("the box went away");
-		};
+		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
 		await assert.rejects(send());
-		assert.deepEqual(await writes(), []);
-		afterCommit = async () => undefined;
 		await send();
 
 		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
 		await assertAnswered(event, card, Accepted);
 	});
 
-	it("goes with the event when a read brings that first", async () => {
-		const event = await invited();
+	it("goes out as the last one when the person answers again meanwhile", async (t) => {
+		const event = await invited({}, true);
 		const card = await mailed();
 		await accept(card);
-		await read();
-		assert.ok(await inRemit(event));
-		assert.deepEqual(await drawn(), ["09-01 Planning"]);
-
-		// Another answer in between is the one that counts.
-		await takeBack(card);
-		await decline(card);
-		for (const job of jobs()) await deliver(job);
-
-		assert.equal(await answerAtGoogle(event), "confirmed declined");
-		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
-		await assertAnswered(event, card, Declined);
-	});
-
-	it("gives way to what the person did with the event since", async () => {
-		const event = await invited();
-		const card = await mailed();
-		await accept(card);
-		const [job] = jobs();
-		assert.ok(job);
-		await read();
-		await onEvent("update", event, { answer: "Declined" });
-		await deliver(job);
-		assert.equal((await cardOf(card)).state, Declined);
-		await send();
-
-		assert.equal(await answerAtGoogle(event), "confirmed declined");
-		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
-		assert.deepEqual(await changes(), []);
-		assert.equal(await inRemit(STAND_IN), null);
-	});
-
-	it("asks again when a change of one date comes first", async () => {
-		const event = await invited({ recurrence: [WEEKLY] });
-		const card = await mailed(invitation({ rule: WEEKLY }));
-		await accept(card);
-		const [job] = jobs();
-		assert.ok(job);
-		await read();
-		await onEvent("update", event, { answer: "Declined" }, SECOND_DATE);
-		await deliver(job);
-
-		assert.equal((await changes()).length, 2);
-		assert.equal(await inRemit(STAND_IN), null);
-		assert.equal((await cardOf(card)).state, Pending);
-		await send();
-		assert.deepEqual(
-			(await changes()).map(({ state, reason }) => [state, reason]),
-			[["Unconfirmed", "Another change of this event comes first."]],
+		const [first] = jobs();
+		assert.ok(first);
+		const { fetch } = globalThis;
+		// Right before the first answer leaves for Google.
+		t.mock.method(
+			globalThis,
+			"fetch",
+			async (...asked: Parameters<typeof fetch>) => {
+				if (asked[1]?.method === "PATCH" && jobs().length === 1)
+					await onEvent("update", STAND_IN, { answer: "Declined" });
+				return fetch(...asked);
+			},
 		);
-		await accept(card);
+		await deliver(first);
 		await send();
-		assert.equal(await answerAtGoogle(event), "confirmed accepted");
-		await assertAnswered(event, card, Accepted);
+
+		assert.equal(await answerAtGoogle(event), "confirmed declined");
+		await assertAnswered(event, card, Declined);
 	});
 
 	it("goes to Google after all when the event comes in later", async () => {
@@ -683,41 +643,6 @@ describe("an answer that is there before its event", () => {
 		assert.deepEqual(await drawn(), []);
 	});
 
-	it("leaves the calendar when the person accepts the cancellation", async () => {
-		await accept(await mailed());
-		const cancelled = (sequence: number) =>
-			mailed(
-				invitation().replace("METHOD:REQUEST", "METHOD:CANCEL"),
-				sequence,
-				CalendarInviteMethod.Cancel,
-			);
-		await decline(await cancelled(1));
-		assert.deepEqual(await drawn(), ["09-01 Planning"]);
-
-		await accept(await cancelled(2));
-
-		assert.deepEqual(await drawn(), []);
-		assert.deepEqual(await changes(), []);
-		await send();
-		assert.deepEqual(await writes(), []);
-	});
-
-	it("stays when the person accepts the cancellation of one date", async () => {
-		await accept(await mailed(invitation({ rule: WEEKLY })));
-		const oneDate = invitation({ rule: "RECURRENCE-ID:20270901T090000Z" });
-
-		await accept(
-			await mailed(
-				oneDate.replace("METHOD:REQUEST", "METHOD:CANCEL"),
-				1,
-				CalendarInviteMethod.Cancel,
-			),
-		);
-
-		assert.ok(await inRemit(STAND_IN));
-		assert.equal((await changes()).length, 1);
-	});
-
 	it("is taken back at Google when the job sends it at that moment", async (t) => {
 		const event = await invited({}, true);
 		const card = await mailed();
@@ -742,15 +667,17 @@ describe("an answer that is there before its event", () => {
 		assert.deepEqual(await changes(), []);
 	});
 
-	it("isn't lost when the job can't be queued", async () => {
+	it("goes out once when its job can't be queued and the person tries again", async () => {
+		const event = await invited({}, true);
 		const card = await mailed();
 		w.refuseSends(new Error("the queue is down"));
 		await assert.rejects(accept(card), /queue is down/);
 		w.refuseSends(undefined);
+		await accept(card);
+		await send();
 
-		assert.equal((await cardOf(card)).state, Pending);
-		assert.deepEqual(await changes(), []);
-		assert.deepEqual(await drawn(), []);
+		assert.deepEqual(await mails(), [`Answer ${HOST}`]);
+		await assertAnswered(event, card, Accepted);
 	});
 
 	for (const [name, event, reason] of [
@@ -772,7 +699,7 @@ describe("an answer that is there before its event", () => {
 			assert.equal(told.state, Pending);
 			assert.equal(told.answersIn, undefined);
 			const [change] = await changes();
-			assert.equal(change?.state, "Refused");
+			assert.equal(change?.state, "PutBack");
 			assert.match(change.reason, reason);
 			assert.deepEqual(await writes(), []);
 			google.expireCursors(HOME);

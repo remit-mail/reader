@@ -828,7 +828,7 @@ describe("the update", () => {
 		await syncFolders(w);
 		assert.ok(await w.row(message.messageId), "nothing is due");
 
-		store.runMailMigration("20261227090032_read_every_folder_once");
+		store.runMigration("mail", "20261227090032_read_every_folder_once");
 		await syncFolders(w);
 
 		assert.equal(await w.row(message.messageId), undefined);

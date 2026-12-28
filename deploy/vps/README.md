@@ -196,7 +196,7 @@ until it is set.
 `export REMIT_DIR=$PWD`.
 
 The two secrets the stack cannot run without are `BETTER_AUTH_SECRET` (signs the
-identity JWTs) and `FAKE_KMS_DATAKEY` (encrypts stored IMAP credentials).
+session cookies) and `FAKE_KMS_DATAKEY` (encrypts stored IMAP credentials).
 Generate each with `openssl rand -hex 32`. `migrate` is a one-shot that runs
 before every app service and applies the schema; confirm it succeeds before
 signing in at the address you set as `PUBLIC_ORIGIN`.
@@ -206,7 +206,7 @@ signing in at the address you set as `PUBLIC_ORIGIN`.
 | Service | Image | Role |
 |---|---|---|
 | `caddy` | `caddy:2-alpine` | The edge: reverse proxy and TLS termination. Publishes the only host ports, 80 and 443 (443 is bound in every mode but serves traffic only in the TLS modes). See [TLS](#tls). |
-| `apisix` | `ghcr.io/remit-mail/reader/apisix` | Edge JWT gate, with the generated route table baked in. |
+| `apisix` | `ghcr.io/remit-mail/reader/apisix` | Gateway in front of the backend, with the generated route table baked in. |
 | `web` | `ghcr.io/remit-mail/reader/web` | Static server for the built web client. |
 | `backend` | `ghcr.io/remit-mail/reader/backend` | The API. Also the image the `migrate` and `volume-init` one-shots run. |
 | `imap-worker`, `smtp-worker`, `account-worker` | `ghcr.io/remit-mail/reader/*` | Queue pollers: sync mail, push flag and folder changes back, and send outgoing mail. |
@@ -468,6 +468,12 @@ in order:
     Caddy files and the previous tag are restored, the gate runs again, and the
     outcome is `rolledBack`, or `rollbackFailed`.
 
+After an update that worked, only the images of the running release and of the one
+before it stay. Images of other programs stay too, and so does an image that a
+container uses or whose tag isn't a release. A second deployment on the same server
+runs the same images, so while there is one, no image is removed. An update that
+fails or goes back removes none.
+
 `remit status` reports the running version, the last check and the last run's
 outcome.
 
@@ -631,18 +637,16 @@ rootless Podman refuses to bind ports below that threshold by default.
 ## Backups
 
 A `backup` sidecar is in the compose file behind `profiles: ["backup"]`, off by
-default. Turn it on from the install directory:
-
-```bash
-docker compose -f docker-compose.sqlite.yml --env-file .env --profile backup up -d
-```
+default. To turn it on, add `backup` to `COMPOSE_PROFILES` in `.env`, fill in
+`BACKUP_AGE_RECIPIENT` and `BACKUP_RCLONE_REMOTE`, and run `remit restart`. It
+then comes back after every `remit down` and `remit restart`.
 
 It runs `VACUUM INTO` on each distinct app and mail database file nightly
 (`remit.db` once, on a self-host), encrypts the snapshots with `age`, and
 ships them to an S3-compatible bucket via `rclone`. Retention defaults to 30
 days. Message bodies re-sync from IMAP after a restore and the search index
-rebuilds from the mail database, so neither is backed up on its own. Restore is
-putting the files back on the `sqlite_data` volume and starting the stack.
+rebuilds from the mail database, so neither is backed up on its own. Every step
+of a restore is in [the manual](https://remit.email/reader/operations/backup/).
 
 See the Backups section in `remit.env.template` for the variables
 (`BACKUP_AGE_RECIPIENT`, `BACKUP_RCLONE_REMOTE`, and the `RCLONE_CONFIG_*` vars

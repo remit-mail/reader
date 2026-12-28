@@ -455,18 +455,19 @@ describe("body sync with a saved classification provider", () => {
 		assert.equal(world.provider.requests.length, 0);
 	});
 
-	it("skips mail from an account that has not finished its first sync", async () => {
+	it("skips what a folder held when its first sync began, and classifies what comes in meanwhile", async () => {
 		await world.store.mailbox.update(
 			world.account.accountId,
 			world.inbox.mailboxId,
 			{ initialSyncCompletedAt: 0 },
 		);
 		await saveProvider();
-		const messageId = await arrive(COLLEAGUE);
+		const before = new Date(world.inbox.createdAt - 1000);
 
-		await sync(bodySync(), [messageId]);
-
+		await sync(bodySync(), [await arrive(COLLEAGUE, before)]);
 		assert.equal(world.provider.requests.length, 0);
+		await sync(bodySync(), [await arrive(SHOP)]);
+		assert.equal(world.provider.requests.length, 1);
 	});
 
 	for (const broken of BROKEN_SETTINGS) {

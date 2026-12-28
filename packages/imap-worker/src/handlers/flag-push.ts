@@ -4,6 +4,7 @@ import {
 	guardConnectionCursor,
 	MailboxCursorPausedError,
 	MailLeftFolderError,
+	RefusedForNowError,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -71,7 +72,12 @@ export const handleFlagPush = async (
 		},
 	).catch((error: unknown) => {
 		if (!isAnswer(error)) {
-			if (receiveCount < config.attempts.flagPush) throw error;
+			if (
+				error instanceof RefusedForNowError ||
+				receiveCount < config.attempts.flagPush
+			) {
+				throw error;
+			}
 			metrics.imapFailure("FLAG_PUSH_EXHAUSTED", "other", 1);
 		}
 		log.warn(

@@ -144,8 +144,8 @@ const intEnv = (name: string, fallback: number): number => {
 /**
  * Build a better-auth instance bound to the self-host database file.
  *
- * RS256 is deliberate: the edge tier (APISIX, or the dev-server verifier)
- * follows JWKS key rotation offline, so signing must be asymmetric. The JWKS is
+ * RS256 is deliberate: the backend's verifier follows JWKS key rotation and
+ * holds no signing key, so signing must be asymmetric. The JWKS is
  * published at `${baseURL}/api/auth/jwks` and tokens are minted at
  * `${baseURL}/api/auth/token`.
  */

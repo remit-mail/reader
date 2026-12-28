@@ -7,6 +7,7 @@ import {
 	type IImapConnection,
 	isStoredMailAt,
 	MailboxCursorPausedError,
+	RefusedForNowError,
 	recognisedUids,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -57,6 +58,11 @@ export const handleEraseMail = async (
 			).finally(() => scope.release());
 		},
 	).catch(async (error: unknown) => {
+		if (error instanceof RefusedForNowError) {
+			const hidden = await client.message.listHidden(mailboxId);
+			await client.message.keepWaiting(hidden.map((place) => place.messageId));
+			throw error;
+		}
 		const isAnswer =
 			error instanceof ExpungeRefusedError ||
 			error instanceof MailboxCursorPausedError;

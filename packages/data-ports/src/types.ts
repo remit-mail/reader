@@ -96,6 +96,8 @@ export interface AccountMail {
 	mailboxPath: string;
 	uidValidity: number;
 	uid: number;
+	/** When the mail server got it. */
+	internalDate: number;
 	status: MessageItem["status"];
 	/** Where its text is. Mails that are copies of each other share one text. */
 	bodyStorageKey?: string;
@@ -113,6 +115,8 @@ export interface MailWithoutText {
 	mailboxId: string;
 	uidValidity: number;
 	uid: number;
+	/** When its row was made. */
+	createdAt: number;
 }
 
 /**
@@ -541,7 +545,7 @@ export interface ServerFlagsWrite {
 /** Where a row stands, and nothing about its mail. */
 export type RowPlacement = Pick<
 	MessageItem,
-	"messageId" | "mailboxId" | "uid" | "abandonedMutation"
+	"messageId" | "mailboxId" | "uid" | "internalDate" | "abandonedMutation"
 > & {
 	/** The folder that lists the mail, see {@link MailPlace}. */
 	listedIn: string | null;

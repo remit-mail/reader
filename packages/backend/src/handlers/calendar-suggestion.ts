@@ -7,7 +7,7 @@ import {
 	acceptCalendarSuggestion,
 	answersOvertakenBy,
 	correctCalendarSuggestion,
-	isConnected,
+	kindOf,
 	planReopen,
 	SUGGESTION_STATE_OF_ANSWER,
 } from "@remit/calendar-service";
@@ -25,7 +25,6 @@ import { base36uuid } from "@remit/data-ports/id";
 import {
 	CalendarInviteAnswer,
 	CalendarInviteMethod,
-	CalendarSource,
 	CalendarSuggestionState,
 	FilterClauseField,
 	FilterMatchOperator,
@@ -39,7 +38,6 @@ import {
 	answerConnected,
 	answerPlaces,
 	type ConnectedEvent,
-	removeWaiting,
 } from "../service/invitation-answer.js";
 import type {
 	CalendarSuggestionActionOperationIds,
@@ -53,7 +51,6 @@ import {
 	answerRefusal,
 	decidingAgain,
 	pickEventUpdate,
-	toChangeResponse,
 } from "./calendar-event.js";
 
 /**
@@ -112,11 +109,10 @@ const respond = async (
 		Promise.all(items.map(await answerPlaces(client, accountConfigId, items))),
 	);
 	return responses.map((response, index) => {
-		const { connected, change } = places[index];
+		const connected = places[index];
 		return {
 			...response,
 			...(connected && { answersIn: connected.collection.calendarId }),
-			...(change && { change: toChangeResponse(change) }),
 		};
 	});
 };
@@ -308,7 +304,6 @@ const answerInConnected = async (
 	{ client, identity: { accountConfigId } }: AnswerCaller,
 	suggestion: CalendarSuggestionItem,
 	connected: ConnectedEvent,
-	replaced: ConnectedEvent | null,
 	answer: CalendarInviteAnswerValue,
 ): Promise<CalendarOutcome<null>> => {
 	const { calendarStore } = client;
@@ -332,7 +327,6 @@ const answerInConnected = async (
 		...others.map(({ suggestionId }) => suggestionId),
 	]);
 	await calendarStore.commit([
-		...removeWaiting(replaced),
 		...[...cards].map((suggestionId) => ({
 			kind: "SettleSuggestion" as const,
 			accountConfigId,
@@ -393,7 +387,7 @@ const acceptFor = async (
 		accountConfigId,
 		calendarId,
 	);
-	const { connected, replaced } = await (
+	const connected = await (
 		await answerPlaces(client, accountConfigId, [suggestion])
 	)(suggestion);
 	if (connected) {
@@ -410,19 +404,14 @@ const acceptFor = async (
 				"somebody else organizes this event, so you can only answer it",
 			);
 		}
-		return answerInConnected(caller, suggestion, connected, replaced, answer);
-	}
-	if (collection.source === CalendarSource.Subscribed) {
-		throw new BadRequestError(
-			`"${collection.displayName}" is subscribed to a feed and is read-only — accept the invitation into another calendar`,
-		);
+		return answerInConnected(caller, suggestion, connected, answer);
 	}
 	if (
-		isConnected(collection) &&
+		!kindOf(collection).takesMail &&
 		suggestion.method !== CalendarInviteMethod.Cancel
 	) {
 		return refuseCalendar(
-			"ConnectedCalendar",
+			"ReadOnlyCalendar",
 			`This event can't be added to "${collection.displayName}" from a mail. Add it to one of Remit's own calendars.`,
 		);
 	}
@@ -442,7 +431,6 @@ const acceptFor = async (
 		suggestion: corrected.value,
 		attendee: await accountEmailForMessage(client, suggestion.messageId),
 		answer,
-		before: removeWaiting(replaced),
 	});
 	if (!accepted.ok) throw new BadRequestError(accepted.error.message);
 	return { ok: true, value: null };
@@ -459,7 +447,7 @@ const declineFor = async (
 		suggestionId,
 	);
 	assertSettleable(suggestion, CalendarSuggestionState.Declined);
-	const { connected, replaced } = await (
+	const connected = await (
 		await answerPlaces(client, accountConfigId, [suggestion])
 	)(suggestion);
 	if (connected) {
@@ -467,13 +455,8 @@ const declineFor = async (
 			caller,
 			suggestion,
 			connected,
-			replaced,
 			CalendarInviteAnswer.Declined,
 		);
-	}
-	// Turning a cancellation down leaves the event as it is.
-	if (replaced && suggestion.method !== CalendarInviteMethod.Cancel) {
-		await client.calendarStore.commit(removeWaiting(replaced));
 	}
 	await settleSuggestion(
 		client.calendarSuggestion,
@@ -505,20 +488,17 @@ const reopenFor = async (
 					suggestion,
 				)
 			: null;
-	if (place?.connected) {
+	if (place) {
 		const takenBack = await answerConnected(
 			connectedDepsOf(client),
-			place.connected,
+			place,
 			suggestion,
 			"",
 			null,
 		);
 		if (!takenBack.ok) return takenBack;
 	}
-	await calendarStore.commit([
-		...removeWaiting(place?.replaced ?? null),
-		...planned.value,
-	]);
+	await calendarStore.commit(planned.value);
 	return { ok: true, value: null };
 };
 

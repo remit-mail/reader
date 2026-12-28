@@ -262,6 +262,7 @@ export class QueueStore {
 		body: string;
 		groupId?: string;
 		deduplicationId?: string;
+		delaySeconds?: number;
 		now?: number;
 	}): SendResult {
 		const queue = this.requireQueue(input.queueName);
@@ -315,6 +316,7 @@ export class QueueStore {
 				dedupId: dedupId ?? null,
 				sequenceNumber,
 				sentAt: now,
+				visibleAt: now + (input.delaySeconds ?? 0) * 1000,
 			});
 
 			if (dedupId) {

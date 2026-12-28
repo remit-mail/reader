@@ -33,6 +33,7 @@ export {
 	type ConnectionGetter,
 	extractSnippet,
 	type FetchBodyResult,
+	isOldMail,
 	type PlacementConfig,
 	type QuarantineConfig,
 	type SyncBodiesResult,
@@ -60,6 +61,7 @@ export {
 	type MovedMail,
 	type MoveMails,
 	moveMails,
+	sendWaitingMoves,
 } from "./change-mail.js";
 export {
 	CLASSIFICATION_LABEL_NAMES,
@@ -233,6 +235,7 @@ export {
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
 export {
+	CHANGE_LOST_MS,
 	isReadToTheEnd,
 	MailboxSyncService,
 	type SyncAccountInfo,
@@ -401,6 +404,13 @@ export {
 } from "./spam-report.js";
 export { storageUntilRemoved } from "./storage-until-removed.js";
 export {
+	readSyncChoice,
+	type SyncChoice,
+	type SyncLimit,
+	saveSyncMonths,
+	syncLimitFrom,
+} from "./sync-limit.js";
+export {
 	type ServerUids,
 	type SyncWarningContext,
 	type SyncWarningRound,
@@ -438,4 +448,5 @@ export {
 	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
+	RefusedForNowError,
 } from "./types.js";

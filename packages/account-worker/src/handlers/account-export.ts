@@ -14,6 +14,7 @@ import {
 } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
+	readSyncChoice,
 	type SyncMessageBodyEvent,
 	TEXT_IS_LATE_AFTER_MS,
 } from "@remit/mailbox-service";
@@ -216,6 +217,14 @@ async function* filesOfCopy(
 			)
 			.map(({ accountId }) => accountId),
 	);
+	const tooOldBefore = new Map<string, number | undefined>();
+	for (const account of accounts) {
+		const { limit } = await readSyncChoice(
+			services.accountSettingService,
+			account,
+		);
+		tooOldBefore.set(account.accountId, limit?.tooOldBefore);
+	}
 	// Read before the mail, so mail that a sync saves behind the walk still counts
 	// as missing.
 	const foldersOf = new Map<string, MailboxItem[]>();
@@ -276,12 +285,16 @@ async function* filesOfCopy(
 			);
 			tally.missing += 1;
 		}
-		// A mail that is still on its way has no place on the server to read it from.
+		// A mail that is still on its way has no place on the server to read it from, and
+		// one that is too old for its account only gets its text when somebody opens it.
 		await askForTexts(
 			accountConfigId,
 			withoutText.filter(
-				({ accountId, status, uid }) =>
-					syncsMail.has(accountId) && status === "active" && uid > 0,
+				({ accountId, status, uid, internalDate }) =>
+					syncsMail.has(accountId) &&
+					status === "active" &&
+					uid > 0 &&
+					internalDate >= (tooOldBefore.get(accountId) ?? 0),
 			),
 			deps,
 		);

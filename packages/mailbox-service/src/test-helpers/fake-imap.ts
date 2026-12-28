@@ -146,6 +146,7 @@ export class FakeImapServer {
 	private readonly folders = new Map<string, Folder>();
 	private modseq = 2n;
 	private nextUidValidity = 1000;
+	private readonly startedAt = Date.now();
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
@@ -222,7 +223,7 @@ export class FakeImapServer {
 			flags: new Set(options.flags ?? []),
 			modseq: this.bumpModseq(folder),
 			internalDate:
-				options.internalDate ?? new Date(1_700_000_000_000 + uid * 1000),
+				options.internalDate ?? new Date(this.startedAt + uid * 1000),
 			bodyStructure: options.bodyStructure,
 		});
 		return uid;
@@ -479,6 +480,13 @@ export class FakeImapConnection implements IImapConnection {
 				(uid) =>
 					messageIdOf(folder.messages.get(uid)?.raw ?? Buffer.alloc(0)) ===
 					first[2],
+			);
+		}
+		if (rest.length === 1 && Array.isArray(first) && first[0] === "SINCE") {
+			// IMAP only compares the day.
+			const since = new Date(first[1]).setUTCHours(0, 0, 0, 0);
+			return all.filter(
+				(uid) => Number(folder.messages.get(uid)?.internalDate) >= since,
 			);
 		}
 		const [since, before] = rest;

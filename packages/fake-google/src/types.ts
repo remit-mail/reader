@@ -152,6 +152,16 @@ export interface MailServerAddress {
 	startTls: boolean;
 }
 
+/**
+ * An IMAP server that holds the mailboxes, one per address and all with this
+ * password. The stand-in checks the sign-in, and the store does the rest.
+ */
+export interface MailStore {
+	host: string;
+	port?: number;
+	password: string;
+}
+
 /** What a test can ask of the stand-in, and what Google itself has no call for. */
 export interface Controls {
 	addAccount(account: { email: string; id?: string; timeZone?: string }): void;

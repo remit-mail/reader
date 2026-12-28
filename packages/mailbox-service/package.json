@@ -45,6 +45,10 @@
       "types": "./src/outbox-attachment-content.ts",
       "default": "./src/outbox-attachment-content.ts"
     },
+    "./sync-limit": {
+      "types": "./src/sync-limit.ts",
+      "default": "./src/sync-limit.ts"
+    },
     "./types": {
       "types": "./src/types.ts",
       "default": "./src/types.ts"
@@ -79,13 +83,13 @@
     "p-map": "^7.0.4",
     "async-mutex": "0.5.0",
     "tldts": "^7.4.9",
-    "@remit/data-ports": "*",
-    "@remit/domain-enums": "*",
-    "@remit/mail-oauth-service": "*",
-    "@remit/secrets-service": "*",
-    "@remit/storage-service": "*",
+    "@remit/data-ports": ">=0.0.0",
+    "@remit/domain-enums": ">=0.0.0",
+    "@remit/mail-oauth-service": ">=0.0.0",
+    "@remit/secrets-service": ">=0.0.0",
+    "@remit/storage-service": ">=0.0.0",
     "@types/mailparser": "^3.4.6",
-    "@remit/calendar-service": "*"
+    "@remit/calendar-service": ">=0.0.0"
   },
   "license": "MIT",
   "publishConfig": {
@@ -139,6 +143,10 @@
       "./outbox-attachment-content": {
         "types": "./dist/outbox-attachment-content.d.ts",
         "default": "./dist/outbox-attachment-content.js"
+      },
+      "./sync-limit": {
+        "types": "./dist/sync-limit.d.ts",
+        "default": "./dist/sync-limit.js"
       },
       "./types": {
         "types": "./dist/types.d.ts",

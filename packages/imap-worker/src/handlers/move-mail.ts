@@ -5,6 +5,7 @@ import {
 	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
 	MoveBrokenOffError,
+	RefusedForNowError,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -65,6 +66,10 @@ export const handleMoveMail = async (
 		ctx.log,
 		scoped,
 	).catch(async (error: unknown) => {
+		if (error instanceof RefusedForNowError) {
+			await ctx.client.message.keepWaiting([messageId]);
+			throw error;
+		}
 		const isFinal = error instanceof MoveBrokenOffError;
 		if (!isFinal && receiveCount < ctx.config.attempts.mailChange) throw error;
 		ctx.log.error(

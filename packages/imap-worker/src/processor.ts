@@ -1,4 +1,5 @@
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import { isSyncStopped } from "@remit/data-ports/errors";
+import { RefusedForNowError } from "@remit/mailbox-service";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
@@ -12,6 +13,7 @@ import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
+import { runLater } from "./run-later.js";
 
 type AccountEvent = Exclude<WorkerEvent, { type: "DELETE_ACCOUNT_OBJECTS" }>;
 
@@ -36,10 +38,13 @@ export const processEvent = async (
 	}
 	await handleEvent(event, ctx, receiveCount, deliveryLimit).catch(
 		(error: unknown) => {
-			if (!(error instanceof AccountRemovedError)) throw error;
+			if (error instanceof RefusedForNowError) {
+				return runLater(event, ctx, error);
+			}
+			if (!isSyncStopped(error)) throw error;
 			ctx.log.warn(
 				{ accountId: event.accountId, eventType: event.type },
-				"Stopped a sync: its account was removed while it ran",
+				"Stopped a sync: its account was removed or its mail was switched off",
 			);
 		},
 	);
@@ -53,13 +58,13 @@ const handleEvent = async (
 ): Promise<void> => {
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
-			return syncMailboxes(event, ctx);
+			return syncMailboxes(event, ctx, receiveCount);
 		case "SYNC_CALENDAR":
 			return syncCalendar(event, ctx);
 		case "PUSH_CALENDAR_CHANGE":
 			return sendCalendarChange(event, ctx, receiveCount, deliveryLimit);
 		case "SYNC_MESSAGES":
-			return syncMessages(event, ctx);
+			return syncMessages(event, ctx, receiveCount);
 		case "SYNC_MESSAGE_BODY":
 			return syncMessageBody(event, ctx, receiveCount);
 		case "MAILBOX_CREATE":

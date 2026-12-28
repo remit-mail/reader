@@ -12,7 +12,7 @@ import {
 	scopeFromJob,
 } from "@remit/backend/organize";
 import type { Logger } from "@remit/logger";
-import { endLostChanges } from "@remit/mailbox-service";
+import { sendWaitingMoves } from "@remit/mailbox-service";
 import type { OrganizeJobEvent } from "../events.js";
 
 export interface ProcessOrganizeJobDeps {
@@ -125,7 +125,7 @@ export const processOrganizeJob = async (
 				await client.account.listMailSourcesByAccountConfig(accountConfigId);
 			for (const { accountId } of accounts) {
 				const folders = await client.mailbox.listAllByAccount(accountId);
-				await endLostChanges(
+				await sendWaitingMoves(
 					{
 						message: client.message,
 						mailbox: client.mailbox,
@@ -133,7 +133,6 @@ export const processOrganizeJob = async (
 					},
 					accountId,
 					folders.map(({ mailboxId }) => mailboxId),
-					Date.now(),
 				);
 			}
 		}

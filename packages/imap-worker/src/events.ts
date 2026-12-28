@@ -82,6 +82,13 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	 * original skip behavior.
 	 */
 	force?: boolean;
+	/**
+	 * Set on the one job per account that fetches texts of old mail. Without it a job
+	 * leaves its old mail to that one. When the job is done, it asks for the next.
+	 */
+	isOldMail?: true;
+	/** See `BodySyncFolder`. A job that can't tell what is new leaves it out. */
+	newFromUid?: number;
 }
 
 /**

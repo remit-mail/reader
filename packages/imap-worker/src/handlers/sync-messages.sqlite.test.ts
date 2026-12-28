@@ -3,6 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { MailConnectionError } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
+import { processEvent } from "../processor.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { syncMessages } from "./sync-messages.js";
 
@@ -167,15 +168,25 @@ describe("a folder sync that fails without saying that the folder is gone", () =
 		assert.notEqual(account.syncPhase, "error");
 	});
 
-	it("fails when the folder is still there", async () => {
+	it("fails when the folder is still there, and says so from the second try on", async () => {
 		const w = await store.world();
 		const old = await w.folder("Old");
 		const pool = failing(w, () => {});
+		const phaseAfterTry = async (receiveCount: number) => {
+			await assert.rejects(
+				processEvent(
+					syncEvent(w, old.mailboxId),
+					w.ctx({ pool }),
+					receiveCount,
+					async () => 4,
+				),
+				/Connection not available/,
+			);
+			return (await w.client.account.get(w.account.accountId)).syncPhase;
+		};
 
-		await assert.rejects(
-			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
-			/Connection not available/,
-		);
+		assert.equal(await phaseAfterTry(1), w.account.syncPhase);
+		assert.equal(await phaseAfterTry(2), "error");
 	});
 
 	it("doesn't connect again when it never had a connection", async () => {

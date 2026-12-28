@@ -10,10 +10,6 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
-    "./edge-tls": {
-      "types": "./src/edge-tls.ts",
-      "default": "./src/edge-tls.ts"
-    },
     "./constants": {
       "types": "./src/constants.ts",
       "default": "./src/constants.ts"
@@ -49,15 +45,15 @@
     "tsx": "*"
   },
   "dependencies": {
-    "@remit/logger": "*",
+    "@remit/logger": ">=0.0.0",
     "better-auth": "^1.7.27",
     "drizzle-orm": "1.0.0-rc.5",
     "jose": "^6.2.3",
-    "@remit/data-ports": "*",
-    "@remit/drizzle-sqlite-schema": "*",
-    "@remit/api-openapi-types": "*",
-    "@remit/domain-enums": "*",
-    "@remit/drizzle-service": "*"
+    "@remit/data-ports": ">=0.0.0",
+    "@remit/drizzle-sqlite-schema": ">=0.0.0",
+    "@remit/api-openapi-types": ">=0.0.0",
+    "@remit/domain-enums": ">=0.0.0",
+    "@remit/drizzle-service": ">=0.0.0"
   },
   "license": "MIT",
   "publishConfig": {

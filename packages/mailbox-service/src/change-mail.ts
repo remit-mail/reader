@@ -111,6 +111,34 @@ const sendMoves = async (
 	throw new Error(`The queue refused the move of ${refused.size} mails`);
 };
 
+const sendAgain = async (
+	deps: ChangeMailDeps,
+	accountId: string,
+	waiting: readonly MailPlace[],
+): Promise<void> => {
+	const moves = waiting.filter(({ isHidden }) => !isHidden);
+	await inGroups(moves, async (group) => {
+		await sendMoves(deps, accountId, group);
+		return [];
+	});
+};
+
+/**
+ * Sends the moves of these folders that wait, for a bulk job that was cut off before
+ * it had sent them. An erase is left to its own job, which can wait for hours while
+ * the mail server refuses for now.
+ */
+export const sendWaitingMoves = async (
+	deps: ChangeMailDeps,
+	accountId: string,
+	mailboxIds: readonly string[],
+): Promise<void> =>
+	sendAgain(
+		deps,
+		accountId,
+		await deps.message.takeWaiting(mailboxIds, Date.now()),
+	);
+
 /**
  * Ends the changes of these folders that nothing was heard of after `since`, because
  * their job was lost. A move goes out again. An erase doesn't: its mail is listed again
@@ -127,13 +155,7 @@ export const endLostChanges = async (
 	for (const { messageId, listedIn } of erases) {
 		await deps.message.listBack(messageId, listedIn, "delete");
 	}
-	await inGroups(
-		waiting.filter(({ isHidden }) => !isHidden),
-		async (group) => {
-			await sendMoves(deps, accountId, group);
-			return [];
-		},
-	);
+	await sendAgain(deps, accountId, waiting);
 	return erases.length;
 };
 

@@ -8,6 +8,7 @@ import {
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSpecialUse, MailboxSyncStatus } from "@remit/domain-enums";
 import {
+	CHANGE_LOST_MS,
 	type FolderDeleteRequest,
 	type MailboxManagementEvent,
 	MoveBrokenOffError,
@@ -24,7 +25,6 @@ import { processMailboxManagement } from "./mailbox-management.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 
 const LAST_TRY = 3;
-const HOUR_MS = 60 * 60 * 1000;
 
 let store: Awaited<ReturnType<typeof openStore>>;
 let w: World;
@@ -497,7 +497,10 @@ describe("a folder sync", () => {
 			await ask();
 			await syncFolders();
 			assert.notEqual((await shown("Work"))?.[1], MailboxSyncStatus.failed);
-			t.mock.timers.enable({ apis: ["Date"], now: Date.now() + HOUR_MS + 1 });
+			t.mock.timers.enable({
+				apis: ["Date"],
+				now: Date.now() + CHANGE_LOST_MS + 1,
+			});
 
 			await syncFolders();
 
