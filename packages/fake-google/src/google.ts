@@ -5,7 +5,13 @@ import { ApiError, notCovered } from "./errors.js";
 import { Mail } from "./mail.js";
 import { Reports } from "./reports.js";
 import { type Client, SignIn } from "./sign-in.js";
-import type { Controls, Failure, GuestMessage, Place } from "./types.js";
+import type {
+	Controls,
+	Failure,
+	GuestMessage,
+	MailStore,
+	Place,
+} from "./types.js";
 
 const SCOPE = "https://www.googleapis.com/auth/calendar";
 const LIST_SCOPES = [
@@ -43,10 +49,10 @@ export class Google {
 	readonly #messages: GuestMessage[] = [];
 	#ahead = 0;
 
-	constructor(client: Client) {
+	constructor(client: Client, mailStore?: MailStore) {
 		const now = () => Date.now() + this.#ahead;
 		this.signIn = new SignIn(client, now);
-		this.mail = new Mail(this.signIn);
+		this.mail = new Mail(this.signIn, mailStore);
 		this.reports = new Reports(now);
 	}
 

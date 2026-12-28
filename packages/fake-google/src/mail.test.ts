@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { connect } from "node:net";
-import { describe, it } from "node:test";
+import { type AddressInfo, connect, createServer } from "node:net";
+import { after, describe, it } from "node:test";
 import {
 	askSignIn,
 	PERMISSIONS,
@@ -11,8 +11,11 @@ import {
 
 const MAIL = "https://mail.google.com/";
 
-const signedInFor = async (permissions: string[]) => {
-	const google = await started();
+const signedInFor = async (
+	permissions: string[],
+	options?: Parameters<typeof started>[0],
+) => {
+	const google = await started(options);
 	await google.addAccount({ email: PERSON });
 	const back = await askSignIn(google, { scope: permissions.join(" ") });
 	const { body } = await redeem(google, back.get("code"));
@@ -35,6 +38,25 @@ const signedInFor = async (permissions: string[]) => {
 			`user=${user}\x01auth=Bearer ${body.access_token}\x01\x01`,
 		).toString("base64");
 	return { google, talk, login };
+};
+
+/** An IMAP server that says yes to every line, and keeps what it heard. */
+const mailStore = async () => {
+	const heard: string[] = [];
+	const server = createServer((socket) => {
+		socket.write("* OK ready\r\n");
+		socket.setEncoding("latin1").on("data", (piece: string) => {
+			heard.push(piece);
+			const tag = piece.split(" ")[0];
+			if (piece.endsWith("}\r\n")) socket.write("+ go on\r\n");
+			else if (piece.includes("LOGOUT")) socket.end(`${tag} OK\r\n`);
+			else socket.write(`${piece.includes("Subject:") ? "file" : tag} OK\r\n`);
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	after(() => server.close());
+	const { port } = server.address() as AddressInfo;
+	return { heard, store: { host: "127.0.0.1", port, password: "secret" } };
 };
 
 const SENDING = [
@@ -111,6 +133,35 @@ describe("Gmail's servers", () => {
 			await withMail.talk("smtp", [...SENDING.slice(0, 1), "QUIT"]),
 			/530 5\.7\.0/,
 		);
+	});
+
+	it("leave the mailbox to a mail store, when there is one", async () => {
+		const { heard, store } = await mailStore();
+		const { google, talk, login } = await signedInFor([MAIL], {
+			mailStore: store,
+		});
+
+		await talk("smtp", [`AUTH XOAUTH2 ${login()}`, ...SENDING]);
+		const [mail] = await google.sentMails();
+		assert.ok(mail);
+		assert.deepEqual(heard.splice(0), [
+			`login LOGIN "${PERSON}" "secret"\r\n`,
+			`file APPEND Sent (\\Seen) {${mail.content.length}}\r\n`,
+			`${mail.content}\r\n`,
+		]);
+
+		const answers = await talk("imap", [
+			`a AUTHENTICATE XOAUTH2 ${login()}`,
+			"b LOGOUT",
+		]);
+		assert.match(answers, /a OK[^\n]*\nb OK/);
+		assert.deepEqual(heard.splice(0), [
+			`login LOGIN "${PERSON}" "secret"\r\n`,
+			"b LOGOUT\r\n",
+		]);
+
+		await talk("imap", ["a AUTHENTICATE XOAUTH2 bm9ib2R5", "", "b LOGOUT"]);
+		assert.deepEqual(heard, []);
 	});
 
 	it("say so when they don't cover a command", async () => {
