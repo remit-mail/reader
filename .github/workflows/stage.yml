@@ -1,7 +1,12 @@
 # Installs every new self-hosted release on the testing stage, runs the browser
 # tests against it, and puts the result on the commit of the release as the status
-# `stage`. A release never waits for this and never fails by it: this starts when
-# the Release workflow has ended.
+# `stage`.
+#
+# The last job of release.yml starts this on the tag of the release, once that is
+# published. It can't start by itself on the end of the Release workflow: that runs
+# with GITHUB_TOKEN, and GitHub starts no workflow on what that token does, except
+# through `workflow_dispatch`. A release never waits for this and never fails by it.
+# By hand: `gh workflow run stage.yml --ref vX.Y.Z`, which needs write access.
 #
 # It does nothing until these secrets are set in the repository. The addresses are
 # secrets too, because GitHub hides those in the log:
@@ -20,19 +25,12 @@
 name: Stage
 
 on:
-  workflow_run:
-    workflows: [Release]
-    types: [completed]
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   settings:
-    # Only the ways release.yml itself starts. A pull request from outside can bring
-    # a workflow with the same title, and its code may not run next to these secrets.
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      contains(fromJSON('["push", "workflow_dispatch"]'), github.event.workflow_run.event)
     runs-on: ubuntu-latest
     outputs:
       complete: ${{ steps.check.outputs.complete }}
@@ -71,12 +69,10 @@ jobs:
       contents: read
       statuses: write
     env:
-      TAG: ${{ github.event.workflow_run.head_branch }}
+      TAG: ${{ github.ref_name }}
     steps:
       # The tests of the release itself, not the newest ones of main.
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
 
       - uses: ./.github/actions/setup
 
@@ -113,12 +109,11 @@ jobs:
         if: always() && steps.update.outputs.result != 'superseded'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
           INSTALLED: ${{ steps.update.outputs.result == 'installed' }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           description="$TAG runs on the stage, and its browser tests ended in $STATE"
           [ "$INSTALLED" = true ] || description="$TAG could not be installed on the stage"
-          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
             -f state="$STATE" -f context=stage -f target_url="$RUN" -f description="$description"

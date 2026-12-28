@@ -30,7 +30,7 @@
 # D2, R1a) — never the presence of an image tag. Pushing eight images is not
 # atomic, so the release is cut as a draft first; the images are pushed; the
 # update manifest is uploaded as the release's `stable.json` asset; and only
-# then is the draft flipped to published. This runs on the default
+# then is the draft flipped to published. The release job runs on the default
 # all-steps-must-succeed behaviour: no `if: always()`, no continue-on-error. A
 # run that fails partway leaves a draft release and whatever tags it managed to
 # push. A draft is invisible to `releases/latest/download`, so a partial
@@ -132,3 +132,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release edit "${{ github.ref_name }}" --draft=false
+
+  # Starts stage.yml on the tag and doesn't wait for it. The release is out by
+  # now, so a failure here leaves this run green. It is a job of its own so that
+  # nothing else here gets the right to start workflows.
+  stage:
+    needs: [release]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Start the testing stage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run stage.yml --ref "${{ github.ref_name }}"
