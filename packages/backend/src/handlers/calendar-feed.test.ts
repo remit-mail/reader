@@ -163,6 +163,30 @@ after(() => {
 });
 
 describe("the feed a subscriber polls", () => {
+	it("says whose mail an answer holds only when it knows the caller", async () => {
+		const owner = new Subscriber();
+		const calendarId = await owner.calendar("Team");
+		const own = await request({
+			method: "GET",
+			path: "/calendars",
+			sub: owner.sub,
+		});
+		assert.equal(
+			own.headers?.["X-Remit-Partition"],
+			deriveAccountConfigId(owner.sub),
+		);
+		const missing = await request({
+			method: "GET",
+			path: "/calendars/unknown",
+			sub: owner.sub,
+		});
+		assert.ok(missing.statusCode >= 400);
+		const feed = await fetchFeed(await owner.mintFeed(calendarId));
+		assert.equal(feed.statusCode, 200);
+		for (const { headers } of [missing, feed])
+			assert.equal(headers?.["X-Remit-Partition"], undefined);
+	});
+
 	it("serves the calendar as iCalendar text with no session at all", async () => {
 		const owner = new Subscriber();
 		const calendarId = await owner.calendar("Team");

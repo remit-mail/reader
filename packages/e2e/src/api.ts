@@ -176,6 +176,7 @@ export interface MessageBodyPart {
 	disposition?: string;
 	dispositionFilename?: string;
 	sizeOctets: number;
+	contentUrl: string;
 }
 
 export interface MessageSummary {

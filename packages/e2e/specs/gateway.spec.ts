@@ -5,6 +5,7 @@
 import type { Page } from "@playwright/test";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { imageStackOnly } from "../src/stack.js";
 
 const browserFetch = (
 	page: Page,
@@ -31,6 +32,17 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 	expect(await browserFetch(page, "/api/config")).toBe(200);
 	expect(await browserFetch(page, "/api/config/import", write)).toBe(200);
 
+	const session = await page.evaluate(async () => {
+		const response = await fetch("/api/session");
+		return {
+			body: await response.json(),
+			partition: response.headers.get("x-remit-partition"),
+		};
+	});
+	expect(session.partition).toBeTruthy();
+	expect(session.body.partitionKey).toBe(session.partition);
+	expect(session.body.expiresAt).toBeGreaterThan(Date.now());
+
 	const cookies = await context.cookies(baseUrl);
 	const fromElsewhere = await fetch(`${baseUrl}/api/config/import`, {
 		...write,
@@ -44,6 +56,26 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 
 	await context.clearCookies();
 	expect(await browserFetch(page, "/api/config")).toBe(401);
+	expect(await browserFetch(page, "/api/session")).toBe(401);
+});
+
+test.describe("the build", () => {
+	imageStackOnly("only an image has its commit put into the server");
+
+	// An open tab takes itself for old when the two differ.
+	test("is the same for the server and for the app it comes with", async ({
+		page,
+	}) => {
+		await page.goto("/");
+		const [server, app] = await page.evaluate(async () => {
+			const response = await fetch("/api/config");
+			const { build } = (
+				window as unknown as { __REMIT_CONFIG__: { build: { commit: string } } }
+			).__REMIT_CONFIG__;
+			return [response.headers.get("x-remit-build"), build.commit];
+		});
+		expect(server).toBe(app);
+	});
 });
 
 test.describe("the API", () => {
