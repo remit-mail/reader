@@ -20,7 +20,7 @@ it("shows every provider with its logo and the mail servers it is for", () => {
 	assert.deepEqual(
 		shown.map(({ key, services }) => [key, services]),
 		[
-			["microsoft", ["Mail"]],
+			["microsoft", ["Mail", "Calendar"]],
 			["google", ["Mail", "Calendar"]],
 		],
 	);
