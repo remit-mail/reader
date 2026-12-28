@@ -8,6 +8,7 @@ import {
 	MailboxCursorPausedError,
 	PlacementMoveService,
 	QuarantineService,
+	readSyncChoice,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
 	SyncWarningService,
@@ -207,19 +208,29 @@ const fetchTexts = async (
 			// A job can hold old mail, and fetching it here would keep the new mail of
 			// every account waiting. A first read that is under way during an update has
 			// queued such jobs, and a copy of all mail queues them too.
-			const old = new Set(
-				event.isOldMail || force
-					? []
-					: (await messageService.get(askedIds))
-							.filter(
-								(message) =>
-									!message.bodyStorageKey &&
-									isOldMail(message, mailbox.createdAt),
-							)
-							.map(({ messageId }) => messageId),
+			const { limit, chosenAt } = await readSyncChoice(
+				accountSettingService,
+				account,
 			);
-			const messageIds = askedIds.filter((messageId) => !old.has(messageId));
-			if (old.size > 0) await askForOldTexts(ctx, accountId);
+			const missing = force
+				? []
+				: (await messageService.get(askedIds)).filter(
+						({ bodyStorageKey }) => !bodyStorageKey,
+					);
+			const old = event.isOldMail
+				? []
+				: missing.filter((message) => isOldMail(message, mailbox.createdAt));
+			// The person can have chosen a limit after this job was asked for.
+			const tooOld = missing.filter(
+				({ internalDate }) => internalDate < (limit?.tooOldBefore ?? 0),
+			);
+			const leftOut = new Set(
+				[...old, ...tooOld].map(({ messageId }) => messageId),
+			);
+			const messageIds = askedIds.filter(
+				(messageId) => !leftOut.has(messageId),
+			);
+			if (old.length > 0) await askForOldTexts(ctx, accountId);
 			if (messageIds.length === 0) return;
 
 			const borrowed = pool.borrow(account, credentials);
@@ -318,6 +329,8 @@ const fetchTexts = async (
 					accountId,
 					mailbox.mailboxId,
 				),
+				readAgainFrom: chosenAt,
+				newFromUid: event.newFromUid,
 			};
 
 			await (async () => {

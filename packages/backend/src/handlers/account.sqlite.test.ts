@@ -278,6 +278,33 @@ describe("the services an account syncs", () => {
 		assert.deepEqual(await asked(both), [sync]);
 	});
 
+	it("saves a limit first and then asks for one sync, also when mail goes on with it", async (t) => {
+		const { accountId } = await seedAccount(AccountAuthType.Oauth);
+		await accounts.update(accountId, {
+			provider: madeUpProvider().key,
+			grantedScopes: [AccountService.Mail, AccountService.Calendar],
+			syncedServices: [AccountService.Calendar],
+		});
+		const asked: unknown[] = [];
+		t.mock.method(
+			syncs.fifo,
+			"send",
+			async ({ body }: { body: { explicitRequest: boolean } }) => {
+				const config = bodyOf<ConfigDescriptionResponse>(
+					await respond(() => getConfig(context(), caller())),
+				);
+				asked.push([config.accounts[0]?.syncMonths, body.explicitRequest]);
+			},
+		);
+		const save = (input: object) =>
+			respond(() => updateAccount(context({ accountId }, input), caller()));
+
+		await save({ syncMonths: 3, syncedServices: [AccountService.Mail] });
+		assert.deepEqual(asked.splice(0), [[3, true]]);
+		await save({ syncMonths: 6 });
+		assert.deepEqual(asked, [[6, true]]);
+	});
+
 	it("refuses an empty selection and points at deleting the account", async () => {
 		const account = await seedAccount(AccountAuthType.Oauth);
 
@@ -309,6 +336,41 @@ describe("the services an account syncs", () => {
 		assert.deepEqual(await readServices(account.accountId), [
 			AccountService.Mail,
 		]);
+	});
+
+	it("creates an account with a limit on how old its mail is, before its first sync", async (t) => {
+		const months: (number | undefined)[] = [];
+		t.mock.method(syncs.fifo, "send", async () => {
+			const { accounts: shown } = bodyOf<ConfigDescriptionResponse>(
+				await respond(() => getConfig(context(), caller())),
+			);
+			months.push(...shown.map(({ syncMonths }) => syncMonths));
+		});
+		const create = (imapHost: string, extra: object) =>
+			respond(() =>
+				createAccount(
+					context(
+						{},
+						{
+							email: "person@example.com",
+							password: "hunter2",
+							imapHost,
+							imapPort: 993,
+							imapTls: true,
+							imapStartTls: false,
+							...extra,
+						},
+					),
+					caller(),
+				),
+			);
+
+		const limited = await create("one.example.com", { syncMonths: 3 });
+		const unlimited = await create("two.example.com", {});
+
+		assert.equal(bodyOf<AccountResponse>(limited).syncMonths, 3);
+		assert.equal(bodyOf<AccountResponse>(unlimited).syncMonths, 0);
+		assert.equal(months[0], 3);
 	});
 
 	it("refuses to create a password account that syncs calendar", async () => {

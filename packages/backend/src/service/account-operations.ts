@@ -44,6 +44,7 @@ import {
 	hasStoredCredential,
 	ownedAccount,
 	resolveConnectionCredentials,
+	saveSyncMonths,
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
@@ -430,6 +431,10 @@ export const createAccountFor = async (
 		);
 	}
 
+	if (input.syncMonths !== undefined) {
+		await saveSyncMonths(client, newAccount, input.syncMonths);
+	}
+
 	await triggerAccountSyncSafe(client, newAccount.accountId);
 
 	return accountResponseFor(client, newAccount);
@@ -623,7 +628,8 @@ type AccountSettingField =
 	| "signaturePlainText"
 	| "signatureHtml"
 	| "outsideClassification"
-	| "outsideClassificationBaseUrl";
+	| "outsideClassificationBaseUrl"
+	| "syncMonths";
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
@@ -682,12 +688,19 @@ export const updateAccountFor = async (
 	if (answer) await accountSetting.upsertOfAccount(existing, answer);
 	if (input.password || input.smtpPassword)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
+	const isNewChoice =
+		input.syncMonths !== undefined &&
+		(await saveSyncMonths(client, existing, input.syncMonths));
 	// Also when mail goes off: that sync ends the progress of a round that stopped.
 	const isMailSwitched =
 		existing.syncedServices.includes(AccountService.Mail) !==
 		updated.syncedServices.includes(AccountService.Mail);
-	if (getsMissingPassword || isMailSwitched) {
-		await triggerAccountSyncSafe(client, accountId, isMailSwitched);
+	if (getsMissingPassword || isNewChoice || isMailSwitched) {
+		await triggerAccountSyncSafe(
+			client,
+			accountId,
+			isNewChoice || isMailSwitched,
+		);
 	}
 
 	// Display name and the mute flag live in per-account AccountSetting rows

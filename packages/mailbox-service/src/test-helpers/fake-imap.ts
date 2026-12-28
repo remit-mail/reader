@@ -482,6 +482,13 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
+		if (rest.length === 1 && Array.isArray(first) && first[0] === "SINCE") {
+			// IMAP only compares the day.
+			const since = new Date(first[1]).setUTCHours(0, 0, 0, 0);
+			return all.filter(
+				(uid) => Number(folder.messages.get(uid)?.internalDate) >= since,
+			);
+		}
 		const [since, before] = rest;
 		if (
 			rest.length === 2 &&

@@ -25,6 +25,7 @@ const ACCOUNT_OVERRIDE_NAMES = {
 	displayName: "AccountDisplayName",
 	muted: "AccountMuted",
 	composeLanguages: "AccountComposeLanguages",
+	syncMonths: "AccountSyncMonths",
 } as const;
 
 const MAILBOX_OVERRIDE_NAMES = {
@@ -36,6 +37,7 @@ export interface AccountOverrides {
 	displayName?: string;
 	muted?: MutedFlag;
 	composeLanguages?: string[];
+	syncMonths?: number;
 }
 
 export interface MailboxOverrides {
@@ -58,6 +60,12 @@ const mutedValueOf = (item: AccountSettingItem): MutedFlag | undefined => {
 const stringListValueOf = (item: AccountSettingItem): string[] | undefined => {
 	const { value } = item;
 	if (value.kind === "StringList") return value.value;
+	return undefined;
+};
+
+const numberValueOf = (item: AccountSettingItem): number | undefined => {
+	const { value } = item;
+	if (value.kind === "Number") return value.value;
 	return undefined;
 };
 
@@ -94,21 +102,28 @@ export const groupAccountOverrides = (
 			const current = byAccount.get(accountId) ?? {};
 			current.composeLanguages = composeLanguages;
 			byAccount.set(accountId, current);
+			continue;
+		}
+		if (base === ACCOUNT_OVERRIDE_NAMES.syncMonths) {
+			const syncMonths = numberValueOf(setting);
+			if (syncMonths === undefined) continue;
+			const current = byAccount.get(accountId) ?? {};
+			current.syncMonths = syncMonths;
+			byAccount.set(accountId, current);
 		}
 	}
 	return byAccount;
 };
 
 /**
- * Resolve one account's display-name/mute overrides by reading just its two
- * composite rows. Used by the account create/update handlers.
+ * Resolve one account's overrides by reading just its own composite rows. Used by the account create/update handlers.
  */
 export const loadAccountOverrides = async (
 	accountSetting: IAccountSettingRepository,
 	accountConfigId: string,
 	accountId: string,
 ): Promise<AccountOverrides> => {
-	const [displayName, muted, composeLanguages] = await Promise.all([
+	const [displayName, muted, composeLanguages, syncMonths] = await Promise.all([
 		accountSetting.get(
 			accountConfigId,
 			composeSettingName(ACCOUNT_OVERRIDE_NAMES.displayName, accountId),
@@ -121,6 +136,10 @@ export const loadAccountOverrides = async (
 			accountConfigId,
 			composeSettingName(ACCOUNT_OVERRIDE_NAMES.composeLanguages, accountId),
 		),
+		accountSetting.get(
+			accountConfigId,
+			composeSettingName(ACCOUNT_OVERRIDE_NAMES.syncMonths, accountId),
+		),
 	]);
 	const overrides: AccountOverrides = {};
 	const displayNameValue = displayName ? stringValueOf(displayName) : undefined;
@@ -131,6 +150,7 @@ export const loadAccountOverrides = async (
 	if (displayNameValue !== undefined) overrides.displayName = displayNameValue;
 	if (mutedValue !== undefined) overrides.muted = mutedValue;
 	if (languagesValue !== undefined) overrides.composeLanguages = languagesValue;
+	if (syncMonths) overrides.syncMonths = numberValueOf(syncMonths);
 	return overrides;
 };
 

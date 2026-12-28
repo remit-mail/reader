@@ -298,6 +298,7 @@ export interface ConfigAccount {
 
 export interface ConfigDescription {
 	accounts: ConfigAccount[];
+	signInProviders: unknown[];
 	pendingImport?: { importId: string; folderPaths: string[] };
 }
 

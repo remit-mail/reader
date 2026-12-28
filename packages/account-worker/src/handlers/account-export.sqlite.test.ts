@@ -684,6 +684,30 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 	});
 
+	it("leaves out the texts of mail that is too old for its account", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const accountId = `${accountConfigId}-acc`;
+		await databases.mail
+			.update(messageTable)
+			.set({ internalDate: Date.now() })
+			.where(eq(messageTable.messageId, `${accountConfigId}-msg-2`));
+		await repositories.accountSetting.upsert({
+			accountConfigId,
+			name: `AccountSyncMonths#${accountId}`,
+			value: { kind: "Number", value: 3 },
+		});
+		await storage.deletePrefix(`accounts/${accountConfigId}/${accountId}/`);
+		asked.length = 0;
+
+		await run(event);
+
+		assert.deepEqual(
+			asked.flatMap(({ messageIds }) => messageIds),
+			[`${accountConfigId}-msg-2`],
+		);
+	});
+
 	it("does not read the same mails twice when a copy is asked for again", async () => {
 		const first = { type: "AccountExport" as const, ...(await seedTenant()) };
 		const { accountConfigId } = first;
