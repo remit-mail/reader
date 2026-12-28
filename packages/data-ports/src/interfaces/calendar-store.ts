@@ -127,6 +127,7 @@ export interface RequireConnectedCalendarWrite {
 		| "calendarId"
 		| "createdAt"
 		| "timezone"
+		| "remoteAddress"
 		| "subscriptionEnabled"
 		| "syncCursor"
 		| "subscriptionFetchedAt"

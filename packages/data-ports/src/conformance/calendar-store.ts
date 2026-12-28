@@ -85,6 +85,7 @@ export function calendarStoreConformance(
 						accountConfigId: account.accountConfigId,
 						accountId: account.accountId,
 						remoteCalendarId: REMOTE_CALENDAR_ID,
+						remoteAddress: "harbour@example.com",
 						displayName: "Harbour",
 						color: "Cal2",
 						timezone: "Europe/Amsterdam",
@@ -251,6 +252,7 @@ export function calendarStoreConformance(
 				assert.equal(calendar.source, CalendarSource.Connected);
 				assert.equal(calendar.accountId, account.accountId);
 				assert.equal(calendar.remoteCalendarId, REMOTE_CALENDAR_ID);
+				assert.equal(calendar.remoteAddress, "harbour@example.com");
 				assert.equal(calendar.displayName, "Harbour");
 				assert.equal(calendar.color, "Cal2");
 				assert.equal(calendar.timezone, "Europe/Amsterdam");

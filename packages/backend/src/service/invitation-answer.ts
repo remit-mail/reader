@@ -337,27 +337,12 @@ const answerOnEvent = async (
 ): Promise<CalendarOutcome<AnsweredText | null>> => {
 	const parsed = await parseCalendar(icalData);
 	if (!parsed.ok) return parsed;
-	const says = participationOf(
-		parsed.value.master,
-		new Set([remoteAddress]),
-	);
+	const says = participationOf(parsed.value.master, new Set([remoteAddress]));
 	if (answer === null && says !== shown) return { ok: true, value: null };
-	const next = await applyAnswer(
-		icalData,
-		timezone,
-		remoteAddress,
-		answer,
-		"",
-	);
+	const next = await applyAnswer(icalData, timezone, remoteAddress, answer, "");
 	if (!next.ok) return next;
 	if (says !== answer) return { ok: true, value: { icalData: next.value } };
-	const open = await applyAnswer(
-		icalData,
-		timezone,
-		remoteAddress,
-		null,
-		"",
-	);
+	const open = await applyAnswer(icalData, timezone, remoteAddress, null, "");
 	if (!open.ok) return open;
 	return { ok: true, value: { icalData: next.value, startsFrom: open.value } };
 };

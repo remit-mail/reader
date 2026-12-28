@@ -83,6 +83,7 @@ const connect = async (
 				accountConfigId,
 				accountId,
 				remoteCalendarId,
+				remoteAddress: remoteCalendarId,
 				displayName: "Team",
 				color: "Cal2",
 				timezone: "Europe/Amsterdam",

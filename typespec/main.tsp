@@ -1016,7 +1016,7 @@ namespace RemitApi {
       @path provider: String64,
 
       @doc("The text of an address check, which goes back as it is.")
-      @query
+      @query(#{ explode: true })
       validationToken?: String2048,
 
       @doc("The reports, in the provider's own format.")

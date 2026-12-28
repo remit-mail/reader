@@ -267,6 +267,7 @@ const connect = async () => {
 				accountConfigId,
 				accountId,
 				remoteCalendarId: "harbour",
+				remoteAddress: "harbour@example.com",
 				displayName: "Harbour",
 				color: CalendarColor.Cal2,
 				timezone: "Europe/Amsterdam",

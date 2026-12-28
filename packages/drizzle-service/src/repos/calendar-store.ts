@@ -216,6 +216,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						this.collection(calendar.accountConfigId, calendar.calendarId),
 						eq(calendarTable.createdAt, calendar.createdAt),
 						eq(calendarTable.timezone, calendar.timezone),
+						eq(calendarTable.remoteAddress, calendar.remoteAddress),
 						eq(calendarTable.subscriptionEnabled, calendar.subscriptionEnabled),
 						this.syncingAccount(
 							calendar.accountConfigId,

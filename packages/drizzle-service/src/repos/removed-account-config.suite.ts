@@ -156,6 +156,7 @@ export const removedAccountConfigSuite = (open: OpenTestStores): void => {
 						accountConfigId,
 						accountId,
 						remoteCalendarId: "team",
+						remoteAddress: "team@example.com",
 						displayName: "Team",
 						color: "Cal1",
 						timezone: "Europe/Amsterdam",
