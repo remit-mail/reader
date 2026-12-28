@@ -56,6 +56,7 @@ const ANONYMOUS: HandlerIdentity = { kind: "anonymous" };
 export const userFromClaims = (
 	sub: string,
 	email: string | undefined,
+	expiresAt?: number,
 ): HandlerIdentity => {
 	if (!email) return ANONYMOUS;
 	return {
@@ -63,6 +64,7 @@ export const userFromClaims = (
 		accountConfigId: deriveAccountConfigId(sub),
 		sub,
 		email,
+		...(expiresAt === undefined ? {} : { expiresAt }),
 	};
 };
 

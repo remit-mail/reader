@@ -183,6 +183,10 @@
       "types": "./src/image-proxy.ts",
       "default": "./src/image-proxy.ts"
     },
+    "./page-session": {
+      "types": "./src/page-session.ts",
+      "default": "./src/page-session.ts"
+    },
     "./partition": {
       "types": "./src/partition.ts",
       "default": "./src/partition.ts"
@@ -359,6 +363,10 @@
       "./image-proxy": {
         "types": "./dist/src/image-proxy.d.ts",
         "default": "./dist/src/image-proxy.js"
+      },
+      "./page-session": {
+        "types": "./dist/src/page-session.d.ts",
+        "default": "./dist/src/page-session.js"
       },
       "./partition": {
         "types": "./dist/src/partition.d.ts",

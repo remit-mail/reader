@@ -10,6 +10,7 @@ import type {
 import { api } from "./api.js";
 import type { ApiConfig } from "./config/api-config.js";
 import { defaultErrorCode, handleError } from "./error.js";
+import { PARTITION_HEADER } from "./partition.js";
 import { normalizeRequest } from "./request.js";
 import { envelopeHeaders } from "./response.js";
 import type { RemitClient } from "./service/data-client.js";
@@ -137,7 +138,12 @@ const readHeader = (
 	return undefined;
 };
 
-type DispatchHost = Pick<RequestHost<QueueName>, "config" | "accessLine">;
+type DispatchHost = Pick<
+	RequestHost<QueueName>,
+	"config" | "accessLine" | "identity"
+>;
+
+const isGood = (status: number): boolean => status >= 200 && status < 300;
 
 const dispatch = async (
 	request: OpenAPIRequest,
@@ -155,8 +161,15 @@ const dispatch = async (
 		if (writesAccessLine) logger.debug({ method, path }, "Request received");
 
 		const startedAt = Date.now();
+		// An operation that anyone may call never asks who does, so its answer
+		// says nothing about whose mail it holds.
+		let caller: HandlerIdentity | undefined;
+		const identity = async () => {
+			caller = await host.identity();
+			return caller;
+		};
 		const answered: APIGatewayProxyResult = await api
-			.handleRequest(request, host)
+			.handleRequest(request, { ...host, identity })
 			.catch(handleError);
 		const result: APIGatewayProxyResult = {
 			...answered,
@@ -167,6 +180,9 @@ const dispatch = async (
 					correlationId,
 				}),
 				...answered.headers,
+				...(caller?.kind === "user" && isGood(answered.statusCode)
+					? { [PARTITION_HEADER]: caller.accountConfigId }
+					: {}),
 			},
 		};
 

@@ -62,7 +62,7 @@ const identityFromSession = async (
 	) {
 		throw new ForbiddenError("A change must come from the address of the app.");
 	}
-	return userFromClaims(person.sub, person.email);
+	return userFromClaims(person.sub, person.email, person.expiresAt);
 };
 
 /**

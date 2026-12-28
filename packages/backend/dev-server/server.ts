@@ -32,15 +32,18 @@ import {
 	identityFromSelfHostRequest,
 } from "../src/jwt-auth.js";
 import { createApiEventHandler } from "../src/lambda.js";
+import { servePageSession } from "../src/page-session.js";
+import { BUILD_HEADER } from "../src/partition.js";
 import { publicFetch } from "../src/public-fetch.js";
 import { serveApi } from "../src/serve.js";
 import { getClient } from "../src/service/data-client.js";
 import { authorizeContentRequest } from "./content-auth.js";
-import { serveContent } from "./content-handler.js";
+import { recordedType, serveContent } from "./content-handler.js";
 import { resolveContentPath } from "./content-path.js";
 import { parseAllowedOrigins, resolveAllowOrigin } from "./cors.js";
 import { imageProxyRoute } from "./image-proxy-route.js";
 import { createLambdaContext, createLambdaEvent } from "./lambda-helpers.js";
+import { pageRoute } from "./page-route.js";
 import { checkRelationalStore } from "./relational-health.js";
 import { collectAccountSyncAges } from "./sync-age.js";
 import { receiveUpload } from "./upload-handler.js";
@@ -63,6 +66,11 @@ const handler = withTelemetry(
 		connectedApps: async () => connectedApps,
 	}),
 );
+
+app.use((_req: Request, res: Response, next: NextFunction) => {
+	res.set(BUILD_HEADER, config.commit);
+	next();
+});
 
 // The self-host relational backend runs better-auth behind the gateway; the
 // AWS-local (DynamoDB) dev path runs neither. Everything gated on "not the
@@ -180,17 +188,18 @@ app.put(
 	},
 );
 
-app.post(
-	"/image-proxy",
-	imageProxyRoute(
-		(req) =>
-			identityFromSelfHostRequest(createLambdaEvent(req), {
-				...caller,
-				publicOrigin: config.publicOrigin,
-			}),
-		publicFetch,
-	),
+const identify = (req: Request) =>
+	identityFromSelfHostRequest(createLambdaEvent(req), {
+		...caller,
+		publicOrigin: config.publicOrigin,
+	});
+
+app.all(
+	"/session",
+	pageRoute(identify, (req, person) => servePageSession(req.method, person)),
 );
+
+app.post("/image-proxy", imageProxyRoute(identify, publicFetch));
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
@@ -333,6 +342,7 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 					if (isStorageNotFoundError(error)) return null;
 					throw error;
 				}),
+			recordedType: (key) => recordedType(client, key),
 			lookupMessage: async (messageId) => {
 				// A gone message row means nothing to re-arm — still answer 202.
 				const message = await client.message.get(messageId).catch(() => null);

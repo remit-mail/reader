@@ -238,6 +238,8 @@ export interface UserIdentity {
 	accountConfigId: string;
 	sub: string;
 	email: string;
+	/** When the sign-in ends, in milliseconds. Only a session states it. */
+	expiresAt?: number;
 }
 
 export type HandlerIdentity = { kind: "anonymous" } | UserIdentity;

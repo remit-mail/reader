@@ -32,6 +32,17 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 	expect(await browserFetch(page, "/api/config")).toBe(200);
 	expect(await browserFetch(page, "/api/config/import", write)).toBe(200);
 
+	const session = await page.evaluate(async () => {
+		const response = await fetch("/api/session");
+		return {
+			body: await response.json(),
+			partition: response.headers.get("x-remit-partition"),
+		};
+	});
+	expect(session.partition).toBeTruthy();
+	expect(session.body.partitionKey).toBe(session.partition);
+	expect(session.body.expiresAt).toBeGreaterThan(Date.now());
+
 	const cookies = await context.cookies(baseUrl);
 	const fromElsewhere = await fetch(`${baseUrl}/api/config/import`, {
 		...write,
@@ -45,6 +56,7 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 
 	await context.clearCookies();
 	expect(await browserFetch(page, "/api/config")).toBe(401);
+	expect(await browserFetch(page, "/api/session")).toBe(401);
 });
 
 test.describe("API gateway", () => {
