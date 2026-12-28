@@ -111,7 +111,8 @@ const sendNext = async (
  * Filter row is ever created.
  *
  * Every page runs once. Whatever stops it fails the row, which says why, and the person
- * can ask for the rest again. So does a change that the mail server refused.
+ * can ask for the rest again. So does a change that the mail server refused. A person can
+ * stop the job, and then no next page starts.
  */
 export const processOrganizeJob = async (
 	event: OrganizeJobEvent,
@@ -128,7 +129,7 @@ export const processOrganizeJob = async (
 		});
 
 	const job = await client.organizeJobRequest.get(organizeJobId);
-	if (job.state === "Complete" || job.state === "Failed") return;
+	if (job.state !== "Pending" && job.state !== "Running") return;
 	// Whoever had this event before stopped during its page, or before it sent the next.
 	const isThisPage = position === job.nextPosition;
 	if (isThisPage === (job.state === "Running")) {
@@ -136,7 +137,10 @@ export const processOrganizeJob = async (
 		return;
 	}
 	if (!isThisPage) return;
-	await client.organizeJobRequest.update(organizeJobId, { state: "Running" });
+	const { state } = await client.organizeJobRequest.update(organizeJobId, {
+		state: "Running",
+	});
+	if (state === "Stopped") return;
 	log.info(
 		{ accountConfigId, organizeJobId, position },
 		"Organize back-apply page started",
@@ -162,7 +166,7 @@ export const processOrganizeJob = async (
 		}
 
 		const { matched, applied, failed, failures, nextPosition } = page;
-		await client.organizeJobRequest.update(organizeJobId, {
+		const after = await client.organizeJobRequest.update(organizeJobId, {
 			state: nextPosition ? "Pending" : "Complete",
 			matchedCount: job.matchedCount + matched,
 			appliedCount: job.appliedCount + applied,
@@ -182,7 +186,7 @@ export const processOrganizeJob = async (
 			},
 			"Organize back-apply page complete",
 		);
-		if (!nextPosition) return;
+		if (!nextPosition || after.state === "Stopped") return;
 		await sendNext(client, {
 			type: "OrganizeJob",
 			accountConfigId,

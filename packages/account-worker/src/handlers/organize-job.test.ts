@@ -87,6 +87,7 @@ const jobClient = (
 			}),
 			update: async (_id: string, patch: Update) => {
 				updates.push(patch);
+				return patch;
 			},
 		},
 	}) as unknown as RemitClient;
@@ -248,6 +249,7 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 			}),
 			update: async (_id: string, patch: Update) => {
 				updates.push(patch);
+				return patch;
 			},
 		},
 		filter: {
@@ -814,6 +816,36 @@ describe("an organize job over more than one page", () => {
 
 		assert.equal(job.state, "Complete");
 		assert.equal(await listedIn(inbox), 0);
+	});
+
+	it("starts no next page once the person stopped it between two pages", async () => {
+		const first = await movingInbox();
+		await run(first);
+		await store.organizeJobRequest.stop(first.organizeJobId);
+
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await run(page);
+
+		assert.equal(job.state, "Stopped");
+		assert.equal(job.appliedCount, PAGE);
+		assert.equal(await listedIn(inbox), 3);
+		assert.equal(takeNext().page, undefined);
+	});
+
+	it("ends the page that it is at when the person stops it, and sends no next one", async () => {
+		const first = await movingInbox();
+		const { moveMails } = client;
+		client.moveMails = async (...move) => {
+			await store.organizeJobRequest.stop(first.organizeJobId);
+			return moveMails(...move);
+		};
+
+		const job = await run(first);
+
+		assert.equal(job.state, "Stopped");
+		assert.equal(job.appliedCount, PAGE);
+		assert.equal(takeNext().page, undefined);
 	});
 
 	it("stops when the mail server refused a change of an earlier page", async () => {

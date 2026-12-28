@@ -671,11 +671,22 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize/{organizeJobId}")
   namespace OrganizeJobDetailOperations {
-    @doc("Show how far a job that changes many messages is. It says how many messages matched so far, how many were changed and how many failed. The job is done when `state` is `Complete` or `Failed`.")
+    @doc("Show how far a job that changes many messages is. It says how many messages matched so far, how many were changed and how many failed. The job is done when `state` is `Complete`, `Failed` or `Stopped`.")
     @extension("x-remit-scope", "mail:rules")
     @commandName("organize status")
     @get
     op getOrganizeJob(@path accountId: UUID, @path organizeJobId: UUID):
+      | OrganizeJobResponse
+      | NotFoundError
+      | UnauthorizedError;
+
+    @doc("Stop a job that changes many messages. No next page of up to 500 messages starts. What was done stays done, and changes that are on their way still go through. A job that has ended stays as it is.")
+    @extension("x-remit-scope", "mail:rules")
+    @commandName("organize stop")
+    @toolEffect(ToolEffect.Change)
+    @post
+    @route("/stop")
+    op stopOrganizeJob(@path accountId: UUID, @path organizeJobId: UUID):
       | OrganizeJobResponse
       | NotFoundError
       | UnauthorizedError;

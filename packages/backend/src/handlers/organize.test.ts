@@ -27,7 +27,7 @@ import type {
 	OperationHandler,
 	OperationIds,
 } from "../types.js";
-import { OrganizeOperations } from "./organize.js";
+import { OrganizeJobDetailOperations, OrganizeOperations } from "./organize.js";
 
 const input = (over: Partial<OrganizeInput> = {}): OrganizeInput => ({
 	matchOperator: FilterMatchOperator.And,
@@ -281,5 +281,41 @@ describe("createOrganizeJob by filterId — Run now (#1354)", () => {
 		assert.equal(response.statusCode, 404);
 		assert.deepEqual(createdRows, []);
 		assert.deepEqual(fanout.sent, []);
+	});
+});
+
+describe("stopOrganizeJob", () => {
+	const stopJobOf = async (accountConfigId: string) => {
+		installClient();
+		const stopped: string[] = [];
+		const job = { organizeJobId: "job-1", accountConfigId, state: "Running" };
+		client.organizeJobRequest = {
+			get: async () => job,
+			stop: async (organizeJobId: string) => {
+				stopped.push(organizeJobId);
+				return { ...job, state: "Stopped" };
+			},
+		} as unknown as IOrganizeJobRequestRepository;
+		const context = {
+			request: { params: { accountId: ACCOUNT_ID, organizeJobId: "job-1" } },
+		} as unknown as Context;
+		const stop =
+			OrganizeJobDetailOperations.OrganizeJobDetailOperations_stopOrganizeJob;
+		const response = await stop(context, authorized()).then(
+			(result) => formatResponse({ ...result }),
+			(error: unknown) => handleError(error),
+		);
+		return { response, stopped };
+	};
+
+	it("stops a job of the caller, and leaves one of somebody else alone", async () => {
+		const own = await stopJobOf(ACCOUNT_CONFIG_ID);
+		assert.equal(own.response.statusCode, 200);
+		assert.equal(JSON.parse(own.response.body).state, "Stopped");
+		assert.deepEqual(own.stopped, ["job-1"]);
+
+		const others = await stopJobOf("someone-else");
+		assert.equal(others.response.statusCode, 404);
+		assert.deepEqual(others.stopped, []);
 	});
 });

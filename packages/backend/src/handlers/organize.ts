@@ -141,26 +141,39 @@ export const OrganizeOperations = {
 	OperationHandler<OrganizeOperationIds, QueueName>
 >;
 
+/** The job a request names, when it is one of this person. */
+const ownJob = async (
+	context: Context,
+	{ client, identity }: HandlerContext,
+	mode: "read" | "act",
+) => {
+	const { accountId, organizeJobId } = context.request.params as {
+		accountId: string;
+		organizeJobId: string;
+	};
+	await assertAccount(client, accountId, identity.accountConfigId, mode);
+	const job = await client.organizeJobRequest.get(organizeJobId);
+	if (job.accountConfigId !== identity.accountConfigId) {
+		throw new NotFoundError(`Organize job not found: ${organizeJobId}`);
+	}
+	return job;
+};
+
 export const OrganizeJobDetailOperations = {
 	OrganizeJobDetailOperations_getOrganizeJob: async (
 		context: Context,
 		ctx: HandlerContext,
+	): Promise<OrganizeJobResponse> =>
+		toOrganizeJobResponse(await ownJob(context, ctx, "read")),
+
+	OrganizeJobDetailOperations_stopOrganizeJob: async (
+		context: Context,
+		ctx: HandlerContext,
 	): Promise<OrganizeJobResponse> => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const { accountId, organizeJobId } = context.request.params as {
-			accountId: string;
-			organizeJobId: string;
-		};
-
-		const client = ctx.client;
-		await assertAccount(client, accountId, accountConfigId, "read");
-
-		const job = await client.organizeJobRequest.get(organizeJobId);
-		if (job.accountConfigId !== accountConfigId) {
-			throw new NotFoundError(`Organize job not found: ${organizeJobId}`);
-		}
-
-		return toOrganizeJobResponse(job);
+		const { organizeJobId } = await ownJob(context, ctx, "act");
+		return toOrganizeJobResponse(
+			await ctx.client.organizeJobRequest.stop(organizeJobId),
+		);
 	},
 } satisfies Record<
 	OrganizeJobDetailOperationIds,

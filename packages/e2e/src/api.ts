@@ -219,7 +219,12 @@ export interface CreateFilterInput {
 	actionMailboxId?: string;
 }
 
-export type OrganizeJobState = "Pending" | "Running" | "Complete" | "Failed";
+export type OrganizeJobState =
+	| "Pending"
+	| "Running"
+	| "Complete"
+	| "Failed"
+	| "Stopped";
 
 export interface OrganizeJob {
 	organizeJobId: string;
