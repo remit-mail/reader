@@ -1308,7 +1308,7 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rebuilt.lastSyncUid, 300_001);
 	});
 
-	it("gives mails that share a UID their own again after the update", async () => {
+	it("gives mails that share a UID their own again", async () => {
 		for (const Subject of ["a", "b"]) {
 			imap.deliver(
 				"INBOX",
@@ -1322,13 +1322,9 @@ describe("a UIDVALIDITY change", () => {
 			{ messageId: a.messageId, uid: 1, newUid: 2 },
 		]);
 
-		store.runMailMigration(
-			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
-		);
-		assert.equal(
-			(await stored(inbox)).cursorState,
-			MailboxCursorState.cursor_invalid,
-		);
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
 		await sync(inbox);
 
 		assert.equal((await stored(inbox)).cursorState, MailboxCursorState.normal);

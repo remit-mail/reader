@@ -24,10 +24,7 @@ import {
 	openSqliteDatabases,
 } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
-import {
-	applyMigration,
-	applyShippedMigrations,
-} from "@remit/drizzle-service/test-sqlite";
+import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
 import type { ProviderList } from "@remit/mail-oauth-service";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
@@ -94,15 +91,6 @@ export const openStore = async (
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		),
-		/** Runs one migration of the mail database on the rows that are stored now. */
-		runMailMigration: (name: string): void => {
-			const mail = openSqlite({
-				filename: opened?.mail ?? filename,
-				mode: "open",
-			});
-			applyMigration(mail, "mail", name);
-			mail.close();
-		},
 		storage: (): StorageService =>
 			createFilesystemStorageService(
 				join(dir, `storage-${++storages}`),

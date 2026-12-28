@@ -186,7 +186,7 @@ export interface MessageSummary {
 }
 
 /** What a mail waits for: `moving` until the mail server has it where it is listed. */
-export type MessageStatus = "active" | "deleting" | "deleted" | "moving";
+export type MessageStatus = "active" | "deleting" | "moving";
 
 /** One search hit, narrowed to what a spec reads off it. */
 export interface MatchingMessage {
