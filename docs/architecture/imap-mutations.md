@@ -35,9 +35,9 @@ A move by hand, a move to Trash, a move by a filter and an undo are all the same
 
 A person can move, mark or delete every mail with the same properties. One job does that, and it has no limit on the number of mails.
 
-- **The job covers the mail that was counted.** The question shows the number, and mail that arrives after the count stays as it is.
+- **The job covers the mail that was counted.** The question shows the number. Mail that arrives after the count stays as it is, also when it has an older date.
 - **The job goes page by page.** The next page waits behind the changes of the one before it, in the same queue. So a big job goes as fast as the mail server does, and other work gets its turn in between.
-- **A refusal ends the job.** No next page starts, and Remit says so once. What was done stays done.
+- **A refusal ends the job.** That is any change to mail in the account that the server refused, or didn't answer. No next page starts, and Remit says so once. What was done stays done. A mail that another program took away is no refusal, so the job goes on.
 - **A delete like this only moves mail to Trash.** It leaves out mail that is in Trash already, and never erases.
 
 ## Erasing mail

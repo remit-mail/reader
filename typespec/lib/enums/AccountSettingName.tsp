@@ -71,6 +71,9 @@ enum AccountSettingName {
   @doc("When a read or star change, a move or a delete of a single mail account was last undone: `AccountSyncStatusResponse.lastChangeUndoneAt`. Stored per-account: the persisted name is composed as `LastChangeUndoneAt#<accountId>`. Number-valued: Unix milliseconds. Never exported.")
   LastChangeUndoneAt,
 
+  @doc("When a change to the mail of a single account was last put back because the mail server refused it or did not answer. Unlike `LastChangeUndoneAt`, it is not written when another program took a message away. An organize job that still runs then ends. Stored per-account: the persisted name is composed as `LastChangeRefusedAt#<accountId>`. Number-valued: Unix milliseconds. Never exported.")
+  LastChangeRefusedAt,
+
   @doc("Whether mail of a single account may go to the classification service at one address. Stored per-account: the persisted name is composed as `OutsideClassification#<accountId>`. Map-valued: the `answer` (`OutsideClassificationAnswer`) and the `baseUrl` it was given for. An answer for another address doesn't count. Never exported.")
   OutsideClassification,
 

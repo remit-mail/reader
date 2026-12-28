@@ -105,6 +105,7 @@ describe("a read or star change", () => {
 			await push(lastJob("FLAG_PUSH"));
 
 			assert.deepEqual(await shown(), asOnServer);
+			assert.equal(await w.isRefused(), true);
 		}
 	});
 
@@ -145,10 +146,10 @@ describe("a read or star change", () => {
 	});
 
 	it("goes back when another program took the mail or the server renumbered the folder", async () => {
-		for (const happens of [
-			() => w.imap.expunge("INBOX", message.uid),
-			() => w.imap.setUidValidity("INBOX", 2),
-		]) {
+		for (const [happens, isRefused] of [
+			[() => w.imap.expunge("INBOX", message.uid), false],
+			[() => w.imap.setUidValidity("INBOX", 2), true],
+		] as const) {
 			await arrange();
 			const job = await read();
 			happens();
@@ -156,6 +157,7 @@ describe("a read or star change", () => {
 			await push(job);
 
 			assert.deepEqual(await shown(), asOnServer);
+			assert.equal(await w.isRefused(), isRefused);
 		}
 	});
 

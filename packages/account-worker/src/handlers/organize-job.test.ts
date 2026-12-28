@@ -33,7 +33,11 @@ import {
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
-import type { MoveMails } from "@remit/mailbox-service";
+import {
+	FlagPushService,
+	FlagQueueService,
+	type MoveMails,
+} from "@remit/mailbox-service";
 import {
 	moverFor,
 	openStore,
@@ -608,23 +612,22 @@ describe("an organize job over more than one page", () => {
 	let queue: RecordingQueue;
 	let client: RemitClient;
 	let uid: number;
-	let read: string[];
 
 	const seedMail = async (
 		folder: MailboxItem,
 		from = SHOP,
 		owner = account,
+		sentDate?: number,
 	): Promise<string> => {
 		uid += 1;
 		const { message } = await seedMessage(store, owner, folder, uid, {
-			threadMessage: { fromEmail: from, sentDate: uid },
+			threadMessage: { fromEmail: from, sentDate: sentDate ?? uid },
 		});
 		return message.messageId;
 	};
 
 	beforeEach(async () => {
 		uid = 0;
-		read = [];
 		store = await openStore();
 		account = await seedAccount(store);
 		inbox = await seedMailbox(store, account, "INBOX");
@@ -636,11 +639,15 @@ describe("an organize job over more than one page", () => {
 			...store,
 			queues: { sync: queue.fifo, accountFanout: queue },
 			moveMails: moverFor(store, queue),
-			flagQueue: {
-				markAsRead: async (_accountConfigId: string, messageId: string) => {
-					read.push(messageId);
-				},
-			},
+			flagQueue: new FlagQueueService({
+				messageFlagService: store.messageFlag,
+				threadMessageService: store.threadMessage,
+				markerService: store.flagPush,
+				flagPushService: new FlagPushService({
+					markerService: store.flagPush,
+					queue: queue.fifo,
+				}),
+			}),
 		} as unknown as RemitClient;
 	});
 	afterEach(() => store.close());
@@ -733,29 +740,47 @@ describe("an organize job over more than one page", () => {
 		assert.equal(matchedCount, 5);
 		await new Promise((later) => setTimeout(later, 2));
 		await seedMail(inbox);
-		const job = await runAll(
-			await start({ actionMailboxId: trash.mailboxId, startPosition }),
-		);
+		const first = await start({
+			actionMailboxId: trash.mailboxId,
+			startPosition,
+		});
+		await run(first);
+		await seedMail(inbox, SHOP, account, 0);
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await runAll(page);
 
 		assert.equal(job.state, "Complete");
 		assert.equal(job.matchedCount, 5);
 		assert.equal(job.appliedCount, 5);
-		assert.equal(await listedIn(inbox), 2, "a friend's mail and the late one");
+		assert.equal(
+			await listedIn(inbox),
+			3,
+			"a friend's mail, a late one, and a late one with an older date",
+		);
 		assert.equal(await listedIn(trash), 6);
 		assert.equal(await listedIn(otherInbox), 1);
 	});
 
 	it("marks every matching mail as read", async () => {
-		const mails = [];
-		for (let mail = 0; mail < 3; mail += 1) mails.push(await seedMail(inbox));
+		for (let mail = 0; mail < 3; mail += 1) await seedMail(inbox);
 		const { startPosition } = await preview(FROM_SHOP);
 
-		const job = await runAll(
-			await start({ actionLabelId: "\\Seen", startPosition }),
-		);
+		await run(await start({ actionLabelId: "\\Seen", startPosition }));
+		const { before, page } = takeNext();
+		assert.deepEqual(before, ["FLAG_PUSH", "FLAG_PUSH"]);
+		assert.ok(page);
+		const job = await runAll(page);
 
 		assert.equal(job.state, "Complete");
-		assert.deepEqual(read.toSorted(), mails.toSorted());
+		const { items } = await store.threadMessage.listByMailbox(
+			account.accountConfigId,
+			inbox.mailboxId,
+		);
+		assert.deepEqual(
+			items.map(({ isRead }) => isRead),
+			[true, true, true],
+		);
 	});
 
 	const movingInbox = async (): Promise<OrganizeJobEvent> => {
@@ -772,14 +797,28 @@ describe("an organize job over more than one page", () => {
 		assert.deepEqual(takeNext().before, ["MOVE_MAIL", "MOVE_MAIL"]);
 	});
 
-	it("stops when the mail server refused a change of an earlier page", async () => {
-		const first = await movingInbox();
-		await run(first);
-		await store.accountSetting.upsertOfAccount(account, {
+	const stamp = (name: "LastChangeRefusedAt" | "LastChangeUndoneAt") =>
+		store.accountSetting.upsertOfAccount(account, {
 			accountConfigId: account.accountConfigId,
-			name: composeSettingName("LastChangeUndoneAt", account.accountId),
+			name: composeSettingName(name, account.accountId),
 			value: { kind: "Number", value: Date.now() },
 		});
+
+	it("goes on when another program took a mail away", async () => {
+		await run(await movingInbox());
+		await stamp("LastChangeUndoneAt");
+
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await runAll(page);
+
+		assert.equal(job.state, "Complete");
+		assert.equal(await listedIn(inbox), 0);
+	});
+
+	it("stops when the mail server refused a change of an earlier page", async () => {
+		await run(await movingInbox());
+		await stamp("LastChangeRefusedAt");
 
 		const { page } = takeNext();
 		assert.ok(page);

@@ -623,6 +623,7 @@ describe("a change whose job was lost", () => {
 		await check(Date.now() + LOST_AFTER_MILLIS);
 		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
 		assert.ok(await s.w.undoneAt());
+		assert.equal(await s.w.isRefused(), true);
 		assert.equal(await s.notMade(moved), "move");
 	});
 

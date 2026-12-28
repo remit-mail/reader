@@ -28,24 +28,6 @@ export const triggerSyncFor = async (
 	};
 };
 
-/** When a change to the mail of an account was last put back, in epoch milliseconds. */
-export const changeUndoneAt = async (
-	client: Pick<RemitClient, "accountSetting">,
-	accountConfigId: string,
-	accountId: string,
-): Promise<number | undefined> => {
-	const undone = await client.accountSetting.get(
-		accountConfigId,
-		composeSettingName(AccountSettingName.LastChangeUndoneAt, accountId),
-	);
-	return undone === null
-		? undefined
-		: parseAccountSettingValue(
-				AccountSettingName.LastChangeUndoneAt,
-				undone.value,
-			).value;
-};
-
 export const getSyncStatusFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
@@ -53,9 +35,12 @@ export const getSyncStatusFor = async (
 ) => {
 	const account = await client.account.get(accountId);
 	unwrap(ownedAccount(account, accountConfigId, "read"));
-	const [mailboxes, lastChangeUndoneAt] = await Promise.all([
+	const [mailboxes, undone] = await Promise.all([
 		client.mailbox.listAllByAccount(accountId),
-		changeUndoneAt(client, accountConfigId, accountId),
+		client.accountSetting.get(
+			accountConfigId,
+			composeSettingName(AccountSettingName.LastChangeUndoneAt, accountId),
+		),
 	]);
 	return {
 		accountId: account.accountId,
@@ -64,7 +49,13 @@ export const getSyncStatusFor = async (
 		mailboxCountSynced: account.mailboxCountSynced,
 		lastSyncAt: account.lastSyncAt,
 		syncRequestedAt: account.syncRequestedAt,
-		lastChangeUndoneAt,
+		lastChangeUndoneAt:
+			undone === null
+				? undefined
+				: parseAccountSettingValue(
+						AccountSettingName.LastChangeUndoneAt,
+						undone.value,
+					).value,
 		mailboxes: mailboxes.map(toMailboxSyncProgress),
 	};
 };

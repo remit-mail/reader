@@ -113,6 +113,7 @@ for (const condstore of [true, false]) {
 			assert.deepEqual(await listed(w, inbox), [beside.uid]);
 			assert.equal(await labels(w, beside), 1);
 			assert.ok(await w.undoneAt(), "the app reads its lists again");
+			assert.equal(await w.isRefused(), false);
 			assertServerUntouched(w);
 		});
 

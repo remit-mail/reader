@@ -144,6 +144,7 @@ export const accountSettingRegistry = {
 	[AccountSettingName.ClassificationDailyLimit]: NumberSettingSchema,
 	[AccountSettingName.ClassificationUsage]: DailyCountSettingSchema,
 	[AccountSettingName.LastChangeUndoneAt]: NumberSettingSchema,
+	[AccountSettingName.LastChangeRefusedAt]: NumberSettingSchema,
 	[AccountSettingName.OutsideClassification]:
 		OutsideClassificationSettingSchema,
 	[AccountSettingName.AccountSyncFrom]: SyncFromSettingSchema,

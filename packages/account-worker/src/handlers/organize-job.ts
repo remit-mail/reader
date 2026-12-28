@@ -11,8 +11,12 @@ import {
 	passOfJob,
 	predicateFromJob,
 } from "@remit/backend/organize";
-import { changeUndoneAt } from "@remit/backend/sync-operations";
 import type { OrganizeJobRequestItem } from "@remit/data-ports";
+import {
+	composeSettingName,
+	parseAccountSettingValue,
+} from "@remit/data-ports/account-settings";
+import { AccountSettingName } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import type { OrganizeJobEvent } from "../events.js";
 
@@ -55,6 +59,25 @@ const runSnapshot = async (
 		matched: match.messageIds.length,
 		nextPosition: match.nextPosition,
 	};
+};
+
+/** Whether the mail server refused a change in this account since the job was made. */
+const wasRefused = async (
+	{ accountSetting }: ProcessOrganizeJobDeps["client"],
+	{ accountConfigId, createdAt }: OrganizeJobRequestItem,
+	accountId: string,
+): Promise<boolean> => {
+	const refused = await accountSetting.get(
+		accountConfigId,
+		composeSettingName(AccountSettingName.LastChangeRefusedAt, accountId),
+	);
+	return (
+		refused !== null &&
+		parseAccountSettingValue(
+			AccountSettingName.LastChangeRefusedAt,
+			refused.value,
+		).value >= createdAt
+	);
 };
 
 /** The next page goes behind the changes of this one, when a mail server has to follow. */
@@ -120,10 +143,7 @@ export const processOrganizeJob = async (
 	);
 
 	const run = async (): Promise<void> => {
-		const undoneAt = accountId
-			? await changeUndoneAt(client, accountConfigId, accountId)
-			: undefined;
-		if (undoneAt !== undefined && undoneAt >= job.createdAt) {
+		if (accountId && (await wasRefused(client, job, accountId))) {
 			await fail(REFUSED);
 			return;
 		}

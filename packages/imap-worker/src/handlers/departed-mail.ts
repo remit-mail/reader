@@ -18,7 +18,7 @@ import {
 	mailFinderFor,
 	readSyncChoice,
 } from "@remit/mailbox-service";
-import { tellChangeUndone } from "../change-undone.js";
+import { tellMailLeft } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
 import type { SyncMessagesEvent } from "../events.js";
@@ -286,7 +286,7 @@ const removeRows = async (
 	const isGone = left.filter((row) => !mayHaveArrived(row));
 	await ctx.client.message.deleteErased(mailboxId, mayReturn, "MayReturn");
 	await ctx.client.message.deleteErased(mailboxId, isGone, "Gone");
-	await tellChangeUndone(ctx.client, account);
+	await tellMailLeft(ctx.client, account);
 	ctx.log.info(
 		{ mailboxId, left: rows.length, removed: left.length },
 		"Mail left its folder on the mail server; its rows followed",
