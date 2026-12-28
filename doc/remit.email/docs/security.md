@@ -27,7 +27,7 @@ Message content moves between your box and your mail server, over IMAP and SMTP.
 - **An rspamd server** in `SPAM_PIPELINE` gets the full mail of every account, and nobody is asked. Use only one that you run yourself.
 - **An app that a person connects** through the [MCP connector](../operations/mcp/) reads what that person allows.
 
-With a [Google sign-in](../operations/google-sign-in/), the events of the connected calendars move between your box and Google. They never go to a classification service.
+With a [Google](../operations/google-sign-in/) or [Microsoft sign-in](../operations/microsoft-sign-in/), the events of the connected calendars move between your box and that provider. They never go to a classification service.
 
 Beyond that, the stack calls out for container images, for the update manifest, to domain registries for the age of a sender's domain, to the address of a picture in a mail once you load it, and to whatever alert webhook you configure. Under `--tls-mode tunnel`, traffic to your browser passes Cloudflare's edge; every other TLS mode keeps that path direct.
 
