@@ -281,6 +281,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			for (const mailboxId of [inbox, trash, quiet]) {
 				await seedMail(config, mailboxId, { labelId: work });
 				await seedMail(config, mailboxId, { labelId: later });
+				await seedMail(config, mailboxId, { labelId: later, isRead: true });
 				await seedMail(config, mailboxId);
 			}
 			await seedMail(base36uuid(), inbox, { labelId: work });

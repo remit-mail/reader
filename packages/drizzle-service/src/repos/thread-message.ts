@@ -1223,13 +1223,10 @@ export class DrizzleThreadMessageRepository
 			order: "desc",
 			after: null,
 		};
-		// Most labelled mail is read, and opening every row to see that is a read
-		// from disk per mail. So this reads indexes alone. Both the labelled and the
-		// unread mail come with their rowid, and a row that is in both lists has
-		// a label and a thread. It is no join, because a Durable Object builds no index
-		// for one and would walk all unread mail for each labelled message.
-		// The sort has `thread_message_by_message_id` read in its own order. A
-		// negative limit is no limit, and keeps SQLite from dropping the sort.
+		// Opens no mail row, because each one can be a read from disk: a rowid that
+		// is in both lists is an unread mail with the label. It is no join, because
+		// a Durable Object builds no index for one. `limit(-1)`, which is no limit,
+		// keeps SQLite from dropping the sort.
 		const applied = this.db
 			.select({
 				messageId: messageLabelTable.messageId,
