@@ -5,6 +5,7 @@ import {
 	readSyncChoice,
 	SyncWarningService,
 } from "@remit/mailbox-service";
+import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import { stopWhenOff } from "./account-check.js";
 import type { ProcessContext } from "./context.js";
 
@@ -26,5 +27,12 @@ export const messageSyncServiceFor = (
 		log,
 		client.flagPush,
 		client.messageFlag,
-		async () => (await readSyncChoice(client.accountSetting, account)).limit,
+		() => readSyncChoice(client.accountSetting, account),
+		buildFilterConfig({
+			filterService: client.filter,
+			messageLabelService: client.messageLabel,
+			mailboxService: client.mailbox,
+			labelMailboxService: client.labelMailbox,
+			moveMails: client.moveMails,
+		}),
 	);

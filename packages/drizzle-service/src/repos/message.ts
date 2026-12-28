@@ -1766,6 +1766,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			messageId,
 			{
 				movedByRemit: false,
+				filterMove: null,
 				status: "active",
 				abandonedMutation: notMade,
 				originalMailboxId: null,
@@ -1797,7 +1798,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	/** Writes a mail and its listing in one commit, only while the listing is `as` read. */
 	private async relist(
 		messageId: string,
-		mail: MoveReason & {
+		mail: Omit<MoveReason, "filterMove"> & {
+			filterMove?: MoveReason["filterMove"] | null;
 			status: "active" | SQL;
 			abandonedMutation?: "none" | "move" | "delete";
 			originalMailboxId?: string | null;

@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import { domainToASCII } from "node:url";
 import { simpleParser } from "mailparser";
+import { extractListId } from "../filters/list-id.js";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
 	ErasedMail,
@@ -571,6 +572,7 @@ export class FakeImapConnection implements IImapConnection {
 					: Array.isArray(references)
 						? references
 						: [references],
+			listId: extractListId(parsed),
 			...(stored.bodyStructure === null
 				? {}
 				: { bodyStructure: stored.bodyStructure ?? headerStructure }),

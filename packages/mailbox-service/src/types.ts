@@ -307,6 +307,8 @@ export interface ImapMessage {
 	 * Contains Message-IDs of ancestor messages, with the first being the thread root.
 	 */
 	references?: string[];
+	/** Its mailing list, as `extractListId` gives it. */
+	listId?: string;
 	/** Parsed BODYSTRUCTURE tree (RFC 9051 Section 7.5.2). */
 	bodyStructure?: ImapBodyStructure;
 	/**
