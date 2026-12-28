@@ -10,6 +10,7 @@ import type { RecordedMessage } from "@remit/data-ports/recording-queue";
 import {
 	ConnectionState,
 	MailboxSpecialUse,
+	MessageStatus,
 	MessageSyncStatus,
 	OutboxMessageStatus,
 } from "@remit/domain-enums";
@@ -311,6 +312,43 @@ describe("a job that the mail server refuses for now", () => {
 
 		assert.deepEqual(w.imap.uids("Trash"), [later]);
 		assert.equal(await w.row(trashed.messageId), undefined);
+	});
+
+	it("gives Trash back when the try after a refused Empty Trash fails for another reason", async () => {
+		const { w, trashed } = await arrange();
+		await w.client.messageMove.emptyTrash(
+			w.account.accountConfigId,
+			w.account.accountId,
+		);
+		const [job] = takeJobs(w);
+		w.imap.failNext.SELECT = refusal();
+		await processEvent(job, w.ctx(), 1, async () => LAST_TRY);
+		mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const nextJobs = async () => {
+			mock.timers.tick(STRANDED_PLACEMENT_AFTER_MILLIS + 1);
+			await redriveStrandedPlacements(
+				{ client: w.client, emit: emitFrom(w.ctx()), log: w.log },
+				w.account,
+				Date.now(),
+			);
+			return takeJobs(w);
+		};
+
+		const [again] = await nextJobs();
+		assert.equal(again.type, "EMPTY_TRASH");
+		w.imap.failNext.SELECT = new Error("Connection reset");
+		await assert.rejects(
+			processEvent(again, w.ctx(), LAST_TRY, async () => LAST_TRY),
+			/Connection reset/,
+		);
+		for (const giveBack of await nextJobs()) {
+			await processEvent(giveBack, w.ctx(), 1, async () => LAST_TRY);
+		}
+
+		const row = await w.row(trashed.messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.deepEqual(w.imap.uids("Trash"), [trashed.uid]);
+		assert.ok(await w.undoneAt());
 	});
 
 	it("sends a move again as one that may have reached the server", async () => {

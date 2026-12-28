@@ -160,7 +160,7 @@ export const redriveStrandedPlacements = async (
 	const trashMailboxId = trash.allowed ? trash.mailbox.mailboxId : undefined;
 
 	let redriven = 0;
-	const emptied = new Set<string>();
+	const emptyTrash = new Map<string, LostEvent>();
 	for (const row of stranded) {
 		const event = await eventFor(
 			client,
@@ -173,7 +173,7 @@ export const redriveStrandedPlacements = async (
 		if (!event) continue;
 
 		// A row whose mail a job began to erase keeps that claim, because only the
-		// server's answer ends it. So does a row of an Empty Trash that still comes.
+		// server's answer ends it.
 		const claimed = await client.message.transitionPlacement(
 			row.messageId,
 			{
@@ -183,20 +183,19 @@ export const redriveStrandedPlacements = async (
 				uid: row.uid,
 			},
 			{
-				syncStatus:
-					isBeingErased(row) || isEmptiedLater(row)
-						? row.syncStatus
-						: MessageSyncStatus.pending,
+				syncStatus: isBeingErased(row)
+					? row.syncStatus
+					: MessageSyncStatus.pending,
 			},
 		);
 		if (!claimed) continue;
 
 		// One Empty Trash is for all the rows it marked.
 		if (event.type === "EMPTY_TRASH") {
-			if (emptied.has(event.trashMailboxId)) continue;
-			emptied.add(event.trashMailboxId);
+			emptyTrash.set(event.trashMailboxId, event);
+		} else {
+			await emit({ ...event, triedBefore: true });
 		}
-		await emit({ ...event, triedBefore: true });
 		redriven += 1;
 		log.warn(
 			{
@@ -209,6 +208,10 @@ export const redriveStrandedPlacements = async (
 			},
 			"A move or delete had no event left to settle it; re-driven",
 		);
+	}
+	// Last, because it can be refused again and mark its rows while the loop writes them.
+	for (const event of emptyTrash.values()) {
+		await emit({ ...event, triedBefore: true });
 	}
 	return redriven;
 };

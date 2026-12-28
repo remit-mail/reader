@@ -73,8 +73,8 @@ export const awaitsOwnErase = (
 
 /**
  * Whether the mail server refused an Empty Trash for now that had marked this row.
- * The scheduler sends that Empty Trash again. It gives back a row that an Empty Trash
- * left without this, because then nobody knows what became of the job.
+ * The scheduler sends that Empty Trash once more and takes the mark away. It gives back
+ * a row without it, because then nobody knows what became of the job.
  */
 export const isEmptiedLater = (
 	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
