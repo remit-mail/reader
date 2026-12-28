@@ -137,7 +137,7 @@ export interface DeleteAccountObjectsEvent {
 	continuationToken?: string;
 }
 
-/** On a job that was put back in the queue by `runLater`. */
+/** On a job that is sent again, by `runLater` or by the scheduler. */
 export interface TriedBefore {
 	triedBefore?: true;
 }

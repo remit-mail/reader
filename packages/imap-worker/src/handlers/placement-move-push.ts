@@ -461,15 +461,10 @@ export const handlePlacementMovePush = async (
 						return;
 					}
 
-					// The row is written, so the scheduler doesn't take it for one without a job.
-					if (error instanceof RefusedForNowError) {
-						await messageService.transitionPlacement(messageId, placementRead, {
-							syncStatus: message.syncStatus,
-						});
-						throw error;
-					}
-
-					if (receiveCount < config.attempts.placementMove) {
+					if (
+						error instanceof RefusedForNowError ||
+						receiveCount < config.attempts.placementMove
+					) {
 						// Transient push failure — expected (connections drop). No alarm;
 						// SQS redelivery retries from the still-durable marker.
 						throw error;

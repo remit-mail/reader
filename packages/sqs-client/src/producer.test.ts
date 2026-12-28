@@ -221,20 +221,19 @@ describe("createStandardQueueProducer", () => {
 		});
 	});
 
-	it("asks the queue to hold back each message when it has a delay", async () => {
-		const { sent } = recordingClient(() => ({ Successful: [] }));
-		const producer = createStandardQueueProducer({
-			queueUrl: composeQueueUrl,
-			delaySeconds: 60,
-		});
-		await producer.send({ body: message.body });
-		await producer.sendBatch([{ body: message.body }]);
+	it("asks the queue to hold back a message that is sent later", async () => {
+		const { sent } = recordingClient(() => ({}));
+		await createStandardQueueProducer({ queueUrl: composeQueueUrl }).sendLater(
+			{ body: message.body },
+			60,
+		);
 
-		const [single, batch] = sent;
-		assert.ok(single instanceof SendMessageCommand);
-		assert.equal(single.input.DelaySeconds, 60);
-		assert.ok(batch instanceof SendMessageBatchCommand);
-		assert.equal(batch.input.Entries?.[0].DelaySeconds, 60);
+		assert.ok(sent[0] instanceof SendMessageCommand);
+		assert.deepEqual(sent[0].input, {
+			QueueUrl: composeQueueUrl,
+			MessageBody: JSON.stringify(message.body),
+			DelaySeconds: 60,
+		});
 	});
 
 	it("reports nothing refused when the batch is accepted whole", async () => {

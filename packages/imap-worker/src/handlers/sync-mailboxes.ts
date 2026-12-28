@@ -23,6 +23,7 @@ import {
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
+	CHANGE_LOST_MS,
 	MailboxQueueService,
 	MailboxSyncService,
 	MailConnectionError,
@@ -59,12 +60,6 @@ import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 import { emitMailboxResync } from "./message-move.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
-
-/**
- * A read or star change never waits this long, not even for a mail server that refuses
- * for now, so its job is lost.
- */
-const FLAG_CHANGE_LOST_MS = 3 * 24 * 60 * 60 * 1000;
 
 type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 
@@ -429,7 +424,7 @@ const putBackLostFlagChanges = async (
 ): Promise<void> => {
 	const waiting = await client.flagPush.listByAccountId(account.accountId);
 	const lost = waiting.filter(
-		({ createdAt }) => createdAt < Date.now() - FLAG_CHANGE_LOST_MS,
+		({ createdAt }) => createdAt < Date.now() - CHANGE_LOST_MS,
 	);
 	if (lost.length === 0) return;
 

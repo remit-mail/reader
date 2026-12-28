@@ -6,12 +6,8 @@ import {
 } from "@remit/sqs-client/producer";
 import { env } from "expect-env";
 import type { WorkerQueues } from "./queues.js";
-import { RUN_LATER_AFTER_SECONDS } from "./run-later.js";
 
-export type WorkerQueueUrls = Record<
-	Exclude<keyof WorkerQueues, "bodyLater" | "messageManagementLater">,
-	string
->;
+export type WorkerQueueUrls = Record<keyof WorkerQueues, string>;
 
 export const workerQueueUrlsFromEnv = (): WorkerQueueUrls => ({
 	mailboxes: env.SQS_QUEUE_URL_MAILBOXES,
@@ -30,14 +26,6 @@ export const sqsWorkerQueues = (urls: WorkerQueueUrls): WorkerQueues => ({
 	}),
 	messageManagement: createStandardQueueProducer({
 		queueUrl: urls.messageManagement,
-	}),
-	bodyLater: createStandardQueueProducer({
-		queueUrl: urls.body,
-		delaySeconds: RUN_LATER_AFTER_SECONDS,
-	}),
-	messageManagementLater: createStandardQueueProducer({
-		queueUrl: urls.messageManagement,
-		delaySeconds: RUN_LATER_AFTER_SECONDS,
 	}),
 });
 

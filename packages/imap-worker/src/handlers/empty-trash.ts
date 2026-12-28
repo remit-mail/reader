@@ -17,6 +17,7 @@ import {
 	guardConnectionCursor,
 	isBeingErased,
 	isCursorRebuildNeeded,
+	isEmptiedLater,
 	MailboxCursorPausedError,
 	REFUSED_SYNC_STATUS,
 	RefusedForNowError,
@@ -162,19 +163,22 @@ export const handleEmptyTrash = async (
 		return holdAgainstMoves(messageService, message, trashMailboxId);
 	};
 
-	/**
-	 * The scheduler gives back marked rows that nothing wrote to for long, because
-	 * their job is lost. This one runs again later.
-	 */
-	const keepMarks = async (): Promise<void> => {
+	/** Says on the marked rows that this erase still comes: `isEmptiedLater`. */
+	const markForLater = async (): Promise<void> => {
 		for (const row of await messageService.listAllByMailbox(trashMailboxId)) {
-			if (row.status !== MessageStatus.deleting || awaitsOwnErase(row))
+			if (row.status !== MessageStatus.deleting || isEmptiedLater(row)) {
 				continue;
-			const { status, syncStatus, mailboxId, uid } = row;
+			}
 			await messageService.transitionPlacement(
 				row.messageId,
-				{ status, syncStatus, mailboxId, uid },
-				{ syncStatus },
+				{
+					status: MessageStatus.deleting,
+					syncStatus: MessageSyncStatus.pending,
+					abandonedMutation: MessageMutation.none,
+					mailboxId: trashMailboxId,
+					uid: row.uid,
+				},
+				{ syncStatus: MessageSyncStatus.failed },
 			);
 		}
 	};
@@ -432,7 +436,7 @@ export const handleEmptyTrash = async (
 						);
 						return;
 					}
-					if (error instanceof RefusedForNowError) await keepMarks();
+					if (error instanceof RefusedForNowError) await markForLater();
 					throw error;
 				})
 				.finally(() => scope.release());

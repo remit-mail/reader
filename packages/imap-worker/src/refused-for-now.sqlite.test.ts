@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
+import type { RecordedMessage } from "@remit/data-ports/recording-queue";
 import {
 	ConnectionState,
 	MailboxSpecialUse,
@@ -17,20 +17,23 @@ import {
 	RefusedForNowError,
 } from "@remit/mailbox-service";
 import type { FakeImapVerb } from "@remit/mailbox-service/test-helpers/fake-imap";
+import { emitFrom } from "./emit.js";
 import type { TriedBefore, WorkerEvent } from "./events.js";
+import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { processEvent } from "./processor.js";
 import {
 	redriveStrandedPlacements,
 	STRANDED_PLACEMENT_AFTER_MILLIS,
 } from "./scheduler/stranded-placement-redrive.js";
 import {
+	mail,
 	openStore,
 	type SeededMessage,
 	type World,
 } from "./test-helpers/test-world.js";
 
 const LAST_TRY = 3;
-const WAIT_MILLIS = (STRANDED_PLACEMENT_AFTER_MILLIS * 3) / 4;
+const DAY_MILLIS = 24 * 60 * 60 * 1000;
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -202,6 +205,14 @@ const changes: Change[] = [
 
 type Job = WorkerEvent & TriedBefore;
 
+/** The jobs that wait, without the rounds that read a folder again. */
+const takeJobs = (w: World): Job[] => {
+	const isRound = ({ body }: RecordedMessage) => body.type === "SYNC_MESSAGES";
+	const jobs = w.queue.sent.filter((message) => !isRound(message));
+	w.queue.sent.splice(0, Infinity, ...w.queue.sent.filter(isRound));
+	return jobs.map(({ body }) => body as unknown as Job);
+};
+
 const refusal = () => new RefusedForNowError("used too much");
 
 describe("a job that the mail server refuses for now", () => {
@@ -212,13 +223,9 @@ describe("a job that the mail server refuses for now", () => {
 				const { w } = a;
 				mock.timers.enable({ apis: ["Date"], now: Date.now() });
 				await make(a);
-				const job = w.queued().at(-1) as unknown as Job;
-				const later = recordingQueue();
-				const queues = {
-					...w.queues,
-					bodyLater: later,
-					messageManagementLater: later,
-				};
+				const [first] = takeJobs(w);
+				assert.ok(first);
+
 				const run = (event: Job, isRefused: boolean) => {
 					if (isRefused && at !== "login") w.imap.failNext[verb] = refusal();
 					const refusing = {
@@ -230,43 +237,80 @@ describe("a job that the mail server refuses for now", () => {
 					const pool = w.connectVia(() =>
 						isRefused && at === "login" ? refusing : w.scope(),
 					);
-					const ctx = w.ctx({ queues, pool });
+					const ctx = w.ctx({ pool });
 					return processEvent(event, ctx, LAST_TRY, async () => LAST_TRY);
 				};
+				/** Every job there is once the wait is over, from the queue and the scheduler. */
+				const nextJobs = async (waitMillis: number): Promise<Job[]> => {
+					mock.timers.tick(waitMillis);
+					await redriveStrandedPlacements(
+						{ client: w.client, emit: emitFrom(w.ctx()), log: w.log },
+						w.account,
+						Date.now(),
+					);
+					return takeJobs(w);
+				};
 
-				await run(job, true);
-				const again = later.sent[0]?.body as unknown as Job;
-				assert.deepEqual(again, { ...job, triedBefore: true });
-				mock.timers.tick(WAIT_MILLIS);
-				await run(again, true);
-				mock.timers.tick(WAIT_MILLIS);
+				await run(first, true);
+				const second = await nextJobs(STRANDED_PLACEMENT_AFTER_MILLIS + 1);
+				assert.equal(second.length, 1);
+				assert.equal(second[0].triedBefore, true);
+				await run(second[0], true);
+				const third = await nextJobs(DAY_MILLIS);
+				assert.equal(third.length, 1);
 
-				assert.equal(later.sent.length, 2);
+				// The server takes commands again, and the first round comes before the job.
+				await syncMailboxes(
+					{
+						type: "SYNC_MAILBOXES",
+						explicitRequest: true,
+						eventId: "round",
+						timestamp: Date.now(),
+						accountId: w.account.accountId,
+					},
+					w.ctx(),
+				);
+				await w.syncQueued();
 				assert.equal(await isMade(a), false);
 				assert.equal(await w.undoneAt(), undefined);
 				const account = await w.client.account.get(w.account.accountId);
 				assert.equal(account.connectionState, ConnectionState.Authenticated);
-				const stranded: unknown[] = [];
-				await redriveStrandedPlacements(
-					{
-						client: w.client,
-						emit: async (event) => {
-							stranded.push(event);
-						},
-						log: w.log,
-					},
-					w.account,
-					Date.now(),
-				);
-				assert.deepEqual(stranded, []);
 
-				await run(again, false);
+				await run(third[0], false);
 
 				assert.equal(await isMade(a), true);
-				assert.equal(later.sent.length, 2);
+				assert.equal(await w.undoneAt(), undefined);
 			});
 		}
 	}
+
+	it("leaves mail alone that came to Trash after a refused Empty Trash", async () => {
+		const { w, trashed } = await arrange();
+		await w.client.messageMove.emptyTrash(
+			w.account.accountConfigId,
+			w.account.accountId,
+		);
+		const [job] = takeJobs(w);
+		w.imap.failNext.EXPUNGE = refusal();
+		await processEvent(job, w.ctx(), 1, async () => LAST_TRY);
+		const later = w.imap.deliver("Trash", mail("<later@example.com>"));
+
+		mock.timers.enable({
+			apis: ["Date"],
+			now: Date.now() + STRANDED_PLACEMENT_AFTER_MILLIS + 1,
+		});
+		await redriveStrandedPlacements(
+			{ client: w.client, emit: emitFrom(w.ctx()), log: w.log },
+			w.account,
+			Date.now(),
+		);
+		for (const again of takeJobs(w)) {
+			await processEvent(again, w.ctx(), 1, async () => LAST_TRY);
+		}
+
+		assert.deepEqual(w.imap.uids("Trash"), [later]);
+		assert.equal(await w.row(trashed.messageId), undefined);
+	});
 
 	it("leaves a sync to the scheduler, which asks for it again", async () => {
 		const { w, inbox } = await arrange();

@@ -7,6 +7,4 @@ export const workerQueuesOn = (queue: RecordingQueue): WorkerQueues => ({
 	body: queue,
 	mailboxManagement: queue,
 	messageManagement: queue,
-	bodyLater: queue,
-	messageManagementLater: queue,
 });
