@@ -38,15 +38,10 @@ class Refusal extends Error {
 	}
 }
 
-const answer = (
-	status: number,
-	code: string,
-	message: string,
-	headers: Record<string, string> = {},
-): Response =>
+const answer = (status: number, code: string, message: string): Response =>
 	Response.json(
 		{ code, message },
-		{ status, headers: { "Cache-Control": "no-store", ...headers } },
+		{ status, headers: { "Cache-Control": "no-store" } },
 	);
 
 // The reason only: a host, a URL or an upstream error can identify the email.
@@ -213,19 +208,15 @@ const loadWithRetries = async (
 };
 
 /**
- * The picture whose address is the body of `request`. The address stays out of
- * the path and the query, because those end up in access logs.
+ * The picture at `address`. A host takes the address from the body of a POST,
+ * because a path and a query end up in access logs.
  */
 export const serveImageProxy = async (
-	request: Request,
+	address: string,
 	partitionKey: string,
 	fetch: ImageFetch,
 ): Promise<Response> => {
-	if (request.method !== "POST")
-		return answer(405, "MethodNotAllowed", "Load images with POST", {
-			Allow: "POST",
-		});
-	const response = await loadWithRetries(await request.text(), fetch).catch(
+	const response = await loadWithRetries(address, fetch).catch(
 		(error: unknown) => {
 			if (!(error instanceof Refusal)) throw error;
 			logRefusal(error.reason);

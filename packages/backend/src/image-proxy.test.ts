@@ -48,21 +48,12 @@ const redirect = (location?: string, status = 302): Response =>
 const load = (
 	address: string,
 	upstream: (url: string) => Response | Promise<Response> = () => image(),
-	init: RequestInit = {},
 ) => {
 	const fetch = mock.fn<ImageFetch>(async (url) => upstream(String(url)));
 	return {
 		asked: () => fetch.mock.calls.map((call) => String(call.arguments[0])),
 		sent: () => fetch.mock.calls.map((call) => call.arguments[1]),
-		response: serveImageProxy(
-			new Request("https://app.remit.test/api/image-proxy", {
-				method: "POST",
-				body: address,
-				...init,
-			}),
-			"server-tenant",
-			fetch,
-		),
+		response: serveImageProxy(address, "server-tenant", fetch),
 	};
 };
 
@@ -105,16 +96,6 @@ describe("external image proxy", () => {
 		for (const url of ["", "not a URL"])
 			assert.equal((await load(url).response).status, 400);
 		assert.deepEqual(refusals(), ["Hostname", "Hostname"]);
-	});
-
-	it("refuses another method than POST with 405", async () => {
-		const { response } = load(PICTURE, undefined, {
-			method: "GET",
-			body: undefined,
-		});
-		const { status, headers } = await response;
-		assert.equal(status, 405);
-		assert.equal(headers.get("Allow"), "POST");
 	});
 
 	for (const [reason, url] of FORBIDDEN) {
@@ -270,14 +251,7 @@ describe("external image proxy", () => {
 				),
 		);
 		const response = await throughRetries(
-			serveImageProxy(
-				new Request("https://app.remit.test/api/image-proxy", {
-					method: "POST",
-					body: PICTURE,
-				}),
-				"server-tenant",
-				fetch,
-			),
+			serveImageProxy(PICTURE, "server-tenant", fetch),
 		);
 		assert.equal(response.status, 502);
 		assert.equal(fetch.mock.callCount(), 10);
@@ -380,13 +354,6 @@ describe("external image proxy", () => {
 					"X-Remit-Partition": "forged",
 					Location: "https://evil.example.org",
 				}),
-			{
-				headers: {
-					Authorization: "Bearer private",
-					Referer: "https://private.example.org",
-					"X-Custom": "private",
-				},
-			},
 		);
 		const picture = await response;
 		assert.equal(await picture.text(), "image bytes");

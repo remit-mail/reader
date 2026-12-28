@@ -24,10 +24,7 @@ export const imageProxyRoute = (
 			return;
 		}
 		const picture = await serveImageProxy(
-			new globalThis.Request("http://localhost/image-proxy", {
-				method: "POST",
-				body: typeof req.body === "string" ? req.body : "",
-			}),
+			typeof req.body === "string" ? req.body : "",
 			identity.accountConfigId,
 			fetch,
 		);
