@@ -11,6 +11,7 @@ import {
 	type OrganizeJobRequest,
 	ownedAccount,
 	queueOrganizeJob,
+	readOrganizeJob,
 } from "@remit/mailbox-service";
 import type { Context } from "openapi-backend";
 import type { RemitClient } from "../service/data-client.js";
@@ -152,7 +153,7 @@ const ownJob = async (
 		organizeJobId: string;
 	};
 	await assertAccount(client, accountId, identity.accountConfigId, mode);
-	const job = await client.organizeJobRequest.get(organizeJobId);
+	const job = await readOrganizeJob(client.organizeJobRequest, organizeJobId);
 	if (job.accountConfigId !== identity.accountConfigId) {
 		throw new NotFoundError(`Organize job not found: ${organizeJobId}`);
 	}
