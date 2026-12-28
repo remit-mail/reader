@@ -47,7 +47,7 @@
 		"directory": "packages/config-format"
 	},
 	"dependencies": {
-		"@remit/domain-enums": "*",
+		"@remit/domain-enums": ">=0.0.0",
 		"tldts": "^7.4.9",
 		"zod": "^4.6.7"
 	}

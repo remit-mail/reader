@@ -788,6 +788,18 @@ origin_warning_block() {
 	printf '\n  %s %s\n' "$ORIGIN_WARNING_LABEL" "$(printf '%s' "$ORIGIN_DNS_WARNING" | sed '2,$s/^/              /')"
 }
 
+backup_block() {
+	case ",$(get_var COMPOSE_PROFILES "$DIR/.env")," in
+	*,backup,*) return 0 ;;
+	esac
+	cat <<EOF
+
+  Backup      No backup runs yet. A dead disk loses your labels, rules,
+              settings and the calendars made here. To turn it on, see
+              https://remit.email/reader/operations/backup/
+EOF
+}
+
 # The wrapper is the interface: it knows the install directory and the compose
 # file, so on PATH it runs from anywhere. When it could not be placed there the
 # same commands are shown relative to the install directory, prefixed by the cd
@@ -875,6 +887,7 @@ EOF
               encrypted with. It is the only copy — back it up. Losing it means
               re-entering every account's credentials.
 EOF
+	backup_block
 	project_block
 	printf '\n'
 	manage_block

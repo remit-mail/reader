@@ -226,6 +226,7 @@ export {
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
 export {
+	CHANGE_LOST_MS,
 	isReadToTheEnd,
 	MailboxSyncService,
 	type SyncAccountInfo,
@@ -365,6 +366,7 @@ export {
 	awaitsOwnErase,
 	carriesForeignUid,
 	isBeingErased,
+	isEmptiedLater,
 	isGivenBack,
 	isRefused,
 	type PlacementBinding,
@@ -472,4 +474,5 @@ export {
 	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
+	RefusedForNowError,
 } from "./types.js";

@@ -52,7 +52,7 @@ if [ "${1:-}" = "--run-once" ]; then
 		label="${pair%%:*}"
 		src="${pair#*:}"
 		snapshot="$work_dir/remit-${label}-${timestamp}.db"
-		out_file="/tmp/remit-${label}-${timestamp}.db.gz.age"
+		out_file="$work_dir/remit-${label}-${timestamp}.db.gz.age"
 
 		if [ ! -f "$src" ]; then
 			snapshot_db "$src" "$snapshot"
@@ -72,7 +72,8 @@ if [ "${1:-}" = "--run-once" ]; then
 	done
 
 	echo "backup: pruning backups older than ${RETENTION_DAYS} days"
-	rclone delete --min-age "${RETENTION_DAYS}d" "$BACKUP_RCLONE_REMOTE"
+	# Only this script's own files: the operator may keep others in the same place.
+	rclone delete --min-age "${RETENTION_DAYS}d" --include "/remit-*.db.gz.age" "$BACKUP_RCLONE_REMOTE"
 
 	echo "backup: done"
 	exit 0

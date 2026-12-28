@@ -31,9 +31,9 @@
 		"test:run": "node $NODE_TEST_FLAGS --env-file=../../localhost-test-unit.env --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-lines=95 --test 'src/**/*.test.ts'"
 	},
 	"dependencies": {
-		"@remit/calendar-service": "*",
-		"@remit/domain-enums": "*",
-		"@remit/mail-oauth-service": "*",
+		"@remit/calendar-service": ">=0.0.0",
+		"@remit/domain-enums": ">=0.0.0",
+		"@remit/mail-oauth-service": ">=0.0.0",
 		"ical.js": "^2.2.1"
 	},
 	"devDependencies": {

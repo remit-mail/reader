@@ -58,7 +58,7 @@
 		"@aws-sdk/client-s3": "^3.1090.0",
 		"@aws-sdk/lib-storage": "^3.1090.0",
 		"@aws-sdk/s3-request-presigner": "^3.1090.0",
-		"@remit/domain-enums": "*"
+		"@remit/domain-enums": ">=0.0.0"
 	},
 	"devDependencies": {
 		"aws-sdk-client-mock": "*"
