@@ -118,6 +118,7 @@ import {
 	type IImapConnection,
 	MailConnectionError,
 	MailCutOffError,
+	RefusedForNowError,
 } from "./types.js";
 
 /**
@@ -600,8 +601,11 @@ export class BodySyncService {
 				return opened;
 			})
 			.catch(async (error: unknown) => {
-				// A paused folder is no failure of its mails.
-				if (!(error instanceof MailboxCursorPausedError)) {
+				// A paused folder is no failure of its mails, and neither is a refusal for now.
+				if (
+					!(error instanceof MailboxCursorPausedError) &&
+					!(error instanceof RefusedForNowError)
+				) {
 					await this.settleWarnings(location, [...pending.keys()], synced);
 				}
 				throw error;
@@ -635,10 +639,13 @@ export class BodySyncService {
 		);
 		const budget = new Semaphore(budgetUnits);
 
+		const faults: unknown[] = [];
+
 		// A dropped connection leaves every not-yet-yielded UID in `pending`; they
 		// fall through to failedMessageIds and re-enqueue.
 		const loseConnection = (error: unknown): null => {
 			stream.lost = true;
+			if (error instanceof RefusedForNowError) faults.unshift(error);
 			log.error?.(
 				{ error: (error as Error).message, remainingCount: pending.size },
 				"Connection lost, aborting batch",
@@ -710,8 +717,6 @@ export class BodySyncService {
 				),
 			{ concurrency },
 		);
-
-		const faults: unknown[] = [];
 
 		// The large mails, and those that a refused FETCH left out.
 		const asked = new Set(stored.map(({ uid }) => uid));

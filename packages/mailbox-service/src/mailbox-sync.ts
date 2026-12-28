@@ -118,8 +118,11 @@ export interface MailboxSyncLogger {
 	error(obj: Record<string, unknown>, msg: string): void;
 }
 
-/** No job of a folder change takes this long, so one that waits longer has no job. */
-const CHANGE_LOST_MS = 60 * 60 * 1000;
+/**
+ * A folder, read or star change that waits longer has no job any more. Its job can wait
+ * for more than a day while the mail server refuses for now.
+ */
+export const CHANGE_LOST_MS = 2 * 24 * 60 * 60 * 1000;
 
 /**
  * Service for synchronizing mailbox metadata between IMAP and the data backend.

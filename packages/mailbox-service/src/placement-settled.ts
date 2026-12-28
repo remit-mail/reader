@@ -72,6 +72,18 @@ export const awaitsOwnErase = (
 	message.abandonedMutation === MessageMutation.delete;
 
 /**
+ * Whether the mail server refused an Empty Trash for now that had marked this row.
+ * The scheduler sends that Empty Trash once more and takes the mark away. It gives back
+ * a row without it, because then nobody knows what became of the job.
+ */
+export const isEmptiedLater = (
+	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
+): boolean =>
+	message.status === MessageStatus.deleting &&
+	message.abandonedMutation === MessageMutation.none &&
+	message.syncStatus === MessageSyncStatus.failed;
+
+/**
  * Whether a job has claimed the row to erase its mail (`claimForErase`). The
  * erase may have left for the server, so only the server's answer ends it: the
  * mail is gone, or the server refuses to erase it. A give-back that has no such

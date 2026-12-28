@@ -2,7 +2,10 @@ import type { RemitClient } from "@remit/backend/client";
 import type { AccountItem, MessageItem } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
-import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
+import {
+	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
+	PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+} from "@remit/data-ports/mutation-events";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -13,11 +16,14 @@ import {
 	awaitsOwnErase,
 	isBeingErased,
 	isCursorRebuildNeeded,
+	isEmptiedLater,
 } from "@remit/mailbox-service";
 import type {
+	EmptyTrashEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
 	PlacementMovePushEvent,
+	TriedBefore,
 } from "../events.js";
 import { waitingChangeOf } from "../waiting-change.js";
 
@@ -25,10 +31,13 @@ export { STRANDED_PLACEMENT_AFTER_MILLIS };
 
 type Unstamped<T> = Omit<T, "eventId" | "timestamp">;
 
-export type StrandedPlacementEvent =
+type LostEvent =
 	| Unstamped<PlacementMovePushEvent>
 	| Unstamped<MessageDeleteEvent>
-	| Unstamped<MessageMoveEvent>;
+	| Unstamped<MessageMoveEvent>
+	| Unstamped<EmptyTrashEvent>;
+
+export type StrandedPlacementEvent = LostEvent & TriedBefore;
 
 export interface StrandedPlacementRedriveDeps {
 	client: Pick<
@@ -49,10 +58,20 @@ const eventFor = async (
 	row: MessageItem,
 	trashMailboxId: string | undefined,
 	uidValidity: number | undefined,
-): Promise<StrandedPlacementEvent | undefined> => {
+): Promise<LostEvent | undefined> => {
 	const { accountId, accountConfigId } = account;
 	const { messageId } = row;
 
+	if (isEmptiedLater(row) && uidValidity !== undefined) {
+		// Mail that came to Trash since the press is not marked, and stays.
+		return {
+			type: "EMPTY_TRASH",
+			schemaVersion: CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
+			accountId,
+			trashMailboxId: row.mailboxId,
+			trashUidValidity: uidValidity,
+		};
+	}
 	if (row.status === MessageStatus.deleting) {
 		return {
 			type: "MESSAGE_DELETE",
@@ -141,6 +160,7 @@ export const redriveStrandedPlacements = async (
 	const trashMailboxId = trash.allowed ? trash.mailbox.mailboxId : undefined;
 
 	let redriven = 0;
+	const emptyTrash = new Map<string, LostEvent>();
 	for (const row of stranded) {
 		const event = await eventFor(
 			client,
@@ -170,7 +190,12 @@ export const redriveStrandedPlacements = async (
 		);
 		if (!claimed) continue;
 
-		await emit(event);
+		// One Empty Trash is for all the rows it marked.
+		if (event.type === "EMPTY_TRASH") {
+			emptyTrash.set(event.trashMailboxId, event);
+		} else {
+			await emit({ ...event, triedBefore: true });
+		}
 		redriven += 1;
 		log.warn(
 			{
@@ -183,6 +208,10 @@ export const redriveStrandedPlacements = async (
 			},
 			"A move or delete had no event left to settle it; re-driven",
 		);
+	}
+	// Last, because it can be refused again and mark its rows while the loop writes them.
+	for (const event of emptyTrash.values()) {
+		await emit({ ...event, triedBefore: true });
 	}
 	return redriven;
 };

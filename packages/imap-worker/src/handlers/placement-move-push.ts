@@ -9,6 +9,7 @@ import {
 	MailboxCursorPausedError,
 	type MailFinder,
 	mailFinderFor,
+	RefusedForNowError,
 	resolveExhaustedPlacementMoveFailure,
 	restoreSourcePlacement,
 } from "@remit/mailbox-service";
@@ -460,7 +461,10 @@ export const handlePlacementMovePush = async (
 						return;
 					}
 
-					if (receiveCount < config.attempts.placementMove) {
+					if (
+						error instanceof RefusedForNowError ||
+						receiveCount < config.attempts.placementMove
+					) {
 						// Transient push failure — expected (connections drop). No alarm;
 						// SQS redelivery retries from the still-durable marker.
 						throw error;
