@@ -1648,8 +1648,8 @@ export class MessageSyncService {
 	 * Bring the MessageFlag records in line with the server for the read
 	 * and star state and the RFC 5788 keywords $Junk / $NotJunk, and the list with
 	 * them. A change that waits is only in the list, so these follow the server.
-	 * Resolves `false`, with nothing written, when the row no longer stands `at`, or the
-	 * list no longer shows what it `shown`.
+	 * Resolves `false`, with nothing written, when the row no longer stands `at`, or
+	 * when the list no longer shows the marks in `shown`.
 	 *
 	 * This mailbox is never remit-only — Apple Mail or another IMAP client is
 	 * routinely connected too — so a keyword is message state, nothing more. It
