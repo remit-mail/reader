@@ -481,6 +481,24 @@ describe("ImapFlowConnection message envelopes (issue #72)", () => {
 		assert.equal(message?.envelope?.subject, "Hello");
 		assert.equal(message?.envelope?.from[0]?.mailbox, "sender");
 	});
+
+	it("reads the thread and the mailing list from the headers of a listing", async () => {
+		const [message] = await fetchRows([
+			{
+				uid: 1,
+				seq: 1,
+				internalDate: new Date(0),
+				headers: Buffer.from(
+					"References: <a@example.com>\r\n <b@example.com>\r\nList-Id: Weekly news\r\n <Weekly.example.com>\r\n\r\n",
+				),
+			},
+		]);
+		assert.deepEqual(message?.references, [
+			"<a@example.com>",
+			"<b@example.com>",
+		]);
+		assert.equal(message?.listId, "weekly.example.com");
+	});
 });
 
 describe("ImapFlowConnection.fetchMessageBodies — a body the server no longer has", () => {

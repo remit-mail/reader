@@ -82,6 +82,7 @@ import {
 	type FilterConfig,
 	type FilterDecision,
 	FilterPipeline,
+	filterMoveReason,
 	filtersForArrival,
 	type PreparedFilters,
 } from "./filters/pipeline.js";
@@ -91,6 +92,7 @@ import type { FlagQueueService } from "./flag-queue.js";
 import {
 	type FolderPlacementLookup,
 	type FolderRoleMailboxes,
+	placementOf,
 	resolveFolderRoleMailboxes,
 } from "./folder-placement.js";
 import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
@@ -113,6 +115,7 @@ import {
 	spamClearsJunk,
 	spamPlacementOf,
 } from "./spam/index.js";
+import { type FolderReadAgain, isReadAgain } from "./sync-limit.js";
 import type { SyncWarningService } from "./sync-warning.js";
 import {
 	FETCHED_PIECE_BYTES,
@@ -270,23 +273,12 @@ export interface StoreBodyPartContentsResult {
 export type ConnectionGetter = () => Promise<IImapConnection>;
 
 export interface BodySyncFolder
-	extends Pick<MailboxItem, "initialSyncCompletedAt" | "createdAt"> {
+	extends FolderReadAgain,
+		Pick<MailboxItem, "initialSyncCompletedAt"> {
 	mailboxId: string;
 	fullPath: string;
 	uidValidity: number;
 	placement: FolderPlacement;
-	/**
-	 * Mail that arrived in this folder before this moment isn't new mail when its text
-	 * comes in now: the folder is read again, for example because a person chose more
-	 * months of mail. Remit then only stores it, with its labels. A folder that was made
-	 * later is read for the first time.
-	 */
-	readAgainFrom?: number;
-	/**
-	 * Mail with this UID or a higher one came in since the round before. It is new,
-	 * also when a person chose before Remit could read it.
-	 */
-	newFromUid?: number;
 }
 
 export interface PlacementConfig {
@@ -345,7 +337,7 @@ export interface CalendarSuggestionConfig {
 	accountService: Pick<IAccountRepository, "listAllByAccountConfig">;
 }
 
-/** Where a stored body's message sits and when the server received it. */
+/** Where a stored body's message arrived and when the server received it. */
 interface Arrival {
 	placement: FolderPlacement;
 	internalDate: number;
@@ -353,8 +345,13 @@ interface Arrival {
 	isChecked: boolean;
 	folderCreatedAt: number;
 	textIsLate: boolean;
-	/** See {@link BodySyncFolder.readAgainFrom}. */
+	/** See {@link FolderReadAgain}. */
 	isReadAgain: boolean;
+	/**
+	 * A filter moved the mail before its text was stored. Nothing moves it again, also
+	 * when the person put it back.
+	 */
+	filterMove: MessageItem["filterMove"];
 }
 
 /**
@@ -367,24 +364,28 @@ const hasUidIn = (message: MessageItem, mailboxId: string): boolean =>
 const folderSynced = (folder: BodySyncFolder): boolean =>
 	(folder.initialSyncCompletedAt ?? 0) > 0;
 
-const arrivalOf = (
-	message: Pick<MessageItem, "internalDate" | "createdAt" | "uid">,
+/**
+ * A mail that a filter moved before its text came arrived in the folder that the
+ * filter took it from, wherever its text is fetched now.
+ */
+const arrivalOf = async (
+	message: MessageItem,
 	folder: BodySyncFolder,
-): Arrival => {
-	const { internalDate, uid } = message;
-	const { createdAt, readAgainFrom = 0, newFromUid = Infinity } = folder;
-	const isReadAgain =
-		createdAt < readAgainFrom &&
-		internalDate < readAgainFrom &&
-		uid < newFromUid;
+	roleMailboxes: () => Promise<FolderRoleMailboxes>,
+): Promise<Arrival> => {
+	const { internalDate, filterMove } = message;
+	const { createdAt } = folder;
+	const readAgain = !filterMove && isReadAgain(message, folder);
 	return {
-		placement: folder.placement,
+		placement: filterMove
+			? placementOf(filterMove.sourceMailboxId, await roleMailboxes())
+			: folder.placement,
 		internalDate,
-		isChecked:
-			!isReadAgain && (folderSynced(folder) || internalDate > createdAt),
+		isChecked: !readAgain && (folderSynced(folder) || internalDate > createdAt),
 		folderCreatedAt: createdAt,
 		textIsLate: message.createdAt < Date.now() - TEXT_IS_LATE_AFTER_MS,
-		isReadAgain,
+		isReadAgain: readAgain,
+		filterMove,
 	};
 };
 
@@ -522,6 +523,9 @@ export class BodySyncService {
 		// is still a first store and takes the full decision pass.
 		const reStoredMessageIds = new Set<string>();
 		const arrivals = new Map<string, Arrival>();
+		const roleMailboxes = once(() =>
+			resolveFolderRoleMailboxes(this.folderLookup, accountId),
+		);
 
 		// One read per round, not per message (issue #72). The list is small by
 		// design and almost always empty, so a lookup per message would put a
@@ -583,7 +587,7 @@ export class BodySyncService {
 			if (message.bodyStorageKey) reStoredMessageIds.add(messageId);
 			pending.set(message.uid, messageId);
 			if (message.rfc822Size > FETCHED_PIECE_BYTES) large.add(message.uid);
-			arrivals.set(messageId, arrivalOf(message, folder));
+			arrivals.set(messageId, await arrivalOf(message, folder, roleMailboxes));
 		}
 
 		if (pending.size === 0) {
@@ -1148,21 +1152,13 @@ export class BodySyncService {
 
 		const staysAsItIs = arrival.textIsLate || arrival.isReadAgain;
 		// Before `bodyStorageKey`, so a move that throws is tried again with the body.
-		if (filterDecision.move && !staysAsItIs) {
+		if (filterDecision.move && !arrival.filterMove && !staysAsItIs) {
 			const { filterId, destinationMailboxId } = filterDecision.move;
 			const { mailboxId } = decidedRow;
 			await this.filterConfig?.moveMails(accountId, [messageId], {
 				to: destinationMailboxId,
 				from: mailboxId,
-				reason: {
-					movedByRemit: true,
-					filterMove: {
-						filterId,
-						sourceMailboxId: mailboxId,
-						destinationMailboxId,
-						decidedAt: Date.now(),
-					},
-				},
+				reason: filterMoveReason(filterId, mailboxId, destinationMailboxId),
 			});
 		}
 
@@ -1360,6 +1356,12 @@ export class BodySyncService {
 				messageId,
 				body,
 			);
+			const lookups = this.batchLookups(
+				accountConfigId,
+				accountId,
+				imapHost,
+				false,
+			);
 
 			// A store from here is a re-store exactly when the row already claimed
 			// a stored body — the NoSuchKey fallback above; a row with no
@@ -1371,9 +1373,9 @@ export class BodySyncService {
 				accountConfigId,
 				open,
 				ref,
-				arrivalOf(message, folder),
+				await arrivalOf(message, folder, lookups.roleMailboxes),
 				message.bodyStorageKey != null,
-				this.batchLookups(accountConfigId, accountId, imapHost, false),
+				lookups,
 			);
 			await this.settleWarnings(
 				{

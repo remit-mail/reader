@@ -9,6 +9,7 @@ import { Readable, type Transform } from "node:stream";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import type { ImapFlow, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
+import { extractListId } from "./filters/list-id.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
 	ErasedMail,
@@ -681,7 +682,7 @@ export class ImapFlowConnection {
 				bodyStructure: true,
 				internalDate: true,
 				size: true,
-				headers: ["references"],
+				headers: ["references", "list-id"],
 			},
 			{ uid: true },
 		);
@@ -712,8 +713,7 @@ export class ImapFlowConnection {
 			// one cannot reach here, having been dropped above.
 			const internalDate = toInternalDate(msg.internalDate) ?? new Date();
 
-			// Parse References header if present
-			const references = await this.parseReferencesHeader(msg.headers);
+			const { references, listId } = await this.parseHeaders(msg.headers);
 
 			messages.push({
 				uid: msg.uid,
@@ -723,6 +723,7 @@ export class ImapFlowConnection {
 				size: msg.size ?? 0,
 				envelope: this.convertEnvelope(msg.envelope),
 				references,
+				listId,
 				bodyStructure: msg.bodyStructure,
 				...(cutRows.has(msg.seq) ? { areAddressesCut: true } : {}),
 				...(msg.modseq != null ? { modseq: msg.modseq.toString() } : {}),
@@ -1032,13 +1033,13 @@ export class ImapFlowConnection {
 	}
 
 	/**
-	 * Parse the References header from IMAP headers buffer.
-	 * Returns an array of Message-IDs, with the first being the thread root.
+	 * Parse the headers that come with a listing. `references` holds Message-IDs, with
+	 * the first being the thread root.
 	 */
-	private parseReferencesHeader = async (
+	private parseHeaders = async (
 		headers: Buffer | undefined,
-	): Promise<string[] | undefined> => {
-		if (!headers) return undefined;
+	): Promise<Pick<ImapMessage, "references" | "listId">> => {
+		if (!headers) return {};
 
 		// Raw header bytes are untrusted. simpleParser is tolerant but can still
 		// throw on sufficiently broken input; a throw here would abort the whole
@@ -1047,15 +1048,14 @@ export class ImapFlowConnection {
 		const { simpleParser } = await import("mailparser");
 		const parsed = await simpleParser(headers).catch(() => null);
 
-		if (!parsed?.references) return undefined;
+		if (!parsed) return {};
 
 		// mailparser returns references as string or array
-		if (Array.isArray(parsed.references)) {
-			return parsed.references.length > 0 ? parsed.references : undefined;
-		}
-
-		// Single reference as string
-		return [parsed.references];
+		const references = [parsed.references ?? []].flat();
+		return {
+			references: references.length > 0 ? references : undefined,
+			listId: extractListId(parsed),
+		};
 	};
 
 	/**
