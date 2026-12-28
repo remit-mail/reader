@@ -17,7 +17,6 @@ import type {
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
 } from "../events.js";
-import { processEvent } from "../processor.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
@@ -266,7 +265,7 @@ describe("mailbox discovery round identity", () => {
 		);
 	});
 
-	it("says error only once a second try failed as well", async (t) => {
+	it("says error when the round fails", async (t) => {
 		const store = await openStore();
 		t.after(store.close);
 		const world = await store.world();
@@ -280,19 +279,7 @@ describe("mailbox discovery round identity", () => {
 			disconnect: async () => {},
 		}));
 
-		const tryNumber = (receiveCount: number) =>
-			processEvent(event, world.ctx({ pool }), receiveCount);
-
-		await assert.rejects(tryNumber(1), error);
-
-		const { syncPhase, syncRequestedAt, lastError } = world.account;
-		assert.partialDeepStrictEqual(await world.client.account.get(accountId), {
-			syncPhase,
-			syncRequestedAt,
-			lastError,
-		});
-
-		await assert.rejects(tryNumber(2), error);
+		await assert.rejects(syncMailboxes(event, world.ctx({ pool })), error);
 
 		const stored = await world.client.account.get(accountId);
 		assert.equal(stored.syncPhase, SyncPhase.error);

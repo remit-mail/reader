@@ -3,7 +3,6 @@ import { after, before, describe, it } from "node:test";
 import { MailConnectionError } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
-import { processEvent } from "../processor.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { syncMessages } from "./sync-messages.js";
 
@@ -166,24 +165,41 @@ describe("a folder sync that fails without saying that the folder is gone", () =
 		assert.notEqual(account.syncPhase, "error");
 	});
 
-	it("fails when the folder is still there, and says so from the second try on", async () => {
+	it("fails when the folder is still there, and says so", async () => {
 		const w = await store.world();
 		const old = await w.folder("Old");
 		const pool = failing(w, () => {});
-		const phaseAfterTry = async (receiveCount: number) => {
-			await assert.rejects(
-				processEvent(
-					syncEvent(w, old.mailboxId),
-					w.ctx({ pool }),
-					receiveCount,
-				),
-				/Connection not available/,
-			);
-			return (await w.client.account.get(w.account.accountId)).syncPhase;
-		};
 
-		assert.equal(await phaseAfterTry(1), w.account.syncPhase);
-		assert.equal(await phaseAfterTry(2), "error");
+		await assert.rejects(
+			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
+			/Connection not available/,
+		);
+
+		const { syncPhase } = await w.client.account.get(w.account.accountId);
+		assert.equal(syncPhase, "error");
+	});
+
+	it("reads the folder on a new connection when the first one drops", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		let hasDropped = false;
+		const pool = w.connectVia(() => {
+			const connection = w.imap.connection();
+			const { openBox } = connection;
+			connection.openBox = async (...args) => {
+				if (hasDropped) return openBox(...args);
+				hasDropped = true;
+				w.imap.drops += 1;
+				throw new MailConnectionError("network", "Connection not available");
+			};
+			return { ...w.scope(), getConnection: async () => connection };
+		});
+
+		await syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool }));
+
+		assert.ok(hasDropped);
+		const { syncPhase } = await w.client.account.get(w.account.accountId);
+		assert.notEqual(syncPhase, "error");
 	});
 
 	it("doesn't connect again when it never had a connection", async () => {

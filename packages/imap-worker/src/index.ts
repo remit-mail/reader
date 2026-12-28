@@ -24,6 +24,13 @@ const isPausedBodySync = async (event: WorkerEvent): Promise<boolean> =>
 	!(await isBodySyncEnabled(bodySyncParameterName, log));
 
 /**
+ * A round that failed is over. The next one does its work, and until a failed job is
+ * delivered again the queue holds back every later job of the account.
+ */
+const isFetchRound = ({ type }: WorkerEvent): boolean =>
+	type === "SYNC_MAILBOXES" || type === "SYNC_MESSAGES";
+
+/**
  * Parse SQS's `ApproximateReceiveCount` record attribute (1 on first
  * delivery). Missing/malformed defaults to 1 so a record with no attribute
  * (e.g. an older local harness) is treated as a first attempt rather than
@@ -88,7 +95,7 @@ export const handler: SQSHandler = withTelemetry(
 					return true;
 				});
 
-			if (failed) {
+			if (failed && !isFetchRound(imapEvent)) {
 				batchItemFailures.push({ itemIdentifier: record.messageId });
 			}
 		}
