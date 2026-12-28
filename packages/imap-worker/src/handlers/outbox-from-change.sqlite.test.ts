@@ -661,13 +661,13 @@ describe("a send that waits while the first account is removed", () => {
 		await assertSentFromSecond(outboxMessageId);
 	});
 
-	it("is not sent again when the worker stopped before it stored the result", async (t) => {
+	it("is not sent again when the worker could not store the result", async (t) => {
 		const outboxMessageId = await waitingOnSecond();
 		const { outboxMessage } = worker.ports;
 		t.mock.method(outboxMessage, "updateIfClaimed", () =>
-			Promise.reject(new Error("the worker stopped")),
+			Promise.reject(new Error("database is locked")),
 		);
-		await assert.rejects(deliver(), /the worker stopped/);
+		await deliver();
 		t.mock.restoreAll();
 
 		await deliver();

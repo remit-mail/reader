@@ -38,7 +38,7 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import { type ListedProvider } from "@remit/mail-oauth-service";
+import type { ListedProvider } from "@remit/mail-oauth-service";
 import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import {
 	OutboxAttachmentService,

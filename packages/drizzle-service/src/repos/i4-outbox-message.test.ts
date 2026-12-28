@@ -255,7 +255,7 @@ describe("OutboxMessageRepo", () => {
 			};
 		};
 
-		for (const refusal of [failed, blocked, queued] as const) {
+		for (const refusal of [failed, blocked] as const) {
 			test(`is said from the claim on, and taken back when it ends as \`${refusal}\``, async () => {
 				const { claim, ends, since } = await mail();
 				assert.equal(await since(), undefined);
@@ -286,8 +286,6 @@ describe("OutboxMessageRepo", () => {
 			const only = await claim();
 			await write({ status: unfiled });
 
-			assert.equal(await ends(only, queued), null, "its job is over");
-			assert.equal(await since(), only);
 			assert.ok(await ends(only, failed));
 			assert.equal(await since(), undefined);
 		});

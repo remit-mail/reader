@@ -58,6 +58,8 @@ Nobody can bring back a mail that was erased. That's why Remit checks here.
 
 **A mail never goes out twice by itself.** Remit marks it as "sending" before it leaves. From the moment that it may have arrived, only the person can send it again. Nobody can take back a mail that arrived.
 
+**A mail that surely didn't leave says "Not sent" at once.** A new sign-in or password sends nothing. The person presses Send again.
+
 **Remit stores the copy in Sent once.** When that fails, the mail stays in the Outbox as sent, and says that its copy is missing.
 
 ## Calendars

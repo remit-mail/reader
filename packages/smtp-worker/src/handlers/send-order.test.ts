@@ -828,7 +828,7 @@ describe("a person who signs in again in the middle of a send", () => {
 					assert.equal((await row()).status, OutboxMessageStatus.sent);
 					assert.equal(w.mails(), before + 1, `step ${step}`);
 				}
-				assert.ok(endedByItself > 0);
+				assert.equal(endedByItself > 0, oldSignIn === "works");
 			});
 		}
 	}
