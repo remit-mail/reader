@@ -15,6 +15,7 @@ import { envelopeHeaders } from "./response.js";
 import type { RemitClient } from "./service/data-client.js";
 import type { QueueName } from "./service/queues.js";
 import type {
+	DeleteSignIn,
 	HandlerIdentity,
 	OperationHandler,
 	OperationIds,
@@ -24,6 +25,7 @@ import type {
 
 export type { ApiConfig } from "./config/api-config.js";
 export type {
+	DeleteSignIn,
 	HandlerContext,
 	HandlerIdentity,
 	PublicHandlerContext,
@@ -51,6 +53,8 @@ export interface RequestHost<K extends QueueName> {
 	operator: () => Promise<boolean>;
 	/** `null` on a host without the MCP connector. */
 	connectedApps: () => Promise<ConnectedApps | null>;
+	/** `null` where a person can't delete their Remit account. */
+	deleteSignIn: DeleteSignIn | null;
 }
 
 /**
@@ -109,6 +113,7 @@ export const serveApi = <K extends QueueName>(
 						identity,
 						operator: await host.operator(),
 						connectedApps: await host.connectedApps(),
+						deleteSignIn: host.deleteSignIn,
 						config: host.config,
 					});
 				},

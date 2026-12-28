@@ -24,7 +24,7 @@ import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { QueueName } from "../service/queues.js";
-import type { HandlerContext } from "../types.js";
+import type { DeleteSignIn, HandlerContext } from "../types.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 import { MeOperations } from "./me.js";
 
@@ -298,8 +298,11 @@ describe("MeOperations_getExport", () => {
 });
 
 describe("MeOperations_deleteMe", () => {
-	const deleteMe = async (sub: string) => {
-		const queue = recordingQueue();
+	const deleteMe = async (
+		sub: string,
+		deleteSignIn: DeleteSignIn = async () => {},
+		queue = recordingQueue(),
+	) => {
 		const answer = await MeOperations.MeOperations_deleteMe(
 			{
 				request: {
@@ -309,6 +312,7 @@ describe("MeOperations_deleteMe", () => {
 			} as unknown as Context,
 			{
 				...callerOf(sub),
+				deleteSignIn,
 				client: {
 					...client,
 					queues: { ...client.queues, accountFanout: queue },
@@ -325,12 +329,30 @@ describe("MeOperations_deleteMe", () => {
 		for (const _ of ["asked", "asked again"]) {
 			assert.deepEqual(await deleteMe(sub), {
 				answer: { statusCode: 202, message: "Account deletion initiated" },
-				jobs: [{ type: "AccountDelete", accountConfigId, userId: sub }],
+				jobs: [{ type: "AccountDelete", accountConfigId }],
 			});
 			const { state, deletedAt } =
 				await client.accountConfig.get(accountConfigId);
 			assert.equal(state, "deleting");
 			assert.ok(deletedAt);
 		}
+	});
+
+	it("deletes the sign-in in the request, after the removal is on its way", async () => {
+		const sub = "delete-sign-in";
+		const deleted: string[] = [];
+		const queue = recordingQueue();
+
+		await assert.rejects(
+			deleteMe(sub, () => Promise.reject(new Error("no answer")), queue),
+			/no answer/,
+		);
+		assert.equal(queue.sent.length, 1);
+
+		const { answer } = await deleteMe(sub, async (person) => {
+			deleted.push(person.sub, person.email);
+		});
+		assert.equal(answer.statusCode, 202);
+		assert.deepEqual(deleted, [sub, `${sub}@example.com`]);
 	});
 });

@@ -68,12 +68,12 @@ const signInFrom =
 			{ [CLIENT_IP_HEADER]: clientIp },
 		);
 
-const signUp = async (email: string): Promise<string> => {
-	const response = await post("/sign-up/email", {
-		email,
-		password: PASSWORD,
-		name: email,
-	});
+const signUp = async (email: string, clientIp = PEER): Promise<string> => {
+	const response = await post(
+		"/sign-up/email",
+		{ email, password: PASSWORD, name: email },
+		{ [CLIENT_IP_HEADER]: clientIp },
+	);
 	assert.equal(response.status, 200);
 	return ((await response.json()) as { user: { id: string } }).user.id;
 };
@@ -290,5 +290,96 @@ describe("a password reset link", () => {
 		);
 		assert.equal((await redeem(older)).status, 400);
 		assert.equal((await redeem(newer)).status, 200);
+	});
+});
+
+describe("a deleted sign-in", () => {
+	const CLIENT_IP = "198.51.100.33";
+	const signIn = signInFrom(CLIENT_IP);
+
+	const tablesWith = (...values: string[]): string[] =>
+		(
+			rows("SELECT name FROM sqlite_master WHERE type = 'table'") as {
+				name: string;
+			}[]
+		)
+			.map(({ name }) => name)
+			.filter((name) => {
+				const stored = JSON.stringify(rows(`SELECT * FROM "${name}"`));
+				return values.some((value) => stored.includes(value));
+			})
+			.sort();
+
+	const connectApp = (userId: string): void => {
+		const client = `app-of-${userId}`;
+		run(
+			"INSERT INTO mcp_oauth_client (id, client_id, redirect_uris, user_id) VALUES (?, ?, '[]', ?)",
+			client,
+			client,
+			userId,
+		);
+		for (const table of ["mcp_oauth_consent", "mcp_oauth_access_token"]) {
+			run(
+				`INSERT INTO ${table} (id, client_id, user_id, scopes) VALUES (?, ?, ?, '[]')`,
+				userId,
+				client,
+				userId,
+			);
+		}
+		run(
+			"INSERT INTO mcp_oauth_refresh_token (id, token, client_id, user_id, scopes) VALUES (?, ?, ?, ?, '[]')",
+			userId,
+			userId,
+			client,
+			userId,
+		);
+		run(
+			"INSERT INTO mcp_session (id, expires_at, token, updated_at, user_id) VALUES (?, 0, ?, 0, ?)",
+			userId,
+			userId,
+			userId,
+		);
+		run(
+			"INSERT INTO mcp_device_code (id, device_code, user_code, user_id, expires_at, status) VALUES (?, ?, ?, ?, 0, 'approved')",
+			userId,
+			userId,
+			userId,
+			userId,
+		);
+	};
+
+	it("leaves only its audit records, and nothing of anybody else goes", async () => {
+		const EMAIL = "leaving@remit.test";
+		const KEPT = "staying@remit.test";
+		const userId = await signUp(EMAIL, CLIENT_IP);
+		const kept = await signUp(KEPT, CLIENT_IP);
+		for (const [id, email] of [
+			[userId, EMAIL],
+			[kept, KEPT],
+		] as const) {
+			connectApp(id);
+			assert.ok(await people.resetByEmail(email));
+		}
+		const ofKept = tablesWith(kept, KEPT);
+		assert.deepEqual(tablesWith(userId, EMAIL), ofKept);
+
+		for (const _ of ["deleted", "already gone"]) people.deleteSignIn(userId);
+
+		assert.deepEqual(tablesWith(userId, EMAIL), ["identity_audit_event"]);
+		assert.deepEqual(tablesWith(kept, KEPT), ofKept);
+	});
+
+	it("ends an open session, which can still sign out, and the address can sign up again", async () => {
+		const EMAIL = "back@remit.test";
+		const userId = await signUp(EMAIL, CLIENT_IP);
+		const cookie = cookiesOf(await signIn(EMAIL));
+		assert.equal(await tokenStatus(cookie), 200);
+
+		people.deleteSignIn(userId);
+
+		assert.equal(await tokenStatus(cookie), 401);
+		assert.equal((await post("/sign-out", {}, { cookie })).status, 200);
+		assert.equal((await signIn(EMAIL)).status, 401);
+		assert.notEqual(await signUp(EMAIL, CLIENT_IP), userId);
 	});
 });

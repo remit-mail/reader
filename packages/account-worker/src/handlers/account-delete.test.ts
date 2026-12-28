@@ -91,20 +91,15 @@ describe("account delete on a host that runs the finalize step from its own queu
 		const services = cascadeServicesOf(repositories);
 		const capabilities = buildRelationalDeletionCapabilities();
 		const queue = recordingQueue();
-		const signedOut: string[] = [];
 
 		await processAccountDelete(
-			{ type: "AccountDelete", accountConfigId, userId: "auth-user-1" },
+			{ type: "AccountDelete", accountConfigId },
 			noopLogger,
 			{
 				services,
-				signOut: async (userId) => {
-					signedOut.push(userId);
-				},
 				enqueueFinalize: (event) => queue.send({ body: event }),
 			},
 		);
-		assert.deepEqual(signedOut, ["auth-user-1"]);
 		const [queued] = queue.sent;
 		assert.deepEqual(queued?.body, {
 			type: "FinalizeAccountDelete",
@@ -260,11 +255,10 @@ describe("account delete on a host that runs the finalize step from its own queu
 		const config = await accountWith(accountConfigId, "after");
 		await finalizeWith(accountConfigId);
 		await processAccountDelete(
-			{ type: "AccountDelete", accountConfigId, userId: "auth-user-2" },
+			{ type: "AccountDelete", accountConfigId },
 			noopLogger,
 			{
 				services: cascadeServicesOf(repositories),
-				signOut: () => assert.fail("signed out"),
 				enqueueFinalize: () => assert.fail("queued"),
 			},
 		);

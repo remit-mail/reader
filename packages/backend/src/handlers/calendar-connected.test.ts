@@ -973,6 +973,7 @@ describe("taking a sign-in or its whole account away", () => {
 			contextOf({ requestBody: { confirmEmail: caller.identity.email } }),
 			{
 				...caller,
+				deleteSignIn: async () => {},
 				client: { ...caller.client, queues: { accountFanout: purges } },
 			},
 		);
@@ -1016,7 +1017,7 @@ describe("taking a sign-in or its whole account away", () => {
 		assert.ok(deletedAt);
 		assert.deepEqual(
 			purges.sent.map(({ body }) => body),
-			[{ type: "AccountDelete", accountConfigId, userId: sub }],
+			[{ type: "AccountDelete", accountConfigId }],
 		);
 	});
 

@@ -11,7 +11,6 @@ export interface DeletionCapabilities {
 	 * Relational is a no-op — its steps carry no such deploy-time configuration.
 	 */
 	assertReady(log: Logger): Promise<void>;
-	signOut(userId: string, log: Logger): Promise<void>;
 	/**
 	 * Purge any CDN/edge cache under a tenant/account content prefix
 	 * (`accountConfigId` or `accountConfigId/accountId`). AWS: CloudFront

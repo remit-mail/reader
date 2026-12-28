@@ -243,11 +243,15 @@ export interface UserIdentity {
 
 export type HandlerIdentity = { kind: "anonymous" } | UserIdentity;
 
+/** Deletes what this person signs in with. One that is already gone is fine. */
+export type DeleteSignIn = (person: UserIdentity) => Promise<void>;
+
 export interface HandlerContext<K extends QueueName = never> {
 	client: RemitClient<K>;
 	identity: UserIdentity;
 	operator?: boolean;
 	connectedApps?: ConnectedApps | null;
+	deleteSignIn?: DeleteSignIn | null;
 	config: ApiConfig;
 }
 
