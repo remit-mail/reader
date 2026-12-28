@@ -94,6 +94,18 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.deepEqual(await stamps(notAsked), [10, 20]);
 	});
 
+	test("savePosition goes on after a folder check that found nothing new", async () => {
+		const accountId = await savedAccount(db);
+		const seen = mailboxCreated(
+			await repo.create({
+				...makeMailboxInput(accountId),
+				lastMessageSyncAt: 10,
+			}),
+		);
+		await repo.stampUnchanged(seen, 20);
+		assert.equal(await repo.savePosition(seen, { lastSyncUid: 3 }), true);
+	});
+
 	for (const [from, position] of [
 		["NewestDown", { lastSyncUid: 41, highestModseq: "0" }],
 		["News", { lastSyncUid: 7, highestModseq: "99" }],

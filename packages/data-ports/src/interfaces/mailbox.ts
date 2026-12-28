@@ -39,8 +39,9 @@ export interface IMailboxRepository {
 	stampUnchanged(seen: MailboxItem, at: number): Promise<void>;
 	/**
 	 * Write how far a sync round read a folder, as one conditional write. It writes
-	 * nothing once `lastMessageSyncAt` differs from `seen`: another round or
-	 * {@link readAgain} moved the folder on, and the position of this round is old.
+	 * nothing once another round or {@link readAgain} moved the folder on since `seen`,
+	 * because the position of this round is old then. A {@link stampUnchanged} in
+	 * between moved nothing.
 	 *
 	 * @returns Whether it was written
 	 */

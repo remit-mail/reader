@@ -318,7 +318,14 @@ export class MailboxRepo implements IMailboxRepository {
 				and(
 					eq(mailboxTable.accountId, seen.accountId),
 					eq(mailboxTable.mailboxId, seen.mailboxId),
-					eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
+					or(
+						eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
+						// What `stampUnchanged` leaves, and it moves no position.
+						eq(
+							mailboxTable.lastMessageSyncAt,
+							mailboxTable.initialSyncCompletedAt,
+						),
+					),
 					isFolderHere,
 				),
 			)
