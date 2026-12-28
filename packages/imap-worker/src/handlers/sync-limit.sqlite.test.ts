@@ -343,7 +343,7 @@ describe("an account with a date from the start", () => {
 });
 
 describe("mail around the first moment of the chosen day", () => {
-	const DAY = "2026-03-10T00:00:00+01:00";
+	const DAY = "2026-03-10T00:00:00-08:00";
 	const START = Date.parse(DAY);
 	const HOUR_MS = DAY_MS / 24;
 	const deliverAt = (w: World, path: string, at: number) =>
