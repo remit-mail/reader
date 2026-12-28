@@ -2,7 +2,14 @@
  * What global setup produced, handed to the specs. Written to disk rather than
  * passed in memory because Playwright runs setup in its own process.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +17,7 @@ const stateDir = join(dirname(fileURLToPath(import.meta.url)), "..", ".state");
 
 export const storageStatePath = join(stateDir, "storage-state.json");
 const runStatePath = join(stateDir, "run.json");
+const madePath = join(stateDir, "made.jsonl");
 
 export interface RunState {
 	email: string;
@@ -79,4 +87,29 @@ export const readRunState = (): RunState =>
 
 export const ensureStateDir = (): void => {
 	mkdirSync(stateDir, { recursive: true });
+};
+
+/** A login or a mailbox that a run made on a Remit that stays. */
+export type Made =
+	| { kind: "login"; email: string; password: string }
+	| { kind: "mailbox"; user: string };
+
+const remember = (made: Made): void => {
+	if (!process.env.E2E_ORIGIN) return;
+	ensureStateDir();
+	appendFileSync(madePath, `${JSON.stringify(made)}\n`);
+};
+
+export const rememberLogin = (email: string, password: string): void =>
+	remember({ kind: "login", email, password });
+
+export const rememberMailbox = (user: string): void =>
+	remember({ kind: "mailbox", user });
+
+/** Everything made since the last cleanup, also by a run that was broken off. */
+export const takeMade = (): Made[] => {
+	if (!existsSync(madePath)) return [];
+	const lines = readFileSync(madePath, "utf8").trimEnd().split("\n");
+	rmSync(madePath);
+	return lines.map((line) => JSON.parse(line) as Made);
 };

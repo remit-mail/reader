@@ -124,6 +124,30 @@ way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_DEV_SLOT` instead derives all thirteen from the slot name, which is how several
 lanes share one host.
 
+## Against an outside address
+
+`.github/workflows/stage.yml` installs every release on a testing stage and runs the
+suite against it. The same run works from any machine, against any Remit that was
+installed with the manual:
+
+```
+export E2E_ORIGIN=https://remit.example.com
+export E2E_IMAP_PASSWORD=…     # the one password of the test mail server
+npm run e2e:test
+```
+
+- `stage/stage.env` says how the app reaches the test mail servers, and at which local
+  ports the suite does. `stage/docker-compose.yml` opens those ports to the stage.
+- `src/outside.ts` lists the tests that stay on pull requests, and why.
+- The run removes the logins and the mail it made (`global-teardown.ts`).
+- It signs up and signs in more often than a person does. So that Remit needs higher
+  values for `BETTER_AUTH_RATE_LIMIT_SIGN_UP_MAX` and
+  `BETTER_AUTH_RATE_LIMIT_SIGN_IN_MAX` in its `.env`, such as 1000.
+- Two tests open the wizard for a new account and expect a provider in it, so that
+  Remit also needs the `GOOGLE_OAUTH_*` settings.
+- The log in GitHub is public. It says which test failed and at which line, and never
+  why. To see why, run that test yourself as above.
+
 ## Isolation
 
 A reused stack has to be as trustworthy as a fresh one, or the fast loop above

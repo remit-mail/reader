@@ -1,0 +1,120 @@
+# Installs every new self-hosted release on the testing stage, runs the browser
+# tests against it, and puts the result on the commit of the release as the status
+# `stage`. A release never waits for this and never fails by it: this starts when
+# the Release workflow has ended.
+#
+# It does nothing until these secrets are set in the repository. The addresses are
+# secrets too, because GitHub hides those in the log:
+#
+#   STAGE_HOST                  the host name of the stage, without https://
+#   STAGE_ACCESS_CLIENT_ID      the key that lets the tests in at the stage and at
+#   STAGE_ACCESS_CLIENT_SECRET  its two mail addresses
+#   STAGE_IMAP_HOST             the host name that leads to its mail server
+#   STAGE_MAILPIT_HOST          the host name that leads to Mailpit's web port
+#   STAGE_IMAP_PASSWORD         the one password of every mailbox there
+#   STAGE_LOGIN_EMAIL           the login in Remit that installs the update
+#   STAGE_LOGIN_PASSWORD        and its password
+#
+# Everybody can read the log. It holds no mail, no login and no key, and no artifact
+# is kept (packages/e2e/src/public-reporter.ts).
+name: Stage
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  settings:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+    steps:
+      - id: check
+        env:
+          STAGE_HOST: ${{ secrets.STAGE_HOST }}
+          STAGE_ACCESS_CLIENT_ID: ${{ secrets.STAGE_ACCESS_CLIENT_ID }}
+          STAGE_ACCESS_CLIENT_SECRET: ${{ secrets.STAGE_ACCESS_CLIENT_SECRET }}
+          STAGE_IMAP_HOST: ${{ secrets.STAGE_IMAP_HOST }}
+          STAGE_MAILPIT_HOST: ${{ secrets.STAGE_MAILPIT_HOST }}
+          STAGE_IMAP_PASSWORD: ${{ secrets.STAGE_IMAP_PASSWORD }}
+          STAGE_LOGIN_EMAIL: ${{ secrets.STAGE_LOGIN_EMAIL }}
+          STAGE_LOGIN_PASSWORD: ${{ secrets.STAGE_LOGIN_PASSWORD }}
+        run: |
+          for name in HOST ACCESS_CLIENT_ID ACCESS_CLIENT_SECRET IMAP_HOST MAILPIT_HOST IMAP_PASSWORD LOGIN_EMAIL LOGIN_PASSWORD; do
+            setting="STAGE_$name"
+            if [ -z "${!setting}" ]; then
+              echo "$setting is not set, so there is nothing to do"
+              exit 0
+            fi
+          done
+          echo "complete=true" >>"$GITHUB_OUTPUT"
+
+  stage:
+    needs: [settings]
+    if: needs.settings.outputs.complete == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # One stage, so one run at a time. Of the releases that wait, only the newest
+    # stays.
+    concurrency:
+      group: stage
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      TAG: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      # The tests of the release itself, not the newest ones of main.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - uses: ./.github/actions/setup
+
+      - name: Open the way to the stage
+        env:
+          STAGE_HOST: ${{ secrets.STAGE_HOST }}
+          STAGE_ACCESS_CLIENT_ID: ${{ secrets.STAGE_ACCESS_CLIENT_ID }}
+          STAGE_ACCESS_CLIENT_SECRET: ${{ secrets.STAGE_ACCESS_CLIENT_SECRET }}
+          STAGE_IMAP_HOST: ${{ secrets.STAGE_IMAP_HOST }}
+          STAGE_MAILPIT_HOST: ${{ secrets.STAGE_MAILPIT_HOST }}
+        run: |
+          door() { docker compose --file packages/e2e/stage/docker-compose.yml "$@"; }
+          door up --detach --wait --quiet-pull
+          door cp door:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/door.crt"
+          echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/door.crt" >>"$GITHUB_ENV"
+          echo "127.0.0.1 $STAGE_HOST" | sudo tee --append /etc/hosts >/dev/null
+
+      - name: Install the release
+        id: update
+        env:
+          STAGE_URL: https://${{ secrets.STAGE_HOST }}
+          STAGE_LOGIN_EMAIL: ${{ secrets.STAGE_LOGIN_EMAIL }}
+          STAGE_LOGIN_PASSWORD: ${{ secrets.STAGE_LOGIN_PASSWORD }}
+        run: node npm-scripts/stage-update.mjs
+
+      - name: Browser tests
+        if: steps.update.outputs.result == 'installed'
+        env:
+          E2E_ORIGIN: https://${{ secrets.STAGE_HOST }}
+          E2E_IMAP_PASSWORD: ${{ secrets.STAGE_IMAP_PASSWORD }}
+        run: npm run e2e:test
+
+      - name: Put the result on the commit
+        if: always() && steps.update.outputs.result != 'superseded'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          INSTALLED: ${{ steps.update.outputs.result == 'installed' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          description="$TAG runs on the stage, and its browser tests ended in $STATE"
+          [ "$INSTALLED" = true ] || description="$TAG could not be installed on the stage"
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state="$STATE" -f context=stage -f target_url="$RUN" -f description="$description"

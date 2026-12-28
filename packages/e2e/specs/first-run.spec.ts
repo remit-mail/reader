@@ -12,6 +12,7 @@
  * match on "Password" is ambiguous.
  */
 import { expect, test } from "../src/fixtures.js";
+import { rememberLogin } from "../src/state.js";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -26,10 +27,10 @@ test.describe("First run", () => {
 			.click();
 
 		await page.getByLabel("Name").fill("First Run");
-		await page.getByLabel("Email").fill(`first-run-${Date.now()}@remit.test`);
-		await page
-			.getByLabel("Password", { exact: true })
-			.fill("first-run-password-1234");
+		const email = `first-run-${Date.now()}@remit.test`;
+		const password = "first-run-password-1234";
+		await page.getByLabel("Email").fill(email);
+		await page.getByLabel("Password", { exact: true }).fill(password);
 		await page.locator('form button[type="submit"]').click();
 
 		// No account is connected, so the app must offer to connect one rather
@@ -37,6 +38,7 @@ test.describe("First run", () => {
 		await expect(
 			page.getByRole("heading", { name: /welcome to remit/i }),
 		).toBeVisible({ timeout: 30_000 });
+		rememberLogin(email, password);
 
 		await page.getByRole("button", { name: /add your first account/i }).click();
 		await expect(

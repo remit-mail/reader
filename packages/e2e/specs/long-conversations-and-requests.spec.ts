@@ -91,6 +91,8 @@ const HIGHEST = {
 	comeBackToNewMailInTwoAccounts: {
 		"GET /outbox": 1,
 		"GET /sidebar": 1,
+		// Where Remit can update itself, this comes back by the clock.
+		"GET /system/update": 1,
 		"GET /threads": 1,
 		"GET /threads (count)": 1,
 		"GET /threads/{id}/messages": 1,
@@ -266,6 +268,11 @@ test.describe("Long conversations, searches and the count of requests", () => {
 	test("a conversation of a hundred mails opens on its newest and moves as a whole", async () => {
 		const requests = countRequests(page);
 		await page.goto(`/mail/${run.inboxId}`);
+		// Read before the click, because that marks the conversation as read.
+		await expect(folderLink("inbox")).toHaveText(/\d/);
+		const unreadBefore = Number(
+			(await folderLink("inbox").innerText()).replace(/\D/g, ""),
+		);
 		await row(LONG).first().click();
 		const article = page.getByRole("article");
 		await expect(article.getByText(`${ONE_PAGE} messages`)).toBeVisible();
@@ -273,9 +280,6 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			article.getByText(`This is mail ${ONE_PAGE} of the conversation.`),
 		).toBeVisible();
 
-		const unreadBefore = Number(
-			(await folderLink("inbox").innerText()).replace(/\D/g, ""),
-		);
 		await requests.during(
 			"moving a conversation",
 			HIGHEST.moveAConversation,
@@ -361,7 +365,7 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			FOLDER,
 			(subjects) => count(subjects, subject) === LONGER,
 			{
-				timeoutMs: 20_000,
+				timeoutMs: 45_000,
 				what: "every mail of the longer conversation to move",
 			},
 		);
