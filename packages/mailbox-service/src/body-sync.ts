@@ -29,7 +29,7 @@ import {
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
-	AccountRemovedError,
+	isSyncStopped,
 	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
@@ -425,8 +425,8 @@ type StoreOutcome =
 	| { kind: "CutOff"; error: unknown }
 	| { kind: "Quarantined" }
 	| { kind: "Failed"; error: unknown }
-	/** A person removed the account, so the batch ends. */
-	| { kind: "Removed"; error: AccountRemovedError };
+	/** The person removed the account or switched its mail off, so the batch ends. */
+	| { kind: "Off"; error: Error };
 
 interface MailLocation {
 	accountId: string;
@@ -457,7 +457,7 @@ export class BodySyncService {
 		private readonly unsubscribeConfig?: UnsubscribeConfig,
 		private readonly calendarConfig?: CalendarSuggestionConfig,
 		private readonly classifierConfig?: ClassifierConfig,
-		/** Throws once the person has removed the account. Asked before the rows change. */
+		/** Throws once the account is removed or its mail is off. Asked before the rows change. */
 		private readonly stopWhenRemoved?: () => Promise<void>,
 	) {
 		this.log = logger ?? noopLogger;
@@ -607,8 +607,8 @@ export class BodySyncService {
 		const stream: {
 			lost: boolean;
 			refused: boolean;
-			removed: AccountRemovedError | null;
-		} = { lost: false, refused: false, removed: null };
+			off: Error | null;
+		} = { lost: false, refused: false, off: null };
 		const budgetUnits = Math.max(
 			1,
 			Math.floor(bytesInFlight / BUDGET_UNIT_BYTES),
@@ -630,7 +630,7 @@ export class BodySyncService {
 		};
 
 		// The FETCH stays one command on the one connection, read in order; no
-		// row is pulled after the account is gone.
+		// row is pulled after the account is off.
 		async function* fetchedBodies(): AsyncGenerator<{
 			uid: number;
 			messageId: string;
@@ -653,7 +653,7 @@ export class BodySyncService {
 				const { uid, source } = step.value;
 				const messageId = pending.get(uid);
 				if (!messageId) continue;
-				if (stream.removed) {
+				if (stream.off) {
 					await rows.return(undefined);
 					return;
 				}
@@ -676,7 +676,7 @@ export class BodySyncService {
 				lookups,
 				location,
 			);
-			if (outcome.kind === "Removed") stream.removed = outcome.error;
+			if (outcome.kind === "Off") stream.off = outcome.error;
 			return { uid, messageId, outcome };
 		};
 
@@ -698,7 +698,7 @@ export class BodySyncService {
 		const asked = new Set(stored.map(({ uid }) => uid));
 		for (const [uid, messageId] of pending) {
 			if (asked.has(uid) || !(large.has(uid) || stream.refused)) continue;
-			if (stream.removed || stream.lost) break;
+			if (stream.off || stream.lost) break;
 			const body = await connection
 				.openMessageBody(uid)
 				.catch((error: unknown) => {
@@ -722,7 +722,7 @@ export class BodySyncService {
 			}
 		}
 
-		if (stream.removed) throw stream.removed;
+		if (stream.off) throw stream.off;
 
 		const syncedMessageIds: string[] = [];
 		const failedUids: number[] = [];
@@ -895,7 +895,7 @@ export class BodySyncService {
 		if (stored.kind !== "Failed") return stored;
 
 		const { error } = stored;
-		if (error instanceof AccountRemovedError) return { kind: "Removed", error };
+		if (isSyncStopped(error)) return { kind: "Off", error };
 		if (error instanceof MailCutOffError || isConnectionDrop(error)) {
 			this.log.info(
 				{ messageId, accountId, error: (error as Error).message },

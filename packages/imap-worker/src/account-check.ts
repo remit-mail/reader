@@ -1,5 +1,8 @@
 import type { AccountItem, IAccountRepository } from "@remit/data-ports";
-import { AccountRemovedError } from "@remit/data-ports/errors";
+import {
+	AccountRemovedError,
+	MailSyncOffError,
+} from "@remit/data-ports/errors";
 import { AccountService } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 
@@ -69,12 +72,12 @@ export const isAccountDeleted = (
 };
 
 /**
- * Reads the account again and throws once the person has removed it. A running
- * sync calls it right before it stores. A row that is gone was cleaned up. One
- * with another `createdAt` was imported again since: it has the same id, but the
- * sync is not of that mailbox.
+ * Reads the account again and throws once the person has removed it or switched its
+ * mail off. A running sync calls it right before it stores. A row that is gone was
+ * cleaned up. One with another `createdAt` was imported again since: it has the same
+ * id, but the sync is not of that mailbox.
  */
-export const stopWhenRemoved =
+export const stopWhenOff =
 	(accounts: IAccountRepository, started: AccountItem) =>
 	async (): Promise<void> => {
 		const [current] = await accounts.get([started.accountId]);
@@ -83,6 +86,12 @@ export const stopWhenRemoved =
 			current.deletedAt !== undefined
 		) {
 			throw new AccountRemovedError(started.accountId);
+		}
+		if (!current.syncedServices.includes(AccountService.Mail)) {
+			throw new MailSyncOffError(
+				"Mail was switched off for this account",
+				started.accountId,
+			);
 		}
 	};
 
