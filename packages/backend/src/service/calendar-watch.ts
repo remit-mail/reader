@@ -5,43 +5,46 @@ import { readSignedText, signText } from "../signed-text.js";
 import {
 	type CalendarSignIn,
 	calendarSignInOf,
+	requestAccountCalendars,
 	requestCalendarSync,
 } from "./calendar-refresh.js";
 import type { RemitClient } from "./data-client.js";
 
-type ReportedCalendar = Pick<
-	CalendarCollectionItem,
-	"accountConfigId" | "calendarId"
->;
+/** What a provider reports about: one calendar, or everything of an account. */
+interface Reported {
+	accountConfigId: string;
+	/** Of the calendar or of the account, whatever the provider's reports cover. */
+	id: string;
+}
 
 const LABEL = "calendar-report-signing";
 
 /**
  * What a provider sends along with each report, which proves that remit asked
- * for it. Short, because Google takes 256 characters at most.
+ * for it. Short, because Microsoft takes 128 characters at most.
  */
 export const signReport = (
-	{ accountConfigId, calendarId }: ReportedCalendar,
+	{ accountConfigId, id }: Reported,
 	{ clientSecret }: SignInClient,
-): string => signText(LABEL, `${accountConfigId}.${calendarId}`, clientSecret);
+): string => signText(LABEL, `${accountConfigId}.${id}`, clientSecret);
 
-/** The calendar that a report is about. Null when remit didn't sign the text. */
+/** What a report is about. Null when remit didn't sign the text. */
 export const readReport = (
 	signed: string,
 	{ clientSecret }: SignInClient,
-): ReportedCalendar | null => {
+): Reported | null => {
 	const text = readSignedText(LABEL, signed, clientSecret);
 	if (text === null) return null;
-	const [accountConfigId = "", calendarId = ""] = text.split(".");
-	return { accountConfigId, calendarId };
+	const [accountConfigId = "", id = ""] = text.split(".");
+	return { accountConfigId, id };
 };
 
 /**
- * What to ask a provider, so that it reports the changes in a calendar. Null on
- * a host that it can't call, because that takes an `https` address.
+ * What to ask a provider, so that it reports changes. Null on a host that it
+ * can't call, because that takes an `https` address.
  */
 export const watchRequestFor = (
-	calendar: CalendarCollectionItem,
+	reported: Reported,
 	{ provider, refreshTokenHash, client }: CalendarSignIn,
 	now: number,
 ): WatchRequest | null => {
@@ -53,35 +56,36 @@ export const watchRequestFor = (
 	);
 	if (address.protocol !== "https:") return null;
 	return {
-		requestId: deriveCalendarWatchId(
-			calendar.calendarId,
-			refreshTokenHash,
-			now,
-		),
+		requestId: deriveCalendarWatchId(reported.id, refreshTokenHash, now),
 		address: address.href,
-		signedText: signReport(calendar, client),
+		signedText: signReport(reported, client),
 	};
 };
 
-/** Queues a read of a calendar that changed, unless it is gone or off. */
-export const requestReportedCalendar = async (
+/**
+ * Queues a read of a calendar that changed, unless it is gone or off. A report
+ * about an account starts what a refresh of that account starts.
+ */
+export const requestReportedCalendars = async (
 	client: RemitClient<"calendar">,
-	{ accountConfigId, calendarId }: ReportedCalendar,
+	{ accountConfigId, id }: Reported,
 	requestedAt: number,
 ): Promise<void> => {
-	const calendar = (
+	const calendars = (
 		await client.calendarCollection.listByAccountConfig(accountConfigId)
-	).find((one) => one.calendarId === calendarId);
-	if (!calendar?.subscriptionEnabled) return;
-	const { accountId } = calendar;
+	).filter((one) => [one.accountId, one.calendarId].includes(id));
+	const [calendar] = calendars.filter((one) => one.subscriptionEnabled);
+	if (!calendar) return;
+	const { accountId, calendarId } = calendar;
 	const account = (
 		await client.account.listAllByAccountConfig(accountConfigId)
 	).find((one) => one.accountId === accountId);
 	if (!account || !(await calendarSignInOf(account, client.providers))) return;
-	await requestCalendarSync(client.queues.calendar, {
-		accountId,
-		accountConfigId,
-		calendarId,
-		requestedAt,
-	});
+	const { calendar: queue } = client.queues;
+	const ofAccount = { accountId, accountConfigId };
+	if (id === accountId) {
+		await requestAccountCalendars(queue, ofAccount, calendars, requestedAt);
+		return;
+	}
+	await requestCalendarSync(queue, { ...ofAccount, calendarId, requestedAt });
 };

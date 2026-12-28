@@ -95,20 +95,22 @@ export interface AccountProvider {
 		 * provider did nothing. Only `AnswerLostError` leaves that open.
 		 */
 		save(token: string, change: RemoteSave): Promise<RemoteSaveResult>;
+		/** What one request for reports covers. */
+		reportsCover: "Calendar" | "Account";
 		/**
-		 * Asks the provider to call an address at every change in a calendar. Null
-		 * when it can't do that for this one.
+		 * Asks the provider to call an address at every change in a calendar, or in
+		 * any of the account when `reportsCover` says so. Then `calendarId` is empty.
+		 * Null when it can't do that for this one.
 		 */
 		watch(
 			token: string,
 			calendarId: string,
 			request: WatchRequest,
 		): Promise<{ until: number } | null>;
-		/**
-		 * The `signedText` that came with such a call, empty when it has none. Null
-		 * when the call reports no change.
-		 */
-		readNotification(headers: Headers): string | null;
+		/** What a call to that address is. Anybody can make one. */
+		readNotification(call: NotificationCall): Notification;
+		/** Whether invitations to this mailbox land in this calendar. */
+		takesInvitations(calendarId: string, email: string): boolean;
 	};
 }
 
@@ -123,6 +125,21 @@ export interface ProviderLook {
 	/** Where a person takes remit off the provider's list. */
 	connectedAppsUrl?: string;
 }
+
+export interface NotificationCall {
+	headers: Headers;
+	query: URLSearchParams;
+	body: string;
+}
+
+export type Notification =
+	/** The provider checks who is at the address, and wants this text back. */
+	| { kind: "AddressCheck"; answer: string }
+	/**
+	 * The `signedText` of every report in the call, empty for one that has none. No
+	 * text at all when the call reports no change.
+	 */
+	| { kind: "Reports"; signedTexts: string[] };
 
 export interface WatchRequest {
 	/** The provider refuses a second request with an id that it knows. */
@@ -173,6 +190,8 @@ export interface ServerAddress {
 export interface RemoteCalendar {
 	/** The provider's own id, for `CalendarCollection.remoteCalendarId`. */
 	calendarId: string;
+	/** For `CalendarCollection.remoteAddress`. */
+	address: string;
 	name: string;
 	/** As `#rrggbb`. Empty when the provider has none. */
 	color: string;

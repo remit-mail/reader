@@ -57,7 +57,7 @@ model UpdateCalendarInput {
 
 @doc("A calendar collection as the API returns it.")
 model CalendarResponse {
-  ...OmitProperties<CalendarCollection, "syncCursor" | "watchedUntil">;
+  ...OmitProperties<CalendarCollection, "remoteAddress" | "syncCursor" | "watchedUntil">;
 }
 
 @doc("Every calendar collection of the caller's account config, url segment first. Unpaginated: an account holds a handful of calendars, and a page boundary in a sidebar is a bug waiting to happen.")
@@ -355,6 +355,13 @@ model UpdateCalendarEventInput {
 @doc("Nothing to return. The resource, or the occurrence, is gone.")
 model CalendarNoContent {
   @statusCode statusCode: 204;
+}
+
+@doc("The provider checks that this address wants its reports.")
+model CalendarAddressCheck {
+  @statusCode _: 200;
+  @header contentType: "text/plain; charset=utf-8";
+  @body validationToken: String2048;
 }
 
 // ============================================

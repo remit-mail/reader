@@ -2,7 +2,6 @@ import type { CalendarInviteAnswer } from "@remit/api-openapi-types";
 import {
 	answeredInvitation,
 	applyAnswer,
-	calendarAddressOf,
 	deleteCalendarObjectWrite,
 	hasRecurrence,
 	isWaitingInvitation,
@@ -89,7 +88,10 @@ const answeringCalendars = async (
 			account.syncedServices.includes(AccountService.Calendar) &&
 			listed
 				.get(linkedProviderOf(account) ?? "")
-				?.signIn.sameMailbox(account.email, calendar.remoteCalendarId) === true
+				?.calendar?.takesInvitations(
+					calendar.remoteCalendarId,
+					account.email,
+				) === true
 		);
 	});
 };
@@ -328,20 +330,34 @@ interface AnsweredText {
  * person gave at the provider since, stays.
  */
 const answerOnEvent = async (
-	{ remoteCalendarId, timezone }: CalendarCollectionItem,
+	{ remoteAddress, timezone }: CalendarCollectionItem,
 	{ icalData }: CalendarObjectItem,
 	shown: CalendarSuggestionItem["state"],
 	answer: CalendarInviteAnswer | null,
 ): Promise<CalendarOutcome<AnsweredText | null>> => {
-	const address = calendarAddressOf(remoteCalendarId);
 	const parsed = await parseCalendar(icalData);
 	if (!parsed.ok) return parsed;
-	const says = participationOf(parsed.value.master, new Set([address]));
+	const says = participationOf(
+		parsed.value.master,
+		new Set([remoteAddress]),
+	);
 	if (answer === null && says !== shown) return { ok: true, value: null };
-	const next = await applyAnswer(icalData, timezone, address, answer, "");
+	const next = await applyAnswer(
+		icalData,
+		timezone,
+		remoteAddress,
+		answer,
+		"",
+	);
 	if (!next.ok) return next;
 	if (says !== answer) return { ok: true, value: { icalData: next.value } };
-	const open = await applyAnswer(icalData, timezone, address, null, "");
+	const open = await applyAnswer(
+		icalData,
+		timezone,
+		remoteAddress,
+		null,
+		"",
+	);
 	if (!open.ok) return open;
 	return { ok: true, value: { icalData: next.value, startsFrom: open.value } };
 };
@@ -361,7 +377,7 @@ export const answerConnected = async (
 	invited: string,
 	answer: CalendarInviteAnswer | null,
 ): Promise<CalendarOutcome<string>> => {
-	const { accountConfigId, calendarId, remoteCalendarId } = collection;
+	const { accountConfigId, calendarId, remoteAddress } = collection;
 	if (!object && change) {
 		return refuseCalendar(
 			"ChangeOpen",
@@ -379,7 +395,7 @@ export const answerConnected = async (
 		const made = await answeredInvitation(
 			suggestion,
 			invited,
-			calendarAddressOf(remoteCalendarId),
+			remoteAddress,
 			answer,
 		);
 		text = made.ok ? { ok: true, value: { icalData: made.value } } : made;

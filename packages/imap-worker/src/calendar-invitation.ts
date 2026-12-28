@@ -1,5 +1,4 @@
 import {
-	calendarAddressOf,
 	parseCalendar,
 	participationOf,
 	SUGGESTION_STATE_OF_ANSWER,
@@ -36,7 +35,7 @@ const answerOn = async (
 export const cardsAsIn = async (
 	{ repos }: Pick<ICalendarStore, "repos">,
 	{ accountConfigId, calendarObjectId, recurrenceId }: CalendarChangeItem,
-	{ remoteCalendarId }: CalendarCollectionItem,
+	{ remoteAddress }: CalendarCollectionItem,
 	icalData: string,
 ): Promise<CalendarWrite[]> => {
 	if (recurrenceId !== "") return [];
@@ -44,8 +43,7 @@ export const cardsAsIn = async (
 		accountConfigId,
 		[calendarObjectId],
 	);
-	const address = calendarAddressOf(remoteCalendarId);
-	const answer = icalData && (await answerOn(icalData, address));
+	const answer = icalData && (await answerOn(icalData, remoteAddress));
 	return cards.map(({ suggestionId }) => ({
 		kind: "SettleSuggestion",
 		accountConfigId,

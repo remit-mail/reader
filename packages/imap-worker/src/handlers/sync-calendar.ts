@@ -6,10 +6,14 @@ import {
 	requestCalendarSync,
 } from "@remit/backend/calendar-refresh";
 import { watchRequestFor } from "@remit/backend/calendar-watch";
+import { calendarAddressOf } from "@remit/calendar-service";
 import type { CalendarCollectionItem } from "@remit/data-ports";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
 import { CalendarChangeState, CalendarColor } from "@remit/domain-enums";
-import type { RemoteCalendar } from "@remit/mail-oauth-service";
+import {
+	AccessTokenRefusedError,
+	type RemoteCalendar,
+} from "@remit/mail-oauth-service";
 import { isAccountDeleted } from "../account-check.js";
 import { readConnectedCalendar } from "../calendar-read.js";
 import { withCalendarToken } from "../calendar-token.js";
@@ -17,7 +21,7 @@ import type { ProcessContext } from "../context.js";
 
 const NAME_MAX_LENGTH = 140;
 const COLORS = Object.values(CalendarColor);
-const ASK_AGAIN_MS = 3 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const connectedCalendarsOf = async (
 	{ calendarCollection }: ProcessContext["client"],
@@ -51,6 +55,7 @@ const storeCalendarList = async (
 	const { calendarStore } = client;
 	for (const [index, remote] of listed.entries()) {
 		const { calendarId: remoteCalendarId, timezone, readOnly } = remote;
+		const remoteAddress = calendarAddressOf(remote.address);
 		const calendar = held.find(
 			(one) => one.remoteCalendarId === remoteCalendarId,
 		);
@@ -62,6 +67,7 @@ const storeCalendarList = async (
 						accountConfigId,
 						accountId,
 						remoteCalendarId,
+						remoteAddress,
 						displayName: (remote.name || remoteCalendarId).slice(
 							0,
 							NAME_MAX_LENGTH,
@@ -75,8 +81,12 @@ const storeCalendarList = async (
 			]);
 			continue;
 		}
-		const isRezoned = calendar.timezone !== timezone;
-		if (!isRezoned && calendar.readOnly === readOnly) continue;
+		// Then every whole day starts at another moment, or the person's own line is
+		// another one.
+		const readsDifferently =
+			calendar.timezone !== timezone ||
+			calendar.remoteAddress !== remoteAddress;
+		if (!readsDifferently && calendar.readOnly === readOnly) continue;
 		const { calendarId } = calendar;
 		await calendarStore.commit([
 			{ kind: "RequireConnectedCalendar", calendar },
@@ -84,10 +94,9 @@ const storeCalendarList = async (
 				kind: "UpdateCollection",
 				accountConfigId,
 				calendarId,
-				patch: { timezone, readOnly },
+				patch: { timezone, remoteAddress, readOnly },
 			},
-			// Every whole day starts at another moment then.
-			...(isRezoned
+			...(readsDifferently
 				? [{ kind: "EmptySyncCursor", accountConfigId, calendarId } as const]
 				: []),
 		]);
@@ -113,15 +122,22 @@ const storeCalendarList = async (
  */
 const syncCalendarList = async (
 	event: SyncCalendarEvent,
-	{ client }: ProcessContext,
-	{ calendar: provider }: CalendarSignIn,
+	ctx: ProcessContext,
+	signIn: CalendarSignIn,
 	token: () => Promise<string>,
 ): Promise<void> => {
+	const { client } = ctx;
+	const { calendar: provider } = signIn;
 	const { accountConfigId, accountId, timestamp: requestedAt } = event;
 	const held = await connectedCalendarsOf(client, event);
 	const listed = await provider.listCalendars(await token());
 	await storeCalendarList(event, held, listed, client);
-	for (const calendar of await connectedCalendarsOf(client, event)) {
+	const connected = await connectedCalendarsOf(client, event);
+	if (provider.reportsCover === "Account") {
+		const reported = { accountConfigId, id: accountId };
+		await askForReports(connected, "", reported, ctx, signIn, token);
+	}
+	for (const calendar of connected) {
 		const { calendarId, subscriptionEnabled, syncCursor } = calendar;
 		if (!subscriptionEnabled || syncCursor !== "") continue;
 		await requestCalendarSync(client.queues.calendar, {
@@ -151,42 +167,47 @@ const queuePendingChanges = async (
 };
 
 /**
- * Asks the provider to report the changes in a calendar, unless it does so for
- * some days to come. Somebody who looks at the calendar gets them without
- * reports too, so a refusal stops no read. The next read asks again.
+ * Asks the provider once to report the changes in these calendars, when the
+ * moment for that has come. All of them keep the next one: three days before the
+ * reports end, or a day after a refusal. Somebody who looks at a calendar gets
+ * the changes without reports too, so a refusal stops no read.
  */
 const askForReports = async (
-	calendar: CalendarCollectionItem,
+	calendars: readonly CalendarCollectionItem[],
+	remoteCalendarId: string,
+	reported: { accountConfigId: string; id: string },
 	{ client, log }: ProcessContext,
 	signIn: CalendarSignIn,
 	token: () => Promise<string>,
 ): Promise<void> => {
-	const { accountConfigId, calendarId, remoteCalendarId } = calendar;
+	const { accountConfigId } = reported;
 	const now = Date.now();
-	if (calendar.watchedUntil - now >= ASK_AGAIN_MS) return;
-	const request = watchRequestFor(calendar, signIn, now);
+	if (calendars.some(({ watchedUntil }) => watchedUntil > now)) return;
+	const request = watchRequestFor(reported, signIn, now);
 	if (!request) return;
-	const given = await token();
 	const watched = await signIn.calendar
-		.watch(given, remoteCalendarId, request)
+		.watch(await token(), remoteCalendarId, request)
 		.catch((error: unknown) => {
+			if (error instanceof AccessTokenRefusedError) throw error;
 			log.warn(
-				{ calendarId, error },
-				"The provider doesn't report changes in this calendar",
+				{ ...reported, error },
+				"The provider doesn't report changes here",
 			);
 			return null;
 		});
-	if (!watched) return;
+	const watchedUntil = watched ? watched.until - 3 * DAY_MS : now + DAY_MS;
 	const { refreshTokenHash } = signIn;
-	await client.calendarStore.commit([
-		{ kind: "RequireConnectedCalendar", calendar, refreshTokenHash },
-		{
-			kind: "UpdateCollection",
-			accountConfigId,
-			calendarId,
-			patch: { watchedUntil: watched.until },
-		},
-	]);
+	await client.calendarStore.commit(
+		calendars.flatMap((calendar) => [
+			{ kind: "RequireConnectedCalendar", calendar, refreshTokenHash } as const,
+			{
+				kind: "UpdateCollection",
+				accountConfigId,
+				calendarId: calendar.calendarId,
+				patch: { watchedUntil },
+			} as const,
+		]),
+	);
 };
 
 const syncOneCalendar = async (
@@ -206,7 +227,18 @@ const syncOneCalendar = async (
 	if (calendar) {
 		await queuePendingChanges(event, ctx);
 		// Before the read, so no change falls between the two.
-		await askForReports(calendar, ctx, signIn, token);
+		if (signIn.calendar.reportsCover === "Calendar") {
+			const { accountConfigId, calendarId, remoteCalendarId } = calendar;
+			const reported = { accountConfigId, id: calendarId };
+			await askForReports(
+				[calendar],
+				remoteCalendarId,
+				reported,
+				ctx,
+				signIn,
+				token,
+			);
+		}
 	}
 	while (calendar) {
 		const { remoteCalendarId } = calendar;
