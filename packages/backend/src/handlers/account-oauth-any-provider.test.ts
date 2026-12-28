@@ -34,6 +34,7 @@ import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { letInAtEveryImapServer } from "./imap-login-fixture.js";
 import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 
 const WEB_ORIGIN = "https://mail.example.com";
@@ -148,6 +149,7 @@ before(async () => {
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
 	({ client, cleanup } = await createCalendarSqliteClient(providers));
+	await letInAtEveryImapServer(client);
 	handler = telemetryHandler(
 		client,
 		testApiConfig({

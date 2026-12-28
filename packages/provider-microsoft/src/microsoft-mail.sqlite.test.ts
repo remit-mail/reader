@@ -75,6 +75,34 @@ describe("a Microsoft account", () => {
 		});
 	}
 
+	it("is added while Microsoft has only smtp off, and not while it has imap off", async () => {
+		const w = await mail.withAppPassword();
+		await w.client.account.delete(w.account.accountId);
+		const accounts = () =>
+			w.client.account.listAllByAccountConfig(w.account.accountConfigId);
+		const before = await accounts();
+		await microsoft.switchServer(PERSON, "imap", false);
+
+		const refused = await mail.signIn(w);
+
+		assert.deepEqual(refused, { kind: "Refused", code: "mail_login_failed" });
+		assert.deepEqual(await accounts(), before);
+
+		await microsoft.switchServer(PERSON, "imap", true);
+		await microsoft.switchServer(PERSON, "smtp", false);
+
+		const added = await mail.signIn(w);
+		// It has mail already, so signing in again asks nothing of the servers.
+		await microsoft.switchServer(PERSON, "imap", false);
+		const again = await mail.signIn(w);
+
+		await microsoft.switchServer(PERSON, "imap", true);
+		await microsoft.switchServer(PERSON, "smtp", true);
+		assert.equal(added.kind, "Connected");
+		assert.equal(again.kind, "Connected");
+		assert.equal((await accounts()).length, before.length + 1);
+	});
+
 	it("has sent a mail, also when Microsoft files no copy", async () => {
 		const w = await mail.withAppPassword();
 		await mail.signIn(w);

@@ -8,4 +8,8 @@ export const MICROSOFT_LOOK: ProviderLook = {
 		'With Outlook.com, Hotmail or Live, first let apps use IMAP. At outlook.com, open Settings, then "Mail", then "Forwarding and IMAP".',
 		"Allow what Remit asks for, or it can't show your mail.",
 	],
+	// An administrator can switch it off for a mailbox:
+	// https://learn.microsoft.com/en-us/exchange/recipients-in-exchange-online/manage-user-mailboxes/managing-email-apps-for-user-mailboxes
+	mailHelp:
+		'IMAP may be off for you. With Outlook.com, Hotmail or Live, let apps use IMAP: at outlook.com, open Settings, then "Mail", then "Forwarding and IMAP". With an account of work or school, ask your administrator to turn IMAP on. Then sign in again.',
 };

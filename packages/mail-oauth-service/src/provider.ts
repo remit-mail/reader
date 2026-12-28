@@ -120,6 +120,8 @@ export interface ProviderLook {
 	description: string;
 	/** What a person meets at the provider, in order. */
 	pages: string[];
+	/** What a person can do when they signed in, and its IMAP server refused them. */
+	mailHelp?: string;
 	/** Where a person takes remit off the provider's list. */
 	connectedAppsUrl?: string;
 }

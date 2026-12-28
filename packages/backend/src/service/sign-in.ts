@@ -277,14 +277,17 @@ const mailLoginOf = (provider: AccountProvider, person: SignInGrant) => {
 type UsableGrant = SignInGrant & { refreshToken: string };
 
 /**
- * Logs in at the provider's IMAP and SMTP server, before an app password that
- * works makes room for the sign-in. Answers the refresh token to store, because
- * the provider can replace it here, and nothing when a login fails.
+ * Logs in at the provider's mail servers before mail starts through the sign-in.
+ * A provider can give a good token while its IMAP is switched off. SMTP counts
+ * only when an app password that works makes room, because without SMTP a person
+ * can still read. Answers the refresh token to store, because the provider can
+ * replace it here, and nothing when a login fails.
  */
 const checkMailLogins = async (
 	{ mailTransports }: RemitClient<never>,
 	provider: AccountProvider,
 	person: UsableGrant,
+	movesMail: boolean,
 ): Promise<string | undefined> => {
 	const token = await provider.signIn.refresh(
 		person.refreshToken,
@@ -293,10 +296,10 @@ const checkMailLogins = async (
 	const { accessToken } = token;
 	const result = await testMailLogins(
 		mailTransports,
-		mailLoginOf(provider, person),
+		{ ...mailLoginOf(provider, person), smtpEnabled: movesMail },
 		{ kind: "accessToken", accessToken },
 	);
-	if (result.imapSuccess && result.smtpSuccess) {
+	if (result.imapSuccess && result.smtpSuccess !== false) {
 		return token.refreshToken ?? person.refreshToken;
 	}
 	logger.warn(
@@ -305,7 +308,7 @@ const checkMailLogins = async (
 			imapError: result.imapError,
 			smtpError: result.smtpError,
 		},
-		"OAuth: the app password stays, because a mail server refused the sign-in",
+		"OAuth: nothing changed, because a mail server refused the sign-in",
 	);
 	return undefined;
 };
@@ -457,16 +460,20 @@ const connectOnce = async (
 	}
 
 	const usable = { ...grant, refreshToken };
-	if (target.movesMail) {
-		const checked = await checkMailLogins(client, provider, usable).catch(
-			(error: unknown) => {
-				logger.error(
-					{ provider: provider.key, accountConfigId, error },
-					"OAuth: the check of the mail servers failed",
-				);
-				return undefined;
-			},
-		);
+	const { Mail } = AccountService;
+	if (given.includes(Mail) && !kept.includes(Mail)) {
+		const checked = await checkMailLogins(
+			client,
+			provider,
+			usable,
+			target.movesMail,
+		).catch((error: unknown) => {
+			logger.error(
+				{ provider: provider.key, accountConfigId, error },
+				"OAuth: the check of the mail servers failed",
+			);
+			return undefined;
+		});
 		if (!checked) return { kind: "Refused", code: "mail_login_failed" };
 		usable.refreshToken = checked;
 	}
