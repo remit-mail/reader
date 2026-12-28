@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { after, before, it } from "node:test";
-import { UPSTREAM_KEEPALIVE_IDLE_TIMEOUT_SECONDS } from "@remit/apisix/route-table";
+
+const CADDY_ROUTES = new URL(
+	"../../../deploy/vps/caddy/routes.caddy",
+	import.meta.url,
+);
 
 let server: Server;
 
@@ -16,9 +21,10 @@ after(async () => {
 	await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-it("keeps an idle socket open longer than the APISIX upstream pool does", () => {
-	assert.ok(
-		server.keepAliveTimeout > UPSTREAM_KEEPALIVE_IDLE_TIMEOUT_SECONDS * 1_000,
-		`backend keepAliveTimeout ${server.keepAliveTimeout}ms must exceed APISIX idle_timeout ${UPSTREAM_KEEPALIVE_IDLE_TIMEOUT_SECONDS}s`,
+it("keeps an idle socket open longer than Caddy does", () => {
+	const caddy = readFileSync(CADDY_ROUTES, "utf8").match(
+		/^\s*keepalive (\d+)s$/m,
 	);
+	assert.ok(caddy, "routes.caddy sets no keepalive in seconds");
+	assert.ok(server.keepAliveTimeout > Number(caddy[1]) * 1_000);
 });

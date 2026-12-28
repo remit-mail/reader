@@ -30,7 +30,7 @@ after(() => {
 });
 
 const SERVICES =
-	"queue backend caddy web apisix imap-worker smtp-worker account-worker updater";
+	"queue backend caddy web imap-worker smtp-worker account-worker updater";
 
 const REFUSED =
 	'403 {"code":"SIGN_IN_DISABLED","message":"Sign-in is turned off on this server."}';

@@ -5,7 +5,6 @@
 import type { Page } from "@playwright/test";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
-import { imageStackOnly } from "../src/stack.js";
 
 const browserFetch = (
 	page: Page,
@@ -47,15 +46,7 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 	expect(await browserFetch(page, "/api/config")).toBe(401);
 });
 
-test.describe("API gateway", () => {
-	// The gateway is a property of the packaged deployment: Caddy in front, then
-	// APISIX. The source-built stack serves the browser from vite and proxies to
-	// the backend directly, so a pass there says nothing about the way through
-	// the gateway.
-	imageStackOnly(
-		"there is no Caddy/APISIX edge in front of the source-built stack",
-	);
-
+test.describe("the API", () => {
 	test("rejects an unauthenticated business request", async ({ run }) => {
 		const response = await fetch(
 			`${baseUrl}/api/mailboxes/${run.inboxId}/threads`,

@@ -144,7 +144,7 @@ describe("an existing deployment's .env", { skip: !COMPOSE_OK }, () => {
 
 	it("still starts everything it started before", () => {
 		const running = services(EXISTING_ENV);
-		for (const service of ["caddy", "backend", "apisix", "web", "doctor"]) {
+		for (const service of ["caddy", "backend", "web", "doctor"]) {
 			assert.ok(running.includes(service), `${service} must stay always-on`);
 		}
 	});
@@ -328,12 +328,7 @@ if (CR) {
 	// CLIENT_IP_HEADER) and what routes.caddy sets from {client_ip}.
 	const HEADER = "X-Remit-Client-IP";
 
-	const ECHO_CADDYFILE = [":9080", ":8080"]
-		.map(
-			(address) =>
-				`${address} {\n\trespond "{http.request.header.${HEADER}}" 200\n}\n`,
-		)
-		.join("\n");
+	const ECHO_CADDYFILE = `:8080 {\n\trespond "{http.request.header.${HEADER}}" 200\n}\n`;
 
 	// One per route the table declares, so a route that forgets the header is
 	// not covered by a neighbour that does not.
@@ -364,7 +359,7 @@ if (CR) {
 			run("network", "create", network);
 			// One image for both ends: the upstream is the same Caddy, answering
 			// with the header it was handed, so this pulls nothing the deployment
-			// does not already run. It answers to all three service names the
+			// does not already run. It answers to both service names the
 			// routing table dials, so every route in it lands here.
 			run(
 				"run",
@@ -373,8 +368,6 @@ if (CR) {
 				echo,
 				"--network",
 				network,
-				"--network-alias",
-				"apisix",
 				"--network-alias",
 				"backend",
 				"--network-alias",
