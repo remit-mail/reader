@@ -117,6 +117,7 @@ const serveReports = async () => {
 				identity: async () => ({ kind: "anonymous" }),
 				operator: async () => false,
 				connectedApps: async () => null,
+				deleteSignIn: null,
 			},
 			"report",
 		);

@@ -15,7 +15,7 @@ import { normalizeRequest } from "./request.js";
 import type { ServedApi } from "./serve.js";
 import type { RemitClient } from "./service/data-client.js";
 import type { QueueName } from "./service/queues.js";
-import type { HandlerIdentity } from "./types.js";
+import type { DeleteSignIn, HandlerIdentity } from "./types.js";
 
 export interface ApiEventHandlerOptions<K extends QueueName> {
 	config: ApiConfig;
@@ -24,6 +24,7 @@ export interface ApiEventHandlerOptions<K extends QueueName> {
 	sessionPerson: FindSessionPerson;
 	client: () => Promise<RemitClient<K>>;
 	connectedApps: () => Promise<ConnectedApps | null>;
+	deleteSignIn: DeleteSignIn | null;
 }
 
 export type ApiEventHandler = (
@@ -77,6 +78,7 @@ export const createApiEventHandler =
 			sessionPerson,
 			client,
 			connectedApps,
+			deleteSignIn,
 		}: ApiEventHandlerOptions<NoInfer<K>>,
 	): ApiEventHandler =>
 	(event, context) =>
@@ -95,6 +97,7 @@ export const createApiEventHandler =
 						: getIdentityFromEvent(event, localIdentity),
 				operator: async () => true,
 				connectedApps,
+				deleteSignIn,
 			},
 			context.awsRequestId,
 		);

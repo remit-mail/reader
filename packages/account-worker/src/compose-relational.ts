@@ -1,4 +1,3 @@
-import { auth_user } from "@remit/auth-service/schema";
 import {
 	NODE_SQLITE_LIMITS,
 	openSqliteDatabases,
@@ -8,17 +7,8 @@ import {
 	sqliteDatabasePathsFromEnv,
 	syncStores,
 } from "@remit/drizzle-service";
-import {
-	mcp_device_code,
-	mcp_oauth_access_token,
-	mcp_oauth_client,
-	mcp_oauth_consent,
-	mcp_oauth_refresh_token,
-	mcp_session,
-} from "@remit/drizzle-service/schema-sets/mcp";
 import type { Logger } from "@remit/logger";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
-import { eq } from "drizzle-orm";
 import type { DeletionCapabilities } from "./deletion-capabilities.js";
 
 const deleteStoragePrefix = async (
@@ -46,29 +36,6 @@ const getStores = (): Promise<SqliteStores> => {
 export const buildRelationalDeletionCapabilities =
 	(): DeletionCapabilities => ({
 		assertReady: async () => {},
-		signOut: async (userId, log) => {
-			const { app } = await getStores();
-			await app.batch([
-				app.db.delete(mcp_session).where(eq(mcp_session.userId, userId)),
-				app.db
-					.delete(mcp_oauth_client)
-					.where(eq(mcp_oauth_client.userId, userId)),
-				app.db
-					.delete(mcp_oauth_refresh_token)
-					.where(eq(mcp_oauth_refresh_token.userId, userId)),
-				app.db
-					.delete(mcp_oauth_access_token)
-					.where(eq(mcp_oauth_access_token.userId, userId)),
-				app.db
-					.delete(mcp_oauth_consent)
-					.where(eq(mcp_oauth_consent.userId, userId)),
-				app.db
-					.delete(mcp_device_code)
-					.where(eq(mcp_device_code.userId, userId)),
-				app.db.delete(auth_user).where(eq(auth_user.id, userId)),
-			]);
-			log.info({ userId }, "Auth user erased");
-		},
 		invalidateContent: async (contentPrefix, log) => {
 			log.info(
 				{ contentPrefix },

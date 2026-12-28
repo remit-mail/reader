@@ -190,7 +190,6 @@ const arrange = async (
 				purgeQueue: jobs.grouped,
 				capabilities: {
 					assertReady: async () => {},
-					signOut: async () => {},
 					invalidateContent: async () => {},
 					deleteStoragePrefix: async (prefix) => {
 						assert.equal(prefix, `accounts/${accountConfigId}/${accountId}/`);
