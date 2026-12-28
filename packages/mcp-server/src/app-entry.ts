@@ -51,6 +51,7 @@ export {
 	type McpSessionState,
 	type McpSignInResult,
 	type McpSubject,
+	type McpSubjectOf,
 	mcpResource,
 	OAUTH2_PATH_PREFIX,
 	SIGN_IN_PATH,

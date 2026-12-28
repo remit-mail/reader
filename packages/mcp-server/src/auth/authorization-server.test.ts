@@ -275,8 +275,11 @@ const locationOf = (response: Response): URL => {
 	return new URL(location, MCP_ORIGIN);
 };
 
-const register = async (redirectUris: string[]): Promise<Response> =>
-	call("/auth/oauth2/register", {
+const register = async (
+	redirectUris: string[],
+	send = call,
+): Promise<Response> =>
+	send("/auth/oauth2/register", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
@@ -288,8 +291,8 @@ const register = async (redirectUris: string[]): Promise<Response> =>
 		}),
 	});
 
-const registerClient = async (): Promise<string> => {
-	const response = await register([CALLBACK]);
+const registerClient = async (send = call): Promise<string> => {
+	const response = await register([CALLBACK], send);
 	assert.equal(response.status, 201, await response.clone().text());
 	const { client_id } = (await response.json()) as { client_id: string };
 	return client_id;
@@ -1260,6 +1263,7 @@ describe("a host that authenticates the browser itself", () => {
 
 describe("the connector on the address of the app", () => {
 	const ELSEWHERE = "https://evil.example";
+	const PEER_HERE = "203.0.113.120";
 	let here: ReturnType<typeof buildApp>;
 
 	before(() => {
@@ -1272,8 +1276,8 @@ describe("the connector on the address of the app", () => {
 		init: RequestInit = {},
 	): Promise<Response> => {
 		const headers = new Headers(init.headers);
-		headers.set("cookie", cookie);
-		headers.set("x-remit-client-ip", "203.0.113.120");
+		if (cookie) headers.set("cookie", cookie);
+		headers.set("x-remit-client-ip", PEER_HERE);
 		return here.handler(
 			new Request(new URL(path, MAIN_ORIGIN), { ...init, headers }),
 		);
@@ -1295,7 +1299,7 @@ describe("the connector on the address of the app", () => {
 	): Promise<string> => {
 		let userCode = "";
 		const result = await deviceLogin(MAIN_ORIGIN, {
-			fetch: (input, init) => here.handler(new Request(input, init)),
+			fetch: (input, init) => send(String(input), "", init),
 			print: (line) => {
 				userCode = /enter the code (\S+)$/.exec(line)?.[1] ?? userCode;
 			},
@@ -1314,7 +1318,7 @@ describe("the connector on the address of the app", () => {
 		const pairedAs = await pairDevice(async (userCode) => {
 			const question = await send(`/device?user_code=${userCode}`, mainCookie);
 			assert.equal(question.status, 200);
-			assert.match(await question.text(), /value="approve"/);
+			assert.match(await question.text(), /Read your mail, drafts and outbox/);
 
 			const answer = { user_code: userCode, action: "approve" };
 			const foreign = await post("/device", mainCookie, answer, ELSEWHERE);
@@ -1326,10 +1330,9 @@ describe("the connector on the address of the app", () => {
 	});
 
 	it("shows a signed-in browser the question of an assistant, and leaves no sign-in of its own behind", async () => {
+		const clientId = await registerClient((path, init) => send(path, "", init));
 		const authorized = await send(
-			authorizeUrl(await registerClient(), pkce().challenge, {
-				withResource: false,
-			}),
+			authorizeUrl(clientId, pkce().challenge, { withResource: false }),
 			mainCookie,
 		);
 		const toConsent = locationOf(authorized);

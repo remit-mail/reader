@@ -5,7 +5,7 @@ description: Let an MCP client such as claude.ai, Claude Code or Le Chat read yo
 
 # MCP connector
 
-The connector lets an MCP client read your mail on your own instance. Any client that supports OAuth dynamic client registration can connect. claude.ai and Claude Code are set up below, and other clients follow the same steps. A client signs in with your remit password, you allow it, and it gets a token that works on the connector and nowhere else.
+The connector lets an MCP client read your mail on your own instance. Any client that supports OAuth dynamic client registration can connect. claude.ai and Claude Code are set up below, and other clients follow the same steps. You allow a client in your browser, and it gets a token that works on the connector and nowhere else. A browser that is signed in to the app sees the question at once. Any other browser asks for your email and password first.
 
 The connector runs in its own container and answers on your instance's own address, such as `https://mail.example.com/mcp`. It is on in a new install. On a server that was installed before that, it stays as it was: off until you turn it on.
 
@@ -29,7 +29,7 @@ A hosted client such as claude.ai or Le Chat connects from its vendor's servers,
 
 ## On an address of its own
 
-The connector can answer on another host, which can be on a different domain. Then nothing of it answers on the instance's address, except the document that says where it is.
+The connector can answer on another host, which can be on a different domain. Then nothing of it answers on the instance's address, except the document that says where it is. Your sign-in to the app doesn't reach that address, so the connector asks for your email and password there.
 
 1. Point the DNS of that host at the box the way the instance's own name points there. Under `--tls-mode tunnel`, add it as a second public hostname on the same tunnel, routed to `http://caddy:80`.
 2. Run:
@@ -48,7 +48,7 @@ In the steps below, use that host instead of `mail.example.com`.
 
 1. Open **Settings → Connectors → Add custom connector**.
 2. Enter the URL `https://mail.example.com/mcp`. Leave the OAuth client fields empty: claude.ai registers itself.
-3. Connect. A remit sign-in page opens. Sign in, then allow the access it asks for.
+3. Connect. A remit page opens. Allow the access it asks for.
 
 ## Claude Code, with a browser
 
@@ -56,7 +56,7 @@ In the steps below, use that host instead of `mail.example.com`.
 claude mcp add --transport http remit https://mail.example.com/mcp
 ```
 
-Then run `/mcp` inside Claude Code and pick `remit`. A browser opens on the sign-in page. Sign in and allow. Claude Code keeps the token and refreshes it.
+Then run `/mcp` inside Claude Code and pick `remit`. A browser opens with the question. Allow the access. Claude Code keeps the token and refreshes it.
 
 ## Claude Code, headless
 
@@ -66,11 +66,11 @@ On a machine with no browser, use the device code flow:
 remit mcp login
 ```
 
-It prints a short code and a URL. Open the URL on any device, sign in, and enter the code. The command then prints a `claude mcp add --header` line carrying the token. Run that line on the headless machine.
+It prints a short code and a URL. Open the URL on any device, enter the code, and approve it. The command then prints a `claude mcp add --header` line carrying the token. Run that line on the headless machine.
 
 ## Other MCP clients
 
-Add the URL `https://mail.example.com/mcp` as a custom connector and leave any OAuth client ID and secret empty. The client registers itself, then opens the remit sign-in page. A client's redirect URI must use `https`, a private-use scheme such as `cursor://`, or `http` on `localhost`, `127.0.0.1` or `[::1]`.
+Add the URL `https://mail.example.com/mcp` as a custom connector and leave any OAuth client ID and secret empty. The client registers itself, then opens the remit page where you allow it. A client's redirect URI must use `https`, a private-use scheme such as `cursor://`, or `http` on `localhost`, `127.0.0.1` or `[::1]`.
 
 ## Cloudflare settings
 
