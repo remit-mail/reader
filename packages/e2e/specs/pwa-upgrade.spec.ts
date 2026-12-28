@@ -37,7 +37,14 @@ test.beforeAll(async () => {
 	};
 	front = createServer(async (request, response) => {
 		const path = request.url ?? "/";
-		const { host: _, connection: __, ...headers } = request.headers;
+		// Without its conditions, because "not modified" is said of this build.
+		const {
+			host: _,
+			connection: __,
+			"if-none-match": ___,
+			"if-modified-since": ____,
+			...headers
+		} = request.headers;
 		const isRead = request.method === "GET" || request.method === "HEAD";
 		const answer = await fetch(new URL(path, baseUrl), {
 			method: request.method,

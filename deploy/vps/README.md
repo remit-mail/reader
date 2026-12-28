@@ -413,8 +413,9 @@ The updater also checks the manifest on its own, once at startup and every six
 hours after. Override the cadence with `REMIT_UPDATE_CHECK_INTERVAL` (seconds);
 the check only reports and never installs.
 
-A tab that is open during an update moves to the new version by itself. A tab with
-a half-written mail does so once that mail is closed or sent.
+Where the browser can install the app (see [TLS](#tls)), a tab that is open during
+an update moves to the new version by itself. A tab with a half-written mail does
+so once that mail is closed or sent. In any other browser, reload the tab.
 
 An update takes the instance offline for a few minutes. Caddy stays up
 throughout and serves 502s. Wherever the volume holds a database it is atomic,

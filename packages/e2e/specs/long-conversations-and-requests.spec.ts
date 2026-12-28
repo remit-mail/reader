@@ -73,6 +73,7 @@ const HIGHEST = {
 		"GET /config": 1,
 		"GET /me/quarantine": 1,
 		"GET /outbox": 1,
+		"GET /session": 1,
 		"GET /sidebar": 1,
 		"GET /system/update": 1,
 		"GET /threads": 1,
