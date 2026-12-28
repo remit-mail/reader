@@ -1,10 +1,10 @@
 import { webClientPreset } from "@remit/web-client/vite-preset";
-import { defineConfig } from "vite";
+import { mergeConfig } from "vite";
 import navigationDenylist from "./navigation-denylist.json" with {
 	type: "json",
 };
 
-export default defineConfig(
+export default mergeConfig(
 	webClientPreset({
 		entry: "src/main.tsx",
 		release: process.env.REMIT_RELEASE || undefined,
@@ -14,4 +14,6 @@ export default defineConfig(
 			externalImageProxyUrl: "/api/image-proxy",
 		},
 	}),
+	// CORS adds `Vary: Origin`, and then the service worker misses its saved scripts.
+	{ preview: { cors: false } },
 );
