@@ -89,8 +89,7 @@ export interface IMessageRepository {
 	/**
 	 * Mail of this account that is without its text, in folders that can be read now.
 	 * Leaves out mail that is quarantined, and mail with a failed round whose Body
-	 * warning is newer than `lateAfterMs`, or began when the mail was that late
-	 * already: asking for a late text starts its warning over, so that one was asked for.
+	 * warning is newer than `lateAfterMs`.
 	 * Mail that the server got within `lateAfterMs` has a job of its own, so it is left
 	 * out until its row is older than `ownJobLostAfterMs`. Mail that the server got
 	 * before `gotSince` is never asked for.
