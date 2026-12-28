@@ -388,6 +388,14 @@ describe("a provider that only the host knows", () => {
 		}
 		assert.equal((await save({ displayName: "Mine" })).statusCode, 200);
 		assert.deepEqual(await shown(), [DAY]);
+		// In Beirut the clock skips midnight on this day.
+		for (const syncFrom of [
+			"2025-03-30T01:00:00+03:00",
+			"1970-01-01T00:00:00+00:00",
+		]) {
+			await signIn(sub, { services: [Mail], syncFrom });
+			assert.deepEqual(await shown(), [syncFrom]);
+		}
 		const saved = await save({ syncFrom: "" });
 		assert.equal((JSON.parse(saved.body) as AccountResponse).syncFrom, "");
 		assert.deepEqual(await shown(), [""]);

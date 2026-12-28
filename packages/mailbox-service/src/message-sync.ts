@@ -83,7 +83,6 @@ import type {
 	ImapMessage,
 } from "./types.js";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const MESSAGE_SAVE_CONCURRENCY = 10;
 /** Few enough that this many messages at their bound fit in memory beside a full round. */
 const MESSAGES_PER_FETCH = 50;
