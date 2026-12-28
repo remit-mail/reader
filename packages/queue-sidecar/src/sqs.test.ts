@@ -271,6 +271,27 @@ describe("SQS wire protocol via the AWS SDK", () => {
 		);
 	});
 
+	it("holds back a message that is sent with a delay", async () => {
+		const url = h.queueUrl("work");
+		await h.client.send(new PurgeQueueCommand({ QueueUrl: url }));
+		await h.client.send(
+			new SendMessageCommand({
+				QueueUrl: url,
+				MessageBody: "later",
+				DelaySeconds: 1,
+			}),
+		);
+		const receive = async (WaitTimeSeconds: number) =>
+			(
+				await h.client.send(
+					new ReceiveMessageCommand({ QueueUrl: url, WaitTimeSeconds }),
+				)
+			).Messages?.length ?? 0;
+
+		assert.equal(await receive(0), 0);
+		assert.equal(await receive(3), 1);
+	});
+
 	it("redelivers after the visibility timeout and reports the receive count", async () => {
 		const url = h.queueUrl("work");
 		await h.client.send(new PurgeQueueCommand({ QueueUrl: url }));

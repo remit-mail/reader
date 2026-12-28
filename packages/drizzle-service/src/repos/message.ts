@@ -44,7 +44,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
+import { union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -1084,6 +1084,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		}: Parameters<IMessageRepository["listWithoutText"]>[0],
 		{
 			lateAfterMs,
+			ownJobLostAfterMs,
 			limit,
 		}: Parameters<IMessageRepository["listWithoutText"]>[1],
 	): ReturnType<IMessageRepository["listWithoutText"]> {
@@ -1097,35 +1098,19 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			})
 			.from(quarantineTable)
 			.where(eq(quarantineTable.accountConfigId, accountConfigId));
-		const warned = alias(messageTable, "warned");
-		const notAskedNow = this.db
+		const failedToday = this.db
 			.select({
 				mailboxId: syncWarningTable.mailboxId,
 				uidValidity: syncWarningTable.uidValidity,
 				uid: syncWarningTable.uid,
 			})
 			.from(syncWarningTable)
-			.innerJoin(
-				warned,
-				and(
-					eq(warned.mailboxId, syncWarningTable.mailboxId),
-					eq(warned.uid, syncWarningTable.uid),
-				),
-			)
 			.where(
 				and(
 					eq(syncWarningTable.accountConfigId, accountConfigId),
 					eq(syncWarningTable.stage, SyncWarningStage.Body),
-					or(
-						gte(syncWarningTable.createdAt, before),
-						and(
-							gt(syncWarningTable.attempts, 0),
-							gte(
-								syncWarningTable.createdAt,
-								sql`${warned.createdAt} + ${lateAfterMs}`,
-							),
-						),
-					),
+					gt(syncWarningTable.attempts, 0),
+					gte(syncWarningTable.createdAt, before),
 				),
 			);
 		// The CROSS JOIN keeps SQLite starting at the mail without a text. It would
@@ -1136,6 +1121,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				mailboxId: messageTable.mailboxId,
 				uidValidity: mailboxTable.uidValidity,
 				uid: messageTable.uid,
+				createdAt: messageTable.createdAt,
 			})
 			.from(messageTable)
 			.crossJoin(mailboxTable)
@@ -1144,14 +1130,17 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					isNull(messageTable.bodyStorageKey),
 					eq(messageTable.status, "active"),
 					gt(messageTable.uid, 0),
-					lt(messageTable.createdAt, before),
+					or(
+						lt(messageTable.internalDate, before),
+						lt(messageTable.createdAt, Date.now() - ownJobLostAfterMs),
+					),
 					eq(mailboxTable.mailboxId, messageTable.mailboxId),
 					eq(mailboxTable.accountId, accountId),
 					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
 					eq(mailboxTable.cursorState, "normal"),
 					eq(mailboxTable.statusRefused, false),
 					sql`${uidOnServer} not in ${setAside}`,
-					sql`${uidOnServer} not in ${notAskedNow}`,
+					sql`${uidOnServer} not in ${failedToday}`,
 				),
 			)
 			.limit(limit);
