@@ -261,6 +261,7 @@ export const microsoftCalendarWriter = (
 
 		const current = theirs.original as MicrosoftEvent;
 		const path = [...calendar.path, "events", current.id];
+		const whole = found.series ?? current;
 		const has = valuesOf(fromICalendar(theirs.icalData), own);
 		// The first answer to an invitation starts from the open question.
 		const before = invitation
@@ -305,7 +306,7 @@ export const microsoftCalendarWriter = (
 				path: [...path, given.action],
 				body: { sendResponse: current.responseRequested !== false },
 			});
-			const now = await lookAgain(token, calendar, theirs.at, current.id);
+			const now = await lookAgain(token, calendar, theirs.at, whole.id);
 			if (now?.state !== "Present") return now;
 			// Microsoft only says that it took the answer, so it can show it later.
 			const answered = {
@@ -331,7 +332,7 @@ export const microsoftCalendarWriter = (
 			path,
 			body: fieldsOf(left, mine, current),
 		});
-		return lookAgain(token, calendar, theirs.at, current.id);
+		return lookAgain(token, calendar, theirs.at, whole.id);
 	};
 
 	return {
