@@ -1586,10 +1586,7 @@ export class ImapFlowConnection {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		const { capabilities } = client;
-		if (!capabilities.has("LIST-STATUS")) return new Map();
-		const hasModseq =
-			capabilities.has("CONDSTORE") || capabilities.has("QRESYNC");
+		if (!client.capabilities.has("LIST-STATUS")) return new Map();
 
 		const statuses = new Map<string, ImapStatusReply>();
 		for (const { path, status } of await client.list({
@@ -1597,18 +1594,8 @@ export class ImapFlowConnection {
 		})) {
 			// As in `queryStatus`: the answer for the open folder can be old.
 			if (path === this.currentMailbox) continue;
-			// The server leaves out what it can't read, and a value that is
-			// missing would read as 0.
-			if (
-				!status ||
-				status.messages === undefined ||
-				status.unseen === undefined ||
-				status.uidNext === undefined ||
-				status.uidValidity === undefined ||
-				(hasModseq && status.highestModseq === undefined)
-			) {
-				continue;
-			}
+			// The server leaves out what it can't read, and imapflow can put an error here.
+			if (!status?.uidValidity) continue;
 			statuses.set(path, toStatusReply(status));
 		}
 		return statuses;
