@@ -79,7 +79,7 @@ test.describe("An account at Microsoft", () => {
 		await page.waitForURL("**/mail**", { timeout: 30_000 });
 		const [account, ...more] = await accountsAtMicrosoft();
 		expect(more).toEqual([]);
-		expect(account?.syncedServices).toEqual(["Mail"]);
+		expect(account?.syncedServices).toEqual(["Mail", "Calendar"]);
 		const folders = await waitFor(
 			() => api.listMailboxes(account.accountId),
 			(all) => all.some(({ fullPath }) => fullPath === "INBOX"),

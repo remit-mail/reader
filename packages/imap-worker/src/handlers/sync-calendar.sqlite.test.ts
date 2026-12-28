@@ -1040,9 +1040,12 @@ describe("the reports of changes at a provider", () => {
 
 	it("are asked for again after a new sign-in, also one that comes in while a job asks", async () => {
 		const month = Date.now() + 30 * DAY_MS;
+		let signedInAt = 0;
 		const signInAgain = async (token: string) => {
 			const { account } = w.client;
+			signedInAt += 1;
 			return account.updateAsRead(await account.get(w.account.accountId), {
+				oauthTokenUpdatedAt: signedInAt,
 				oauthRefreshTokenHash: await encryptRefreshToken(
 					token,
 					w.client.secrets,

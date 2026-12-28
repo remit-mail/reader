@@ -196,10 +196,10 @@ const askForReports = async (
 			return null;
 		});
 	const watchedUntil = watched ? watched.until - 3 * DAY_MS : now + DAY_MS;
-	const { refreshTokenHash } = signIn;
+	const { signedInAt } = signIn;
 	await client.calendarStore.commit(
 		calendars.flatMap((calendar) => [
-			{ kind: "RequireConnectedCalendar", calendar, refreshTokenHash } as const,
+			{ kind: "RequireConnectedCalendar", calendar, signedInAt } as const,
 			{
 				kind: "UpdateCollection",
 				accountConfigId,

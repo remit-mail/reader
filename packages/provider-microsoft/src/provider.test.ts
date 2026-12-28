@@ -9,6 +9,7 @@ import { microsoftPlugin } from "./index.js";
 
 const IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All";
 const SMTP = "https://outlook.office.com/SMTP.Send";
+const CALENDAR = "https://graph.microsoft.com/Calendars.ReadWrite";
 const SESSION = "offline_access openid profile email";
 
 const client: SignInClient = {
@@ -114,6 +115,35 @@ describe("redeeming a code at Microsoft", () => {
 			refreshToken: "first",
 			grantedScopes: [IMAP, SMTP],
 		});
+	});
+
+	test("asks a token for one service at a time", async () => {
+		answers = [
+			issued({
+				refresh_token: "first",
+				id_token: idToken({ tid: "tenant", oid: "person-1" }),
+				scope: `${IMAP} ${SMTP}`,
+			}),
+			issued({ refresh_token: "second", scope: CALENDAR }),
+		];
+
+		const grant = await signIn.redeem("code", [
+			AccountService.Mail,
+			AccountService.Calendar,
+		]);
+
+		assert.deepEqual(
+			sent.map(({ form }) => [form.code ?? form.refresh_token, form.scope]),
+			[
+				["code", `${IMAP} ${SMTP} ${SESSION}`],
+				["first", `${CALENDAR} offline_access`],
+			],
+		);
+		assert.equal(grant.refreshToken, "second");
+		assert.deepEqual(signIn.servicesGranted(grant.grantedScopes), [
+			AccountService.Mail,
+			AccountService.Calendar,
+		]);
 	});
 
 	for (const [name, claims, email] of [
