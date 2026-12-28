@@ -90,7 +90,7 @@ cache_args() {
 echo "images-publish: building shared builder stage once"
 mapfile -t builder_cache < <(cache_args builder)
 "$CR" build --target builder --build-arg "GIT_SHA=${GIT_SHA}" \
-	"${builder_cache[@]}" -t "remit-builder:${TAG}" .
+	--build-arg "RELEASE=${TAG}" "${builder_cache[@]}" -t "remit-builder:${TAG}" .
 
 for target in "${ALL_TARGETS[@]}"; do
 	echo "images-publish: building ${target}"
@@ -100,10 +100,10 @@ for target in "${ALL_TARGETS[@]}"; do
 	if [ "$PUSH_LATEST" = "1" ]; then
 		tags+=(-t "${REGISTRY}/${target}:latest")
 	fi
-	# GIT_SHA must match the builder-stage build above, or targets that rebuild
-	# that stage (web) miss its cache and fall back to a "dev" version.
+	# GIT_SHA and RELEASE must match the builder-stage build above, or targets that
+	# rebuild that stage (web) miss its cache and fall back to a "dev" version.
 	"$CR" build --target "$target" --build-arg "GIT_SHA=${GIT_SHA}" \
-		"${build_args[@]}" "${target_cache[@]}" "${tags[@]}" .
+		--build-arg "RELEASE=${TAG}" "${build_args[@]}" "${target_cache[@]}" "${tags[@]}" .
 done
 
 if [ "$PUSH" != "1" ]; then

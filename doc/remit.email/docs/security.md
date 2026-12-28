@@ -29,7 +29,9 @@ Message content moves between your box and your mail server, over IMAP and SMTP.
 
 With a [Google sign-in](../operations/google-sign-in/), the events of the connected calendars move between your box and Google. They never go to a classification service.
 
-Beyond that, the stack calls out for container images, for the update manifest, to domain registries for the age of a sender's domain, and to whatever alert webhook you configure. Under `--tls-mode tunnel`, traffic to your browser passes Cloudflare's edge; every other TLS mode keeps that path direct.
+Beyond that, the stack calls out for container images, for the update manifest, to domain registries for the age of a sender's domain, to the address of a picture in a mail once you load it, and to whatever alert webhook you configure. Under `--tls-mode tunnel`, traffic to your browser passes Cloudflare's edge; every other TLS mode keeps that path direct.
+
+Your browser never asks for a picture in a mail itself. The server does, so the sender sees the address of your server and not yours.
 
 The logs hold the same line: a message body, a subject or a sender never gets a log field of its own. A sender can still surface inside an error message or a stack trace on a failure line.
 

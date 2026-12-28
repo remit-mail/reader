@@ -1,0 +1,10 @@
+[
+	"/consent",
+	"/device",
+	"/feeds/",
+	"/health",
+	"/icons/",
+	"/mcp",
+	"/metrics",
+	"/.well-known/"
+]

@@ -30,6 +30,8 @@ Every auth and CORS origin derives from `--origin`, so a wrong origin surfaces l
 | `acme` | Public Let's Encrypt. Needs public DNS and ports 80/443 reachable. |
 | `tunnel` | TLS at Cloudflare's edge, over a connection the box opens outbound. No public IP needed. |
 
+A browser can install Remit as an app, and keep the mail you read for when there is no connection. It does both only over HTTPS with a certificate it trusts. So not with `off`, and with `internal` only on a device that trusts the root certificate, which you download in Settings › Advanced.
+
 The [VPS deployment guide](../../operations/deployment/) sets up each mode step by step.
 
 ## After the install

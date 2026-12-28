@@ -26,6 +26,11 @@ export const NOT_FROM_OUTSIDE = [
 	/an import over what is there lists every account/,
 	/Erasing inside a name-matched Trash/,
 
+	// A service worker, which a browser only runs when it trusts the certificate.
+	/pwa-offline\.spec/,
+	/it opens the app, and never answers for the server/,
+	/the app offers to install itself/,
+
 	// The stand-in for Microsoft.
 	/microsoft-sign-in\.spec/,
 ];
