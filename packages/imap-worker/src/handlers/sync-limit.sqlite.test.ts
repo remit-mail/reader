@@ -214,6 +214,46 @@ for (const condstore of [true, false]) {
 	});
 }
 
+describe("a limit saved while the job for old mail stands still", () => {
+	for (const job of ["got lost", "was stopped"]) {
+		it(`lets only newer mail get its text, to the last one, when the job ${job}`, async (t) => {
+			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			const w = await store.world();
+			const inbox = await w.folder("INBOX");
+			const waiting = (type: string) =>
+				w.queue.sent.filter(({ body }) => body.type === type).length;
+			const listAll = async () => {
+				while (waiting("SYNC_MAILBOXES") + waiting("SYNC_MESSAGES") > 0) {
+					await runJob(w);
+				}
+			};
+			const older = deliverMails(w, "INBOX", 5, 0).older;
+			await accountSync(w);
+			await listAll();
+			// The job that waits holds only older mail.
+			const newer = deliverMails(w, "INBOX", 0, 5).newer;
+			await accountSync(w);
+			await listAll();
+			await choose(w, 3);
+			await listAll();
+			assert.deepEqual(await uidsIn(w, inbox), [...older, ...newer]);
+			assert.deepEqual(await uidsWithText(w, inbox), []);
+			assert.equal(waiting("SYNC_MESSAGE_BODY"), 1);
+
+			if (job === "got lost") {
+				w.queue.sent.length = 0;
+				t.mock.timers.tick(DAY_MS / 12);
+				await accountSync(w);
+			}
+			await runJobs(w);
+
+			assert.deepEqual(await uidsWithText(w, inbox), newer);
+			await accountSync(w);
+			assert.equal(await runJobs(w), 0);
+		});
+	}
+});
+
 describe("an account with a limit from the start", () => {
 	it("never fetches an older mail, also when somebody marks it elsewhere", async () => {
 		const w = await store.world();
