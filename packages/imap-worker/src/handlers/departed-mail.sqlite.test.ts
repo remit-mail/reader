@@ -317,6 +317,20 @@ describe("a round that misses a mail", () => {
 		assert.equal(listing?.mailboxId, work.mailboxId);
 	});
 
+	it("comes to rest when the only mail arrives during a round and leaves before the next", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const { uid } = await w.message(inbox);
+		w.imap.expunge("INBOX", uid);
+		w.imap.justBefore.set('SEARCH INBOX ["ALL"]', () => {
+			w.imap.deliver("INBOX", mail("<late@example.com>"), { uid: uid + 2 });
+		});
+		await round(w, inbox);
+		w.imap.expunge("INBOX", uid + 2);
+		// Fails when the rounds keep asking for each other.
+		await w.syncQueued();
+	});
+
 	it("keeps a mail without a UID while its folder has a mail that can't be read", async () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");

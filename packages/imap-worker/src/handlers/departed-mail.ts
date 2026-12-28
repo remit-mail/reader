@@ -129,7 +129,8 @@ export const removeDeparted = async (
 		wanted.length > 0 ? Number.POSITIVE_INFINITY : highWaterMarkUid + 1,
 	);
 	// A folder without a change counter reads that in every round.
-	const isOlderToRead = lowest < lastSyncUid && folder.highestModseq !== "0";
+	const isOlderToRead =
+		wanted.some((uid) => uid < lastSyncUid) && folder.highestModseq !== "0";
 	if (isOlderToRead) {
 		await mailboxService.update(accountId, mailboxId, { highestModseq: "0" });
 	} else if (highWaterMarkUid > 0 && lowest > lastSyncUid) {

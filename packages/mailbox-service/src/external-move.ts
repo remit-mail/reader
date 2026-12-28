@@ -136,7 +136,8 @@ const askFolder = async (
 };
 
 /**
- * Which of these fetched uids are still in the folder they were fetched from.
+ * Which of these fetched uids are still in the folder they were fetched from, and
+ * which of those are `marked` as deleted.
  *
  * A move can land between a round's FETCH and its read of the rows. The row then
  * says the mail is elsewhere, and the mail in hand is not there any more. So the
@@ -151,14 +152,20 @@ export const stillHeld = async (
 	connection: DepartureProbeDeps["connection"],
 	folder: MailboxItem,
 	uids: readonly number[],
-): Promise<Set<number>> => {
+): Promise<{ held: Set<number>; marked: Set<number> }> => {
 	const answer = await askFolder(connection, folder, uids);
 	if (answer.kind === "rekeyed") {
 		throw new Error(
 			`Mailbox ${folder.mailboxId} was recreated while a sync round ran: its UIDVALIDITY went from ${answer.stored} to ${answer.served}`,
 		);
 	}
-	return answer.held;
+	const { held } = answer;
+	const others = uids.filter((uid) => !held.has(uid));
+	const marked =
+		others.length > 0
+			? await connection.search([["UID", others.join(",")]])
+			: [];
+	return { held, marked: new Set(marked) };
 };
 
 const readSource = async (

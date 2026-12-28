@@ -181,7 +181,7 @@ describe("whether a fetched mail is still in its folder", () => {
 		const leaves = imap.deliver("INBOX", eml({}));
 		imap.expunge("INBOX", leaves);
 
-		const held = await stillHeld(connection, inbox, [stays, leaves]);
+		const { held } = await stillHeld(connection, inbox, [stays, leaves]);
 
 		assert.deepEqual([...held], [stays]);
 		assert.deepEqual(reselected, [true]);

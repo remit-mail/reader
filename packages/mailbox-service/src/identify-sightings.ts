@@ -291,12 +291,25 @@ export const identifySightings = async (
 		departures = await confirmDepartures(deps, accountId, mailbox, asked);
 	}
 	if (open.size > 0) {
-		const contested = stillUnlisted
-			.filter((mail) => [...open].some((row) => couldBeSameMail(mail, row)))
-			.map((mail) => mail.uid);
-		const held = await stillHeld(deps.connection, mailbox, contested);
-		for (const uid of contested) {
-			if (!held.has(uid)) identities.set(uid, { kind: "Left" });
+		const contested = stillUnlisted.filter((mail) =>
+			[...open].some((row) => couldBeSameMail(mail, row)),
+		);
+		const { held, marked } = await stillHeld(
+			deps.connection,
+			mailbox,
+			contested.map((mail) => mail.uid),
+		);
+		for (const mail of contested) {
+			if (held.has(mail.uid)) continue;
+			// A mail marked as deleted is what a move by copy leaves behind, when a row
+			// stands at the copy. Otherwise it is the mail itself, which took the mark along.
+			const isLeftBehind = [...open].some(
+				(row) =>
+					departures.held.has(row.messageId) && couldBeSameMail(mail, row),
+			);
+			if (!marked.has(mail.uid) || isLeftBehind) {
+				identities.set(mail.uid, { kind: "Left" });
+			}
 		}
 	}
 	const unknown = stillUnlisted.filter((mail) => !identities.has(mail.uid));
