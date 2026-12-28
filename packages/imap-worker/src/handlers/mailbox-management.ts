@@ -16,6 +16,7 @@ import {
 	isMailboxRefusedUpstream,
 	type MailboxManagementEvent,
 	MoveBrokenOffError,
+	RefusedForNowError,
 	type RenamedFolder,
 	renameOnServer,
 	upstreamFailureReason,
@@ -137,7 +138,12 @@ export const processMailboxManagement = async (
 				error instanceof FolderChangeRefusedError ||
 				error instanceof ExpungeRefusedError ||
 				error instanceof MoveBrokenOffError;
-			if (!isRefused && receiveCount < (await deliveryLimit())) throw error;
+			if (
+				error instanceof RefusedForNowError ||
+				(!isRefused && receiveCount < (await deliveryLimit()))
+			) {
+				throw error;
+			}
 			log.error({ ...context, isRefused, error }, "Folder change failed");
 			await fail(upstreamFailureReason(error));
 		},
