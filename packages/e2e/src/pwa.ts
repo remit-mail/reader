@@ -38,14 +38,19 @@ export const waitForWorker = async (page: Page): Promise<void> => {
 /** The addresses of the answers this browser keeps for reading offline. */
 export const savedMail = (page: Page): Promise<string[]> =>
 	page.evaluate(async () => {
-		// Opening a database that is gone would make a new one.
-		const databases = await indexedDB.databases();
-		if (!databases.some(({ name }) => name === "remit-offline")) return [];
+		// Opening a database that is gone starts to make a new one, so stop that.
 		const opening = indexedDB.open("remit-offline");
-		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+		let gone = false;
+		opening.onupgradeneeded = () => {
+			gone = true;
+			opening.transaction?.abort();
+		};
+		const db = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
 			opening.onsuccess = () => resolve(opening.result);
-			opening.onerror = () => reject(opening.error);
+			opening.onerror = () =>
+				gone ? resolve(undefined) : reject(opening.error);
 		});
+		if (!db) return [];
 		const reading = db.transaction("data").objectStore("data").getAllKeys();
 		const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
 			reading.onsuccess = () => resolve(reading.result);
