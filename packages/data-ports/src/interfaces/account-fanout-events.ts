@@ -37,7 +37,7 @@ export type OrganizeJobEvent = {
 	/** Which page: the `nextPosition` of the row. The first page has none. */
 	position?: string;
 	/** The account whose mail server had to follow the page before. */
-	accountId?: string;
+	accountId?: string | undefined;
 };
 
 /**

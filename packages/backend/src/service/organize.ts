@@ -235,7 +235,7 @@ export interface OrganizePass {
 	until: number;
 	/** Where a page starts, or empty for the newest message. */
 	startPosition: string;
-	limit?: number;
+	limit?: number | undefined;
 }
 
 /** What a snapshot job goes over: its source folder, or what the person counted. */
