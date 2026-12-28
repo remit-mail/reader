@@ -113,6 +113,49 @@ describe("message lookups without sqlite_stat1", () => {
 		});
 	}
 
+	for (const [name, index, read] of [
+		[
+			"listUnreadUids",
+			"thread_message_by_mailbox_and_read_status (account_config_id=? AND mailbox_id=? AND is_read=?)",
+			() => repos.message.listUnreadUids("config", "folder"),
+		],
+		[
+			"listStarredPlaces",
+			"thread_message_by_starred (account_config_id=? AND has_stars=?)",
+			() => repos.message.listStarredPlaces("config"),
+		],
+		[
+			"listStarredPlaces of one folder",
+			"thread_message_by_starred (account_config_id=? AND has_stars=?)",
+			() => repos.message.listStarredPlaces("config", "folder"),
+		],
+	] as const) {
+		test(`${name} reads the marked mail alone`, async () => {
+			assert.deepEqual(queryPlan(sqlite, await selectsIssuedDuring(read)), [
+				`SEARCH thread_message USING INDEX ${index}`,
+				"SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)",
+			]);
+		});
+	}
+
+	test("listShownMarks searches the folder by UID and probes the list by mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listShownMarks("folder", [1, 2, 3]),
+			),
+		);
+
+		assertPlanSearches(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			"message_by_mailbox_id",
+		);
+		assertPlanSearches(
+			plan.filter((detail) => /^(SCAN|SEARCH) thread_message\b/.test(detail)),
+			"thread_message_by_message_id",
+		);
+	});
+
 	test("listActivePlacements of rows without a UID needs no sorting", async () => {
 		const plan = queryPlan(
 			sqlite,

@@ -301,6 +301,7 @@ export {
 	type OrganizeJobRequest,
 	queueOrganizeJob,
 } from "./organize-job.js";
+export { findOtherMarks } from "./other-marks.js";
 export {
 	type CompleteOutboxAttachmentInput,
 	type CompleteOutboxAttachmentOutcome,

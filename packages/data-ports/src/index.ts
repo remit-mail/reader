@@ -297,6 +297,7 @@ export type {
 	SentDateRange,
 	ServerFlagsWrite,
 	ServerPlace,
+	ShownMarks,
 	SightedMailWrite,
 	SpamLabelPlacementValue,
 	SpamReason,

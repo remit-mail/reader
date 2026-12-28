@@ -10,6 +10,7 @@ import type {
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
 	MailboxItem,
+	ServerPlace,
 	UpdateAccountInput,
 } from "@remit/data-ports";
 import { isSyncStopped } from "@remit/data-ports/errors";
@@ -22,6 +23,7 @@ import {
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
+	findOtherMarks,
 	LOST_AFTER_MILLIS,
 	MailboxQueueService,
 	MailboxSyncService,
@@ -259,6 +261,16 @@ const syncMailboxesForAccount = async (
 		});
 
 		const { from } = await readSyncChoice(client.accountSetting, account);
+		const { accountConfigId } = account;
+		// Read once for all folders, and only where a folder has no change counter.
+		let starred: Promise<Map<string, ServerPlace[]>> | undefined;
+		const starredIn = async (mailboxId: string): Promise<Set<number>> => {
+			starred ??= client.message
+				.listStarredPlaces(accountConfigId)
+				.then((places) => Map.groupBy(places, (place) => place.mailboxId));
+			const places = (await starred).get(mailboxId) ?? [];
+			return new Set(places.map(({ uid }) => uid));
+		};
 		const mailboxSyncService = new MailboxSyncService(
 			mailboxService,
 			mailboxSpecialUseService,
@@ -270,6 +282,18 @@ const syncMailboxesForAccount = async (
 						hasMailToLetGo: (mailboxId) =>
 							client.message.hasMailToLetGo(mailboxId, from),
 					},
+			async (folders, mailbox) => {
+				const others = await findOtherMarks(
+					folders,
+					client.message,
+					accountConfigId,
+					mailbox,
+					await starredIn(mailbox.mailboxId),
+					from,
+					1,
+				);
+				return others.length > 0;
+			},
 		);
 
 		return mailboxSyncService.syncMailboxes(

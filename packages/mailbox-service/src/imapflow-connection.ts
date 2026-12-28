@@ -771,6 +771,40 @@ export class ImapFlowConnection {
 		return { changes: [...changes.values()], complete };
 	};
 
+	fetchFlags = async (
+		uids: number[],
+	): Promise<Pick<ImapMessage, "uid" | "flags">[]> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client) {
+			throw new Error("Not connected to IMAP server");
+		}
+
+		if (!this.currentMailbox) {
+			throw new Error("No mailbox selected");
+		}
+
+		if (uids.length === 0) return [];
+
+		const fetchIterator = client.fetch(
+			uids.join(","),
+			{ uid: true, flags: true },
+			{ uid: true },
+		);
+
+		if (!fetchIterator) {
+			throw new Error("IMAP connection lost while fetching flags");
+		}
+
+		const rows: Pick<ImapMessage, "uid" | "flags">[] = [];
+		for await (const { uid, flags } of fetchIterator) {
+			// A row without its flags is no mail without marks (#408).
+			if (uid != null && flags) rows.push({ uid, flags: [...flags] });
+		}
+		return rows;
+	};
+
 	/**
 	 * Cheap envelope-only FETCH for the UIDVALIDITY cursor rebuild (#1272):
 	 * UID, ENVELOPE, size and INTERNALDATE only — no flags, no BODYSTRUCTURE, no
