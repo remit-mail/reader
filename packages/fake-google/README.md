@@ -87,7 +87,7 @@ one of them proves nothing about Google, so check them with a real account.
   `https://www.googleapis.com/auth/userinfo.email`. The documentation shows that
   name only on the way back from the consent page.
 - A `scope` in a refresh request changes nothing.
-- When a sign-in ends, its access tokens stop at once too.
+- When a sign-in ends, its access tokens and IMAP connections stop at once too.
 - A wrong client gets 401 `invalid_client`, a dead token 400 `invalid_grant`.
 - A token without the permission gets 403 `insufficientPermissions`.
 

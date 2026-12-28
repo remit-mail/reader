@@ -42,7 +42,10 @@ export abstract class StandIn<Said extends SignInAnswer = SignInAnswer> {
 
 	protected readonly sharedControls: SharedControls<Said> = {
 		nextSignIn: (answer) => this.signIn.answerNext(answer),
-		endSignIn: (account) => this.signIn.end(account),
+		endSignIn: (account) => {
+			this.signIn.end(account);
+			this.mail.hangUp(account);
+		},
 		mailServers: () => this.mail.addresses(),
 		refuseNextLogin: (server) => {
 			this.mail.refusals.push(server);

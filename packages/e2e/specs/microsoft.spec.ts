@@ -118,10 +118,23 @@ test.describe("An account at Microsoft", () => {
 		expect(copies).toEqual([subject]);
 	});
 
-	test("stays one account after a second sign-in", async () => {
-		test.setTimeout(120_000);
+	test("reads on after a new sign-in, when Microsoft ended the one before", async () => {
+		test.setTimeout(240_000);
+		const [before] = await accountsAtMicrosoft();
+		const subject = `Came in meanwhile ${email}`;
+		await microsoft.endSignIn(email);
+		await appendMessages(email, [{ subject }]);
+		await waitFor(
+			async () => {
+				const [{ connectionState }] = await accountsAtMicrosoft();
+				const isEnded = connectionState === "reauth_required";
+				if (!isEnded) await api.triggerSync(before.accountId);
+				return isEnded;
+			},
+			(isEnded) => isEnded,
+			{ timeoutMs: 90_000, intervalMs: 2_000, what: "the sign-in to end" },
+		);
 		const page = await context.newPage();
-		const before = await accountsAtMicrosoft();
 		await microsoft.nextSignIn({ account: email });
 
 		await signIn(page);
@@ -129,6 +142,10 @@ test.describe("An account at Microsoft", () => {
 		await page.waitForURL("**/mail**", { timeout: 30_000 });
 		expect(
 			(await accountsAtMicrosoft()).map(({ accountId }) => accountId),
-		).toEqual(before.map(({ accountId }) => accountId));
+		).toEqual([before.accountId]);
+		const inbox = (await api.listMailboxes(before.accountId)).find(
+			({ fullPath }) => fullPath === "INBOX",
+		);
+		await api.messageIdForSubject(inbox?.mailboxId ?? "", subject);
 	});
 });

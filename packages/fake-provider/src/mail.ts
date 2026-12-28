@@ -90,6 +90,8 @@ export class Mail {
 	/** A copy's place in Sent is its number. */
 	readonly #filed: FiledMail[] = [];
 	readonly #sockets = new Set<Socket>();
+	/** The IMAP connections of the people who are signed in. */
+	readonly #sessions = new Map<Socket, string>();
 	readonly #servers = {
 		imap: this.#serverFor((socket) => this.#imap(socket)),
 		smtp: this.#serverFor((socket) => this.#smtp(socket)),
@@ -128,6 +130,12 @@ export class Mail {
 		for (const socket of this.#sockets) socket.destroy();
 	}
 
+	hangUp(account: string): void {
+		for (const [socket, signedIn] of this.#sessions) {
+			if (signedIn === account) socket.destroy();
+		}
+	}
+
 	#serverFor(serve: (socket: Socket) => Promise<void>) {
 		return createServer((socket) => {
 			this.#sockets.add(socket);
@@ -136,6 +144,7 @@ export class Mail {
 				.catch(() => {})
 				.finally(() => {
 					this.#sockets.delete(socket);
+					this.#sessions.delete(socket);
 					socket.destroySoon();
 				});
 		});
@@ -216,6 +225,7 @@ export class Mail {
 					continue;
 				}
 				account = login;
+				this.#sessions.set(socket, account);
 				if (this.store) {
 					const store = await this.#atStore(this.store, account);
 					done();

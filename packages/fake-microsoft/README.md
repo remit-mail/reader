@@ -83,7 +83,7 @@ of them proves nothing about Microsoft, so check them with a real account.
 - A refresh with permissions of two APIs is refused. The documentation says that the
   first one counts. The stand-in is stricter, so nobody asks for two by mistake.
 - The `error` that goes with AADSTS28000 is `invalid_request`.
-- When a sign-in ends, its access tokens stop at once too.
+- When a sign-in ends, its access tokens and IMAP connections stop at once too.
 - The person gives all or nothing.
 
 **Mail**
