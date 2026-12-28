@@ -16,6 +16,7 @@ import {
 	readStoredSpamVerdict,
 	type ServerFlagsWrite,
 	type ServerPlace,
+	type ShownMarks,
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
@@ -1234,6 +1235,74 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.limit(limit);
 	}
 
+	async listUnreadUids(
+		accountConfigId: string,
+		mailboxId: string,
+	): Promise<number[]> {
+		// The plus keeps SQLite off the index that has all mail of the folder.
+		const rows = await this.db
+			.select({ uid: messageTable.uid })
+			.from(threadMessageTable)
+			.innerJoin(
+				messageTable,
+				eq(messageTable.messageId, threadMessageTable.messageId),
+			)
+			.where(
+				and(
+					eq(threadMessageTable.accountConfigId, accountConfigId),
+					eq(threadMessageTable.mailboxId, mailboxId),
+					eq(threadMessageTable.isRead, false),
+					sql`+${messageTable.mailboxId} = ${mailboxId}`,
+					eq(messageTable.status, "active"),
+				),
+			);
+		return rows.map(({ uid }) => uid);
+	}
+
+	async listStarredPlaces(accountConfigId: string): Promise<ServerPlace[]> {
+		return this.db
+			.select({ mailboxId: messageTable.mailboxId, uid: messageTable.uid })
+			.from(threadMessageTable)
+			.innerJoin(
+				messageTable,
+				eq(messageTable.messageId, threadMessageTable.messageId),
+			)
+			.where(
+				and(
+					eq(threadMessageTable.accountConfigId, accountConfigId),
+					eq(threadMessageTable.hasStars, true),
+					eq(messageTable.status, "active"),
+				),
+			);
+	}
+
+	async listShownMarks(
+		mailboxId: string,
+		uids: readonly number[],
+	): Promise<ShownMarks[]> {
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				uid: messageTable.uid,
+				threadMessageId: threadMessageTable.threadMessageId,
+				isRead: threadMessageTable.isRead,
+				hasStars: threadMessageTable.hasStars,
+				star: threadMessageTable.star,
+			})
+			.from(messageTable)
+			.innerJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.where(
+				and(
+					eq(messageTable.mailboxId, mailboxId),
+					inList(messageTable.uid, uids),
+					eq(messageTable.status, "active"),
+				),
+			);
+	}
+
 	async countUnread(mailboxId: string): Promise<number> {
 		const read = this.db
 			.select({ messageId: messageFlagTable.messageId })
@@ -1590,13 +1659,30 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		at,
 		added,
 		removed,
+		shown,
 		listing,
 	}: ServerFlagsWrite): Promise<boolean> {
 		const now = Date.now();
+		const isStillShown =
+			shown &&
+			exists(
+				this.db
+					.select({ threadMessageId: threadMessageTable.threadMessageId })
+					.from(threadMessageTable)
+					.where(
+						and(
+							eq(threadMessageTable.threadMessageId, shown.threadMessageId),
+							eq(threadMessageTable.isRead, shown.isRead),
+							eq(threadMessageTable.hasStars, shown.hasStars),
+						),
+					),
+			);
 		const row = this.db
 			.select({ messageId: messageTable.messageId })
 			.from(messageTable)
-			.where(and(eq(messageTable.messageId, messageId), standsAt(at)));
+			.where(
+				and(eq(messageTable.messageId, messageId), standsAt(at), isStillShown),
+			);
 		const standsThere = exists(row);
 		const holds = (flagNames: string[]) =>
 			and(

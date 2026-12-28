@@ -394,6 +394,8 @@ export interface IImapConnection {
 	 * the entire mailbox.
 	 */
 	fetchChangedSince(sinceModseq: bigint): Promise<ImapChanges>;
+	/** Only the flags of these messages. Requires a mailbox to be open. */
+	fetchFlags(uids: number[]): Promise<Pick<ImapMessage, "uid" | "flags">[]>;
 	/**
 	 * Cheap envelope-only pass for the UIDVALIDITY cursor rebuild (#1272): UID
 	 * + ENVELOPE + size + INTERNALDATE for every UID, no BODYSTRUCTURE, no flags,

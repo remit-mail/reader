@@ -14,6 +14,7 @@ import type {
 	RowToRebuild,
 	ServerFlagsWrite,
 	ServerPlace,
+	ShownMarks,
 	SightedMailWrite,
 	UpdateMessageInput,
 } from "../types.js";
@@ -135,6 +136,15 @@ export interface IMessageRepository {
 		uids: readonly number[],
 		limit: number,
 	): Promise<RowPlacement[]>;
+	/** The UIDs of the `active` rows of this folder that the list shows as unread there. */
+	listUnreadUids(accountConfigId: string, mailboxId: string): Promise<number[]>;
+	/** Where the `active` rows stand that the list shows with a star, in all folders. */
+	listStarredPlaces(accountConfigId: string): Promise<ServerPlace[]>;
+	/** The marks that the list shows for the `active` rows of {@link listByUids}. */
+	listShownMarks(
+		mailboxId: string,
+		uids: readonly number[],
+	): Promise<ShownMarks[]>;
 	/** How many active rows of this folder the server had as unread when it was last asked. */
 	countUnread(mailboxId: string): Promise<number>;
 	/**
@@ -242,8 +252,9 @@ export interface IMessageRepository {
 	saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined>;
 	/**
 	 * Store the flags that a sync read, in the flags of the mail and in the list,
-	 * in one commit and only while the row stands where they were read. Resolves
-	 * `false` when it doesn't and nothing was written.
+	 * in one commit and only while the row stands where they were read and the list
+	 * still shows what the sync says it did. Resolves `false` when it doesn't and
+	 * nothing was written.
 	 */
 	saveServerFlags(write: ServerFlagsWrite): Promise<boolean>;
 	/** Every row in this folder, also one without a UID. */

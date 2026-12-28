@@ -467,6 +467,10 @@ export class FakeImapConnection implements IImapConnection {
 
 	search = async (criteria: unknown[]): Promise<number[]> => {
 		this.server.run("SEARCH", `${this.selected} ${JSON.stringify(criteria)}`);
+		return this.find(criteria);
+	};
+
+	private find = (criteria: unknown[]): number[] => {
 		const folder = this.open();
 		const undeleted = criteria.length > 1 && criteria[0] === "UNDELETED";
 		const rest = undeleted ? criteria.slice(1) : criteria;
@@ -474,6 +478,17 @@ export class FakeImapConnection implements IImapConnection {
 			(uid) => !undeleted || !folder.messages.get(uid)?.flags.has("\\Deleted"),
 		);
 		const [first] = rest;
+		if (first === "UNSEEN" || first === "FLAGGED") {
+			const marked = all.filter((uid) => {
+				const flags = folder.messages.get(uid)?.flags;
+				return first === "UNSEEN"
+					? !flags?.has("\\Seen")
+					: flags?.has("\\Flagged");
+			});
+			if (rest.length === 1) return marked;
+			const others = new Set(this.find(rest.slice(1)));
+			return marked.filter((uid) => others.has(uid));
+		}
 		if (rest.length === 1 && first === "ALL") return all;
 		if (
 			rest.length === 1 &&
@@ -635,6 +650,15 @@ export class FakeImapConnection implements IImapConnection {
 			changes.push({ uid, modseq: stored.modseq.toString() });
 		}
 		return { changes, complete };
+	};
+
+	fetchFlags = async (uids: number[]) => {
+		this.server.run("FETCH", `${this.selected} ${this.uidList(uids)} FLAGS`);
+		const { messages } = this.open();
+		return uids.flatMap((uid) => {
+			const stored = messages.get(uid);
+			return stored ? [{ uid, flags: [...stored.flags] }] : [];
+		});
 	};
 
 	fetchEnvelopeSnapshots = async (
