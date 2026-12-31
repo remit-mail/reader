@@ -23,12 +23,12 @@
 		"test": "npm run test:typecheck && npm run test:run"
 	},
 	"devDependencies": {
-		"@types/node": "*"
+		"@types/node": "^26.6.12"
 	},
 	"dependencies": {
-		"nodemailer": "^10.0.6",
 		"@remit/data-ports": ">=0.0.0",
-		"@types/nodemailer": "^8.0.1"
+		"@types/nodemailer": "^8.0.1",
+		"nodemailer": "^10.0.6"
 	},
 	"license": "MIT",
 	"publishConfig": {

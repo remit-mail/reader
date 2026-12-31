@@ -37,12 +37,12 @@
 		"@remit/domain-enums": ">=0.0.0",
 		"@remit/mail-oauth-service": ">=0.0.0",
 		"@remit/mailbox-service": ">=0.0.0",
-		"@aws-sdk/client-sqs": "^3.1090.0",
+		"@aws-sdk/client-sqs": "^3.1197.0",
 		"expect-env": "^1.0.1",
-		"@types/aws-lambda": "^8.10.162"
+		"@types/aws-lambda": "^8.10.166"
 	},
 	"devDependencies": {
-		"esbuild": "^0.28.1"
+		"esbuild": "^0.28.2"
 	},
 	"license": "MIT",
 	"publishConfig": {

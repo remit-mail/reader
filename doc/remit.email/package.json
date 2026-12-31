@@ -10,7 +10,7 @@
 		"test:typecheck": "tsgo --noEmit"
 	},
 	"devDependencies": {
-		"@types/node": "*",
+		"@types/node": "^26.6.12",
 		"create-tinyss": "^0.2.0",
 		"preact": "^10.29.0",
 		"typescript": "*"

@@ -48,7 +48,7 @@
 	},
 	"dependencies": {
 		"@remit/domain-enums": ">=0.0.0",
-		"tldts": "^7.4.9",
+		"tldts": "^7.6.10",
 		"zod": "^4.6.7"
 	}
 }

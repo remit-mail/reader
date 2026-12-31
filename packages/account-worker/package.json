@@ -41,25 +41,25 @@
 		"dev": "node --import tsx src/poller.ts"
 	},
 	"dependencies": {
-		"@remit/logger": ">=0.0.0",
+		"@aws-sdk/client-sqs": "^3.1197.0",
+		"@remit/backend": ">=0.0.0",
 		"@remit/data-ports": ">=0.0.0",
 		"@remit/domain-enums": ">=0.0.0",
-		"@remit/logger-lambda": ">=0.0.0",
 		"@remit/drizzle-service": ">=0.0.0",
-		"@remit/backend": ">=0.0.0",
+		"@remit/electrodb-entities": ">=0.0.0",
+		"@remit/logger": ">=0.0.0",
+		"@remit/logger-lambda": ">=0.0.0",
 		"@remit/mailbox-service": ">=0.0.0",
 		"@remit/sqs-client": ">=0.0.0",
 		"@remit/storage-service": ">=0.0.0",
-		"@remit/electrodb-entities": ">=0.0.0",
-		"@aws-sdk/client-sqs": "^3.1090.0",
+		"@types/aws-lambda": "^8.10.166",
 		"drizzle-orm": "1.0.0-rc.5",
-		"electrodb": "^3.9.1",
-		"expect-env": "^1.0.1",
-		"@types/aws-lambda": "^8.10.162"
+		"electrodb": "^3.9.3",
+		"expect-env": "^1.0.1"
 	},
 	"devDependencies": {
-		"@aws-sdk/core": "*",
-		"esbuild": "^0.28.1"
+		"@aws-sdk/core": "^3.982.2",
+		"esbuild": "^0.28.2"
 	},
 	"license": "MIT",
 	"publishConfig": {
