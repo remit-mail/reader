@@ -348,6 +348,8 @@ export class ImapFlowConnection {
 			// Disable auto IDLE to work around servers that don't handle IDLE correctly
 			// This is equivalent to node-imap's forceNoop: true
 			disableAutoIdle: true,
+			// A mail server has no use for the system and kernel that Remit runs on.
+			clientInfo: { os: false },
 			logger: false, // Disable verbose logging
 		});
 		this.client = client;

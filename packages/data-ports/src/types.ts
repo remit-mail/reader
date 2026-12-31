@@ -446,8 +446,7 @@ export interface ClaimDailyCountInput {
 }
 
 export type DailyCountClaim =
-	| { state: "Claimed"; calls: number }
-	| { state: "AtLimit" };
+	{ state: "Claimed"; calls: number } | { state: "AtLimit" };
 
 export type AddressFlags = NonNullable<AddressItem["flags"]>;
 export type FlagsMergePatch = {
@@ -624,8 +623,7 @@ export type CreateMailboxInput = Omit<
 };
 
 export type CreateMailboxResult =
-	| { outcome: "Created"; mailbox: MailboxItem }
-	| { outcome: "PathTaken" };
+	{ outcome: "Created"; mailbox: MailboxItem } | { outcome: "PathTaken" };
 
 /** Everything about a mailbox except its waiting change, which only `transition` and `settleAt` write. */
 export type UpdateMailboxInput = Partial<
@@ -1063,8 +1061,7 @@ export type ObserveSenderSignerStandingInput = {
 
 export type SpamRequest = z.infer<typeof SpamRequestSchema>;
 export type SpamResponse =
-	| z.infer<typeof SpamCheckedSchema>
-	| z.infer<typeof SpamFailedSchema>;
+	z.infer<typeof SpamCheckedSchema> | z.infer<typeof SpamFailedSchema>;
 export type SpamSettingsItem = z.infer<typeof SpamSettingsSchema>;
 export type SpamThresholds = SpamSettingsItem["thresholds"];
 export type SpamLabelPlacementValue = SpamSettingsItem["spamPlacement"];

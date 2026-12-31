@@ -42,8 +42,7 @@ export type ClassificationTestOutcome =
 	| Extract<UserSettingsOutcome, { ok: false }>;
 
 type FailureHelp =
-	| { field: ClassificationField; fix: string }
-	| { fix: string };
+	{ field: ClassificationField; fix: string } | { fix: string };
 
 const REACH_FIX = "Check the endpoint runs and the Remit server can reach it";
 const DEFAULT_MODEL_FIX = "Use the preset's default model";

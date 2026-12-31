@@ -41,8 +41,7 @@ type SidebarRow = SidebarLabelRow | SidebarFolderRow;
 
 /** The place of a page's last row: a label, or a folder of an account. */
 type SidebarCursor =
-	| { labelId: string }
-	| { accountId: string; fullPath: string };
+	{ labelId: string } | { accountId: string; fullPath: string };
 
 const placeOf = (row: SidebarRow): SidebarCursor =>
 	"labelId" in row

@@ -87,8 +87,7 @@ export interface CalendarRefusal {
  * request rather than a fault of the server's.
  */
 export type CalendarOutcome<T> =
-	| { ok: true; value: T }
-	| { ok: false; error: CalendarRefusal };
+	{ ok: true; value: T } | { ok: false; error: CalendarRefusal };
 
 export const refuseCalendar = <T>(
 	code: string,

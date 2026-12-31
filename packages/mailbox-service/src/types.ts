@@ -147,11 +147,7 @@ export interface ImapConnectionConfig {
  * IMAP connection state
  */
 export type ImapConnectionState =
-	| "disconnected"
-	| "connecting"
-	| "connected"
-	| "authenticated"
-	| "error";
+	"disconnected" | "connecting" | "connected" | "authenticated" | "error";
 
 /**
  * Namespace structure from IMAP NAMESPACE command
@@ -215,8 +211,7 @@ export type ImapStatusReply = Omit<ImapMailboxStatus, "deletedCount">;
  * that is still usable; a lost connection throws instead.
  */
 export type MailboxStatusRead =
-	| { outcome: "Read"; status: ImapStatusReply }
-	| { outcome: "Refused" };
+	{ outcome: "Read"; status: ImapStatusReply } | { outcome: "Refused" };
 
 /**
  * Which folder a path names and how much mail it holds, both from one STATUS
