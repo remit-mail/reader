@@ -121,7 +121,7 @@
     "@aws-sdk/client-sqs": "^3.1197.0",
     "@aws-sdk/client-ssm": "^3.1197.0",
     "expect-env": "^1.0.1",
-    "p-map": "^2.1.0",
+    "p-map": "^7.1.2",
     "@types/aws-lambda": "^8.10.166"
   },
   "license": "MIT",

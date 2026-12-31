@@ -420,7 +420,7 @@
     "@remit/sqs-client": ">=0.0.0",
     "expect-env": "^1.0.1",
     "openapi-backend": "^5.26.1",
-    "p-map": "^2.1.0",
+    "p-map": "^7.1.2",
     "tldts": "^7.6.10",
     "undici": "^7.30.1",
     "@types/aws-lambda": "^8.10.166",
