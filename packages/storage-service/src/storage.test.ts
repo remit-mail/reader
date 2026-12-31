@@ -1,11 +1,13 @@
 import assert from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import fs, { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { describe, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { createFilesystemStorageService } from "./backends/filesystem.js";
 import {
@@ -556,6 +558,68 @@ describe("createFilesystemStorageService", () => {
 		});
 
 		assert.deepStrictEqual(await readdir(partials), ["going-on"]);
+	});
+
+	test("a write keeps the one beside it when the clock jumps ahead", async (t) => {
+		const root = join(testBasePath, "clock-ahead");
+		const mail = { accountConfigId: "cfg1", accountId: "acc123" };
+		const slow = new PassThrough();
+		const first = createFilesystemStorageService(root).storeMessageBody({
+			...mail,
+			messageId: "slow",
+			content: slow,
+		});
+		slow.write("half");
+		const isStarted = () =>
+			readdir(join(root, ".partial")).then(
+				(names) => names.length === 1,
+				() => false,
+			);
+		while (!(await isStarted())) await setImmediate();
+
+		t.mock.timers.enable({
+			apis: ["Date"],
+			now: Date.now() + 2 * 60 * 60 * 1000,
+		});
+		await createFilesystemStorageService(root).storeMessageBody({
+			...mail,
+			messageId: "quick",
+			content: Buffer.from("whole"),
+		});
+		slow.end();
+
+		await first;
+	});
+
+	test("a write makes its folder again when a delete just took it as empty", async (t) => {
+		const storage = createFilesystemStorageService(
+			join(testBasePath, "folder-gone"),
+		);
+		const ids = ["cfg1", "acc123", "msg1"] as const;
+		const { rename } = fs;
+		let isDeleted = false;
+		t.mock.method(fs, "rename", async (...paths: Parameters<typeof rename>) => {
+			if (!isDeleted) {
+				isDeleted = true;
+				await storage.deleteKeys([buildBodyPartKey(...ids, ".sync-failed")]);
+			}
+			return rename(...paths);
+		});
+		syncBuiltinESMExports();
+		t.after(() => {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+		});
+
+		await storage.storeBodyPart({
+			accountConfigId: ids[0],
+			accountId: ids[1],
+			messageId: ids[2],
+			partPath: "1",
+			content: Buffer.from("whole"),
+		});
+
+		assert.ok(await storage.bodyPartExists(...ids, "1"));
 	});
 
 	test("listOutboxAttachments returns only the named draft, and every object in it", async () => {
