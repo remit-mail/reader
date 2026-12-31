@@ -61,7 +61,7 @@ Only with `internal`. Do this once on every device that you read mail on:
    | iPhone, iPad | Install the profile in **Settings**. Then turn the certificate on in **General › About › [Certificate Trust Settings](https://support.apple.com/en-us/102390)**. |
    | Android | In the settings, search for **CA certificate** and pick the file. |
 
-3. Close the browser and open your address again. The warning is gone.
+3. Close the browser and open your address again. It worked when Remit asks whether it may make your email available offline, right after you sign in. That the warning stays away is no proof: a browser also remembers that you went on anyway.
 
 A program in a terminal, such as the [command line](../command-line/) or Claude Code, uses what the computer trusts. On Linux that isn't what the browser trusts: `remit login --help` has the steps.
 
