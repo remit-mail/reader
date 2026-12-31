@@ -23,9 +23,10 @@ You need a Linux box (amd64) with a container engine (Docker 25 or newer, or
 Podman 5.8.2 or newer) and the Compose v2 plugin. Point the installer at the
 address you will reach the app on:
 
-```
+```bash
+REMIT_ORIGIN="https://<the address you will load the app from>"
 curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
-  | bash -s -- --origin https://mail.example.com
+  | bash -s -- --origin "$REMIT_ORIGIN"
 ```
 
 The installer checks the host, downloads the SQLite compose stack, generates

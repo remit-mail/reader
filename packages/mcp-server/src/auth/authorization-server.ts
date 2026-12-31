@@ -472,16 +472,19 @@ const remitMcpBridge = (
 				{
 					matcher: (ctx) => ctx.path === "/oauth2/authorize",
 					handler: createAuthMiddleware(async (ctx) => {
-						const query = withOfflineAccess(ctx.query ?? {});
+						const asked = ctx.query ?? {};
 						// The provider still checks recorded consent, scopes and resources.
-						if (typeof query.prompt === "string") {
-							// The provider refuses an empty prompt, so none is left instead.
-							query.prompt =
-								query.prompt
+						// Changed in place: better-auth merges the answer of this hook over
+						// the request, so leaving the prompt out there brings it back. The
+						// provider refuses an empty one.
+						if (typeof asked.prompt === "string") {
+							asked.prompt =
+								asked.prompt
 									.split(" ")
-									.filter((value) => value !== "consent")
+									.filter((value: string) => value !== "consent")
 									.join(" ") || undefined;
 						}
+						const query = withOfflineAccess(asked);
 						return {
 							context: {
 								query: hasResource(query) ? query : { ...query, resource },
