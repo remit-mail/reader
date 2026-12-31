@@ -687,6 +687,8 @@ describe("the MCP authorization server", () => {
 			}),
 		);
 		assert.equal(same.origin + same.pathname, CALLBACK);
+		assert.equal(same.searchParams.get("error"), null);
+		assert.ok(same.searchParams.get("code"));
 		const wider = new URL(query, MCP_ORIGIN);
 		wider.searchParams.set("scope", "mail:read mail:send offline_access");
 		const next = locationOf(

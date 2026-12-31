@@ -7,8 +7,15 @@ if (!origin) {
 	process.exit(2);
 }
 
+// It runs next to the connector, and asks it there. This container may not know
+// the public address, and doesn't trust a certificate that the server signed itself.
+const connector = `http://127.0.0.1:${process.env.MCP_PORT}`;
+
 const result = await deviceLogin(new URL(origin).origin, {
-	fetch,
+	fetch: (input, init) => {
+		const { pathname, search } = new URL(String(input));
+		return fetch(`${connector}${pathname}${search}`, init);
+	},
 	print: (line) => process.stdout.write(`${line}\n`),
 	sleep: (ms) => setTimeout(ms),
 });

@@ -475,10 +475,12 @@ const remitMcpBridge = (
 						const query = withOfflineAccess(ctx.query ?? {});
 						// The provider still checks recorded consent, scopes and resources.
 						if (typeof query.prompt === "string") {
-							query.prompt = query.prompt
-								.split(" ")
-								.filter((value) => value !== "consent")
-								.join(" ");
+							// The provider refuses an empty prompt, so none is left instead.
+							query.prompt =
+								query.prompt
+									.split(" ")
+									.filter((value) => value !== "consent")
+									.join(" ") || undefined;
 						}
 						return {
 							context: {
