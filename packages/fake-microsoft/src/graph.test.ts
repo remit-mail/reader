@@ -404,6 +404,63 @@ describe("a report of changes", () => {
 		assert.equal((await outcomes()).length, 5);
 	});
 
+	it("rests on the access token of whoever made or renewed the request", async () => {
+		const { microsoft, ask, heard, outcomes } = await listening();
+		const lifecycleNotificationUrl = `${ORIGIN}/warnings`;
+		const { body } = await ask("POST", "subscriptions", {
+			body: { ...wanted, lifecycleNotificationUrl },
+		});
+		const path = `subscriptions/${body.id}`;
+		const as = async (account: string) => ({
+			authorization: `Bearer ${await microsoft.accessToken(account)}`,
+		});
+		const renew = async (account = PERSON) =>
+			ask("PATCH", path, {
+				headers: await as(account),
+				body: { expirationDateTime: soon() },
+			});
+		const minutes = (count: number) => microsoft.passTime(count * 60);
+
+		await minutes(44);
+		assert.equal((await outcomes()).length, 2);
+		await minutes(2);
+		await minutes(1);
+		assert.deepEqual((await outcomes()).slice(2), ["Warning 202"]);
+		const [warning] = JSON.parse(heard[0] ?? "").value;
+		assert.equal(warning.lifecycleEvent, "reauthorizationRequired");
+		assert.equal(warning.subscriptionId, body.id);
+		assert.equal(warning.clientState, "mine");
+		assert.ok(!("changeType" in warning));
+
+		const renewed = await renew();
+		assert.equal(renewed.status, 200);
+		assert.equal(renewed.body.clientState, "mine");
+		await minutes(30);
+		await microsoft.addEvent(HOME, NINE);
+		assert.deepEqual((await outcomes()).slice(3), ["Change 202"]);
+		await minutes(31);
+		await microsoft.addEvent(HOME, NINE);
+		assert.equal((await outcomes()).length, 4);
+
+		await microsoft.addAccount({ email: "eve@example.com" });
+		assert.equal((await renew("eve@example.com")).status, 404);
+		const headers = await as(PERSON);
+		assert.equal((await ask("DELETE", path, { headers })).status, 204);
+		assert.equal((await renew()).status, 404);
+	});
+
+	it("has no warning unless the request asked for it from the start", async () => {
+		const { microsoft, ask, outcomes } = await listening();
+		const { body } = await ask("POST", "subscriptions", { body: wanted });
+		const late = await ask("PATCH", `subscriptions/${body.id}`, {
+			body: { lifecycleNotificationUrl: `${ORIGIN}/warnings` },
+		});
+		assert.deepEqual(codeOf(late), [400, "InvalidRequest"]);
+
+		await microsoft.passTime(50 * 60);
+		assert.deepEqual(await outcomes(), ["AddressCheck 200"]);
+	});
+
 	it("is refused for an address that Microsoft can't use", async () => {
 		const { ask } = await listening();
 		for (const [other, code] of [
@@ -411,6 +468,10 @@ describe("a report of changes", () => {
 			[{ clientState: "x".repeat(129) }, "InvalidRequest"],
 			[{ expirationDateTime: soon(10_090) }, "InvalidRequest"],
 			[{ notificationUrl: "https://nobody.example" }, "ValidationError"],
+			[
+				{ lifecycleNotificationUrl: "https://nobody.example" },
+				"ValidationError",
+			],
 		] as const) {
 			const answer = await ask("POST", "subscriptions", {
 				body: { ...wanted, ...other },

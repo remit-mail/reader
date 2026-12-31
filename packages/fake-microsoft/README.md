@@ -87,6 +87,10 @@ that Microsoft does and this server doesn't gets a 501, never a guess.
 - [Reports of changes](https://learn.microsoft.com/en-us/graph/change-notifications-delivery-webhooks):
   the check of the address, `clientState` of at most 128 characters, and
   [almost seven days](https://learn.microsoft.com/en-us/graph/api/resources/subscription#subscription-lifetime).
+- [The warning](https://learn.microsoft.com/en-us/graph/change-notifications-lifecycle-events)
+  before the access token of a request ends, and
+  [the renewal](https://learn.microsoft.com/en-us/graph/api/subscription-update) that
+  lets its reports go on with a new one. `passTime` sends the warnings that are due.
 
 ## What we assumed
 
@@ -136,4 +140,8 @@ of them proves nothing about Microsoft, so check them with a real account.
   [the permission that Remit asks for](https://learn.microsoft.com/en-us/graph/outlook-get-shared-events-calendars).
   The stand-in sends those all the same. In reality its changes come in when somebody
   looks at the calendar.
+- Reports stop at the moment that the access token ends. Microsoft says that it goes on
+  trying for up to four hours, so the stand-in is stricter.
+- One warning comes in the last quarter of an hour of each access token. Microsoft says
+  that it can come more often and doesn't say when.
 - The words of a refusal, and its code where the documentation has none.

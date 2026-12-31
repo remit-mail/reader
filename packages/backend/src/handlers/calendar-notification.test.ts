@@ -13,7 +13,10 @@ import {
 	CalendarColor,
 	ConnectionState,
 } from "@remit/domain-enums";
-import type { AccountProvider } from "@remit/mail-oauth-service";
+import type {
+	AccountProvider,
+	CalendarReport,
+} from "@remit/mail-oauth-service";
 import { madeUpProvider } from "@remit/mail-oauth-service/test-helpers/made-up-provider";
 import type { APIGatewayProxyEvent } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
@@ -47,12 +50,12 @@ const report = async (
 	{
 		began = false,
 		provider = "example",
-		texts,
+		reports,
 		query = null,
 	}: {
 		began?: boolean;
 		provider?: string;
-		texts?: string[];
+		reports?: CalendarReport[];
 		query?: Record<string, string> | null;
 	} = {},
 ) => {
@@ -65,7 +68,7 @@ const report = async (
 				...(text !== undefined && { "X-Signed-Text": text }),
 			},
 			queryStringParameters: query,
-			body: texts ? JSON.stringify(texts) : null,
+			body: reports ? JSON.stringify(reports) : null,
 			requestContext: {},
 		} as unknown as APIGatewayProxyEvent,
 		{ awsRequestId: randomUUID(), functionName: "test" },
@@ -80,12 +83,11 @@ before(async () => {
 		readNotification: ({ headers, query, body }) => {
 			const answer = query.get("validationToken");
 			if (answer !== null) return { kind: "AddressCheck", answer };
-			const texts = body ? JSON.parse(body) : [headers.get("x-signed-text")];
+			const signedText = headers.get("x-signed-text") ?? "";
+			const reports = body ? JSON.parse(body) : [{ signedText }];
 			return {
 				kind: "Reports",
-				reports: headers.has("x-began")
-					? []
-					: texts.map((text: string | null) => ({ signedText: text ?? "" })),
+				reports: headers.has("x-began") ? [] : reports,
 			};
 		},
 	} as AccountProvider["calendar"];
@@ -106,8 +108,8 @@ after(() => {
 	cleanup();
 });
 
-beforeEach(async () => {
-	jobs.sent.length = 0;
+/** Somebody whose calendar was read before. */
+const connect = async (): Promise<CalendarCollectionItem> => {
 	const accountConfigId = randomUUID();
 	await client.accountConfig.create({
 		accountConfigId,
@@ -153,7 +155,12 @@ beforeEach(async () => {
 	const [connected] =
 		await client.calendarCollection.listByAccountConfig(accountConfigId);
 	assert.ok(connected);
-	calendar = connected;
+	return connected;
+};
+
+beforeEach(async () => {
+	jobs.sent.length = 0;
+	calendar = await connect();
 });
 
 describe("a report of a change", () => {
@@ -226,15 +233,55 @@ describe("a report of a change", () => {
 	});
 
 	it("counts by itself when one call brings several", async () => {
-		const right = signReport(calendarReport(), CLIENT);
+		const right = { signedText: signReport(calendarReport(), CLIENT) };
+		const wrong = { signedText: "forged" };
 
-		const mixed = await report(undefined, { texts: ["forged", right, right] });
+		const mixed = await report(undefined, { reports: [wrong, right, right] });
 		assert.equal(mixed.statusCode, 204);
 		assert.equal(jobs.sent.length, 1);
 
-		const forged = await report(undefined, { texts: ["forged", ""] });
+		const forged = await report(undefined, {
+			reports: [wrong, { signedText: "" }],
+		});
 		assert.equal(forged.statusCode, 401);
 		assert.equal(jobs.sent.length, 1);
+	});
+
+	it("starts a read, and a warning beside it only a renewal", async () => {
+		const other = await connect();
+		const about = ({ accountConfigId, accountId }: CalendarCollectionItem) =>
+			signReport({ accountConfigId, id: accountId ?? "" }, CLIENT);
+		const started = () =>
+			jobs.sent
+				.splice(0)
+				.map(({ body: { accountId, watchId, onlyRenews } }) => ({
+					accountId,
+					watchId,
+					onlyRenews,
+				}));
+		const change = { signedText: about(calendar), watchId: "one" };
+		const read = {
+			accountId: calendar.accountId,
+			watchId: "one",
+			onlyRenews: undefined,
+		};
+		const renewal = { ...read, onlyRenews: true };
+
+		for (const [warned, watchId] of [
+			[other, "two"],
+			[calendar, "one"],
+		] as const) {
+			const warning = { signedText: about(warned), watchId, isEnding: true };
+			const { statusCode } = await report(undefined, {
+				reports: [change, warning, change, warning],
+			});
+
+			assert.equal(statusCode, 204);
+			assert.deepEqual(started(), [
+				read,
+				{ ...renewal, accountId: warned.accountId, watchId },
+			]);
+		}
 	});
 
 	it("isn't there for a provider that reports none", async () => {

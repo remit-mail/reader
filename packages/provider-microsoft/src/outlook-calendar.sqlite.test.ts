@@ -46,8 +46,10 @@ import {
 	openStore,
 	type World,
 } from "@remit/imap-worker/test-helpers/test-world";
+import { noopLogger } from "@remit/logger";
 import {
 	connectProvider,
+	createAccessTokenService,
 	type ListedProvider,
 } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
@@ -98,11 +100,22 @@ before(async () => {
 after(() => store.close());
 afterEach(() => microsoft.close());
 
+const signInAtMicrosoft = async () => {
+	const { signIn } = listed.provider;
+	const services = [AccountService.Calendar];
+	const page = await fetch(
+		signIn.authorizationUrl({ state: "state", services, email: OWN }),
+		{ redirect: "manual" },
+	);
+	const back = new URL(page.headers.get("location") ?? "");
+	return signIn.redeem(back.searchParams.get("code") ?? "", services);
+};
+
 beforeEach(async () => {
 	microsoft = await startFakeMicrosoft();
 	await microsoft.addAccount({ email: OWN });
 	await microsoft.addCalendar(OWN, { id: "team", name: "Team" });
-	const accessToken = await microsoft.accessToken(OWN);
+	const signIn = `${microsoft.origin}/common/oauth2/v2.0`;
 	listed = connectProvider(
 		microsoftPlugin,
 		{
@@ -111,26 +124,25 @@ beforeEach(async () => {
 			redirectUri: `${REMIT}/api/accounts/oauth/microsoft/callback`,
 			services: [AccountService.Mail, AccountService.Calendar],
 		},
-		{ graphApi: `${microsoft.origin}/v1.0` },
+		{
+			authorizationEndpoint: `${signIn}/authorize`,
+			tokenEndpoint: `${signIn}/token`,
+			graphApi: `${microsoft.origin}/v1.0`,
+		},
 	);
+	const { refreshToken } = await signInAtMicrosoft();
 	w = await store.world();
 	await w.client.account.update(w.account.accountId, {
 		email: ALIAS,
 		provider: "microsoft",
 		oauthRefreshTokenHash: await encryptRefreshToken(
-			"refresh",
+			refreshToken,
 			w.client.secrets,
 		),
 		syncedServices: [AccountService.Mail, AccountService.Calendar],
 	});
 	ctx = w.ctx({
-		oauth: {
-			getAccessToken: async () => ({
-				accessToken,
-				expiresAt: 0,
-				grantedScopes: [],
-			}),
-		},
+		oauth: createAccessTokenService(async () => [listed], noopLogger),
 	});
 	await readList();
 	calendar = await row();
@@ -248,7 +260,9 @@ const titles = async () =>
 
 const writes = async (): Promise<string[]> =>
 	(await microsoft.requests())
-		.filter(({ method, path }) => method !== "GET" && !/subscript/.test(path))
+		.filter(
+			({ method, path }) => method !== "GET" && !/subscript|token/.test(path),
+		)
 		.map(({ method, status }) => `${method} ${status}`);
 
 const mails = async (): Promise<string[]> =>
@@ -725,5 +739,211 @@ describe("the reports of changes in Outlook", () => {
 
 		assert.deepEqual(await shown(), ["09-01T07:00 Planning"]);
 		assert.equal((await microsoft.reports()).length, 1);
+	});
+
+	describe("while the app is closed", () => {
+		const MINUTE = 60_000;
+		const HOUR = 60 * MINUTE;
+		/** Microsoft's token lasts an hour, so this is in its last quarter. */
+		const TO_WARNING = 46 * MINUTE;
+
+		/** Moves the clock of both sides, and lets Microsoft send what is due. */
+		const later = async (t: TestContext, milliseconds: number) => {
+			t.mock.timers.setTime(Date.now() + milliseconds);
+			await microsoft.passTime(0);
+			await reported();
+		};
+		const queued = () =>
+			w.queue.sent
+				.splice(0)
+				.map(({ body }) => body as unknown as SyncCalendarEvent);
+		/** Runs what waits, and tells what it was. */
+		const work = async () => {
+			const jobs = queued();
+			for (const one of jobs) await run(one);
+			return jobs.map(({ onlyRenews, calendarId }) => {
+				if (onlyRenews) return "Renewal";
+				return calendarId ? "Calendar" : "List";
+			});
+		};
+		const theRenewal = () => {
+			const [renewal, ...more] = queued();
+			assert.ok(renewal?.onlyRenews);
+			assert.deepEqual(more, []);
+			return renewal;
+		};
+		/** Somebody adds an event in Outlook. Whether it gets in by itself. */
+		const arrivesByItself = async () => {
+			const before = (await shown()).length;
+			await microsoft.addEvent(HOME, NINE);
+			await reported();
+			await work();
+			return (await shown()).length === before + 1;
+		};
+		const atMicrosoft = async (method: "GET" | "DELETE", id = "") => {
+			const token = await microsoft.accessToken(OWN);
+			const answer = await fetch(
+				`${microsoft.origin}/v1.0/subscriptions/${id}`.replace(/\/$/, ""),
+				{ method, headers: { authorization: `Bearer ${token}` } },
+			);
+			assert.ok(answer.ok);
+			return answer;
+		};
+		/** The ids of what remit asked for and Microsoft still has. */
+		const requests = async () => {
+			const { value } = (await (await atMicrosoft("GET")).json()) as {
+				value: { id: string }[];
+			};
+			return value.map(({ id }) => id);
+		};
+		const readsOfEvents = async () =>
+			(await microsoft.requests()).filter(({ path }) => /events/.test(path))
+				.length;
+		const start = async (t: TestContext) => {
+			await serveReports(t);
+			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			await askAgain();
+			await readList();
+			await work();
+		};
+
+		it("go on for nine days, and until then nothing is read", async (t) => {
+			await start(t);
+			const [request] = await requests();
+			const reads = await readsOfEvents();
+			for (let passed = 0; passed < 9 * 24 * HOUR; passed += TO_WARNING) {
+				await later(t, TO_WARNING);
+				assert.deepEqual(await work(), ["Renewal"]);
+			}
+
+			assert.equal(await readsOfEvents(), reads);
+			assert.deepEqual(await requests(), [request]);
+			assert.equal(await arrivesByItself(), true);
+		});
+
+		it("renew in place when a change comes in and it is time to ask", async (t) => {
+			await start(t);
+			const [request] = await requests();
+			await askAgain();
+
+			assert.equal(await arrivesByItself(), true);
+
+			assert.deepEqual(await requests(), [request]);
+			assert.ok((await row()).watchedUntil > Date.now());
+			await later(t, TO_WARNING);
+			assert.deepEqual(await work(), ["Renewal"]);
+		});
+
+		for (const starter of ["warning", "change"] as const) {
+			it(`go on when the renewal after a ${starter} fails once`, async (t) => {
+				await start(t);
+				if (starter === "warning") await later(t, TO_WARNING);
+				else {
+					await askAgain();
+					await microsoft.addEvent(HOME, NINE);
+					await reported();
+				}
+				const { watchedUntil } = await row();
+				const info = t.mock.method(ctx.log, "info");
+				const [renewal, ...others] = queued();
+				assert.ok(renewal?.watchId);
+				await microsoft.failNext({
+					method: "PATCH",
+					path: "subscriptions",
+					with: { status: 503, reason: "ServiceUnavailable" },
+				});
+
+				await assert.rejects(run(renewal), /503/);
+				assert.equal((await row()).watchedUntil, watchedUntil);
+
+				for (const one of [renewal, ...others]) await run(one);
+				assert.ok((await row()).watchedUntil > watchedUntil);
+				const lines = info.mock.calls.filter(({ arguments: logged }) =>
+					logged.includes("Renewed the reports of changes"),
+				);
+				assert.equal(lines.length, 1);
+				await later(t, 30 * MINUTE);
+				assert.equal(await arrivesByItself(), true);
+			});
+		}
+
+		it("start anew when Microsoft doesn't have the request any more", async (t) => {
+			await start(t);
+			await later(t, TO_WARNING);
+			const renewal = theRenewal();
+			const [request = ""] = await requests();
+			await atMicrosoft("DELETE", request);
+
+			await run(renewal);
+
+			const now = await requests();
+			assert.equal(now.length, 1);
+			assert.notDeepEqual(now, [request]);
+			assert.equal(await arrivesByItself(), true);
+		});
+
+		it("start again with the first look after two hours, once a warning got lost", async (t) => {
+			await start(t);
+			await later(t, 1.5 * HOUR);
+			assert.equal(await arrivesByItself(), false);
+			await readList();
+			assert.equal(await arrivesByItself(), false);
+
+			await later(t, HOUR);
+			await readList();
+			await read();
+			assert.equal(await arrivesByItself(), true);
+		});
+
+		it("start again with the first look after two hours, once there is a new client secret", async (t) => {
+			await start(t);
+			const { client } = listed;
+			assert.ok(client);
+			const clientSecret = "another";
+			listed = { ...listed, client: { ...client, clientSecret } };
+			assert.equal(await arrivesByItself(), false);
+			assert.equal((await reported()).at(-1), "Change 401");
+			await later(t, TO_WARNING);
+			assert.equal((await reported()).at(-1), "Warning 401");
+			assert.deepEqual(await work(), []);
+
+			await later(t, 1.5 * HOUR);
+			await readList();
+			await read();
+			assert.equal(await arrivesByItself(), true);
+		});
+
+		it("keep one request when a look and a renewal run side by side", async (t) => {
+			await start(t);
+			for (let round = 0; round < 10; round += 1) {
+				await later(t, TO_WARNING);
+				const renewal = theRenewal();
+				await askAgain();
+
+				const ended = await Promise.allSettled([
+					run(renewal),
+					readList(),
+					readList(),
+				]);
+				// The queue brings a failed job back.
+				if (ended.some(({ status }) => status === "rejected")) {
+					await run(renewal);
+				}
+
+				queued();
+				assert.equal((await requests()).length, 1);
+				assert.equal(await arrivesByItself(), true);
+			}
+		});
+
+		it("end by themselves once every calendar is off", async (t) => {
+			await start(t);
+			await turn("main", false);
+			await turn("team", false);
+			await later(t, TO_WARNING);
+
+			assert.equal((await reported()).at(-1), "Warning 204");
+			assert.deepEqual(queued(), []);
+		});
 	});
 });

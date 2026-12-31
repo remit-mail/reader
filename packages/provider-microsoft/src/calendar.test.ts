@@ -815,7 +815,7 @@ describe("the reports of changes", () => {
 		signedText,
 	});
 
-	it("are asked for once per address, for almost seven days", async (t) => {
+	it("are asked for once per address, and again after two hours", async (t) => {
 		const { calendar, token, microsoft } = await signedIn();
 		assert.equal(calendar.reportsCover, "Account");
 		await assert.rejects(
@@ -874,14 +874,30 @@ describe("the reports of changes", () => {
 				body,
 			});
 		assert.deepEqual(
-			read(JSON.stringify({ value: [{ clientState: "one" }, {}] })),
+			read(
+				JSON.stringify({
+					value: [
+						{ clientState: "one", subscriptionId: "1", changeType: "created" },
+						...["reauthorizationRequired", "missed", "subscriptionRemoved"].map(
+							(lifecycleEvent) => ({
+								clientState: "two",
+								subscriptionId: "2",
+								lifecycleEvent,
+							}),
+						),
+						{},
+					],
+				}),
+			),
 			{
 				kind: "Reports",
-				reports: ["one", ""].map((signedText) => ({
-					signedText,
-					watchId: undefined,
-					isEnding: false,
-				})),
+				reports: [
+					{ signedText: "one", watchId: "1", isEnding: false },
+					{ signedText: "two", watchId: "2", isEnding: true },
+					{ signedText: "two", watchId: "2", isEnding: false },
+					{ signedText: "two", watchId: "2", isEnding: false },
+					{ signedText: "", watchId: undefined, isEnding: false },
+				],
 			},
 		);
 		for (const body of ["", "null", "<xml/>"]) {
