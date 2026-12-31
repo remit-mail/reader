@@ -9,62 +9,62 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    # A major version is something we choose to take, so only minor and patch
+    # updates are offered. `update-types` holds back version updates only: a
+    # security update still comes, also when it needs a major version.
+    # https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#update-types-allow
+    #
+    # Known reasons to wait with one:
+    # - @vitejs/plugin-react, uuid, vite and vite-plugin-pwa move when
+    #   @remit/web-client does: it accepts one major of each.
+    # - expect-env 2 accepts a setting that is there but empty. A server has to
+    #   stop on one.
+    # - htmlparser2 12 reads several tags of a mail in another way, and
+    #   html-scan.ts is written for how 10 reads them.
+    # - semantic-release 26 no longer has the lines patch-semantic-release.sh
+    #   changes.
+    # - typescript 7 leaves out the JavaScript API that @hey-api/openapi-ts uses.
+    allow:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
     # Generated into build/, which is not in git. A run that looks for them stops.
     ignore:
       - dependency-name: "@remit/api-*"
       - dependency-name: "@remit/domain-enums"
       - dependency-name: "@remit/drizzle-*-schema"
       - dependency-name: "@remit/electrodb-entities"
-      # Below, `update-types` holds back version updates only: a security update
-      # still comes.
+      # Below, minor and patch updates wait too. A security update still comes.
       #
-      # @remit/web-client decides these: it runs on one exact version, or accepts
-      # one major. They move when it does.
+      # @remit/web-client runs on one exact version of each. They move when it does.
       - dependency-name: "@tanstack/react-query"
         update-types:
-          - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
       - dependency-name: "@tanstack/router-plugin"
         update-types:
-          - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
-      - dependency-name: "@vitejs/plugin-react"
-        update-types:
-          - version-update:semver-major
-      - dependency-name: "uuid"
-        update-types:
-          - version-update:semver-major
-      - dependency-name: "vite"
-        update-types:
-          - version-update:semver-major
-      - dependency-name: "vite-plugin-pwa"
-        update-types:
-          - version-update:semver-major
       # better-auth runs on one exact version, and both have to be the same copy.
       - dependency-name: "better-call"
         update-types:
-          - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
-      # 2 accepts a setting that is there but empty. A server has to stop on one.
-      - dependency-name: "expect-env"
+      # drizzle-orm and drizzle-kit, a release candidate that every stored mail
+      # goes through. rc.6 reads whole numbers from SQLite as BigInt, which the
+      # API can't send.
+      - dependency-name: "drizzle-*"
         update-types:
-          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
       # From 3.15.8 on it finds no address in some senders, and from 3.15.10 on it
       # reads fewer headers of a malformed mail. address-headers.test.ts and
       # classifier-request.test.ts say what has to be read.
       - dependency-name: "mailparser"
         update-types:
-          - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
-      # 12 reads several tags of a mail in another way, and html-scan.ts is
-      # written for how 10 reads them.
-      - dependency-name: "htmlparser2"
-        update-types:
-          - version-update:semver-major
     groups:
       minor-and-patch:
         update-types:
