@@ -101,6 +101,9 @@
     "@hey-api/json-schema-ref-parser": {
       "js-yaml": "4.3.3"
     },
+    "@remit/ui": {
+      "tldts": "^7.6.10"
+    },
     "ajv": "8.20.0",
     "browserslist": "4.28.8",
     "esbuild": "0.28.2",
