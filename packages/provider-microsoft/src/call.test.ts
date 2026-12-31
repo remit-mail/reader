@@ -31,12 +31,12 @@ const call = (method: "GET" | "POST" | "PATCH" | "DELETE") =>
 		`http://127.0.0.1:${(microsoft.address() as AddressInfo).port}`,
 	).call("token", { method, path: ["me", "events"] });
 
-it("asks again after the seconds that Microsoft gives when a read is one too many", async () => {
+it("asks again after a pause that grows when a read is one too many", async () => {
 	refusals = ["1", "1"];
 	const start = performance.now();
 	assert.deepEqual(await call("GET"), { value: [] });
 	assert.deepEqual(asked, ["GET", "GET", "GET"]);
-	assert.ok(performance.now() - start >= 1_900);
+	assert.ok(performance.now() - start >= 2_400);
 });
 
 it("doesn't wait for minutes on end", async () => {

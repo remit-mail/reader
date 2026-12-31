@@ -68,12 +68,18 @@ export const microsoftCaller = (api: string = GRAPH_API) => {
 			});
 		let response = await ask();
 		// Microsoft takes four requests at a time for a mailbox, and a host can read
-		// several calendars at once. Only a read asks again, never a change:
+		// several calendars at once. Only a read asks again, never a change. The pause
+		// grows, because Microsoft also counts what it refuses:
 		// https://learn.microsoft.com/en-us/graph/throttling
 		let left = MAX_WAIT_SECONDS;
-		while (method === "GET" && response.status === 429) {
-			const seconds =
+		for (
+			let least = 1;
+			method === "GET" && response.status === 429;
+			least *= 1.5
+		) {
+			const asked =
 				Number(response.headers.get("retry-after")) || DEFAULT_WAIT_SECONDS;
+			const seconds = Math.max(asked, least);
 			left -= seconds;
 			if (left < 0) break;
 			await response.body?.cancel();
