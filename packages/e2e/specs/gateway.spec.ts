@@ -59,6 +59,25 @@ test("a browser with only the session cookie reads and writes, and a page elsewh
 	expect(await browserFetch(page, "/api/session")).toBe(401);
 });
 
+test.describe("the edge", () => {
+	imageStackOnly("only the packaged edge compresses");
+
+	// The browser keeps no copy of these, so each one comes whole.
+	test("compresses the answers with mail", async ({ page }) => {
+		await page.goto("/");
+		const headers = await page.evaluate(async () => {
+			const { headers } = await fetch("/api/threads?order=desc");
+			return ["content-encoding", "cache-control"].map((name) =>
+				headers.get(name),
+			);
+		});
+		expect(headers).toEqual([
+			expect.stringMatching(/^(zstd|gzip)$/),
+			"no-store",
+		]);
+	});
+});
+
 test.describe("the build", () => {
 	imageStackOnly("only an image has its commit put into the server");
 

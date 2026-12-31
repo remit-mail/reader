@@ -108,6 +108,8 @@ for (const { contentType } of PARTS) {
 			expect(headers.get("x-content-type-options")).toBe("nosniff");
 			expect(headers.get("x-remit-partition")).toBeTruthy();
 			expect(headers.get("x-remit-build")).toBeTruthy();
+			// WebKit keeps a file that has one, also after a sign-out.
+			expect(headers.get("etag")).toBeNull();
 			expect(await ranFrom(context, app, url.href)).toBe(false);
 		}
 

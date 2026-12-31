@@ -30,6 +30,24 @@ const build = async (signInEnabled: boolean): Promise<Auth> =>
 		await openIdentityStore(filename),
 	);
 
+const PASSWORD = "correct horse battery staple";
+
+const post = (path: string, body: object, headers: HeadersInit = {}) =>
+	auth.handler(
+		new Request(`${ORIGIN}/api/auth${path}`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				origin: ORIGIN,
+				...headers,
+			},
+			body: JSON.stringify(body),
+		}),
+	);
+
+const cookieOf = (response: Response): string =>
+	response.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+
 const emailOf = async (from: Auth, value: string) =>
 	(await personOfSession(from, new Headers({ cookie: value })))?.email;
 
@@ -42,18 +60,13 @@ before(async () => {
 	filename = join(dir, "app.db");
 	file = openSqlite({ filename, mode: "create" });
 	auth = await build(true);
-	const signedUp = await auth.handler(
-		new Request(`${ORIGIN}/api/auth/sign-up/email`, {
-			method: "POST",
-			headers: { "content-type": "application/json", origin: ORIGIN },
-			body: JSON.stringify({
-				email: EMAIL,
-				password: "correct horse battery staple",
-				name: "Kim",
-			}),
+	cookie = cookieOf(
+		await post("/sign-up/email", {
+			email: EMAIL,
+			password: PASSWORD,
+			name: "Kim",
 		}),
 	);
-	cookie = signedUp.headers.getSetCookie()[0]?.split(";")[0] ?? "";
 });
 
 after(() => {
@@ -81,6 +94,29 @@ test("reading an older session leaves its end to the answer that renews the cook
 
 	assert.equal(await emailOf(auth, cookie), EMAIL);
 	assert.deepEqual(endOfSession(), end);
+});
+
+test("signing out also clears what the browser kept, and no other answer does", async () => {
+	const signedIn = await post("/sign-in/email", {
+		email: EMAIL,
+		password: PASSWORD,
+	});
+	assert.equal(signedIn.headers.get("clear-site-data"), null);
+	const own = cookieOf(signedIn);
+
+	const refused = await post(
+		"/sign-out",
+		{},
+		{ cookie: own, origin: "https://elsewhere.example.com" },
+	);
+	assert.equal(refused.status, 403);
+	assert.equal(refused.headers.get("clear-site-data"), null);
+	assert.equal(await emailOf(auth, own), EMAIL);
+
+	const signedOut = await post("/sign-out", {}, { cookie: own });
+	assert.equal(signedOut.status, 200);
+	assert.equal(signedOut.headers.get("clear-site-data"), '"cache"');
+	assert.equal(await emailOf(auth, own), undefined);
 });
 
 test("a session gives nobody while sign-in is off, or once its person is disabled", async () => {

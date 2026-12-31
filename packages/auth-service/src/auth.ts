@@ -106,13 +106,19 @@ const gate = (store: IdentityStore, signInEnabled: boolean) =>
 	});
 
 /**
+ * Signing out also clears what the browser kept, such as the parts of a mail.
+ * `"storage"` stays out: the app removes that itself, in the order that its other
+ * tabs need.
+ *
  * Every redeem of a reset link leaves a log line carrying its Origin, and a
  * refused one an audit record. A refused token names no user.
  */
-const resetAudit = (store: IdentityStore) =>
+const afterRequest = (store: IdentityStore) =>
 	createAuthMiddleware(async (ctx) => {
-		if (ctx.path !== "/reset-password") return;
 		const refused = isAPIError(ctx.context.returned);
+		if (ctx.path === "/sign-out" && !refused)
+			ctx.setHeader("Clear-Site-Data", '"cache"');
+		if (ctx.path !== "/reset-password") return;
 		// biome-ignore lint/plugin/no-logger-info: a reset redeem is an audit-grade signal
 		logger.info(
 			{
@@ -188,7 +194,7 @@ export const createAuth = async (
 		},
 		hooks: {
 			before: gate(store, config.signInEnabled),
-			after: resetAudit(store),
+			after: afterRequest(store),
 		},
 		databaseHooks: {
 			session: {

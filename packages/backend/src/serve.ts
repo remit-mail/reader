@@ -173,6 +173,9 @@ const dispatch = async (
 		const answered: APIGatewayProxyResult = await api
 			.handleRequest(request, { ...host, identity })
 			.catch(handleError);
+		// The browser keeps no copy of an answer about somebody's mail, or the next
+		// person there could read it after a sign-out. What the app saves for reading
+		// without a connection is a copy of its own, and it removes that itself.
 		const result: APIGatewayProxyResult = {
 			...answered,
 			headers: {
@@ -183,7 +186,10 @@ const dispatch = async (
 				}),
 				...answered.headers,
 				...(caller?.kind === "user" && isGood(answered.statusCode)
-					? { [PARTITION_HEADER]: caller.accountConfigId }
+					? {
+							[PARTITION_HEADER]: caller.accountConfigId,
+							"Cache-Control": "no-store",
+						}
 					: {}),
 			},
 		};

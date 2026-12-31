@@ -130,7 +130,11 @@
 		import backend
 	}
 
+	# The browser keeps no copy of these answers (packages/backend/src/serve.ts), so
+	# each one travels whole. Compressed, that takes no longer than asking whether a
+	# copy is still right.
 	route /api/* {
+		encode zstd gzip
 		uri strip_prefix /api
 		import backend
 	}
