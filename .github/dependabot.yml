@@ -24,8 +24,13 @@ updates:
     # - semantic-release 26 no longer has the lines patch-semantic-release.sh
     #   changes.
     # - typescript 7 leaves out the JavaScript API that @hey-api/openapi-ts uses.
+    #
+    # `direct` is what our own package.json files list. Without it, `allow` also
+    # offers every package that is only in the lockfile. Security updates still
+    # come for those: Dependabot skips `dependency-type` there.
+    # https://github.com/dependabot/dependabot-core/blob/main/updater/lib/dependabot/job.rb
     allow:
-      - dependency-name: "*"
+      - dependency-type: direct
         update-types:
           - version-update:semver-minor
           - version-update:semver-patch
