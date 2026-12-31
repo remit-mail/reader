@@ -42,14 +42,10 @@ export const signStoragePath = (
 	computeSignature(deriveSigningKey(masterSecret, label), relativePath, claims);
 
 export type SignedPathFailure =
-	| "missing"
-	| "malformed"
-	| "expired"
-	| "bad-signature";
+	"missing" | "malformed" | "expired" | "bad-signature";
 
 export type SignedPathResult =
-	| { valid: true }
-	| { valid: false; reason: SignedPathFailure };
+	{ valid: true } | { valid: false; reason: SignedPathFailure };
 
 /**
  * Verify a presented signature against the path and claims it must cover. The

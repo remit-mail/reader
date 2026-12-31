@@ -14,8 +14,7 @@ import type { FlagPushOperationValue, FlagPushService } from "./flag-push.js";
 type StarColorValue = (typeof StarColor)[keyof typeof StarColor];
 
 type FlippedFlag =
-	| typeof MessageSystemFlag.Seen
-	| typeof MessageSystemFlag.Flagged;
+	typeof MessageSystemFlag.Seen | typeof MessageSystemFlag.Flagged;
 
 /** Whether the app shows this flag at a mail. A keyword such as `$Junk` shows nowhere. */
 const isShown = (flagName: string): boolean =>

@@ -1,5 +1,5 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.5.4/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
 	"plugins": [
 		"./plugins/no-logger-info.grit",
 		"./plugins/no-silent-catch.grit"

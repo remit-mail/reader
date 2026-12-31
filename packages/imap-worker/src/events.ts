@@ -130,14 +130,10 @@ export interface DeleteAccountObjectsEvent {
 
 /** Union of all event types the worker can process (including non-IMAP ones). */
 export type WorkerEvent =
-	| ImapEvent
-	| CalendarJobEvent
-	| DeleteAccountObjectsEvent;
+	ImapEvent | CalendarJobEvent | DeleteAccountObjectsEvent;
 
 export type MessageManagementEvent =
-	| MoveMailEvent
-	| EraseMailEvent
-	| OrganizeNextEvent;
+	MoveMailEvent | EraseMailEvent | OrganizeNextEvent;
 
 export type ImapEvent =
 	| SyncMailboxesEvent

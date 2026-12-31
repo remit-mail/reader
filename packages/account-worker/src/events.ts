@@ -52,5 +52,4 @@ export type AccountDataPurgeFinalizeEvent =
 	  };
 
 export type AccountFinalizeEvent =
-	| AccountDeleteFinalizeEvent
-	| AccountDataPurgeFinalizeEvent;
+	AccountDeleteFinalizeEvent | AccountDataPurgeFinalizeEvent;

@@ -15,8 +15,7 @@ export interface ClassifierStatsDeps {
 }
 
 export type ClassifierStatsOutcome =
-	| { ok: true; value: ClassifierStatsItem }
-	| { ok: false; message: string };
+	{ ok: true; value: ClassifierStatsItem } | { ok: false; message: string };
 
 const utcOffsetMinutesOf = (offset: string): number => {
 	if (offset === "Z") return 0;
