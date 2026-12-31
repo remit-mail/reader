@@ -126,15 +126,8 @@ export const createFilesystemStorageService = (
 		beingWritten.add(partial);
 		try {
 			await write(partial);
-			const moveIntoPlace = async (): Promise<void> => {
-				await mkdir(dirname(fullPath), { recursive: true });
-				await rename(partial, fullPath);
-			};
-			await moveIntoPlace().catch((error: unknown) => {
-				// A delete can take the folder as empty before the file is in it.
-				if (isStorageNotFoundError(error)) return moveIntoPlace();
-				throw error;
-			});
+			await mkdir(dirname(fullPath), { recursive: true });
+			await rename(partial, fullPath);
 		} finally {
 			beingWritten.delete(partial);
 			await rm(partial, { force: true });

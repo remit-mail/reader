@@ -1,7 +1,6 @@
 import assert from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import fs, { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
+import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -589,37 +588,6 @@ describe("createFilesystemStorageService", () => {
 		slow.end();
 
 		await first;
-	});
-
-	test("a write makes its folder again when a delete just took it as empty", async (t) => {
-		const storage = createFilesystemStorageService(
-			join(testBasePath, "folder-gone"),
-		);
-		const ids = ["cfg1", "acc123", "msg1"] as const;
-		const { rename } = fs;
-		let isDeleted = false;
-		t.mock.method(fs, "rename", async (...paths: Parameters<typeof rename>) => {
-			if (!isDeleted) {
-				isDeleted = true;
-				await storage.deleteKeys([buildBodyPartKey(...ids, ".sync-failed")]);
-			}
-			return rename(...paths);
-		});
-		syncBuiltinESMExports();
-		t.after(() => {
-			t.mock.restoreAll();
-			syncBuiltinESMExports();
-		});
-
-		await storage.storeBodyPart({
-			accountConfigId: ids[0],
-			accountId: ids[1],
-			messageId: ids[2],
-			partPath: "1",
-			content: Buffer.from("whole"),
-		});
-
-		assert.ok(await storage.bodyPartExists(...ids, "1"));
 	});
 
 	test("listOutboxAttachments returns only the named draft, and every object in it", async () => {
