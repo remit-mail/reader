@@ -79,7 +79,7 @@
     "@remit/domain-enums": "file:build/ts-enums",
     "@remit/electrodb-entities": "file:build/ddb-entities",
     "@tanstack/react-query": "^5.90.20",
-    "@typescript/native-preview": "7.0.0-dev.20260505.1",
+    "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "@typespec/compiler": "~1.19.0",
     "@typespec/http": "~1.19.0",
     "@typespec/openapi": "~1.19.0",
@@ -121,7 +121,7 @@
     "seroval-plugins": "1.7.0",
     "sharp": "0.35.6",
     "source-map-js": "1.2.2",
-    "undici": "7.30.1",
+    "undici": "7.30.5",
     "uuid": "13.0.2",
     "workbox-build": {
       "glob": "15.0.20"
