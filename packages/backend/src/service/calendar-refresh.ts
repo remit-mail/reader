@@ -90,7 +90,7 @@ export const requestCalendarSync = (
 	{
 		requestedAt,
 		...calendar
-	}: Pick<SyncCalendarEvent, "accountId" | "accountConfigId" | "calendarId"> & {
+	}: Omit<SyncCalendarEvent, "type" | "eventId" | "timestamp"> & {
 		requestedAt: number;
 	},
 ): Promise<void> =>
@@ -117,9 +117,10 @@ export const requestAccountCalendars = async (
 	}: Pick<AccountItem, "accountId" | "accountConfigId">,
 	calendars: readonly CalendarCollectionItem[],
 	requestedAt: number,
+	watchId?: string,
 ): Promise<void> => {
 	const ofAccount = { accountId, accountConfigId, requestedAt };
-	await requestCalendarSync(queue, ofAccount);
+	await requestCalendarSync(queue, { ...ofAccount, watchId });
 	for (const calendar of connectedTo(accountId, calendars)) {
 		const { calendarId, subscriptionEnabled, syncCursor } = calendar;
 		if (!subscriptionEnabled || syncCursor === "") continue;

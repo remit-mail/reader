@@ -11,6 +11,7 @@ import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountService, ConnectionState } from "@remit/domain-enums";
 import type {
+	AccessTokenRequest,
 	AccessTokenService,
 	AccountServiceName,
 } from "@remit/mail-oauth-service";
@@ -254,7 +255,8 @@ export const resolveAccessToken = async (
 		refreshTokenHash,
 		signedInAt,
 		refused,
-	}: StoredSignIn & { refused?: string },
+		fresh,
+	}: StoredSignIn & Pick<AccessTokenRequest, "refused" | "fresh">,
 	deps: AccountCredentialsDeps,
 ): Promise<{ accessToken: string; refreshTokenHash: string }> => {
 	const refreshToken = await deps.secrets.decrypt(
@@ -269,6 +271,7 @@ export const resolveAccessToken = async (
 			refreshToken,
 			signedInAt,
 			refused,
+			fresh,
 		})
 		.catch(async (error: unknown) => {
 			if (!hasSignInEnded(error)) throw error;

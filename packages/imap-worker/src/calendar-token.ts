@@ -13,7 +13,10 @@ import { buildLifecycleDeps } from "./with-oauth-lifecycle-deps.js";
 const MAX_RUNS = 10;
 
 /** An access token for the calendar of this sign-in. */
-export type CalendarTokenOf = (signIn: CalendarSignIn) => Promise<string>;
+export type CalendarTokenOf = (
+	signIn: CalendarSignIn,
+	fresh?: boolean,
+) => Promise<string>;
 
 /**
  * Runs `work` with access tokens for the calendar of an account. Null when the
@@ -32,11 +35,11 @@ export const withCalendarToken = async <T>(
 	const deps = buildLifecycleDeps(client.secrets, client.account, oauth);
 	let given: string | undefined;
 	let refused: string | undefined;
-	const tokenOf: CalendarTokenOf = async (signIn) => {
+	const tokenOf: CalendarTokenOf = async (signIn, fresh) => {
 		const { accessToken } = await resolveAccessToken(
 			accountId,
 			AccountService.Calendar,
-			{ ...signIn, refused },
+			{ ...signIn, refused, fresh },
 			deps,
 		);
 		given = accessToken;

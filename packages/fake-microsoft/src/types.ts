@@ -122,7 +122,7 @@ export interface GuestMessage {
 /** A call to the address that asked to hear of changes. */
 export interface ChangeReport {
 	subscriptionId: string;
-	kind: "AddressCheck" | "Change";
+	kind: "AddressCheck" | "Change" | "Warning";
 	outcome: CallOutcome;
 }
 

@@ -102,14 +102,14 @@ export class Graph {
 		headers,
 		body: text,
 	}: HttpRequest): Promise<Answer> {
-		const account = this.#whoAsks(headers.authorization);
+		const { account, until } = this.#whoAsks(headers.authorization);
 		const [who, ...rest] = path
 			.slice(GRAPH_API.length + 1)
 			.split("/")
 			.map(decodeURIComponent);
 		const body = text === "" ? {} : JSON.parse(text);
 		if (who === "subscriptions") {
-			return this.#subscriptionsApi(method, account, rest, body);
+			return this.#subscriptionsApi(method, account, until, rest, body);
 		}
 		if (who !== "me") throw notCovered(path);
 		const respond = (found: object, status = 200): Answer => ({
@@ -209,6 +209,7 @@ export class Graph {
 	async #subscriptionsApi(
 		method: string,
 		account: string,
+		until: number,
 		[id, ...more]: string[],
 		body: object,
 	): Promise<Answer> {
@@ -220,8 +221,12 @@ export class Graph {
 				};
 			}
 			if (method === "POST" && id === undefined) {
-				const made = await this.subscriptions.create(account, body);
+				const made = await this.subscriptions.create(account, until, body);
 				return { status: 201, body: made };
+			}
+			if (method === "PATCH" && id !== undefined) {
+				const renewed = this.subscriptions.renew(account, until, id, body);
+				return { status: 200, body: renewed };
 			}
 			if (method === "DELETE" && id !== undefined) {
 				this.subscriptions.delete(account, id);
@@ -231,7 +236,8 @@ export class Graph {
 		throw notCovered(`${method} on subscriptions`);
 	}
 
-	#whoAsks(authorization?: string): string {
+	/** The person, and until when their access token is good. */
+	#whoAsks(authorization?: string): { account: string; until: number } {
 		const grant = this.signIn.grantOf(authorization);
 		if (!grant) {
 			throw new GraphError(
@@ -247,7 +253,7 @@ export class Graph {
 				"Access is denied. Check credentials and try again.",
 			);
 		}
-		return grant.account.email;
+		return { account: grant.account.email, until: grant.until };
 	}
 
 	#calendarsOf(account: string): Calendar[] {

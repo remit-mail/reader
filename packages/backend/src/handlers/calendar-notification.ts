@@ -2,7 +2,7 @@ import { NotFoundError } from "@remit/data-ports/errors";
 import { defaultErrorCode } from "../error.js";
 import { rawApiResponse } from "../response.js";
 import {
-	readReport,
+	readReports,
 	requestReportedCalendars,
 } from "../service/calendar-watch.js";
 import type { PublicOperationHandler } from "../types.js";
@@ -43,12 +43,9 @@ export const receiveCalendarNotification: PublicOperationHandler<
 			body: notification.answer,
 		});
 	}
-	const { signedTexts } = notification;
-	if (signedTexts.length === 0) return { statusCode: 204 };
-	const signIn = listed.client;
-	const reported = [...new Set(signedTexts)].flatMap(
-		(text) => (signIn && readReport(text, signIn)) ?? [],
-	);
+	const { reports } = notification;
+	if (reports.length === 0) return { statusCode: 204 };
+	const reported = listed.client ? readReports(reports, listed.client) : [];
 	if (reported.length === 0) {
 		return {
 			statusCode: 401,
