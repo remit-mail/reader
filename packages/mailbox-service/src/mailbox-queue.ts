@@ -53,9 +53,7 @@ export interface MailboxDeleteEvent extends FolderEvent {
 }
 
 export type MailboxManagementEvent =
-	| MailboxCreateEvent
-	| MailboxRenameEvent
-	| MailboxDeleteEvent;
+	MailboxCreateEvent | MailboxRenameEvent | MailboxDeleteEvent;
 
 export type EnqueueMailboxManagement = (
 	event: MailboxManagementEvent,

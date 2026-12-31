@@ -71,8 +71,7 @@ export interface CalendarValidationError {
  * every caller has to render it rather than crash on it.
  */
 export type CalendarResult<T> =
-	| { ok: true; value: T }
-	| { ok: false; error: CalendarValidationError };
+	{ ok: true; value: T } | { ok: false; error: CalendarValidationError };
 
 export const calendarFailure = <T>(
 	code: CalendarValidationCode,
