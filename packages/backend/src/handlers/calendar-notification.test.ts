@@ -83,9 +83,9 @@ before(async () => {
 			const texts = body ? JSON.parse(body) : [headers.get("x-signed-text")];
 			return {
 				kind: "Reports",
-				signedTexts: headers.has("x-began")
+				reports: headers.has("x-began")
 					? []
-					: texts.map((text: string | null) => text ?? ""),
+					: texts.map((text: string | null) => ({ signedText: text ?? "" })),
 			};
 		},
 	} as AccountProvider["calendar"];

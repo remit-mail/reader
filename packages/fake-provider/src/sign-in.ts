@@ -68,7 +68,7 @@ export abstract class SignIn<Answer extends SignInAnswer = SignInAnswer> {
 	}
 
 	/** What an access token gives, while it is good. */
-	grantOf(authorization = ""): Grant | undefined {
+	grantOf(authorization = ""): (Grant & { until: number }) | undefined {
 		const token = authorization.match(/^Bearer (.+)$/)?.[1] ?? "";
 		const grant = this.#accessTokens.get(token);
 		return grant && grant.until > this.now() ? grant : undefined;

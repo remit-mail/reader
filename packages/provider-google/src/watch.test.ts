@@ -26,17 +26,17 @@ const signedIn = async () => {
 };
 
 describe("asking for reports of changes", () => {
-	it("gives the end that Google gives, which can be sooner than asked", async () => {
+	it("lasts until three days before the end that Google gives, which can be sooner than asked", async () => {
 		const { google, watch } = await signedIn();
 		const daysOf = async (requestId: string) => {
 			const watched = await watch({ ...REQUEST, requestId });
 			assert.ok(watched);
-			return Math.round((watched.until - Date.now()) / 86_400_000);
+			return Math.round((watched.askAgainAt - Date.now()) / 86_400_000);
 		};
 
-		assert.equal(await daysOf("long"), 30);
+		assert.equal(await daysOf("long"), 27);
 		await google.limitReports(7 * 86_400);
-		assert.equal(await daysOf("short"), 7);
+		assert.equal(await daysOf("short"), 4);
 	});
 
 	it("gives nothing for a calendar without reports, and throws at any other refusal", async () => {
@@ -57,7 +57,10 @@ describe("a call from Google", () => {
 	const textsOf = (headers: Headers) => {
 		const query = new URLSearchParams();
 		const call = readNotification({ headers, query, body: "" });
-		return call.kind === "Reports" && call.signedTexts;
+		return (
+			call.kind === "Reports" &&
+			call.reports.map(({ signedText }) => signedText)
+		);
 	};
 	const called = (state: string, token?: string) =>
 		textsOf(

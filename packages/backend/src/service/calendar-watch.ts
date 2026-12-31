@@ -1,6 +1,9 @@
-import type { CalendarCollectionItem } from "@remit/data-ports";
 import { deriveCalendarWatchId } from "@remit/data-ports/id";
-import type { SignInClient, WatchRequest } from "@remit/mail-oauth-service";
+import type {
+	CalendarReport,
+	SignInClient,
+	WatchRequest,
+} from "@remit/mail-oauth-service";
 import { readSignedText, signText } from "../signed-text.js";
 import {
 	type CalendarSignIn,
@@ -17,6 +20,8 @@ interface Reported {
 	id: string;
 }
 
+type Report = Reported & Omit<CalendarReport, "signedText">;
+
 const LABEL = "calendar-report-signing";
 
 /**
@@ -29,7 +34,7 @@ export const signReport = (
 ): string => signText(LABEL, `${accountConfigId}.${id}`, clientSecret);
 
 /** What a report is about. Null when remit didn't sign the text. */
-export const readReport = (
+const readReport = (
 	signed: string,
 	{ clientSecret }: SignInClient,
 ): Reported | null => {
@@ -37,6 +42,23 @@ export const readReport = (
 	if (text === null) return null;
 	const [accountConfigId = "", id = ""] = text.split(".");
 	return { accountConfigId, id };
+};
+
+/**
+ * The reports whose text remit signed. Several about the same thing count as one,
+ * but a change and a warning are two: only the change needs a read.
+ */
+export const readReports = (
+	reports: readonly CalendarReport[],
+	client: SignInClient,
+): Report[] => {
+	const once = new Map(
+		reports.map((one) => [`${one.signedText} ${one.isEnding === true}`, one]),
+	);
+	return [...once.values()].flatMap(({ signedText, ...report }) => {
+		const reported = readReport(signedText, client);
+		return reported ? [{ ...reported, ...report }] : [];
+	});
 };
 
 /**
@@ -64,11 +86,12 @@ export const watchRequestFor = (
 
 /**
  * Queues a read of a calendar that changed, unless it is gone or off. A report
- * about an account starts what a refresh of that account starts.
+ * about an account starts what a refresh of that account starts. When a report
+ * only warns that they end, one job renews them and nothing is read.
  */
 export const requestReportedCalendars = async (
 	client: RemitClient<"calendar">,
-	{ accountConfigId, id }: Reported,
+	{ accountConfigId, id, watchId, isEnding }: Report,
 	requestedAt: number,
 ): Promise<void> => {
 	const calendars = (
@@ -83,8 +106,19 @@ export const requestReportedCalendars = async (
 	if (!account || !(await calendarSignInOf(account, client.providers))) return;
 	const { calendar: queue } = client.queues;
 	const ofAccount = { accountId, accountConfigId };
+	if (isEnding) {
+		const renewal = { ...ofAccount, requestedAt, watchId, onlyRenews: true };
+		await requestCalendarSync(queue, renewal);
+		return;
+	}
 	if (id === accountId) {
-		await requestAccountCalendars(queue, ofAccount, calendars, requestedAt);
+		await requestAccountCalendars(
+			queue,
+			ofAccount,
+			calendars,
+			requestedAt,
+			watchId,
+		);
 		return;
 	}
 	await requestCalendarSync(queue, { ...ofAccount, calendarId, requestedAt });

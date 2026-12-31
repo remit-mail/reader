@@ -857,8 +857,8 @@ describe("the reports of changes", () => {
 		const second = await calendar.watch(token, "", request("second"));
 
 		assert.ok(first && second);
-		const days = (second.until - Date.now()) / 86_400_000;
-		assert.ok(days > 6.9 && days < 7, String(days));
+		const hours = (second.askAgainAt - Date.now()) / 3_600_000;
+		assert.ok(hours > 1.9 && hours <= 2, String(hours));
 		assert.deepEqual(
 			bodies.flatMap(({ clientState }) => clientState ?? []),
 			["first", "second"],
@@ -875,10 +875,20 @@ describe("the reports of changes", () => {
 			});
 		assert.deepEqual(
 			read(JSON.stringify({ value: [{ clientState: "one" }, {}] })),
-			{ kind: "Reports", signedTexts: ["one", ""] },
+			{
+				kind: "Reports",
+				reports: ["one", ""].map((signedText) => ({
+					signedText,
+					watchId: undefined,
+					isEnding: false,
+				})),
+			},
 		);
 		for (const body of ["", "null", "<xml/>"]) {
-			assert.deepEqual(read(body), { kind: "Reports", signedTexts: [""] });
+			assert.deepEqual(read(body), {
+				kind: "Reports",
+				reports: [{ signedText: "" }],
+			});
 		}
 	});
 });

@@ -102,13 +102,13 @@ export interface AccountProvider {
 		/**
 		 * Asks the provider to call an address at every change in a calendar, or in
 		 * any of the account when `reportsCover` says so. Then `calendarId` is empty.
-		 * Null when it can't do that for this one.
+		 * It says itself when to ask again. Null when it can't do that for this one.
 		 */
 		watch(
 			token: string,
 			calendarId: string,
 			request: WatchRequest,
-		): Promise<{ until: number } | null>;
+		): Promise<{ askAgainAt: number } | null>;
 		/** What a call to that address is. Anybody can make one. */
 		readNotification(call: NotificationCall): Notification;
 		/** Whether invitations to this mailbox land in this calendar. */
@@ -140,10 +140,18 @@ export type Notification =
 	/** The provider checks who is at the address, and wants this text back. */
 	| { kind: "AddressCheck"; answer: string }
 	/**
-	 * The `signedText` of every report in the call, empty for one that has none. No
-	 * text at all when the call reports no change.
+	 * Every report in the call. None at all when it only says that they began.
 	 */
-	| { kind: "Reports"; signedTexts: string[] };
+	| { kind: "Reports"; reports: CalendarReport[] };
+
+export interface CalendarReport {
+	/** The one of the request, or empty for a report that has none. */
+	signedText: string;
+	/** What the provider calls the request behind it, when that can be renewed. */
+	watchId?: string;
+	/** Nothing changed: the reports stop soon, unless that request is renewed. */
+	isEnding?: boolean;
+}
 
 export interface WatchRequest {
 	/** The provider refuses a second request with an id that it knows. */
@@ -151,6 +159,11 @@ export interface WatchRequest {
 	address: string;
 	/** Comes back with every call. Whoever has it can start a read. */
 	signedText: string;
+	/**
+	 * The `watchId` of a report. Its signed text was still right, so that request
+	 * can go on as it is. When it is gone, the provider gets a new one.
+	 */
+	renews?: string;
 }
 
 export interface SignInRequest {
