@@ -31,8 +31,7 @@ export interface QuotedBlock {
  * out with both. The HTML is what the sender wrote; it is cleaned here.
  */
 export type QuotedSourceBody =
-	| { kind: "text"; content: string }
-	| { kind: "html"; content: string };
+	{ kind: "text"; content: string } | { kind: "html"; content: string };
 
 export interface QuotedAddress {
 	displayName?: string;

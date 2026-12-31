@@ -220,12 +220,7 @@ export interface CreateFilterInput {
 }
 
 export type OrganizeJobState =
-	| "Pending"
-	| "Running"
-	| "Complete"
-	| "Failed"
-	| "Stopping"
-	| "Stopped";
+	"Pending" | "Running" | "Complete" | "Failed" | "Stopping" | "Stopped";
 
 export interface OrganizeJob {
 	organizeJobId: string;

@@ -41,11 +41,11 @@
     "tsx": "*"
   },
   "dependencies": {
-    "@better-auth/core": "^1.7.27",
+    "@better-auth/core": "^1.7.32",
     "@remit/logger": ">=0.0.0",
-    "better-auth": "^1.7.27",
+    "better-auth": "^1.7.32",
     "drizzle-orm": "1.0.0-rc.5",
-    "jose": "^6.2.3",
+    "jose": "^6.3.1",
     "@remit/api-openapi-types": ">=0.0.0",
     "@remit/drizzle-service": ">=0.0.0"
   },

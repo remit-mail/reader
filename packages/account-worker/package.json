@@ -51,15 +51,15 @@
 		"@remit/sqs-client": ">=0.0.0",
 		"@remit/storage-service": ">=0.0.0",
 		"@remit/electrodb-entities": ">=0.0.0",
-		"@aws-sdk/client-sqs": "^3.1090.0",
+		"@aws-sdk/client-sqs": "^3.1197.0",
 		"drizzle-orm": "1.0.0-rc.5",
-		"electrodb": "^3.9.1",
+		"electrodb": "^3.9.3",
 		"expect-env": "^1.0.1",
-		"@types/aws-lambda": "^8.10.162"
+		"@types/aws-lambda": "^8.10.166"
 	},
 	"devDependencies": {
 		"@aws-sdk/core": "*",
-		"esbuild": "^0.28.1"
+		"esbuild": "^0.28.2"
 	},
 	"license": "MIT",
 	"publishConfig": {

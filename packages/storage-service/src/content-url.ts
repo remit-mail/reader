@@ -69,8 +69,7 @@ export const createContentSigner = (
 export type ContentSignatureFailure = SignedPathFailure;
 
 export type ContentSignatureResult =
-	| { valid: true }
-	| { valid: false; reason: ContentSignatureFailure };
+	{ valid: true } | { valid: false; reason: ContentSignatureFailure };
 
 /**
  * Verify a signed content request. Recomputes the HMAC over the requested path

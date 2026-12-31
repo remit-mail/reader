@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { inspect } from "node:util";
 import type { ConnectedApps } from "@remit/auth-service/connected-apps";
 import { logger } from "@remit/logger";
 import {
@@ -207,6 +208,16 @@ app.post("/image-proxy", imageProxyRoute(identify, publicFetch));
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
+
+// Express answers a refused body and logs the error. This sets what that line
+// says and leaves the answer alone.
+app.use((error: unknown, _req: Request, _res: Response, next: NextFunction) => {
+	if (error instanceof Error && "body" in error && "status" in error) {
+		const line = `Request body refused with status ${error.status}`;
+		Object.assign(error, { [inspect.custom]: () => line });
+	}
+	next(error);
+});
 
 app.get("/health", async (_req: Request, res: Response) => {
 	const relationalStoreReachable = await checkRelationalStore();

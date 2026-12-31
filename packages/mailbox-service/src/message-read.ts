@@ -144,9 +144,7 @@ export interface StoredPartsDeps {
 type NotStored = { state: "Pending" } | { state: "Broken" };
 
 export type StoredParts =
-	| { state: "Ready"; contents: Buffer[] }
-	| { state: "TooLarge" }
-	| NotStored;
+	{ state: "Ready"; contents: Buffer[] } | { state: "TooLarge" } | NotStored;
 
 /** What a caller wants of a stored part, passed on piece by piece. */
 export type PartFilter = (part: AsyncIterable<Buffer>) => AsyncIterable<Buffer>;

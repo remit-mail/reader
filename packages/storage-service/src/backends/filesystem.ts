@@ -49,6 +49,8 @@ const DIRECTORY_IN_USE = new Set(["ENOENT", "ENOTEMPTY", "EEXIST"]);
 const PARTIAL_DIRECTORY = ".partial";
 /** Longer than any write takes, also one of another process on this storage. */
 const ABANDONED_AFTER_MS = 60 * 60 * 1000;
+/** What this process is writing now. A clock that jumps ahead makes such a file look old. */
+const beingWritten = new Set<string>();
 
 const keepDirectoryInUse = (error: unknown): void => {
 	if (
@@ -99,6 +101,7 @@ export const createFilesystemStorageService = (
 	const removeAbandoned = async (): Promise<void> => {
 		for (const name of await readdir(partialRoot)) {
 			const path = join(partialRoot, name);
+			if (beingWritten.has(path)) continue;
 			const found = await stat(path).catch((error: unknown) => {
 				if (isStorageNotFoundError(error)) return null;
 				throw error;
@@ -120,11 +123,13 @@ export const createFilesystemStorageService = (
 		await mkdir(partialRoot, { recursive: true });
 		await removeAbandoned();
 		const partial = join(partialRoot, randomUUID());
+		beingWritten.add(partial);
 		try {
 			await write(partial);
 			await mkdir(dirname(fullPath), { recursive: true });
 			await rename(partial, fullPath);
 		} finally {
+			beingWritten.delete(partial);
 			await rm(partial, { force: true });
 		}
 	};

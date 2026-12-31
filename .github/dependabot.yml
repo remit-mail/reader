@@ -15,6 +15,56 @@ updates:
       - dependency-name: "@remit/domain-enums"
       - dependency-name: "@remit/drizzle-*-schema"
       - dependency-name: "@remit/electrodb-entities"
+      # Below, `update-types` holds back version updates only: a security update
+      # still comes.
+      #
+      # @remit/web-client decides these: it runs on one exact version, or accepts
+      # one major. They move when it does.
+      - dependency-name: "@tanstack/react-query"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "@tanstack/router-plugin"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "@vitejs/plugin-react"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "uuid"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "vite"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "vite-plugin-pwa"
+        update-types:
+          - version-update:semver-major
+      # better-auth runs on one exact version, and both have to be the same copy.
+      - dependency-name: "better-call"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # 2 accepts a setting that is there but empty. A server has to stop on one.
+      - dependency-name: "expect-env"
+        update-types:
+          - version-update:semver-major
+      # From 3.15.8 on it finds no address in some senders, and from 3.15.10 on it
+      # reads fewer headers of a malformed mail. address-headers.test.ts and
+      # classifier-request.test.ts say what has to be read.
+      - dependency-name: "mailparser"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # 12 reads several tags of a mail in another way, and html-scan.ts is
+      # written for how 10 reads them.
+      - dependency-name: "htmlparser2"
+        update-types:
+          - version-update:semver-major
     groups:
       minor-and-patch:
         update-types:
@@ -38,6 +88,18 @@ updates:
       interval: weekly
     commit-message:
       prefix: "chore(docker)"
+    # Held for now, because CI builds none of the images: Node 24, the Alpine that
+    # brings Node 24 along, and the emsdk that docker/hunspell/pin.env names too.
+    # Every build pulls the newest node:24 and alpine:3.23, with their fixes.
+    ignore:
+      - dependency-name: "library/node"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "library/alpine"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+      - dependency-name: "emscripten/emsdk"
     groups:
       docker:
         patterns:

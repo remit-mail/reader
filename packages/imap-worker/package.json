@@ -102,11 +102,11 @@
     "@remit/smtp-worker": "*",
     "@remit/storage-service": "*",
     "aws-sdk-client-mock": "*",
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.2"
   },
   "dependencies": {
     "@remit/logger": ">=0.0.0",
-    "@aws-sdk/client-s3": "^3.1055.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
     "@remit/config-transfer": ">=0.0.0",
     "@remit/data-ports": ">=0.0.0",
     "@remit/smtp-service": ">=0.0.0",
@@ -118,11 +118,11 @@
     "@remit/domain-enums": ">=0.0.0",
     "@remit/mail-oauth-service": ">=0.0.0",
     "@remit/secrets-service": ">=0.0.0",
-    "@aws-sdk/client-sqs": "^3.1090.0",
-    "@aws-sdk/client-ssm": "^3.1090.0",
+    "@aws-sdk/client-sqs": "^3.1197.0",
+    "@aws-sdk/client-ssm": "^3.1197.0",
     "expect-env": "^1.0.1",
     "p-map": "^2.1.0",
-    "@types/aws-lambda": "^8.10.162"
+    "@types/aws-lambda": "^8.10.166"
   },
   "license": "MIT",
   "publishConfig": {

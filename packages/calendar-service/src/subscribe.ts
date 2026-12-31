@@ -54,8 +54,7 @@ export interface CalendarFeedFailure {
 }
 
 export type CalendarFeedFetch =
-	| { ok: true; value: string }
-	| CalendarFeedFailure;
+	{ ok: true; value: string } | CalendarFeedFailure;
 
 export interface CalendarFeedResource {
 	readonly uid: string;
@@ -99,8 +98,7 @@ export type CalendarSubscriptionTarget = Pick<
 >;
 
 export type CalendarSubscriptionRefresh =
-	| { ok: true; value: CalendarFeedWrite }
-	| CalendarFeedFailure;
+	{ ok: true; value: CalendarFeedWrite } | CalendarFeedFailure;
 
 /**
  * The URL a subscription is fetched from. `webcal:` is what calendar products

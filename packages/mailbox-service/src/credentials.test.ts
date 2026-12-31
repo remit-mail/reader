@@ -18,8 +18,7 @@ import { MailConnectionError, type MailCredentials } from "./types.js";
 // ---------------------------------------------------------------------------
 
 type ImapAuth =
-	| { user: string; pass: string }
-	| { user: string; accessToken: string };
+	{ user: string; pass: string } | { user: string; accessToken: string };
 
 const buildImapAuth = (
 	user: string,

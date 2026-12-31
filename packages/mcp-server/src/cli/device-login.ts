@@ -40,8 +40,7 @@ const errorSchema = z.object({
 });
 
 type Step<T> =
-	| { ok: true; value: T }
-	| { ok: false; error: string; description: string };
+	{ ok: true; value: T } | { ok: false; error: string; description: string };
 
 const read = async <T>(
 	response: Response,

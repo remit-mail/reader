@@ -23,8 +23,7 @@ type Kind = (typeof SpamKind)[keyof typeof SpamKind];
  * to Junk, `Warn` leaves it where it arrived; both label it after `kind`.
  */
 export type SpamPlacement =
-	| { action: "None" }
-	| { action: "Warn" | "Junk"; label: Kind };
+	{ action: "None" } | { action: "Warn" | "Junk"; label: Kind };
 
 type Checked = Extract<MessageSpamVerdict, { state: "Checked" }>;
 
