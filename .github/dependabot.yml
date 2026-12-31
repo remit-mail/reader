@@ -1,12 +1,20 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directory: "/"
+    directories:
+      - "/"
+      - "/packages/e2e"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    # Generated into build/, which is not in git. A run that looks for them stops.
+    ignore:
+      - dependency-name: "@remit/api-*"
+      - dependency-name: "@remit/domain-enums"
+      - dependency-name: "@remit/drizzle-*-schema"
+      - dependency-name: "@remit/electrodb-entities"
     groups:
       minor-and-patch:
         update-types:
