@@ -1813,6 +1813,14 @@ describe("device authorization (RFC 8628)", () => {
 		assert.ok(result.ok, JSON.stringify(result));
 	});
 
+	it("stops when the code runs out and it only hears that it asks too much", async (t) => {
+		const { result, waitedMs } = await waitFor(t, "203.0.113.29", 60, () =>
+			Promise.resolve(new Response("Busy", { status: 429 })),
+		);
+		assert.equal(result.ok ? "issued" : result.error, "slow_down");
+		assert.ok(waitedMs >= 30 * 60_000 && waitedMs < 40 * 60_000);
+	});
+
 	it("tries twenty codes a minute for one address, and no right one after them", async (t) => {
 		const peer = "203.0.113.28";
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

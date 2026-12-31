@@ -139,6 +139,7 @@ export const deviceLogin = async (
 			`The code expires in ${Math.round(grant.expires_in / 60)} minutes.`,
 		);
 
+		const end = Date.now() + grant.expires_in * 1000;
 		let intervalSeconds = grant.interval;
 		for (;;) {
 			await io.sleep(intervalSeconds * 1000);
@@ -164,7 +165,9 @@ export const deviceLogin = async (
 				};
 			}
 			if (polled.error === "authorization_pending") continue;
-			if (polled.error === "slow_down") {
+			// The server ends the wait when the code runs out. Something in front of
+			// it can go on saying this.
+			if (polled.error === "slow_down" && Date.now() < end) {
 				intervalSeconds += SLOW_DOWN_STEP_SECONDS;
 				continue;
 			}

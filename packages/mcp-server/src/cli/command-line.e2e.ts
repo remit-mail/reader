@@ -385,7 +385,11 @@ it("stops when the person refuses", async () => {
 	assert.equal((await remit(["status"])).code, 1);
 });
 
-it("goes on waiting when the server says that it asks too much", async () => {
+/** Signs in at a server that says to the first questions that they are too many. */
+const loginWhileBusy = async (
+	busyFor: number,
+	expires_in: number,
+): Promise<Outcome & { asked: number }> => {
 	let asked = 0;
 	const busy = createHttpServer((request, response) => {
 		const here = `http://${request.headers.host}`;
@@ -407,13 +411,13 @@ it("goes on waiting when the server says that it asks too much", async () => {
 				user_code: "USER",
 				verification_uri: `${here}/device`,
 				verification_uri_complete: `${here}/device?user_code=USER`,
-				expires_in: 1800,
+				expires_in,
 				interval: 0,
 			},
 			"/token": { access_token: "made-up" },
 		};
 		if (request.url === "/token") asked += 1;
-		const isBusy = request.url === "/token" && asked === 1;
+		const isBusy = request.url === "/token" && asked <= busyFor;
 		response.writeHead(isBusy ? 429 : 200, {
 			"content-type": "application/json",
 		});
@@ -426,11 +430,23 @@ it("goes on waiting when the server says that it asks too much", async () => {
 	const port = await freePort();
 	await once(busy.listen(port), "listening");
 	const address = `http://localhost:${port}`;
-	const printed = await remit(["login", address, "--print"]);
+	const outcome = await remit(["login", address, "--print"]);
 	busy.close();
+	return { ...outcome, asked };
+};
+
+it("goes on waiting when the server says that it asks too much", async () => {
+	const printed = await loginWhileBusy(1, 1800);
 	assert.equal(printed.code, 0, printed.stderr);
 	assert.equal(printed.stdout, "made-up\n");
-	assert.equal(asked, 2);
+	assert.equal(printed.asked, 2);
+});
+
+it("stops when the code runs out and it only hears that it asks too much", async () => {
+	const stopped = await loginWhileBusy(Number.POSITIVE_INFINITY, 1);
+	assert.equal(stopped.code, 1);
+	assert.match(stopped.stderr, /The code ran out/);
+	assert.equal(stopped.asked, 2);
 });
 
 it("prints a token for a script, and keeps nothing", async () => {

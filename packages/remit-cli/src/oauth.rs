@@ -6,7 +6,7 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::error::Error;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -167,6 +167,7 @@ impl Door {
 
     /// The token, once a person approves the code.
     async fn approval(&self, client_id: &str, code: &Code) -> Result<String, String> {
+        let end = Instant::now() + Duration::from_secs(code.expires_in);
         let mut interval = code.interval;
         loop {
             tokio::time::sleep(Duration::from_secs(interval)).await;
@@ -182,8 +183,9 @@ impl Door {
             };
             match refusal.error.as_str() {
                 "authorization_pending" => {}
-                SLOW_DOWN_ERROR => interval += SLOW_DOWN,
-                "expired_token" => {
+                SLOW_DOWN_ERROR if Instant::now() < end => interval += SLOW_DOWN,
+                // Something in front of the server can go on asking for more time.
+                "expired_token" | SLOW_DOWN_ERROR => {
                     return Err(
                         "The code ran out before somebody approved it. Run the same command again \
                          for a new one."
