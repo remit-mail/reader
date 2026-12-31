@@ -713,14 +713,14 @@ export class DrizzleThreadMessageRepository
 			return count;
 		}
 		if (query.mailboxIds?.length === 0) return 0;
-		const { db, documents } = this.search.withMail;
+		const { db } = this.search;
 		// CROSS JOIN keeps the matches first, as in `matchedRows`.
 		const matched = (
 			unit === "threads"
 				? db.selectDistinct({ id: threadMessageTable.threadId })
 				: db.select({ id: threadMessageTable.threadMessageId })
 		)
-			.from(documents)
+			.from(threadMessageSearchTable)
 			.crossJoin(threadMessageTable)
 			.where(
 				and(
