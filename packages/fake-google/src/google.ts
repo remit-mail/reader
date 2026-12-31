@@ -1,16 +1,23 @@
 import { randomInt } from "node:crypto";
-import { setTimeout as wait } from "node:timers/promises";
+import {
+	type Answer,
+	type Client,
+	type HttpRequest,
+	Mail,
+	type ProviderError,
+	StandIn,
+} from "@remit/fake-provider";
 import { Calendar, pageSize } from "./calendar.js";
-import { ApiError, notCovered } from "./errors.js";
-import { Mail } from "./mail.js";
+import { ApiError, notCovered, SignInError } from "./errors.js";
+import { GMAIL } from "./gmail.js";
 import { Reports } from "./reports.js";
-import { type Client, SignIn } from "./sign-in.js";
+import { SignIn } from "./sign-in.js";
 import type {
 	Controls,
-	Failure,
 	GuestMessage,
 	MailStore,
 	Place,
+	SignInAnswer,
 } from "./types.js";
 
 const SCOPE = "https://www.googleapis.com/auth/calendar";
@@ -28,35 +35,24 @@ const READ_SCOPES = [
 ];
 const API = "/calendar/v3";
 
-export interface ApiRequest {
-	method: string;
-	path: string;
-	query: URLSearchParams;
-	authorization?: string;
-	ifMatch?: string;
-	body: Record<string, unknown>;
-}
+const TOKEN = "/token";
 
-/** Everything the stand-in knows. It lives in memory and ends with the process. */
-export class Google {
+export class Google extends StandIn<SignInAnswer> {
 	readonly signIn: SignIn;
 	readonly mail: Mail;
 	readonly reports: Reports;
-	readonly failures: Failure[] = [];
-	#waitMs = 0;
-	#goOn = Promise.withResolvers<void>();
 	readonly #calendars = new Map<string, Calendar[]>();
 	readonly #messages: GuestMessage[] = [];
-	#ahead = 0;
 
 	constructor(client: Client, mailStore?: MailStore) {
-		const now = () => Date.now() + this.#ahead;
-		this.signIn = new SignIn(client, now);
-		this.mail = new Mail(this.signIn, mailStore);
-		this.reports = new Reports(now);
+		super();
+		this.signIn = new SignIn(client, this.now);
+		this.mail = new Mail(this.signIn, GMAIL, mailStore);
+		this.reports = new Reports(this.now);
 	}
 
-	readonly controls: Omit<Controls, "requests"> = {
+	readonly controls: Controls = {
+		...this.sharedControls,
 		addAccount: ({ email, id, timeZone }) => {
 			this.signIn.addAccount(
 				email,
@@ -68,7 +64,7 @@ export class Google {
 		addCalendar: (account, entry) => {
 			this.#calendarsOf(account).push(
 				new Calendar(withoutUndefined(entry), {
-					now: this.signIn.now,
+					now: this.now,
 					isAtGoogle: (email) => this.signIn.hasAccount(email),
 					messages: this.#messages,
 					changed: (calendar) => this.reports.changed(calendar),
@@ -82,39 +78,19 @@ export class Google {
 				1,
 			);
 		},
-		nextSignIn: (answer) => this.signIn.answerNext(answer),
 		accessToken: (account) =>
 			this.signIn.accessTokenOf(account, [
 				`${SCOPE}.calendarlist.readonly`,
 				`${SCOPE}.events`,
 			]),
-		endSignIn: (account) => this.signIn.end(account),
 		addEvent: (place, event, { hidden } = {}) =>
 			this.#at(place).add(event, hidden),
 		changeEvent: (place, eventId, patch) =>
 			this.#at(place).patch(eventId, patch),
 		deleteEvent: (place, eventId) => this.#at(place).delete(eventId),
 		expireCursors: (place) => this.#at(place).expireCursors(),
-		mailServers: () => this.mail.addresses(),
-		refuseNextLogin: (server) => {
-			this.mail.refusals.push(server);
-		},
-		sentMails: () => this.mail.sent,
-		failNext: (failure) => {
-			for (let left = failure.times ?? 1; left > 0; left -= 1) {
-				this.failures.push(failure);
-			}
-		},
-		slowDown: (milliseconds) => {
-			this.#waitMs = milliseconds;
-			this.#goOn.resolve();
-			this.#goOn = Promise.withResolvers();
-		},
-		passTime: (seconds) => {
-			this.#ahead += seconds * 1000;
-		},
 		routeReports: (origin, to) => {
-			this.reports.routes.set(new URL(origin).origin, to);
+			this.reports.calls.route(origin, to);
 		},
 		loseNextReport: (times = 1) => {
 			this.reports.toLose += times;
@@ -126,28 +102,38 @@ export class Google {
 		reports: () => this.reports.sent,
 	};
 
-	/** Waits as long as a test asked for. */
-	async takeTime(): Promise<void> {
-		if (this.#waitMs === 0) return;
-		await Promise.race([
-			wait(this.#waitMs, undefined, { ref: false }),
-			this.#goOn.promise,
-		]);
+	answer(request: HttpRequest): Answer {
+		const { method, path, query, body } = request;
+		if (method === "GET" && path === "/o/oauth2/v2/auth") {
+			return { status: 302, location: this.signIn.authorize(query) };
+		}
+		if (method === "POST" && path === TOKEN) {
+			const tokens = this.signIn.token(new URLSearchParams(body));
+			return { status: 200, body: tokens };
+		}
+		const result = this.#calendarApi(request);
+		return { status: result ? 200 : 204, body: result };
 	}
 
-	/** The failure a test asked for this request, which is then used up. */
-	failureOf(method: string, path: string): Failure["with"] | undefined {
-		const index = this.failures.findIndex(
-			(failure) =>
-				(failure.method ?? method) === method &&
-				path.includes(failure.path ?? ""),
-		);
-		return index < 0 ? undefined : this.failures.splice(index, 1)[0]?.with;
+	refusal(path: string, status: number, reason: string): ProviderError {
+		const Refusal = path === TOKEN ? SignInError : ApiError;
+		return new Refusal(status, reason, reason);
+	}
+
+	override close(): void {
+		this.reports.calls.close();
+		super.close();
 	}
 
 	/** The Calendar API. Undefined is an answer without a body. */
-	answer(request: ApiRequest): object | undefined {
-		const { method, path, query, authorization, ifMatch, body } = request;
+	#calendarApi({
+		method,
+		path,
+		query,
+		headers: { authorization, "if-match": ifMatch },
+		body: text,
+	}: HttpRequest): object | undefined {
+		const body = text === "" ? {} : JSON.parse(text);
 		if (!path.startsWith(`${API}/`)) throw notCovered(path);
 		const [collection, ...rest] = path
 			.slice(API.length + 1)

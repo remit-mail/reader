@@ -19,7 +19,7 @@ namespace RemitImap;
   rule.
   """)
 model OrganizeInput {
-  @doc("Where to go on: the `nextPosition` of a finished job. Send the rest of the input as that job had it. With a `filterId`, leave out `literalClauses`, `actionLabelId` and `actionMailboxId`.")
+  @doc("Which mail this is about, from a preview of the same input. To preview the next page, send the `nextPosition` of the page before. To change exactly the mail that was counted, start the job with the `startPosition` of the first page: mail that arrived after the count is left alone. Without it, it is about the mail that is there now. It does not go with a `filterId`.")
   startPosition?: string;
 
   @doc("Run this saved filter over the mail that is in the inbox now. The clauses, the label and the folder are then those of the filter, and the ones you send are ignored. A message that another active filter moves first is not moved.")
@@ -31,10 +31,10 @@ model OrganizeInput {
   @doc("What a mail has to match: a list with a `field` and a `value` each. The `field` is `From`, `Subject`, `ListId` for a mailing list, or `FromDomain` for the domain of the sender. `HasWords` is refused (400).")
   literalClauses: FilterClause[] = #[];
 
-  @doc("The label to put on every message that matches. `None` puts on none.")
+  @doc("The label to put on every message that matches. `\\Seen` marks them as read instead. `None` puts on none.")
   actionLabelId: string = "None";
 
-  @doc("The folder to move every message that matches to. `None` moves nothing.")
+  @doc("The folder to move every message that matches to. `\\Trash` is the Trash folder of the account. `None` moves nothing.")
   actionMailboxId: string = "None";
 }
 
@@ -97,7 +97,7 @@ model OrganizeJobRequest {
   @visibility(Lifecycle.Read)
   rule: FilterRule = #{ version: 0 };
 
-  @doc("Snapshot of the additive label action, or `\"None\"`")
+  @doc("Snapshot of the additive label action, `\"\\Seen\"` to mark as read, or `\"None\"`")
   @visibility(Lifecycle.Read)
   actionLabelId: string = "None";
 
@@ -117,7 +117,7 @@ model OrganizeJobRequest {
   @visibility(Lifecycle.Read)
   sentBefore: string = "None";
 
-  @doc("Number of messages matched by the predicate, set when the pass completes")
+  @doc("Number of messages matched so far")
   @visibility(Lifecycle.Read)
   matchedCount: int32 = 0;
 
@@ -125,15 +125,15 @@ model OrganizeJobRequest {
   @visibility(Lifecycle.Read)
   appliedCount: int32 = 0;
 
-  @doc("Where in the selection this job starts: the store position the job it continues stopped at, or empty to start at the newest message.")
+  @doc("Which mail the job is about, as the preview gave it: the account, the moment of the count and where to start. Empty for a job over one source folder or of a saved filter.")
   @visibility(Lifecycle.Read)
   startPosition: string = "";
 
-  @doc("Where in the selection the next job continues, or empty when no message after this batch still matches.")
+  @doc("Where the page that runs or waits now starts, or empty for the first page and once the job has ended.")
   @visibility(Lifecycle.Read)
   nextPosition: string = "";
 
-  @doc("Number of messages after this batch that still match the selection, set when the pass completes. A job is capped, so a selection larger than the cap continues in a new job started at this job's nextPosition. Exact for a folder sweep; an upper bound for a rule, whose remaining rows are still refined by the rule.")
+  @doc("Always 0. A job goes on to the end of its selection.")
   @visibility(Lifecycle.Read)
   remainingCount: int32 = 0;
 
@@ -192,18 +192,22 @@ model OrganizeJobResponse is PickProperties<
   | "matchedCount"
   | "appliedCount"
   | "failedCount"
-  | "remainingCount"
-  | "nextPosition"
   | "errorMessage"
   | "createdAt"
   | "updatedAt"
 >;
 
-@doc("Response body for POST /accounts/{accountId}/organize/preview — the messages the same matcher would apply the action to, without applying it. Bounded server-side.")
+@doc("One page of the messages that the same input would change, newest first.")
 model OrganizePreviewResponse {
-  @doc("Number of messages the predicate matched within the bounded pass")
+  @doc("Number of messages on this page. Add up the pages for the number of all of them.")
   matchedCount: int32;
 
-  @doc("Ids of the matching messages, bounded to the same cap the apply pass uses")
+  @doc("Ids of the messages on this page")
   messageIds: string[];
+
+  @doc("The `startPosition` to start the job with, so that it changes exactly the mail that was counted")
+  startPosition: string;
+
+  @doc("The `startPosition` that previews the next page, or empty on the last one")
+  nextPosition: string;
 }

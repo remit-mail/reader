@@ -8,7 +8,7 @@ import {
 	type UpdateOrganizeJobRequestInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -49,6 +49,18 @@ function rowToItem(
 		updatedAt: row.updatedAt,
 	};
 }
+
+const GOES_ON = ["Pending", "Running"] as const;
+
+/** A person can stop a job while its worker writes, so the row itself decides. */
+const stateAfter = (state: OrganizeJobRequestItem["state"] | undefined) => {
+	if (state === undefined) return {};
+	return state === "Pending" || state === "Running"
+		? {
+				state: sql`CASE WHEN ${organizeJobRequestTable.state} IN ('Stopping', 'Stopped') THEN 'Stopped' ELSE ${state} END`,
+			}
+		: { state };
+};
 
 export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 	/** `app` holds the account config, whose removal a new job looks at. */
@@ -107,6 +119,22 @@ export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 		return rowToItem(row);
 	}
 
+	async stop(organizeJobId: string): Promise<OrganizeJobRequestItem> {
+		await this.db
+			.update(organizeJobRequestTable)
+			.set({
+				state: sql`CASE WHEN ${organizeJobRequestTable.state} = 'Running' THEN 'Stopping' ELSE 'Stopped' END`,
+				updatedAt: Date.now(),
+			})
+			.where(
+				and(
+					eq(organizeJobRequestTable.organizeJobId, organizeJobId),
+					inArray(organizeJobRequestTable.state, GOES_ON),
+				),
+			);
+		return this.get(organizeJobId);
+	}
+
 	async update(
 		organizeJobId: string,
 		input: UpdateOrganizeJobRequestInput,
@@ -115,7 +143,6 @@ export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 		const updates: Partial<typeof organizeJobRequestTable.$inferInsert> = {
 			updatedAt: now,
 		};
-		if (input.state !== undefined) updates.state = input.state;
 		if (input.matchedCount !== undefined)
 			updates.matchedCount = input.matchedCount;
 		if (input.appliedCount !== undefined)
@@ -126,12 +153,10 @@ export class OrganizeJobRequestRepo implements IOrganizeJobRequestRepository {
 			updates.errorMessage = input.errorMessage;
 		if (input.nextPosition !== undefined)
 			updates.nextPosition = input.nextPosition;
-		if (input.remainingCount !== undefined)
-			updates.remainingCount = input.remainingCount;
 
 		const [row] = await this.db
 			.update(organizeJobRequestTable)
-			.set(updates)
+			.set({ ...updates, ...stateAfter(input.state) })
 			.where(eq(organizeJobRequestTable.organizeJobId, organizeJobId))
 			.returning();
 		if (!row)

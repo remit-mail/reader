@@ -277,6 +277,25 @@ describe("a person who signs in with Google", () => {
 		});
 	});
 
+	for (const isHere of [false, true]) {
+		it(`gets no mail when the IMAP server refuses them, ${isHere ? "and keeps their calendar" : "and no account"}`, async () => {
+			const { email } = await person();
+			await google.refuseNextLogin("imap");
+			// Only a calendar needs no login there.
+			if (isHere) await signIn({ email });
+			const before = await accounts();
+			assert.equal(before.length, isHere ? 1 : 0);
+
+			const back = await signIn({ services: [Mail, Calendar], email });
+
+			assert.deepEqual(back, {
+				provider: "google",
+				oauthError: "mail_login_failed",
+			});
+			assert.deepEqual(await accounts(), before);
+		});
+	}
+
 	it("gets the first read of their calendars, also when it can't be queued", async () => {
 		const { email } = await person();
 		await signIn({ email });
@@ -296,6 +315,7 @@ describe("a person who signs in with Google", () => {
 					accountConfigId,
 					accountId,
 					remoteCalendarId: "team@example.com",
+					remoteAddress: "team@example.com",
 					displayName: "Team",
 					color: CalendarColor.Cal1,
 					timezone: "Europe/Amsterdam",
@@ -854,6 +874,7 @@ describe("disconnecting", () => {
 					accountConfigId,
 					accountId,
 					remoteCalendarId: email,
+					remoteAddress: email,
 					displayName: "Harbour",
 					color: CalendarColor.Cal2,
 					timezone: "Europe/Amsterdam",

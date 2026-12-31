@@ -61,6 +61,12 @@ export interface AccountProvider {
 		 * for that copy, and stores none of its own.
 		 */
 		savesSentCopy: boolean;
+		/**
+		 * For a server that writes the copy anew: the header with the Message-ID that
+		 * remit gave, when the copy has another one. Without it only a copy with the
+		 * same content counts.
+		 */
+		sentCopyIdHeader?: string;
 	};
 	/**
 	 * Speaks iCalendar, so the core never sees the provider's own format. Each call
@@ -91,20 +97,22 @@ export interface AccountProvider {
 		 * then Remit asks once more at once, with `sentBefore`.
 		 */
 		save(token: string, change: RemoteSave): Promise<RemoteSaveResult>;
+		/** What one request for reports covers. */
+		reportsCover: "Calendar" | "Account";
 		/**
-		 * Asks the provider to call an address at every change in a calendar. Null
-		 * when it can't do that for this one.
+		 * Asks the provider to call an address at every change in a calendar, or in
+		 * any of the account when `reportsCover` says so. Then `calendarId` is empty.
+		 * Null when it can't do that for this one.
 		 */
 		watch(
 			token: string,
 			calendarId: string,
 			request: WatchRequest,
 		): Promise<{ until: number } | null>;
-		/**
-		 * The `signedText` that came with such a call, empty when it has none. Null
-		 * when the call reports no change.
-		 */
-		readNotification(headers: Headers): string | null;
+		/** What a call to that address is. Anybody can make one. */
+		readNotification(call: NotificationCall): Notification;
+		/** Whether invitations to this mailbox land in this calendar. */
+		takesInvitations(calendarId: string, email: string): boolean;
 	};
 }
 
@@ -116,9 +124,26 @@ export interface ProviderLook {
 	description: string;
 	/** What a person meets at the provider, in order. */
 	pages: string[];
+	/** What a person can do when they signed in, and its IMAP server refused them. */
+	mailHelp?: string;
 	/** Where a person takes remit off the provider's list. */
 	connectedAppsUrl?: string;
 }
+
+export interface NotificationCall {
+	headers: Headers;
+	query: URLSearchParams;
+	body: string;
+}
+
+export type Notification =
+	/** The provider checks who is at the address, and wants this text back. */
+	| { kind: "AddressCheck"; answer: string }
+	/**
+	 * The `signedText` of every report in the call, empty for one that has none. No
+	 * text at all when the call reports no change.
+	 */
+	| { kind: "Reports"; signedTexts: string[] };
 
 export interface WatchRequest {
 	/** The provider refuses a second request with an id that it knows. */
@@ -138,13 +163,15 @@ export interface SignInRequest {
 
 /** What the person gave, which can be less than what was asked. */
 export interface SignInGrant {
-	/** The provider's own id of the account, for `Account.providerAccountId`. Empty when it gives none. */
+	/** The provider's own id of the account, for `Account.providerAccountId`. */
 	providerAccountId: string;
 	email: string;
 	/** Absent when the provider sent none. */
 	refreshToken?: string;
 	/** For `Account.grantedScopes`. */
 	grantedScopes: string[];
+	/** Where this person's mail goes out, when it isn't at `mail.smtp`. */
+	smtp?: ServerAddress;
 }
 
 export interface AccessToken {
@@ -167,6 +194,8 @@ export interface ServerAddress {
 export interface RemoteCalendar {
 	/** The provider's own id, for `CalendarCollection.remoteCalendarId`. */
 	calendarId: string;
+	/** For `CalendarCollection.remoteAddress`. */
+	address: string;
 	name: string;
 	/** As `#rrggbb`. Empty when the provider has none. */
 	color: string;

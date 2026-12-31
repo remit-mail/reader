@@ -14,7 +14,7 @@ export const PROVIDERS_GROUP = "providers";
 export const GROUPS = [SHARED_GROUP, PROVIDERS_GROUP, ...SOLO_SUITES];
 
 const isOfProvider = ({ name }) =>
-	name.startsWith("provider-") || name === "fake-google";
+	name.startsWith("provider-") || name.startsWith("fake-");
 
 // No group is every suite, which is what a developer's `npm run test:ci` runs.
 export function selectGroup(suites, group) {

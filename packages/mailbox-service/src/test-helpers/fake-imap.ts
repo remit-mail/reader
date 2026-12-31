@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import { domainToASCII } from "node:url";
 import { simpleParser } from "mailparser";
+import { isNoSelect } from "../attribute-mapper.js";
 import { extractListId } from "../filters/list-id.js";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
@@ -18,6 +19,7 @@ import type {
 	ImapMailboxStatus,
 	ImapMessage,
 	ImapNamespaces,
+	ImapStatusReply,
 	MailboxStatusRead,
 	UidSet,
 } from "../types.js";
@@ -163,6 +165,8 @@ export class FakeImapServer {
 	/** Folders the server holds but leaves out of LIST, as a folder without lookup rights is. */
 	readonly hiddenFromList = new Set<string>();
 	condstore = true;
+	/** Whether one LIST can also answer the STATUS of the folders (RFC 5819). */
+	listStatus = false;
 	/** The time zone in which this server counts its days, in hours from UTC. */
 	zoneHours = 0;
 	uidplus = true;
@@ -467,6 +471,10 @@ export class FakeImapConnection implements IImapConnection {
 
 	search = async (criteria: unknown[]): Promise<number[]> => {
 		this.server.run("SEARCH", `${this.selected} ${JSON.stringify(criteria)}`);
+		return this.find(criteria);
+	};
+
+	private find = (criteria: unknown[]): number[] => {
 		const folder = this.open();
 		const undeleted = criteria.length > 1 && criteria[0] === "UNDELETED";
 		const rest = undeleted ? criteria.slice(1) : criteria;
@@ -474,6 +482,17 @@ export class FakeImapConnection implements IImapConnection {
 			(uid) => !undeleted || !folder.messages.get(uid)?.flags.has("\\Deleted"),
 		);
 		const [first] = rest;
+		if (first === "UNSEEN" || first === "FLAGGED") {
+			const marked = all.filter((uid) => {
+				const flags = folder.messages.get(uid)?.flags;
+				return first === "UNSEEN"
+					? !flags?.has("\\Seen")
+					: flags?.has("\\Flagged");
+			});
+			if (rest.length === 1) return marked;
+			const others = new Set(this.find(rest.slice(1)));
+			return marked.filter((uid) => others.has(uid));
+		}
 		if (rest.length === 1 && first === "ALL") return all;
 		if (
 			rest.length === 1 &&
@@ -635,6 +654,16 @@ export class FakeImapConnection implements IImapConnection {
 			changes.push({ uid, modseq: stored.modseq.toString() });
 		}
 		return { changes, complete };
+	};
+
+	fetchFlags = async (uids: number[]) => {
+		this.server.run("FETCH", `${this.selected} ${this.uidList(uids)} FLAGS`);
+		if (uids.includes(0)) throw new Error("BAD Invalid UID set");
+		const { messages } = this.open();
+		return uids.flatMap((uid) => {
+			const stored = messages.get(uid);
+			return stored ? [{ uid, flags: [...stored.flags] }] : [];
+		});
 	};
 
 	fetchEnvelopeSnapshots = async (
@@ -834,22 +863,39 @@ export class FakeImapConnection implements IImapConnection {
 				code: "NotFound",
 			});
 		}
-		const folder = this.server.folder(path);
 		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
+		return { outcome: "Read", status: this.statusOf(path) };
+	};
+
+	readListedStatuses = async (): Promise<Map<string, ImapStatusReply>> => {
+		if (!this.server.listStatus) return new Map();
+		this.server.run("LIST", "STATUS");
+		return new Map(
+			this.server
+				.paths()
+				.filter(
+					(path) =>
+						path !== this.selected &&
+						!this.server.hiddenFromList.has(path) &&
+						!this.server.refusesStatus.has(path) &&
+						!isNoSelect(this.server.folder(path).attributes),
+				)
+				.map((path) => [path, this.statusOf(path)]),
+		);
+	};
+
+	private statusOf = (path: string): ImapStatusReply => {
+		const folder = this.server.folder(path);
 		const messages = [...folder.messages.values()];
 		return {
-			outcome: "Read",
-			status: {
-				messages: messages.length,
-				recent: 0,
-				unseen: messages.filter((message) => !message.flags.has("\\Seen"))
-					.length,
-				uidNext: folder.uidNext,
-				uidValidity: folder.uidValidity,
-				highestModseq: this.server.condstore
-					? folder.highestModseq.toString()
-					: "0",
-			},
+			messages: messages.length,
+			recent: 0,
+			unseen: messages.filter((message) => !message.flags.has("\\Seen")).length,
+			uidNext: folder.uidNext,
+			uidValidity: folder.uidValidity,
+			highestModseq: this.server.condstore
+				? folder.highestModseq.toString()
+				: "0",
 		};
 	};
 

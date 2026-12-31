@@ -148,6 +148,7 @@ describe("requestCalendarRefresh", () => {
 							accountConfigId,
 							accountId,
 							remoteCalendarId: `${name}@example.com`,
+							remoteAddress: `${name}@example.com`,
 							displayName: name,
 							color: "Cal1",
 							timezone: "Europe/Amsterdam",

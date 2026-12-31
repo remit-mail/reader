@@ -15,7 +15,11 @@ import {
 } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
 import { BodySyncQueueService } from "./body-sync-queue.js";
-import { readStoredParts, resolveBodyReadMiss } from "./message-read.js";
+import {
+	readPartAtHand,
+	readStoredParts,
+	resolveBodyReadMiss,
+} from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
@@ -377,6 +381,16 @@ describe("the stored parts of a message", () => {
 		assert.equal(await storedText(messageId, "2"), "in notes.txt");
 	});
 
+	const atHand = async (messageId: string) =>
+		readPartAtHand(storage, {
+			accountConfigId: account.accountConfigId,
+			accountId: account.accountId,
+			messageId,
+			bodyParts: await store.envelope.listBodyParts(messageId),
+			partPath: "1",
+			maxBytes: 100,
+		});
+
 	it("are put right from the stored mail when the parts were stored wrong", async () => {
 		const messageId = await withTextFile();
 		for (const [partPath, content] of [
@@ -393,7 +407,12 @@ describe("the stored parts of a message", () => {
 			});
 		}
 
+		assert.equal(await atHand(messageId), undefined);
 		assert.equal(await textOf(messageId), "hello");
+		assert.deepEqual(await atHand(messageId), {
+			state: "Ready",
+			contents: [Buffer.from("hello")],
+		});
 		assert.equal(await storedText(messageId, "2"), "in notes.txt");
 		assert.equal(
 			await partExists(messageId, MATERIALIZED_SENTINEL_V4_PART_PATH),

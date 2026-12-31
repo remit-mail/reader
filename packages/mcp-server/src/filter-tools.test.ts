@@ -403,6 +403,27 @@ describe("update_filter", () => {
 	});
 });
 
+describe("stop_organize_job", () => {
+	it("stops the caller's job", async () => {
+		const { organizeJobId } = await callToolJson<FilterOutcome>(
+			"create_filter",
+			receiptsRule(receipts.mailboxId),
+		);
+		assert.ok(organizeJobId);
+
+		const job = await callToolJson<Record<string, unknown>>(
+			"stop_organize_job",
+			{ organizeJobId },
+		);
+
+		assert.equal(job.state, "Stopped");
+		assert.equal(
+			(await store.organizeJobRequest.get(organizeJobId)).state,
+			"Stopped",
+		);
+	});
+});
+
 describe("get_organize_job", () => {
 	it("reads the state and counts of the caller's job", async () => {
 		const { organizeJobId } = await callToolJson<FilterOutcome>(
@@ -450,10 +471,12 @@ describe("get_organize_job", () => {
 		});
 
 		for (const organizeJobId of [theirJob.organizeJobId, "no-such-job"]) {
-			assert.match(
-				await refusalOf("get_organize_job", { organizeJobId }),
-				/Organize job not found/,
-			);
+			for (const tool of ["get_organize_job", "stop_organize_job"]) {
+				assert.match(
+					await refusalOf(tool, { organizeJobId }),
+					/Organize job not found/,
+				);
+			}
 		}
 	});
 });

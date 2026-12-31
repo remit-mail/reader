@@ -17,7 +17,7 @@
  * does not.
  */
 import { test } from "@playwright/test";
-import { databaseDir, googleOrigin } from "./env.js";
+import { databaseDir, googleOrigin, microsoftOrigin } from "./env.js";
 
 export const stack: "image" | "dev" =
 	process.env.E2E_STACK === "dev" ? "dev" : "image";
@@ -48,6 +48,14 @@ export const googleOnly = (reason: string): void => {
 	test.skip(
 		googleOrigin === undefined,
 		`needs the stand-in for Google: ${reason}`,
+	);
+};
+
+/** The same for the stand-in for Microsoft. */
+export const microsoftOnly = (reason: string): void => {
+	test.skip(
+		microsoftOrigin === undefined,
+		`needs the stand-in for Microsoft: ${reason}`,
 	);
 };
 

@@ -243,6 +243,9 @@ describe("one way to move a mail", () => {
 		const s = await setup();
 		const m = await s.w.message(s.inbox);
 		await s.move(m, s.archive);
+		s.w.imap.justBefore.set("MOVE INBOX 1 Archive", () => {
+			s.w.imap.drops += 1;
+		});
 		s.w.imap.failNext.MOVE = new RefusedForNowError("LIMIT");
 		await s.settle();
 		assert.equal(await s.place(m), "INBOX/1 listed in INBOX");
@@ -623,6 +626,7 @@ describe("a change whose job was lost", () => {
 		await check(Date.now() + LOST_AFTER_MILLIS);
 		assert.equal(await s.place(erased), "Trash/1 listed in Trash");
 		assert.ok(await s.w.undoneAt());
+		assert.equal(await s.w.isRefused(), true);
 		assert.equal(await s.notMade(moved), "move");
 	});
 

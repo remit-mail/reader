@@ -68,6 +68,7 @@ const throughLambda = async (request: Sent): Promise<Answer> => {
 		sessionPerson: async () => null,
 		client: async () => client,
 		connectedApps: async () => null,
+		deleteSignIn: null,
 	});
 	const result: APIGatewayProxyResult = await viaLambda(
 		{
@@ -107,6 +108,7 @@ const throughFetch = async (request: Sent): Promise<Answer> => {
 		identity: async () => (request.signedIn ? USER : { kind: "anonymous" }),
 		operator: async () => true,
 		connectedApps: async () => null,
+		deleteSignIn: null,
 	};
 	const response = await served.handleFetch(
 		new Request(url, {

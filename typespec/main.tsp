@@ -42,14 +42,15 @@ namespace RemitApi {
 
   @route("/me")
   namespace MeOperations {
-    @doc("Request full erasure of the current user's account and all associated data. Calendar changes that have not reached the provider are erased with it, and nothing changes at the provider. Asking again while the erasure runs is fine.")
+    @doc("Request full erasure of the current user's account and all associated data. Calendar changes that have not reached the provider are erased with it, and nothing changes at the provider. The sign-in is deleted in the request, and the rest is erased after it. A request that failed can be sent again.")
     @extension("x-remit-scope", "account")
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
     @delete
     op deleteMe(@body body: DeleteMeInput):
       | DeleteAccountConfigResponse
       | ValidationError
-      | UnauthorizedError;
+      | UnauthorizedError
+      | ForbiddenError;
 
     @doc("List senders you often have mail with who aren't VIP yet, at most 10. The ones with the most mail and answers come first (`replyCount` + `inboundCount`), and then the ones who wrote last (`lastInboundAt`).")
     @extension("x-remit-scope", "mail:read")
@@ -642,7 +643,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize")
   namespace OrganizeOperations {
-    @doc("Move or label every message that matches, once, at most 500 in one call. It makes no filter, so new mail is left alone. It answers at once with an `organizeJobId`, and does the work after that. The status of the job (`getOrganizeJob`) gives its `state` and its counts, how many messages are left in `remainingCount`, and the `nextPosition` to go on from in a next call.")
+    @doc("Move, label or mark as read every message of the account that matches, once. It makes no filter, so new mail is left alone. It answers at once with an `organizeJobId`, and does the work after that. The status of the job (`getOrganizeJob`) gives its `state` and its counts. A job that fails says why and stops there. What was done stays done.")
     @extension("x-remit-scope", "mail:rules")
     @extension("x-remit-tool", "apply_filter")
     @commandName("organize start")
@@ -655,7 +656,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("List the messages that the same input would move or label, and change nothing. It lists at most 500, and always starts at the first match, also with a `startPosition`. A saved filter can't be previewed: with a `filterId` it is refused (400).")
+    @doc("List the messages that the same input would change, and change nothing. It answers in pages of at most 500, and `nextPosition` gives the next one. A message that is in the folder already is left out. A saved filter can't be previewed: with a `filterId` it is refused (400).")
     @extension("x-remit-scope", "mail:read")
     @commandName("organize preview")
     @toolEffect(ToolEffect.Read)
@@ -670,11 +671,22 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize/{organizeJobId}")
   namespace OrganizeJobDetailOperations {
-    @doc("Show how far a job that moves or labels mail is. It says how many messages matched, how many were changed and how many failed, how many still match after these, and the `nextPosition` to go on from. The job is done when `state` is `Complete` or `Failed`.")
+    @doc("Show how far a job that changes many messages is. It says how many messages matched so far, how many were changed and how many failed. The job is done when `state` is `Complete`, `Failed` or `Stopped`.")
     @extension("x-remit-scope", "mail:rules")
     @commandName("organize status")
     @get
     op getOrganizeJob(@path accountId: UUID, @path organizeJobId: UUID):
+      | OrganizeJobResponse
+      | NotFoundError
+      | UnauthorizedError;
+
+    @doc("Stop a job that changes many messages. No next page of up to 500 messages starts. A page that runs now is still finished, and `state` is `Stopping` until then. What was done stays done, and changes that are on their way still go through. A job that has ended stays as it is.")
+    @extension("x-remit-scope", "mail:rules")
+    @commandName("organize stop")
+    @toolEffect(ToolEffect.Change)
+    @post
+    @route("/stop")
+    op stopOrganizeJob(@path accountId: UUID, @path organizeJobId: UUID):
       | OrganizeJobResponse
       | NotFoundError
       | UnauthorizedError;
@@ -1007,13 +1019,24 @@ namespace RemitApi {
 
   @route("/calendar-notifications/{provider}")
   namespace CalendarNotificationOperations {
-    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing.")
+    @doc("A provider reports that something changed in a connected calendar, and a read of that calendar starts. Unauthenticated on purpose, because a provider has no session here: the text that remit signed when it asked for the reports is the credential. A call without it answers 401. A report about a calendar that is gone or off answers 204 and starts nothing. A provider can also check first that this address wants its reports: that call gets its own text back and starts nothing.")
     @extension("x-remit-scope", "calendar")
     @notTool("The provider of a calendar calls it when something changed. Nobody else can.")
     @useAuth(NoAuth)
     @post
-    op receiveCalendarNotification(@path provider: String64):
+    op receiveCalendarNotification(
+      @path provider: String64,
+
+      @doc("The text of an address check, which goes back as it is.")
+      @query(#{ explode: true })
+      validationToken?: String2048,
+
+      @doc("The reports, in the provider's own format.")
+      @body
+      report?: unknown,
+    ):
       | CalendarNoContent
+      | CalendarAddressCheck
       | NotFoundError
       | UnauthorizedError;
   }
@@ -1364,7 +1387,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again. Answers 404 for a provider this instance doesn't have.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail starts only after a login at the IMAP server, and takes the place of an app password only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again. Answers 404 for a provider this instance doesn't have.")
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.
     @extension("x-remit-other-query", true)

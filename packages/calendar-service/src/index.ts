@@ -84,6 +84,7 @@ export {
 	type ParsedCalendar,
 	parseCalendar,
 	parseEventPart,
+	plainText,
 	serializeCalendar,
 } from "./parse.js";
 export {
@@ -103,10 +104,12 @@ export {
 } from "./project.js";
 export {
 	CANCELLED_DATE_PARAMETER,
+	differing,
 	type EventPart,
 	keepEventDates,
 	type MergedEvent,
 	mergeEventParts,
+	onlyEvent,
 } from "./provider-event.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
@@ -203,8 +206,10 @@ export {
 	updateTaskCalendar,
 } from "./task.js";
 export {
+	canonicalZone,
 	civilInZone,
 	isResolvableZone,
+	momentProperty,
 	type ResolvedTime,
 	resolveTime,
 	toOffsetIso,

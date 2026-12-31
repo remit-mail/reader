@@ -111,6 +111,7 @@ beforeEach(async () => {
 				accountConfigId,
 				accountId,
 				remoteCalendarId: OWN,
+				remoteAddress: OWN,
 				displayName: "Ada",
 				color: "Cal2",
 				timezone: AMSTERDAM,
@@ -480,7 +481,7 @@ describe("an answer that gets lost", () => {
 				assert.deepEqual(await writes(), [`${method} ${lost}`]);
 				assert.equal((await mails()).length, lost === "LoseAnswer" ? 1 : 0);
 				if (lost === "LoseAnswer") await assertDone(id);
-				else await assertPutBack(id, /isn't there|isn't at Google/);
+				else await assertPutBack(id, /can still arrive|isn't at Google/);
 			});
 		}
 	}

@@ -18,14 +18,21 @@ import {
 	applyOrganize,
 	BODY_CONTENT_REJECTION_MESSAGE,
 	matchOrganize,
-	ORGANIZE_MATCH_LIMIT,
+	ORGANIZE_PAGE_SIZE,
 	type OrganizeCandidate,
 	type OrganizeMatchDeps,
 	type OrganizeMatched,
+	type OrganizePass,
 	type OrganizePredicate,
 } from "./organize.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-1";
+
+const EVERY_FOLDER: OrganizePass = {
+	scope: { kind: "Account", mailboxIds: ["mbox-inbox"] },
+	until: Number.POSITIVE_INFINITY,
+	startPosition: "",
+};
 
 type ClausePredicate = Partial<FilterClauses & Omit<OrganizePredicate, "rule">>;
 
@@ -54,9 +61,15 @@ const reservations = (over: ClausePredicate = {}): OrganizePredicate =>
  * interchangeable at the call site.
  */
 const matchAccepted = async (
-	...args: Parameters<typeof matchOrganize>
+	deps: OrganizeMatchDeps,
+	accountConfigId: string,
+	p: OrganizePredicate,
+	over: Partial<OrganizePass> = {},
 ): Promise<OrganizeMatched> => {
-	const result = await matchOrganize(...args);
+	const result = await matchOrganize(deps, accountConfigId, p, {
+		...EVERY_FOLDER,
+		...over,
+	});
 	assert.ok(
 		result.rejected === null,
 		`expected an accepted match, got: ${result.rejected?.message}`,
@@ -190,6 +203,7 @@ const candidate = (
 ): OrganizeCandidate => ({
 	messageId,
 	position: messageId,
+	createdAt: 0,
 	message: {
 		from: "",
 		fromName: "",
@@ -207,7 +221,6 @@ const reservation = (messageId: string): OrganizeCandidate =>
 /** Deps that serve the given corpus as one page. */
 const corpusDeps = (corpus: OrganizeCandidate[]): OrganizeMatchDeps => ({
 	listAccountFilterMessages: async () => ({ items: corpus }),
-	countAccountFilterMessages: async () => 0,
 });
 
 describe("matchOrganize", () => {
@@ -229,12 +242,10 @@ describe("matchOrganize", () => {
 					queried.push(query.mailboxIds);
 					return { items: [reservation("msg-1"), candidate("msg-2")] };
 				},
-				countAccountFilterMessages: async () => 0,
 			},
 			ACCOUNT_CONFIG_ID,
 			predicate(),
-			ORGANIZE_MATCH_LIMIT,
-			{ kind: "SourceFolder", mailboxId: "mbox-src" },
+			{ scope: { kind: "SourceFolder", mailboxIds: ["mbox-src"] } },
 		);
 
 		assert.deepEqual(messageIds, ["msg-1", "msg-2"]);
@@ -246,8 +257,7 @@ describe("matchOrganize", () => {
 			corpusDeps([reservation("msg-1"), candidate("msg-2")]),
 			ACCOUNT_CONFIG_ID,
 			predicate(),
-			ORGANIZE_MATCH_LIMIT,
-			{ kind: "Filter", filterId: "filter-1", mailboxIds: ["mbox-inbox"] },
+			{ scope: { kind: "Filter", mailboxIds: ["mbox-inbox"] } },
 		);
 
 		assert.deepEqual(messageIds, []);
@@ -272,6 +282,7 @@ describe("matchOrganize", () => {
 			corpusDeps([reservation("msg-1")]),
 			ACCOUNT_CONFIG_ID,
 			predicate({ literalClauses: [{ field: "HasWords", value: "invoice" }] }),
+			EVERY_FOLDER,
 		);
 
 		assert.deepEqual(result.rejected, {
@@ -288,10 +299,10 @@ describe("matchOrganize", () => {
 						listAccountFilterMessages: async () => {
 							throw new Error("SQLITE_BUSY");
 						},
-						countAccountFilterMessages: async () => 0,
 					},
 					ACCOUNT_CONFIG_ID,
 					reservations(),
+					EVERY_FOLDER,
 				),
 			/SQLITE_BUSY/,
 		);
@@ -419,7 +430,12 @@ it("leaves a mail that can't have its label where it is, and goes on", async () 
 		reservations({ actionLabelId: "lbl-1", actionMailboxId: "mbox-target" }),
 	);
 
-	assert.deepEqual(result, { applied: 1, failed: 1, failures: ["No label"] });
+	assert.deepEqual(result, {
+		applied: 1,
+		failed: 1,
+		failures: ["No label"],
+		queuedFor: "acct-1",
+	});
 	assert.deepEqual(
 		tracked.moves.map(({ messageId }) => messageId),
 		["msg-2"],
@@ -613,8 +629,6 @@ const storeBackedDeps = (
 				continuationToken: next < narrowed.length ? String(next) : undefined,
 			};
 		},
-		countAccountFilterMessages: async (_accountConfigId, query) =>
-			narrowedBy(query).length - Number(query.position),
 		pagesRead: () => pagesRead,
 	};
 };
@@ -625,7 +639,7 @@ describe("literal matching bounds the result, not the corpus (reader #459)", () 
 		fromName: "Statements",
 		subject: "Your March statement",
 	});
-	const newerNoise = Array.from({ length: ORGANIZE_MATCH_LIMIT + 1 }, (_, i) =>
+	const newerNoise = Array.from({ length: ORGANIZE_PAGE_SIZE + 1 }, (_, i) =>
 		candidate(`noise-${i}`, {
 			from: "digest@other.example",
 			fromName: "Digest",
@@ -678,27 +692,39 @@ describe("literal matching bounds the result, not the corpus (reader #459)", () 
 		assert.deepEqual(messageIds, ["quiet-sender"]);
 	});
 
-	it("caps the matches at the limit when more of the corpus matches", async () => {
-		const matching = Array.from({ length: ORGANIZE_MATCH_LIMIT * 2 }, (_, i) =>
-			candidate(`hit-${i}`, { from: "noreply@bank.example" }),
+	it("reads a big selection page by page, each mail once", async () => {
+		const matching = Array.from(
+			{ length: ORGANIZE_PAGE_SIZE * 2 + 1 },
+			(_, i) => candidate(`hit-${i}`, { from: "noreply@bank.example" }),
 		);
 		const deps = storeBackedDeps(matching);
+		const sizes: number[] = [];
+		const ids: string[] = [];
 
-		const { messageIds, nextPosition, remainingCount } = await matchAccepted(
-			deps,
-			ACCOUNT_CONFIG_ID,
-			predicate({
-				literalClauses: [{ field: "FromDomain", value: "bank.example" }],
-			}),
+		let startPosition = "";
+		do {
+			const page = await matchAccepted(
+				deps,
+				ACCOUNT_CONFIG_ID,
+				predicate({
+					literalClauses: [{ field: "FromDomain", value: "bank.example" }],
+				}),
+				{ startPosition },
+			);
+			sizes.push(page.messageIds.length);
+			ids.push(...page.messageIds);
+			startPosition = page.nextPosition;
+		} while (startPosition);
+
+		assert.deepEqual(sizes, [ORGANIZE_PAGE_SIZE, ORGANIZE_PAGE_SIZE, 1]);
+		assert.deepEqual(
+			ids,
+			matching.map(({ messageId }) => messageId),
 		);
-
-		assert.equal(messageIds.length, ORGANIZE_MATCH_LIMIT);
-		assert.equal(nextPosition, String(ORGANIZE_MATCH_LIMIT));
-		assert.equal(remainingCount, ORGANIZE_MATCH_LIMIT);
 	});
 
-	it("pages a nested rule it cannot narrow until the match cap fills", async () => {
-		const corpus = Array.from({ length: ORGANIZE_MATCH_LIMIT * 3 }, (_, i) =>
+	it("pages a nested rule it cannot narrow until the page fills", async () => {
+		const corpus = Array.from({ length: ORGANIZE_PAGE_SIZE * 3 }, (_, i) =>
 			candidate(`mail-${i}`, {
 				from: "noreply@bank.example",
 				subject: i % 2 === 0 ? "Statement" : "Daily digest",
@@ -733,7 +759,7 @@ describe("literal matching bounds the result, not the corpus (reader #459)", () 
 			},
 		});
 
-		assert.equal(messageIds.length, ORGANIZE_MATCH_LIMIT);
+		assert.equal(messageIds.length, ORGANIZE_PAGE_SIZE);
 		assert.equal(deps.pagesRead(), 2);
 	});
 

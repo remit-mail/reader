@@ -265,6 +265,7 @@ export {
 	type MaterializeLogger,
 	openStoredPart,
 	type PartFilter,
+	readPartAtHand,
 	readStoredParts,
 	resolveBodyReadMiss,
 	type StoredParts,
@@ -300,7 +301,9 @@ export {
 	type OrganizeJobPredicate,
 	type OrganizeJobRequest,
 	queueOrganizeJob,
+	readOrganizeJob,
 } from "./organize-job.js";
+export { findOtherMarks } from "./other-marks.js";
 export {
 	type CompleteOutboxAttachmentInput,
 	type CompleteOutboxAttachmentOutcome,

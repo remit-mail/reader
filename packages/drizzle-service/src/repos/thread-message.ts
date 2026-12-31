@@ -685,17 +685,11 @@ export class DrizzleThreadMessageRepository
 	 * mail and stops one past {@link TEXT_SEARCH_COUNT_CAP}.
 	 */
 	private async countMatches(
-		query: Omit<PageQuery, "limit" | "after" | "order"> & {
-			after?: SearchPosition | null;
-		},
+		query: Omit<PageQuery, "limit" | "after" | "order">,
 		unit: CountUnit,
 	): Promise<number> {
 		if (!query.text) {
-			const rowQuery = {
-				...query,
-				order: "desc" as const,
-				after: query.after ?? null,
-			};
+			const rowQuery = { ...query, order: "desc" as const, after: null };
 			if (query.label) return this.countLabel(rowQuery, query.label, unit);
 			const [{ count }] = await this.db
 				.select({
@@ -730,7 +724,7 @@ export class DrizzleThreadMessageRepository
 			.crossJoin(threadMessageTable)
 			.where(
 				and(
-					matchedDocuments({ ...query, text: query.text }, query.after),
+					matchedDocuments({ ...query, text: query.text }),
 					eq(
 						threadMessageTable.threadMessageId,
 						threadMessageSearchTable.threadMessageId,
@@ -1124,42 +1118,6 @@ export class DrizzleThreadMessageRepository
 						)
 					: undefined,
 		};
-	}
-
-	/**
-	 * The rows `listByFieldTerms` would list after `position`, counted by the
-	 * store: exact when the terms are the whole verdict, and an upper bound for
-	 * a caller that refines the rows further. A text count stops one
-	 * past {@link TEXT_SEARCH_COUNT_CAP}.
-	 */
-	async countByFieldTerms(
-		accountConfigId: string,
-		terms: readonly ThreadMessageFieldTerm[],
-		options: {
-			operator?: "and" | "or";
-			excludeDeleted?: boolean;
-			mailboxIds?: readonly string[];
-			position?: string;
-		} & SentDateRange,
-	): Promise<number> {
-		return this.countMatches(
-			{
-				accountConfigId,
-				mailboxIds: options.mailboxIds,
-				text: buildFieldTermCondition(terms, options.operator ?? "and"),
-				sent: options,
-				row: [
-					options.excludeDeleted
-						? eq(threadMessageTable.isDeleted, false)
-						: undefined,
-					...sentDateConditions(options),
-				],
-				after: positionOf(
-					options.position ? decodeDateCursor(options.position) : null,
-				),
-			},
-			"rows",
-		);
 	}
 
 	/**

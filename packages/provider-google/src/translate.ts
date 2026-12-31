@@ -1,10 +1,12 @@
 import {
 	CALENDAR_PRODID,
 	CANCELLED_DATE_PARAMETER,
-	civilInZone,
 	isResolvableZone,
+	momentProperty,
+	onlyEvent,
 	PROVIDER_EVENT_PROPERTY,
 	PROVIDER_GUEST_PARAMETER,
+	plainText,
 	resolveTime,
 	serializeCalendar,
 } from "@remit/calendar-service";
@@ -33,13 +35,6 @@ const WORDS = [
 
 const RECURRENCE = ["rrule", "exrule", "rdate", "exdate"];
 
-/** iCalendar text has one kind of line break and no other control character. */
-const plain = (text: string): string =>
-	text
-		.replace(/\r\n?/g, "\n")
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: RFC 5545 TEXT excludes CONTROL.
-		.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
-
 /** An object without the fields that are undefined, which JSON doesn't have. */
 const defined = <T extends object>(fields: T): T =>
 	Object.fromEntries(
@@ -52,34 +47,28 @@ const timeProperty = (
 	/** Follows the clock of its series, also where that shows a time twice. */
 	recurs: boolean,
 ): ICAL.Property => {
-	const property = new ICAL.Property(name);
 	if (date !== undefined) {
+		const property = new ICAL.Property(name);
 		property.setValue(ICAL.Time.fromDateString(date));
 		if (timeZone !== undefined) property.setParameter(ZONE_PARAMETER, timeZone);
 		return property;
 	}
 	const instant = Date.parse(dateTime);
 	const known = timeZone !== undefined && isResolvableZone(timeZone);
-	if (known && timeZone !== "UTC") {
-		const time = ICAL.Time.fromData({
-			...civilInZone(instant, timeZone),
-			isDate: false,
-		});
-		const { isoOffset } = resolveTime(time, timeZone, "");
-		// A clock that goes back shows an hour twice, and this can be the other one.
-		if (recurs || Date.parse(isoOffset) === instant) {
-			property.setValue(time);
-			property.setParameter("tzid", timeZone);
-			return property;
-		}
-	}
 	// In UTC one time stays right without its zone, and a series doesn't.
 	if (recurs && timeZone !== undefined && !known) {
 		throw new Error(`no such time zone for ${name}: "${timeZone}"`);
 	}
-	property.setValue(ICAL.Time.fromJSDate(new Date(instant), true));
-	if (timeZone !== "UTC") property.setParameter(ZONE_PARAMETER, timeZone ?? "");
-	return property;
+	const moment = momentProperty(
+		name,
+		instant,
+		known ? timeZone : "UTC",
+		recurs,
+	);
+	if (timeZone !== "UTC" && !moment.getParameter("tzid")) {
+		moment.setParameter(ZONE_PARAMETER, timeZone ?? "");
+	}
+	return moment;
 };
 
 const parameterOf = (
@@ -117,7 +106,7 @@ const guestProperty = (
 	const property = new ICAL.Property("attendee");
 	property.setValue(`mailto:${guest.self ? calendarId : (guest.email ?? "")}`);
 	const parameters = {
-		cn: guest.displayName && plain(guest.displayName),
+		cn: guest.displayName && plainText(guest.displayName),
 		cutype: guest.resource && "RESOURCE",
 		role: guest.optional ? "OPT-PARTICIPANT" : "REQ-PARTICIPANT",
 		partstat:
@@ -125,7 +114,7 @@ const guestProperty = (
 				? "NEEDS-ACTION"
 				: guest.responseStatus?.toUpperCase(),
 		"x-num-guests": guest.additionalGuests && String(guest.additionalGuests),
-		"x-response-comment": guest.comment && plain(guest.comment),
+		"x-response-comment": guest.comment && plainText(guest.comment),
 	};
 	for (const [name, value] of Object.entries(parameters)) {
 		if (value) property.setParameter(name, value);
@@ -178,7 +167,7 @@ const conferenceProperties = (event: GoogleEvent): ICAL.Property[] => {
 		if (entryPointType === "video" || entryPointType === "phone") {
 			property.setParameter("feature", entryPointType.toUpperCase());
 		}
-		if (label) property.setParameter("label", plain(label));
+		if (label) property.setParameter("label", plainText(label));
 		return [property];
 	});
 };
@@ -190,7 +179,7 @@ const organizerProperty = (
 ): ICAL.Property => {
 	const property = new ICAL.Property("organizer");
 	property.setValue(`mailto:${self ? calendarId : (email ?? NO_ADDRESS)}`);
-	if (displayName) property.setParameter("cn", plain(displayName));
+	if (displayName) property.setParameter("cn", plainText(displayName));
 	return property;
 };
 
@@ -219,17 +208,6 @@ const readEvent = (event: ICAL.Component): GoogleEvent => {
 		recurrence: recurrence.length > 0 ? recurrence : undefined,
 		attendees: guests.length > 0 ? guests : undefined,
 	});
-};
-
-const onlyEvent = (icalData: string): ICAL.Component => {
-	const events = new ICAL.Component(ICAL.parse(icalData)).getAllSubcomponents(
-		"vevent",
-	);
-	const [event] = events;
-	if (!event || events.length > 1) {
-		throw new Error(`one part has one VEVENT, and this has ${events.length}`);
-	}
-	return event;
 };
 
 /** One part of an event, as remit stores it. */
@@ -264,7 +242,8 @@ export const toICalendar = (
 
 	for (const [field, name] of TEXTS) {
 		const value = event[field];
-		if (value !== undefined) vevent.addPropertyWithValue(name, plain(value));
+		if (value !== undefined)
+			vevent.addPropertyWithValue(name, plainText(value));
 	}
 	for (const [field, name] of WORDS) {
 		const value = event[field];

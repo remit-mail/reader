@@ -120,5 +120,33 @@ describe("OrganizeJobRequestRepo", () => {
 				literalClauses: [],
 			});
 		});
+
+		test("a stopped job can still end, and an ended one can't be stopped", async () => {
+			const { organizeJobId } = await repo.create({
+				accountConfigId: await savedAccountConfig(db as never),
+				userId: randomId(),
+				filterId: "None",
+				rule: filterRuleFromClauses({
+					matchOperator: FilterMatchOperator.And,
+					literalClauses,
+				}),
+				actionLabelId: "None",
+				actionMailboxId: "None",
+				sourceMailboxId: "None",
+				startPosition: "",
+				sentAfter: "None",
+				sentBefore: "None",
+				ttl: 0,
+			});
+			const after = async (state: "Pending" | "Running" | "Complete") =>
+				(await repo.update(organizeJobId, { state })).state;
+
+			assert.equal(await after("Running"), "Running");
+			assert.equal((await repo.stop(organizeJobId)).state, "Stopping");
+			assert.equal(await after("Pending"), "Stopped");
+			assert.equal(await after("Running"), "Stopped");
+			assert.equal(await after("Complete"), "Complete");
+			assert.equal((await repo.stop(organizeJobId)).state, "Complete");
+		});
 	});
 });

@@ -10,6 +10,7 @@ import type {
 	MailboxItem,
 	ServerFlagsWrite,
 	ServerPlace,
+	ShownMarks,
 	SightedMailWrite,
 	ThreadMessageItem,
 } from "@remit/data-ports";
@@ -59,6 +60,7 @@ import {
 import { guardMailboxCursor, isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import { matchCursorRebuild, RebuildSide } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
+import { findOtherMarks } from "./other-marks.js";
 import { isReadAgain, listSince, type SyncChoice } from "./sync-limit.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -86,6 +88,8 @@ import type {
 const MESSAGE_SAVE_CONCURRENCY = 10;
 /** Few enough that this many messages at their bound fit in memory beside a full round. */
 const MESSAGES_PER_FETCH = 50;
+/** Few enough for one round, and enough that a folder marked as read takes few of them. */
+const MARKS_PER_ROUND = 500;
 
 const MIRRORED_FLAGS = [
 	MessageSystemFlag.Seen,
@@ -542,6 +546,12 @@ export class MessageSyncService {
 				},
 			);
 
+			const hasMoreMarks = await this.takeOtherMarks(
+				accountConfigId,
+				{ ...mailbox, uidValidity: box.uidvalidity },
+				choice,
+			);
+
 			// Nothing left to enumerate: the folder is fully covered on this
 			// UIDVALIDITY axis, which is the one moment a mod-sequence watermark
 			// can be seeded without hiding unsynced history behind it. From the
@@ -572,7 +582,7 @@ export class MessageSyncService {
 				},
 				"No new messages to sync",
 			);
-			return emptySyncResult();
+			return { ...emptySyncResult(), hasMore: hasMoreMarks };
 		}
 
 		const totalBatches = Math.ceil(uids.length / batchSize);
@@ -689,6 +699,13 @@ export class MessageSyncService {
 				(uid) => uid <= newHighWaterMark && uid >= newLastSyncUid,
 			),
 		);
+		const hasMoreMarks =
+			!hasMore &&
+			(await this.takeOtherMarks(
+				accountConfigId,
+				{ ...mailbox, uidValidity: box.uidvalidity },
+				choice,
+			));
 		const unseenCount = await this.unreadIn(mailboxId, status, from);
 		const saved = await this.mailboxService.savePosition(mailbox, {
 			lastSyncUid: newLastSyncUid,
@@ -743,10 +760,75 @@ export class MessageSyncService {
 		return {
 			syncedCount: syncedMessageIds.length,
 			syncedMessageIds,
-			hasMore,
+			hasMore: hasMore || hasMoreMarks,
 			remainingCount,
 			cursorStalled: stalled,
 		};
+	}
+
+	/**
+	 * Takes over the read and star marks that another mail app set in the folder that is
+	 * open, where the server has no change counter to ask what changed.
+	 *
+	 * Nothing here holds a lock on the marks, so the order counts: first what the list
+	 * shows, then which changes of the person still wait, then the flags of the mails. A
+	 * mark that the person sets later makes the list another one, and then nothing is
+	 * written. The next round compares again.
+	 *
+	 * @returns Whether marks changed and there can be more. A round that changed none would
+	 *   only be repeated.
+	 */
+	private async takeOtherMarks(
+		accountConfigId: string,
+		mailbox: MailboxItem,
+		{ from }: SyncChoice,
+	): Promise<boolean> {
+		if (this.connection.supportsCondstore()) return false;
+		const { accountId, mailboxId } = mailbox;
+		const starred = await this.messageService.listStarredPlaces(
+			accountConfigId,
+			mailboxId,
+		);
+		const others = await findOtherMarks(
+			this.connection,
+			this.messageService,
+			accountConfigId,
+			mailbox,
+			new Set(starred.map(({ uid }) => uid)),
+			from,
+			MARKS_PER_ROUND,
+		);
+		if (others.length === 0) return false;
+
+		const waiting = new Set(
+			(await this.flagPushMarkerService?.listByAccountId(accountId))?.map(
+				({ messageId }) => messageId,
+			),
+		);
+		const settled = others.filter(({ messageId }) => !waiting.has(messageId));
+		const served = new Map(
+			(
+				await this.connection.fetchFlags([
+					...new Set(settled.map(({ uid }) => uid)),
+				])
+			).map(({ uid, flags }) => [uid, flags]),
+		);
+		await this.stopWhenRemoved();
+		const taken = await pMap(
+			settled,
+			async (shown) => {
+				const { uid } = shown;
+				const flags = served.get(uid);
+				// Older mail that is still to go is in no answer, and has the same marks.
+				const isSame =
+					flags?.includes(MessageSystemFlag.Seen) === shown.isRead &&
+					flags.includes(MessageSystemFlag.Flagged) === shown.hasStars;
+				if (!flags || isSame) return false;
+				return this.applyServerFlags(shown, { mailboxId, uid }, flags, shown);
+			},
+			{ concurrency: MESSAGE_SAVE_CONCURRENCY },
+		);
+		return others.length === MARKS_PER_ROUND && taken.includes(true);
 	}
 
 	/**
@@ -1492,9 +1574,10 @@ export class MessageSyncService {
 	 * flip in front of the user and then push the reverted value.
 	 */
 	private async applyServerFlags(
-		existing: ThreadMessageItem,
+		existing: Omit<ShownMarks, "uid">,
 		at: ServerPlace,
 		flags: string[],
+		shown?: ServerFlagsWrite["shown"],
 	): Promise<boolean> {
 		const isRead = flags.includes(MessageSystemFlag.Seen);
 		const hasStars = flags.includes(MessageSystemFlag.Flagged);
@@ -1540,6 +1623,7 @@ export class MessageSyncService {
 			changes
 				? { threadMessageId: existing.threadMessageId, ...updates }
 				: undefined,
+			shown,
 		);
 		if (!isStored || !changes) return isStored;
 
@@ -1549,7 +1633,7 @@ export class MessageSyncService {
 				threadMessageId: existing.threadMessageId,
 				...updates,
 			},
-			"Applied server flag state from CHANGEDSINCE",
+			"Applied server flag state",
 		);
 		return true;
 	}
@@ -1567,7 +1651,8 @@ export class MessageSyncService {
 	 * Bring the MessageFlag records in line with the server for the read
 	 * and star state and the RFC 5788 keywords $Junk / $NotJunk, and the list with
 	 * them. A change that waits is only in the list, so these follow the server.
-	 * Resolves `false`, with nothing written, when the row no longer stands `at`.
+	 * Resolves `false`, with nothing written, when the row no longer stands `at`, or
+	 * when the list no longer shows the marks in `shown`.
 	 *
 	 * This mailbox is never remit-only — Apple Mail or another IMAP client is
 	 * routinely connected too — so a keyword is message state, nothing more. It
@@ -1579,6 +1664,7 @@ export class MessageSyncService {
 		at: ServerPlace,
 		serverFlags: string[],
 		listing?: ServerFlagsWrite["listing"],
+		shown?: ServerFlagsWrite["shown"],
 	): Promise<boolean> {
 		const added: string[] = [];
 		const removed: string[] = [];
@@ -1597,6 +1683,7 @@ export class MessageSyncService {
 			at,
 			added,
 			removed,
+			shown,
 			listing,
 		});
 	}

@@ -17,7 +17,6 @@ const signInStatus = async (email: string, password: string): Promise<number> =>
 
 test.describe("Delete-me on self-host (#1486)", () => {
 	test("erases the login user and refuses its session", async () => {
-		test.setTimeout(180_000);
 		const run = await provisionIsolatedRun("E2E Delete Me Auth");
 		const cookie = await signIn(run);
 		expect(await tokenStatus(cookie)).toBe(200);
@@ -27,9 +26,7 @@ test.describe("Delete-me on self-host (#1486)", () => {
 		});
 		expect(response.status).toBe(202);
 
-		await expect
-			.poll(() => tokenStatus(cookie), { timeout: 120_000 })
-			.toBe(401);
+		expect(await tokenStatus(cookie)).toBe(401);
 		expect(await signInStatus(run.email, run.password)).toBe(401);
 		await signUp({ email: run.email, password: run.password, name: "Again" });
 	});

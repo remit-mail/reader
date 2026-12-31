@@ -8,6 +8,7 @@ import {
 	type QueueProducer,
 } from "@remit/data-ports";
 import { FilterMatchOperator } from "@remit/domain-enums";
+import { LOST_AFTER_MILLIS } from "./change-mail.js";
 
 const ORGANIZE_JOB_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -28,10 +29,7 @@ export type OrganizeJobPredicate = Pick<
 >;
 
 export type OrganizeJobRequest = OrganizeJobOwner &
-	(
-		| { predicate: OrganizeJobPredicate }
-		| { filterId: string; startPosition: string }
-	);
+	({ predicate: OrganizeJobPredicate } | { filterId: string });
 
 export interface OrganizeJobLogger {
 	info(obj: Record<string, unknown>, msg: string): void;
@@ -58,10 +56,33 @@ const jobColumns = (
 			sourceMailboxId: FILTER_NO_ACTION,
 			sentAfter: FILTER_NO_ACTION,
 			sentBefore: FILTER_NO_ACTION,
-			startPosition: request.startPosition,
+			startPosition: "",
 		};
 	}
 	return { filterId: FILTER_NO_ACTION, ...request.predicate };
+};
+
+const GOES_ON: readonly string[] = ["Pending", "Running", "Stopping"];
+
+/**
+ * Reads a job. When nothing happened to it for an hour, the message that would go on
+ * with it is lost, so the job ends here.
+ */
+export const readOrganizeJob = async (
+	jobs: Pick<IOrganizeJobRequestRepository, "get" | "update">,
+	organizeJobId: string,
+): Promise<OrganizeJobRequestItem> => {
+	const job = await jobs.get(organizeJobId);
+	const isLost =
+		GOES_ON.includes(job.state) &&
+		job.updatedAt < Date.now() - LOST_AFTER_MILLIS;
+	if (!isLost) return job;
+	return jobs.update(organizeJobId, {
+		state: "Failed",
+		nextPosition: "",
+		errorMessage:
+			"Remit stopped while this was running. What was done stays done.",
+	});
 };
 
 // A filter job names only the filter; the worker reads it when it runs.

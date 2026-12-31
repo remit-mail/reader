@@ -6,8 +6,10 @@ import {
 	type OutboxMessageItem,
 	sentResult,
 } from "@remit/data-ports";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
+import { providerByKey } from "@remit/mail-oauth-service";
 import { CUT_OFF } from "@remit/mailbox-service";
 import { serverResponseText } from "@remit/mailbox-service/imapflow-connection";
 import { OutboxAttachmentUnavailableError } from "@remit/mailbox-service/outbox-attachment-content";
@@ -22,7 +24,7 @@ import {
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import type { AppendSentMessageEvent } from "../events.js";
-import { findSentCopy } from "../sent-copy.js";
+import { findSentCopy, sentCopyFinder } from "../sent-copy.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
@@ -252,10 +254,17 @@ export const handleAppendSentMessage = async (
 				"Didn't find the copy that the server files in Sent, so the sent outbox row stays",
 			);
 		},
-		run: (withConnection) =>
-			withConnection((connection) =>
-				findSentCopy(connection, outbox.messageIdValue, contentHash),
-			),
+		run: async (withConnection) => {
+			const key = signInProviderOf(account);
+			const idHeader =
+				key &&
+				(await providerByKey(ctx.client.providers, key)).provider.mail
+					?.sentCopyIdHeader;
+			const finder = sentCopyFinder(contentHash, idHeader, outbox.claimedAt);
+			return withConnection((connection) =>
+				findSentCopy(connection, outbox.messageIdValue, finder),
+			);
+		},
 	});
 
 	const filing = filedContentHash

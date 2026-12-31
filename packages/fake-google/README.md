@@ -6,6 +6,8 @@ sign in, to send a mail and to find its copy in Sent. It keeps everything in
 memory, and does what a test asks of it. It never calls the real Google, and a
 mail goes nowhere.
 
+What it has in common with the stand-in for Microsoft is in `packages/fake-provider`.
+
 ## Start it
 
 In a test, on a free port:
@@ -31,7 +33,7 @@ listens and which client it knows.
 address that has an account from the start. With `MAIL_STORE_HOST` and
 `MAIL_STORE_PASSWORD` the mailboxes are on an ordinary IMAP server, where every
 address has that password. The stand-in then checks the sign-in, passes the IMAP
-session on, and files what is sent in `Sent` there.
+session on, and files what is sent in `Sent` there. `MAIL_STORE_PORT` is 143 without it.
 `deploy/vps/docker-compose.test-servers.yml` runs it that way.
 
 A test in another process, or inside a Worker, drives it by its address. This
@@ -85,7 +87,7 @@ one of them proves nothing about Google, so check them with a real account.
   `https://www.googleapis.com/auth/userinfo.email`. The documentation shows that
   name only on the way back from the consent page.
 - A `scope` in a refresh request changes nothing.
-- When a sign-in ends, its access tokens stop at once too.
+- When a sign-in ends, its access tokens and IMAP connections stop at once too.
 - A wrong client gets 401 `invalid_client`, a dead token 400 `invalid_grant`.
 - A token without the permission gets 403 `insufficientPermissions`.
 

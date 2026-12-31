@@ -5,14 +5,22 @@ import type { RemitClient } from "@remit/backend/client";
 import {
 	buildOrganizeMatchDeps,
 	type OrganizeMatchDeps,
+	previewOrganizeFor,
 } from "@remit/backend/organize";
 import {
+	type AccountItem,
 	type CreateOrganizeJobRequestInput,
 	type FilterClauses,
 	type FilterItem,
 	filterRuleFromClauses,
+	type MailboxItem,
 } from "@remit/data-ports";
+import { composeSettingName } from "@remit/data-ports/account-settings";
 import { NotFoundError } from "@remit/data-ports/errors";
+import {
+	type RecordingQueue,
+	recordingQueue,
+} from "@remit/data-ports/recording-queue";
 import {
 	createSqliteRepositories,
 	type DrizzleThreadMessageRepository,
@@ -25,7 +33,11 @@ import {
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
-import type { MoveMails } from "@remit/mailbox-service";
+import {
+	FlagPushService,
+	FlagQueueService,
+	type MoveMails,
+} from "@remit/mailbox-service";
 import {
 	moverFor,
 	openStore,
@@ -67,9 +79,15 @@ const jobClient = (
 				rule: filterRuleFromClauses({ matchOperator: "And", literalClauses }),
 				actionLabelId: "lbl-1",
 				actionMailboxId: "None",
+				sourceMailboxId: "mbx-inbox",
+				sentAfter: "None",
+				sentBefore: "None",
+				createdAt: 0,
+				nextPosition: "",
 			}),
 			update: async (_id: string, patch: Update) => {
 				updates.push(patch);
+				return patch;
 			},
 		},
 	}) as unknown as RemitClient;
@@ -83,7 +101,6 @@ const explodingMatchDeps = (): OrganizeMatchDeps =>
 		listAccountFilterMessages: async () => {
 			throw new Error("SQLITE_BUSY");
 		},
-		countAccountFilterMessages: async () => 0,
 	}) as OrganizeMatchDeps;
 
 describe("processOrganizeJob (reader #463)", () => {
@@ -99,11 +116,7 @@ describe("processOrganizeJob (reader #463)", () => {
 			updates.map((u) => u.state),
 			["Running", "Failed"],
 		);
-		const failed = updates[1];
-		assert.match(String(failed?.errorMessage), /HasWords/);
-		assert.equal(failed?.matchedCount, 0);
-		assert.equal(failed?.appliedCount, 0);
-		assert.equal(failed?.failedCount, 0);
+		assert.match(String(updates[1]?.errorMessage), /HasWords/);
 	});
 
 	it("fails the job on any other failure, and doesn't run it again", async () => {
@@ -227,9 +240,16 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 				literalClauses: [],
 				actionLabelId: "None",
 				actionMailboxId: "None",
+				createdAt: Date.now(),
+				nextPosition: "",
+				matchedCount: 0,
+				appliedCount: 0,
+				failedCount: 0,
+				errorMessage: "",
 			}),
 			update: async (_id: string, patch: Update) => {
 				updates.push(patch);
+				return patch;
 			},
 		},
 		filter: {
@@ -530,7 +550,7 @@ describe("processOrganizeJob for a source-folder job", () => {
 		const client = {
 			...repos,
 			moveMails: moverFor(repos),
-		} as unknown as RemitClient<"sync">;
+		} as unknown as RemitClient;
 
 		await processOrganizeJob(
 			{
@@ -575,116 +595,284 @@ describe("processOrganizeJob for a source-folder job", () => {
 	});
 });
 
-describe("processOrganizeJob across capped batches", () => {
-	const BATCH = 2;
-	const MESSAGES = 5;
+const SHOP = "shop@example.com";
+type OrganizeInput = Parameters<typeof previewOrganizeFor>[3];
+
+const FROM_SHOP: OrganizeInput = {
+	matchOperator: "And",
+	literalClauses: [{ field: "From", value: SHOP }],
+	actionLabelId: "None",
+	actionMailboxId: "None",
+};
+
+describe("an organize job over more than one page", () => {
+	const PAGE = 2;
 	let store: Store;
+	let account: AccountItem;
+	let inbox: MailboxItem;
+	let trash: MailboxItem;
+	let queue: RecordingQueue;
+	let client: RemitClient;
+	let uid: number;
+
+	const seedMail = async (
+		folder: MailboxItem,
+		from = SHOP,
+		owner = account,
+		sentDate?: number,
+	): Promise<string> => {
+		uid += 1;
+		const { message } = await seedMessage(store, owner, folder, uid, {
+			threadMessage: { fromEmail: from, sentDate: sentDate ?? uid },
+		});
+		return message.messageId;
+	};
 
 	beforeEach(async () => {
+		uid = 0;
 		store = await openStore();
+		account = await seedAccount(store);
+		inbox = await seedMailbox(store, account, "INBOX");
+		trash = await seedMailbox(store, account, "Trash", {
+			specialUse: "Trash",
+		});
+		queue = recordingQueue();
+		client = {
+			...store,
+			queues: { sync: queue.fifo, accountFanout: queue },
+			moveMails: moverFor(store, queue),
+			flagQueue: new FlagQueueService({
+				messageFlagService: store.messageFlag,
+				threadMessageService: store.threadMessage,
+				markerService: store.flagPush,
+				flagPushService: new FlagPushService({
+					markerService: store.flagPush,
+					queue: queue.fifo,
+				}),
+			}),
+		} as unknown as RemitClient;
 	});
 	afterEach(() => store.close());
 
-	const promotionsFolder = async () => {
-		const account = await seedAccount(store);
-		const source = await seedMailbox(store, account, "Promoties");
-		const target = await seedMailbox(store, account, "remit/Promotions");
-		const messageIds: string[] = [];
-		for (let uid = 1; uid <= MESSAGES; uid += 1) {
-			const { message } = await seedMessage(store, account, source, uid);
-			messageIds.push(message.messageId);
-		}
-		const inSource = async () =>
-			(
-				await store.threadMessage.listByMailbox(
-					account.accountConfigId,
-					source.mailboxId,
-					{ excludeDeleted: true },
-				)
-			).items.length;
-		return { account, source, target, messageIds, inSource };
-	};
+	const listedIn = async (folder: MailboxItem): Promise<number> =>
+		(
+			await store.threadMessage.listByMailbox(
+				account.accountConfigId,
+				folder.mailboxId,
+				{ excludeDeleted: true },
+			)
+		).items.length;
 
-	const runChain = async (
-		folder: Awaited<ReturnType<typeof promotionsFolder>>,
-		moveMails: MoveMails = moverFor(store),
-	) => {
-		const { accountConfigId } = folder.account;
-		const client = {
-			...store,
-			moveMails,
-		} as unknown as RemitClient<"sync">;
-		const selection: CreateOrganizeJobRequestInput = {
+	const preview = (input: OrganizeInput) =>
+		previewOrganizeFor(
+			client,
+			account.accountConfigId,
+			account.accountId,
+			input,
+		);
+
+	const start = async (
+		over: Partial<CreateOrganizeJobRequestInput>,
+	): Promise<OrganizeJobEvent> => {
+		const { accountConfigId } = account;
+		const { organizeJobId } = await store.organizeJobRequest.create({
 			accountConfigId,
 			userId: "user-1",
 			filterId: "None",
-			rule: filterRuleFromClauses({ matchOperator: "And", literalClauses: [] }),
+			rule: filterRuleFromClauses(FROM_SHOP),
 			actionLabelId: "None",
-			actionMailboxId: folder.target.mailboxId,
-			sourceMailboxId: folder.source.mailboxId,
+			actionMailboxId: "None",
+			sourceMailboxId: "None",
 			sentAfter: "None",
 			sentBefore: "None",
 			startPosition: "",
 			ttl: 0,
-		};
-		const done = [];
-		let startPosition = "";
-		do {
-			const job = await store.organizeJobRequest.create({
-				...selection,
-				startPosition,
-			});
-			await processOrganizeJob(
-				{
-					type: "OrganizeJob",
-					accountConfigId,
-					organizeJobId: job.organizeJobId,
-				},
-				noopLogger,
-				{ client, matchLimit: BATCH },
-			);
-			const finished = await store.organizeJobRequest.get(job.organizeJobId);
-			done.push(finished);
-			startPosition = finished.nextPosition;
-			assert.ok(done.length <= MESSAGES, "the chain never ends");
-		} while (startPosition);
-		return done;
+			...over,
+		});
+		return { type: "OrganizeJob", accountConfigId, organizeJobId };
 	};
 
-	it("continues where a batch stopped when its messages stay in the folder", async () => {
-		const folder = await promotionsFolder();
-		const moves: Move[] = [];
+	const run = async (page: OrganizeJobEvent) => {
+		await processOrganizeJob(page, noopLogger, { client, pageSize: PAGE });
+		return store.organizeJobRequest.get(page.organizeJobId);
+	};
 
-		const done = await runChain(folder, recordingMoves(moves));
+	/** The next page, and what waits before it. */
+	const takeNext = () => {
+		const waiting = queue.sent.splice(0).map(({ body }) => body);
+		const at = waiting.findIndex(({ type }) => type === "ORGANIZE_NEXT");
+		return {
+			before: waiting.slice(0, at).map(({ type }) => type),
+			page: waiting[at]?.job as OrganizeJobEvent | undefined,
+		};
+	};
 
-		assert.deepEqual(
-			done.map((job) => [job.appliedCount, job.remainingCount]),
-			[
-				[2, 3],
-				[2, 1],
-				[1, 0],
-			],
+	const runAll = async (first: OrganizeJobEvent) => {
+		let job = await run(first);
+		for (let { page } = takeNext(); page; { page } = takeNext()) {
+			job = await run(page);
+		}
+		return job;
+	};
+
+	it("deletes exactly the mail that was counted", async () => {
+		const other = await store.account.create({
+			accountConfigId: account.accountConfigId,
+			username: "other@example.com",
+			email: "other@example.com",
+			authType: "password",
+			passwordHash: '{"ciphertext":"x"}',
+			imapHost: "imap.example.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			isActive: true,
+			connectionState: "authenticated",
+		});
+		const otherInbox = await seedMailbox(store, other, "INBOX");
+		for (let mail = 0; mail < 5; mail += 1) await seedMail(inbox);
+		await seedMail(inbox, "friend@example.com");
+		await seedMail(trash);
+		await seedMail(otherInbox, SHOP, other);
+
+		const { matchedCount, startPosition } = await preview({
+			...FROM_SHOP,
+			actionMailboxId: "\\Trash",
+		});
+		assert.equal(matchedCount, 5);
+		await new Promise((later) => setTimeout(later, 2));
+		await seedMail(inbox);
+		const first = await start({
+			actionMailboxId: trash.mailboxId,
+			startPosition,
+		});
+		await run(first);
+		await seedMail(inbox, SHOP, account, 0);
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await runAll(page);
+
+		assert.equal(job.state, "Complete");
+		assert.equal(job.matchedCount, 5);
+		assert.equal(job.appliedCount, 5);
+		assert.equal(
+			await listedIn(inbox),
+			3,
+			"a friend's mail, a late one, and a late one with an older date",
+		);
+		assert.equal(await listedIn(trash), 6);
+		assert.equal(await listedIn(otherInbox), 1);
+	});
+
+	it("marks every matching mail as read", async () => {
+		for (let mail = 0; mail < 3; mail += 1) await seedMail(inbox);
+		const { startPosition } = await preview(FROM_SHOP);
+
+		await run(await start({ actionLabelId: "\\Seen", startPosition }));
+		const { before, page } = takeNext();
+		assert.deepEqual(before, ["FLAG_PUSH", "FLAG_PUSH"]);
+		assert.ok(page);
+		const job = await runAll(page);
+
+		assert.equal(job.state, "Complete");
+		const { items } = await store.threadMessage.listByMailbox(
+			account.accountConfigId,
+			inbox.mailboxId,
 		);
 		assert.deepEqual(
-			moves.map((move) => move.messageId).toSorted(),
-			folder.messageIds.toSorted(),
-			"every message once: nothing repeated, nothing skipped",
+			items.map(({ isRead }) => isRead),
+			[true, true, true],
 		);
 	});
 
-	it("moves the whole folder in capped batches that report what is left", async () => {
-		const folder = await promotionsFolder();
+	const movingInbox = async (): Promise<OrganizeJobEvent> => {
+		for (let mail = 0; mail < 5; mail += 1) await seedMail(inbox);
+		return start({
+			actionMailboxId: trash.mailboxId,
+			sourceMailboxId: inbox.mailboxId,
+		});
+	};
 
-		const done = await runChain(folder);
+	it("lets the mail server finish a page before the next one", async () => {
+		await run(await movingInbox());
 
-		assert.deepEqual(
-			done.map((job) => [job.appliedCount, job.remainingCount]),
-			[
-				[2, 3],
-				[2, 1],
-				[1, 0],
-			],
-		);
-		assert.equal(await folder.inSource(), 0);
+		assert.deepEqual(takeNext().before, ["MOVE_MAIL", "MOVE_MAIL"]);
+	});
+
+	const stamp = (name: "LastChangeRefusedAt" | "LastChangeUndoneAt") =>
+		store.accountSetting.upsertOfAccount(account, {
+			accountConfigId: account.accountConfigId,
+			name: composeSettingName(name, account.accountId),
+			value: { kind: "Number", value: Date.now() },
+		});
+
+	it("goes on when another program took a mail away", async () => {
+		await run(await movingInbox());
+		await stamp("LastChangeUndoneAt");
+
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await runAll(page);
+
+		assert.equal(job.state, "Complete");
+		assert.equal(await listedIn(inbox), 0);
+	});
+
+	it("starts no next page once the person stopped it between two pages", async () => {
+		const first = await movingInbox();
+		await run(first);
+		await store.organizeJobRequest.stop(first.organizeJobId);
+
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await run(page);
+
+		assert.equal(job.state, "Stopped");
+		assert.equal(job.appliedCount, PAGE);
+		assert.equal(await listedIn(inbox), 3);
+		assert.equal(takeNext().page, undefined);
+	});
+
+	it("ends the page that it is at when the person stops it, and sends no next one", async () => {
+		const first = await movingInbox();
+		const { moveMails } = client;
+		client.moveMails = async (...move) => {
+			const { state } = await store.organizeJobRequest.stop(
+				first.organizeJobId,
+			);
+			assert.equal(state, "Stopping");
+			return moveMails(...move);
+		};
+
+		const job = await run(first);
+
+		assert.equal(job.state, "Stopped");
+		assert.equal(job.appliedCount, PAGE);
+		assert.equal(takeNext().page, undefined);
+	});
+
+	it("stops when the mail server refused a change of an earlier page", async () => {
+		await run(await movingInbox());
+		await stamp("LastChangeRefusedAt");
+
+		const { page } = takeNext();
+		assert.ok(page);
+		const job = await run(page);
+
+		assert.equal(job.state, "Failed");
+		assert.match(job.errorMessage, /What was done stays done/);
+		assert.equal(job.appliedCount, PAGE);
+		assert.equal(await listedIn(inbox), 3);
+		assert.equal(takeNext().page, undefined);
+	});
+
+	it("ends when a page comes back that never sent the next one", async () => {
+		const first = await movingInbox();
+		await run(first);
+
+		const job = await run(first);
+
+		assert.equal(job.state, "Failed");
+		assert.equal(await listedIn(inbox), 3);
 	});
 });

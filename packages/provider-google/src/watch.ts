@@ -6,11 +6,12 @@ const SECONDS_TO_ASK = 30 * 24 * 60 * 60;
 
 type Reports = Pick<
 	NonNullable<AccountProvider["calendar"]>,
-	"watch" | "readNotification"
+	"reportsCover" | "watch" | "readNotification"
 >;
 
 /** https://developers.google.com/workspace/calendar/api/guides/push */
 export const googleCalendarReports = (callGoogle: CallGoogle): Reports => ({
+	reportsCover: "Calendar",
 	watch: async (token, calendarId, { requestId, address, signedText }) => {
 		const channel = await callGoogle<{ expiration?: string }>(token, {
 			method: "POST",
@@ -37,8 +38,11 @@ export const googleCalendarReports = (callGoogle: CallGoogle): Reports => ({
 		return { until: Number(channel.expiration) };
 	},
 	// The first call only says that the reports have started.
-	readNotification: (headers) =>
-		headers.get("x-goog-resource-state") === "sync"
-			? null
-			: (headers.get("x-goog-channel-token") ?? ""),
+	readNotification: ({ headers }) => ({
+		kind: "Reports",
+		signedTexts:
+			headers.get("x-goog-resource-state") === "sync"
+				? []
+				: [headers.get("x-goog-channel-token") ?? ""],
+	}),
 });

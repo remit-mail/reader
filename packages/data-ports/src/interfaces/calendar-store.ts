@@ -127,6 +127,7 @@ export interface RequireConnectedCalendarWrite {
 		| "calendarId"
 		| "createdAt"
 		| "timezone"
+		| "remoteAddress"
 		| "subscriptionEnabled"
 		| "syncCursor"
 		| "subscriptionFetchedAt"
@@ -144,9 +145,10 @@ export interface RequireConnectedCalendarWrite {
 	withoutChanges?: boolean;
 	/**
 	 * Given when what is written holds for one sign-in only. The account must then
-	 * still have this `oauthRefreshTokenHash`.
+	 * still have this `oauthTokenUpdatedAt`, which stays when the provider replaces
+	 * the refresh token.
 	 */
-	refreshTokenHash?: string;
+	signedInAt?: number;
 }
 
 /**

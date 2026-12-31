@@ -8,8 +8,7 @@ import type { RemitClient } from "./data-client.js";
  * bounded recent batch, never the sender's whole history — the store-side
  * narrowing pages until this many MATCHES, so a quiet sender's mail is reached
  * however old it is, and a bulk sender's oldest mail is deliberately left as
- * the classifier decided it. The same constant the organize back-apply bounds
- * its match set with (`ORGANIZE_MATCH_LIMIT`), for the same reason.
+ * the classifier decided it.
  */
 export const SENDER_CATEGORY_BACKAPPLY_LIMIT = 500;
 

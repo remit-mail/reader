@@ -3,7 +3,6 @@ import type { ThreadMessageItem } from "../types.js";
 export type AccountDeleteEvent = {
 	type: "AccountDelete";
 	accountConfigId: string;
-	userId: string;
 };
 
 /**
@@ -27,13 +26,18 @@ export type AccountExportEvent = {
 /**
  * A "all like these" back-apply job (RFC 034, #1278). Rides the same
  * account-fanout queue as export: the API writes a Pending OrganizeJobRequest
- * row and enqueues this; the fanout worker matches the corpus and applies the
- * action, driving the row to Complete/Failed. Never creates a Filter row.
+ * row and enqueues this; the fanout worker matches one page of the corpus, applies the
+ * action, and sends this again for the next page, until the row is Complete/Failed.
+ * Never creates a Filter row.
  */
 export type OrganizeJobEvent = {
 	type: "OrganizeJob";
 	accountConfigId: string;
 	organizeJobId: string;
+	/** Which page: the `nextPosition` of the row. The first page has none. */
+	position?: string;
+	/** The account whose mail server had to follow the page before. */
+	accountId?: string | undefined;
 };
 
 /**

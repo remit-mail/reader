@@ -133,7 +133,6 @@ export const processAccountPurgeEvent = (
 		case "AccountDelete":
 			return processAccountDelete(event, log, {
 				services,
-				signOut: ctx.capabilities.signOut,
 				enqueueFinalize,
 			});
 		case "FinalizeAccountDelete":

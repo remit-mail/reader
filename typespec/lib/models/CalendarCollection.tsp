@@ -107,6 +107,10 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   remoteCalendarId: String1024 = "";
 
+  @doc("The address that the person has in a `Connected` calendar. It organizes the events there and answers for them. It can change, and the calendar stays the same one. Empty for every other source. Never leaves the server.")
+  @visibility(Lifecycle.Read)
+  remoteAddress: String512 = "";
+
   @doc("Where the next read of changes starts. Empty means a full read. Never leaves the server.")
   @visibility(Lifecycle.Read)
   syncCursor: String2048 = "";
@@ -115,7 +119,7 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   readOnly: boolean = false;
 
-  @doc("Until when the provider reports changes in this calendar, in Unix milliseconds. `0` when it was never asked, or has to be asked again. Never leaves the server.")
+  @doc("When to ask the provider again to report changes, in Unix milliseconds. `0` means now. Never leaves the server.")
   @visibility(Lifecycle.Read)
   @unixTime("milliseconds", "never")
   watchedUntil: int64 = 0;

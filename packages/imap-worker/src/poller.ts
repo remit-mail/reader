@@ -2,8 +2,7 @@ import { createLogger } from "@remit/logger";
 import { startMetricsServer } from "@remit/logger-lambda/metrics";
 import { installNodeLogger } from "@remit/logger-lambda/node";
 import { runQueuePoller } from "@remit/sqs-client/poller";
-import { env } from "expect-env";
-import { handler } from "./index.js";
+import { pollTargets } from "./poll-targets.js";
 
 installNodeLogger();
 
@@ -18,43 +17,8 @@ const log = createLogger();
 // answering when this server does not.
 startMetricsServer();
 
-await runQueuePoller({
-	log,
-	targets: [
-		{
-			queueUrl: env.SQS_QUEUE_URL_MAILBOXES,
-			handler,
-			functionName: "imap-worker-mailboxes",
-			triesEarly: true,
-		},
-		{
-			queueUrl: env.SQS_QUEUE_URL_MESSAGES,
-			handler,
-			functionName: "imap-worker-messages",
-			triesEarly: true,
-		},
-		// Reads of a calendar, and flag jobs that an earlier version left. Apart from
-		// the mail, because the first read of a large calendar at a slow provider can
-		// take minutes.
-		{
-			queueUrl: env.SQS_QUEUE_URL_FLAGS,
-			handler,
-			functionName: "imap-worker-flags",
-		},
-		{
-			queueUrl: env.SQS_QUEUE_URL_BODY,
-			handler,
-			functionName: "imap-worker-body",
-		},
-		{
-			queueUrl: env.SQS_QUEUE_URL_MAILBOX_MGMT,
-			handler,
-			functionName: "imap-worker-mailbox-mgmt",
-		},
-		{
-			queueUrl: env.SQS_QUEUE_URL_MESSAGE_MGMT,
-			handler,
-			functionName: "imap-worker-message-mgmt",
-		},
-	],
-});
+await runQueuePoller({ log, targets: pollTargets });
+
+// Every job is done. The mail connections that are kept for the next one would hold
+// the process for minutes, and a stop would then have to kill it.
+process.exit(0);

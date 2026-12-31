@@ -10,6 +10,7 @@ import type {
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
 	MailboxItem,
+	ServerPlace,
 	UpdateAccountInput,
 } from "@remit/data-ports";
 import { isSyncStopped } from "@remit/data-ports/errors";
@@ -22,10 +23,10 @@ import {
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
+	findOtherMarks,
 	LOST_AFTER_MILLIS,
 	MailboxQueueService,
 	MailboxSyncService,
-	MailConnectionError,
 	type MailCredentials,
 	type RemitRootDeps,
 	readSyncChoice,
@@ -46,6 +47,7 @@ import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
 import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
+import { onConnection } from "../on-connection.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { emitMailboxResync } from "./emit-resync.js";
@@ -62,7 +64,6 @@ type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 export const syncMailboxes = async (
 	event: SyncMailboxesEvent,
 	ctx: ProcessContext,
-	receiveCount = 1,
 ): Promise<void> => {
 	const { client, log, queues } = ctx;
 	const {
@@ -174,18 +175,12 @@ export const syncMailboxes = async (
 				await askForOldTexts(ctx, accountId);
 			} catch (err) {
 				if (isSyncStopped(err)) throw err;
-				// The queue tries a failed round again, and that often works, so a first
-				// failure is not in the status yet. A refused password is refused again.
-				const isRefused =
-					err instanceof MailConnectionError && err.kind === "auth";
-				if (receiveCount > 1 || isRefused) {
-					const message = err instanceof Error ? err.message : String(err);
-					await accountService.update(accountId, {
-						syncPhase: SyncPhase.error,
-						syncRequestedAt: event.timestamp,
-						lastError: message,
-					});
-				}
+				const message = err instanceof Error ? err.message : String(err);
+				await accountService.update(accountId, {
+					syncPhase: SyncPhase.error,
+					syncRequestedAt: event.timestamp,
+					lastError: message,
+				});
 				throw err;
 			}
 		},
@@ -247,39 +242,62 @@ const syncMailboxesForAccount = async (
 		MailboxSyncStatus.gone,
 	);
 	const borrowed = pool.borrow(account, credentials);
-	const { unsyncedMailboxIds, ...result } = await (async () => {
-		const connection = await borrowed.getConnection();
+	const { unsyncedMailboxIds, ...result } = await onConnection(
+		borrowed,
+		async (connection) => {
+			await accountService.markAuthenticated(accountId);
+			await putBackLostFlagChanges(client, account, log);
 
-		await accountService.markAuthenticated(accountId);
-		await putBackLostFlagChanges(client, account, log);
+			await accountService.update(accountId, {
+				syncPhase: SyncPhase.discovering_mailboxes,
+				syncRequestedAt: event.timestamp,
+			});
 
-		await accountService.update(accountId, {
-			syncPhase: SyncPhase.discovering_mailboxes,
-			syncRequestedAt: event.timestamp,
-		});
+			const { from } = await readSyncChoice(client.accountSetting, account);
+			const { accountConfigId } = account;
+			// Read once for all folders, and only where a folder has no change counter.
+			let starred: Promise<Map<string, ServerPlace[]>> | undefined;
+			const starredIn = async (mailboxId: string): Promise<Set<number>> => {
+				starred ??= client.message
+					.listStarredPlaces(accountConfigId)
+					.then((places) => Map.groupBy(places, (place) => place.mailboxId));
+				const places = (await starred).get(mailboxId) ?? [];
+				return new Set(places.map(({ uid }) => uid));
+			};
+			const mailboxSyncService = new MailboxSyncService(
+				mailboxService,
+				mailboxSpecialUseService,
+				log,
+				from === undefined
+					? undefined
+					: {
+							countUnread: (mailboxId) => client.message.countUnread(mailboxId),
+							hasMailToLetGo: (mailboxId) =>
+								client.message.hasMailToLetGo(mailboxId, from),
+						},
+				async (folders, mailbox) => {
+					const others = await findOtherMarks(
+						folders,
+						client.message,
+						accountConfigId,
+						mailbox,
+						await starredIn(mailbox.mailboxId),
+						from,
+						1,
+					);
+					return others.length > 0;
+				},
+			);
 
-		const { from } = await readSyncChoice(client.accountSetting, account);
-		const mailboxSyncService = new MailboxSyncService(
-			mailboxService,
-			mailboxSpecialUseService,
-			log,
-			from === undefined
-				? undefined
-				: {
-						countUnread: (mailboxId) => client.message.countUnread(mailboxId),
-						hasMailToLetGo: (mailboxId) =>
-							client.message.hasMailToLetGo(mailboxId, from),
-					},
-		);
-
-		return mailboxSyncService.syncMailboxes(
-			{ accountId },
-			connection,
-			stop,
-			(renamed) =>
-				moveAppointmentLabels(client.accountSetting, account, renamed, log),
-		);
-	})().finally(() => borrowed.release());
+			return mailboxSyncService.syncMailboxes(
+				{ accountId },
+				connection,
+				stop,
+				(renamed) =>
+					moveAppointmentLabels(client.accountSetting, account, renamed, log),
+			);
+		},
+	);
 
 	// The sweep can take long. A mailbox that was imported again meanwhile has the
 	// same id, and must not get the state of this round.

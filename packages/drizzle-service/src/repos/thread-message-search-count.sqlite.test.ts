@@ -195,33 +195,6 @@ describe("the count of a text search", () => {
 		);
 	});
 
-	test("counts what is left after a position of a filter's mail", async () => {
-		const terms = [{ field: "sender" as const, contains: "sender5@" }];
-		const rows = await listed((continuationToken) =>
-			repo.listByFieldTerms(ACCOUNT, terms, { continuationToken }),
-		);
-		assert.ok(rows.length > 300);
-		for (const at of [0, 1, 200, rows.length - 1]) {
-			assert.equal(
-				await repo.countByFieldTerms(ACCOUNT, terms, {
-					position: rows[at].position,
-				}),
-				rows.length - at - 1,
-			);
-		}
-	});
-
-	test("finds nothing in no folder", async () => {
-		assert.equal(
-			await repo.countByFieldTerms(
-				ACCOUNT,
-				[{ field: "sender", contains: "sender5@" }],
-				{ mailboxIds: [] },
-			),
-			0,
-		);
-	});
-
 	test("is one statement that looks each match's mail up by its id, whatever the filter", async () => {
 		for (const [name, search] of Object.entries(searches)) {
 			const statements = await selectsIssuedDuring(() =>

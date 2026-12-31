@@ -18,6 +18,7 @@ import {
 import pMap from "p-map";
 import { isNoSelect, parseImapAttributes } from "./attribute-mapper.js";
 import { LOST_AFTER_MILLIS } from "./change-mail.js";
+import { inTurn } from "./in-turn.js";
 import { isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
 	listedPath,
@@ -35,6 +36,7 @@ import type {
 	IImapConnection,
 	ImapNamespaces,
 	ImapStatusReply,
+	MailboxStatusRead,
 	MailboxSyncResult,
 } from "./types.js";
 
@@ -79,8 +81,8 @@ export const isReadToTheEnd = ({
  *
  * `uidNext` and `highestModseq` on the row are message sync's own cursors, so a
  * round that failed, or that held a message back, leaves them behind and the
- * folder stays due. A server without mod-sequences answers 0, and there message
- * sync only ever finds new UIDs, which `uidNext` names.
+ * folder stays due. A server without mod-sequences answers 0, and there `uidNext`
+ * names only new mail. See {@link MailboxSyncService.hasOtherMarks}.
  */
 const isBehindServer = (
 	mailbox: MailboxItem,
@@ -126,6 +128,7 @@ export class MailboxSyncService {
 	private mailboxService: IMailboxRepository;
 	private specialUseService: IMailboxSpecialUseRepository;
 	private log: MailboxSyncLogger;
+	private lookTurns = new Map<string, Promise<unknown>>();
 
 	// Required, with no no-op default: the lines below are the only record that a
 	// mailbox was created or destroyed, and a default would let the next call site
@@ -141,6 +144,11 @@ export class MailboxSyncService {
 			/** Whether Remit has mail from before the date. The folder's round lets go of it. */
 			hasMailToLetGo: (mailboxId: string) => Promise<boolean>;
 		},
+		/** Whether the server has other read or star marks in this folder than Remit. */
+		private findsOtherMarks: (
+			connection: IImapConnection,
+			mailbox: MailboxItem,
+		) => Promise<boolean> = () => Promise.resolve(false),
 	) {
 		this.mailboxService = mailboxService;
 		this.specialUseService = specialUseService;
@@ -217,6 +225,12 @@ export class MailboxSyncService {
 			return true;
 		};
 
+		// Asked after the rows were read, so no row holds something newer. Which
+		// folders exist is up to the list above: this one shows a folder that the
+		// account may not read as `\Noselect`.
+		const listedAt = Date.now();
+		const listedStatuses = await connection.readListedStatuses();
+
 		// Process each remote mailbox (concurrency 3 for IMAP pipelining)
 		await pMap(
 			remoteMailboxes,
@@ -248,6 +262,7 @@ export class MailboxSyncService {
 				// Every selectable folder is real, even beside a flagged role candidate.
 				seenPaths.add(mailboxInfo.fullPath);
 				const existing = existingByPath.get(mailboxInfo.fullPath);
+				const listedStatus = listedStatuses.get(mailboxInfo.fullPath);
 
 				if (existing) {
 					// A folder at either end of its lifecycle is left alone: the worker
@@ -269,6 +284,7 @@ export class MailboxSyncService {
 						existing,
 						mailboxInfo,
 						connection,
+						listedStatus && { status: listedStatus, askedAt: listedAt },
 					).catch(async (error: unknown) => {
 						if (leftSinceList(error, existing.fullPath)) {
 							return { updated: false, unsynced: false };
@@ -294,6 +310,7 @@ export class MailboxSyncService {
 						namespaces,
 						connection,
 						stopWhenRemoved,
+						listedStatus,
 					).catch((error: unknown) => {
 						if (leftSinceList(error, mailboxInfo.fullPath)) return null;
 						throw error;
@@ -490,10 +507,13 @@ export class MailboxSyncService {
 		_namespaces: ImapNamespaces,
 		connection: IImapConnection,
 		stopWhenRemoved: () => Promise<void>,
+		listedStatus: ImapStatusReply | undefined,
 	): Promise<MailboxItem | null> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		// This gets us message counts including unseen without opening the mailbox
-		const read = await connection.readMailboxStatus(mailboxInfo.fullPath);
+		const read: MailboxStatusRead = listedStatus
+			? { outcome: "Read", status: listedStatus }
+			: await connection.readMailboxStatus(mailboxInfo.fullPath);
 		// A folder refused on first sight has no UIDVALIDITY to store, so it
 		// gets no row until a STATUS answers.
 		if (read.outcome === "Refused") {
@@ -580,16 +600,22 @@ export class MailboxSyncService {
 	 * Bring an existing row in line with the server's STATUS. A STATUS with
 	 * nothing new confirms the stored count and stamps the folder as synced, which
 	 * is what the web client's empty-folder delete waits for.
+	 *
+	 * @param listed - What the server said about all folders at once. It is old by
+	 *   now, so it can confirm the stored counts, but it never replaces them.
 	 */
 	private updateMailbox = async (
 		accountId: string,
 		existing: MailboxItem,
 		mailboxInfo: FlatMailboxInfo,
 		connection: IImapConnection,
+		listed?: { status: ImapStatusReply; askedAt: number },
 	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
-		const askedAt = Date.now();
-		const read = await connection.readMailboxStatus(mailboxInfo.fullPath);
+		const askedAt = listed?.askedAt ?? Date.now();
+		const read: MailboxStatusRead = listed
+			? { outcome: "Read", status: listed.status }
+			: await connection.readMailboxStatus(mailboxInfo.fullPath);
 		if (read.outcome === "Refused") {
 			if (existing.statusRefused) return { updated: false, unsynced: false };
 			this.log.info(
@@ -613,6 +639,21 @@ export class MailboxSyncService {
 			parsed.specialUse,
 		);
 
+		const unseenCount = this.copy
+			? await this.copy.countUnread(existing.mailboxId)
+			: status.unseen;
+
+		// Check if anything actually changed
+		const hasChanges =
+			existing.uidValidity !== status.uidValidity ||
+			existing.messageCount !== status.messages ||
+			existing.unseenCount !== unseenCount ||
+			existing.statusRefused ||
+			specialUseChanged;
+		if (listed && hasChanges) {
+			return this.updateMailbox(accountId, existing, mailboxInfo, connection);
+		}
+
 		// UIDVALIDITY detection (#1272): when the server's value disagrees with the
 		// stored one, the axis changed. Trip the cursor here so the
 		// message-sync/flag-push/move/body-fetch paths pause outbound IMAP until
@@ -627,21 +668,11 @@ export class MailboxSyncService {
 			);
 		}
 
-		const unseenCount = this.copy
-			? await this.copy.countUnread(existing.mailboxId)
-			: status.unseen;
-
-		// Check if anything actually changed
-		const hasChanges =
-			existing.uidValidity !== status.uidValidity ||
-			existing.messageCount !== status.messages ||
-			existing.unseenCount !== unseenCount ||
-			existing.statusRefused ||
-			specialUseChanged;
 		const unsynced =
 			hasChanges ||
 			isBehindServer(existing, status) ||
-			((await this.copy?.hasMailToLetGo(existing.mailboxId)) ?? false);
+			((await this.copy?.hasMailToLetGo(existing.mailboxId)) ?? false) ||
+			(await this.hasOtherMarks(connection, existing, status));
 
 		if (!unsynced) {
 			await this.mailboxService.stampUnchanged(existing, askedAt);
@@ -702,6 +733,22 @@ export class MailboxSyncService {
 		);
 		return { updated: true, unsynced: true };
 	};
+
+	/**
+	 * STATUS counts the unread mail and says nothing about stars. Without a change
+	 * counter only a look into the folder tells whether a mark changed, and a connection
+	 * has one folder open at a time.
+	 */
+	private hasOtherMarks = async (
+		connection: IImapConnection,
+		mailbox: MailboxItem,
+		{ highestModseq, messages }: ImapStatusReply,
+	): Promise<boolean> =>
+		parseModseq(highestModseq) === 0n &&
+		messages > 0 &&
+		inTurn(this.lookTurns, "open folder", () =>
+			this.findsOtherMarks(connection, mailbox),
+		);
 
 	/**
 	 * Sync special-use attributes for a mailbox.

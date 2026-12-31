@@ -44,6 +44,7 @@ const collection = (
 	subscriptionError: "",
 	accountId: "",
 	remoteCalendarId: "",
+	remoteAddress: "",
 	syncCursor: "",
 	readOnly: false,
 	watchedUntil: 0,

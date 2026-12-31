@@ -35,7 +35,6 @@ import {
 	SENT_COPY_HEADERS,
 } from "@remit/mailbox-service/content-hash";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
-import { SmtpConnectionError } from "@remit/smtp-service";
 import {
 	type FakeSmtp,
 	type FakeSmtpOptions,
@@ -1084,68 +1083,6 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			(await accountRow(w, a)).connectionState,
 			ConnectionState.Authenticated,
 		);
-	});
-
-	it("flips an OAuth account to reauth_required on an SMTP auth refusal while resolving", async () => {
-		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
-
-		await handleSendMessage(
-			a.event,
-			{
-				...w.ctx,
-				tokenService: {
-					getAccessToken: async () => {
-						throw new SmtpConnectionError("auth", "535 authentication failed");
-					},
-				},
-			},
-			1,
-		);
-
-		assert.deepEqual(w.requests, []);
-		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
-		await assertBlockedOnReauth(w, a);
-	});
-
-	it("flips an OAuth account to reauth_required when the server refuses its token, settling the row from `sending`", async () => {
-		w.close();
-		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
-		const a = await arrange(w, { account: accountWhoseServerFilesACopy });
-
-		await handleSendMessage(a.event, w.ctx, 1);
-
-		const account = await accountRow(w, a);
-		assert.equal(account.connectionState, "reauth_required");
-		assert.match(String(account.lastError), /Token rejected/);
-		await assertBlockedOnReauth(w, a);
-	});
-
-	it("blocks the message when the server refuses a sign-in that this job renewed", async () => {
-		w.close();
-		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
-		const a = await arrange(w, { account: oauthAccount });
-
-		await handleSendMessage(
-			a.event,
-			{
-				...w.ctx,
-				tokenService: {
-					getAccessToken: async () => ({
-						accessToken: "access-token",
-						expiresAt: 0,
-						grantedScopes: [],
-						refreshToken: "renewed",
-					}),
-				},
-			},
-			1,
-		);
-
-		assert.equal(w.requests.length, 1);
-		const account = await accountRow(w, a);
-		assert.equal(account.connectionState, "reauth_required");
-		assert.equal(account.oauthRefreshTokenHash, storedSecret("renewed"));
-		await assertBlockedOnReauth(w, a);
 	});
 
 	it("flips the connection state before it settles the row", async () => {

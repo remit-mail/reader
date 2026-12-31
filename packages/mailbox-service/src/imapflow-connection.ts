@@ -7,7 +7,7 @@
 
 import { Readable, type Transform } from "node:stream";
 import { MessageSystemFlag } from "@remit/domain-enums";
-import type { ImapFlow, StatusQuery } from "imapflow";
+import type { ImapFlow, StatusObject, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { extractListId } from "./filters/list-id.js";
 import { statusOrThrow } from "./mailbox-status.js";
@@ -25,6 +25,7 @@ import type {
 	ImapMailboxStatus,
 	ImapMessage,
 	ImapNamespaces,
+	ImapStatusReply,
 	MailboxStatusRead,
 	MailCredentials,
 	UidSet,
@@ -206,6 +207,24 @@ interface ImapExec {
 interface ImapReader {
 	streamer: Transform;
 }
+
+const SYNC_STATUS = {
+	messages: true,
+	recent: true,
+	unseen: true,
+	uidNext: true,
+	uidValidity: true,
+	highestModseq: true,
+} satisfies StatusQuery;
+
+const toStatusReply = (status: StatusObject): ImapStatusReply => ({
+	messages: status.messages ?? 0,
+	recent: status.recent ?? 0,
+	unseen: status.unseen ?? 0,
+	uidNext: status.uidNext ?? 0,
+	uidValidity: Number(status.uidValidity ?? 0),
+	highestModseq: (status.highestModseq ?? 0n).toString(),
+});
 
 const boundAddressLists = (client: ImapFlow, bound: AddressListBound): void => {
 	const { streamer } = client as unknown as ImapReader;
@@ -769,6 +788,40 @@ export class ImapFlowConnection {
 			});
 		}
 		return { changes: [...changes.values()], complete };
+	};
+
+	fetchFlags = async (
+		uids: number[],
+	): Promise<Pick<ImapMessage, "uid" | "flags">[]> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client) {
+			throw new Error("Not connected to IMAP server");
+		}
+
+		if (!this.currentMailbox) {
+			throw new Error("No mailbox selected");
+		}
+
+		if (uids.length === 0) return [];
+
+		const fetchIterator = client.fetch(
+			uids.join(","),
+			{ uid: true, flags: true },
+			{ uid: true },
+		);
+
+		if (!fetchIterator) {
+			throw new Error("IMAP connection lost while fetching flags");
+		}
+
+		const rows: Pick<ImapMessage, "uid" | "flags">[] = [];
+		for await (const { uid, flags } of fetchIterator) {
+			// A row without its flags is no mail without marks (#408).
+			if (uid != null && flags) rows.push({ uid, flags: [...flags] });
+		}
+		return rows;
 	};
 
 	/**
@@ -1520,27 +1573,32 @@ export class ImapFlowConnection {
 	readMailboxStatus = async (
 		mailboxPath: string,
 	): Promise<MailboxStatusRead> => {
-		const status = await this.queryStatus(mailboxPath, {
-			messages: true,
-			recent: true,
-			unseen: true,
-			uidNext: true,
-			uidValidity: true,
-			highestModseq: true,
-		});
+		const status = await this.queryStatus(mailboxPath, SYNC_STATUS);
 		if (status === false) return { outcome: "Refused" };
+		return { outcome: "Read", status: toStatusReply(status) };
+	};
 
-		return {
-			outcome: "Read",
-			status: {
-				messages: status.messages ?? 0,
-				recent: status.recent ?? 0,
-				unseen: status.unseen ?? 0,
-				uidNext: status.uidNext ?? 0,
-				uidValidity: Number(status.uidValidity ?? 0),
-				highestModseq: (status.highestModseq ?? 0n).toString(),
-			},
-		};
+	readListedStatuses = async (): Promise<Map<string, ImapStatusReply>> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client) {
+			throw new Error("Not connected to IMAP server");
+		}
+
+		if (!client.capabilities.has("LIST-STATUS")) return new Map();
+
+		const statuses = new Map<string, ImapStatusReply>();
+		for (const { path, status } of await client.list({
+			statusQuery: SYNC_STATUS,
+		})) {
+			// As in `queryStatus`: the answer for the open folder can be old.
+			if (path === this.currentMailbox) continue;
+			// The server leaves out what it can't read, and imapflow can put an error here.
+			if (!status?.uidValidity) continue;
+			statuses.set(path, toStatusReply(status));
+		}
+		return statuses;
 	};
 
 	/**

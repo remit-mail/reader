@@ -144,9 +144,12 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 		maxMessages: number,
 		visibilityTimeoutSeconds: number | undefined,
 		waitSeconds: number,
+		isGone: () => boolean,
 	): Promise<ReturnType<QueueStore["receiveMessages"]>> => {
 		const deadline = Date.now() + waitSeconds * 1000;
 		for (;;) {
+			// A worker that was stopped while it waited does no work any more.
+			if (isGone()) return [];
 			const messages = store.receiveMessages({
 				queueName,
 				maxMessages,
@@ -163,6 +166,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 		action: string,
 		params: URLSearchParams,
 		host: string,
+		isGone: () => boolean,
 	): Promise<DispatchResult> => {
 		const requestId = randomUUID();
 
@@ -285,6 +289,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 					? undefined
 					: Number(visibilityTimeoutParam),
 				waitSeconds,
+				isGone,
 			);
 			return {
 				status: 200,
@@ -435,7 +440,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 				const params = new URLSearchParams(body);
 				const action = params.get("Action");
 				if (!action) throw new InvalidRequestError("request is missing Action");
-				return dispatch(action, params, host);
+				return dispatch(action, params, host, () => res.destroyed);
 			})
 			.then((result) => respond(res, result))
 			.catch((error) => respondError(res, error));

@@ -44,7 +44,7 @@ e2e_dev_compose() {
 		"$@"
 }
 
-# The twelve ports a slot claims, contiguous so one block per slot covers the
+# The fourteen ports a slot claims, contiguous so one block per slot covers the
 # whole stack. 400 blocks is far more than a host runs concurrently; a hash
 # collision between two live slots is caught by e2e_dev_require_free_ports, which
 # fails the run rather than letting it attach to the other stack.
@@ -57,7 +57,7 @@ e2e_dev_slot_ports() {
 	[ -n "$E2E_DEV_SLOT" ] || return 0
 	local index base
 	index=$(($(printf '%s' "$E2E_DEV_SLOT" | cksum | cut -d' ' -f1) % 400))
-	base=$((20000 + index * 12))
+	base=$((20000 + index * 14))
 	: "${E2E_HTTP_PORT:=$base}"
 	: "${SERVER_PORT:=$((base + 1))}"
 	: "${QUEUE_SIDECAR_PORT:=$((base + 2))}"
@@ -67,10 +67,12 @@ e2e_dev_slot_ports() {
 	: "${E2E_SMTP_REJECT_PORT:=$((base + 6))}"
 	: "${E2E_SMTP_REJECT_HTTP_PORT:=$((base + 7))}"
 	: "${E2E_IMAP_NAMED_TRASH_PORT:=$((base + 8))}"
-	: "${E2E_MSOAUTH_TOKEN_PORT:=$((base + 9))}"
+	: "${E2E_MICROSOFT_PORT:=$((base + 9))}"
 	: "${E2E_MCP_PORT:=$((base + 10))}"
 	: "${E2E_GOOGLE_PORT:=$((base + 11))}"
-	echo "e2e-dev: slot $E2E_DEV_SLOT — project $E2E_DEV_PROJECT, ports $base-$((base + 11))"
+	: "${E2E_MICROSOFT_IMAP_PORT:=$((base + 12))}"
+	: "${E2E_MICROSOFT_SMTP_PORT:=$((base + 13))}"
+	echo "e2e-dev: slot $E2E_DEV_SLOT — project $E2E_DEV_PROJECT, ports $base-$((base + 13))"
 }
 
 # Resolve the committed template into the generated env this run uses, then load
@@ -87,7 +89,8 @@ e2e_dev_install_env() {
 
 	for name in E2E_HTTP_PORT E2E_IMAP_PORT E2E_IMAP_NAMED_TRASH_PORT E2E_SMTP_PORT \
 		E2E_SMTP_HTTP_PORT E2E_SMTP_REJECT_PORT E2E_SMTP_REJECT_HTTP_PORT SERVER_PORT \
-		QUEUE_SIDECAR_PORT E2E_MSOAUTH_TOKEN_PORT E2E_MCP_PORT E2E_GOOGLE_PORT; do
+		QUEUE_SIDECAR_PORT E2E_MCP_PORT E2E_GOOGLE_PORT E2E_MICROSOFT_PORT \
+		E2E_MICROSOFT_IMAP_PORT E2E_MICROSOFT_SMTP_PORT; do
 		[ -n "${!name-}" ] || continue
 		printf '%s=%s\n' "$name" "${!name}" >>"$DEV_ENV"
 		echo "e2e-dev: $name overridden to ${!name}"
@@ -124,9 +127,13 @@ e2e_dev_install_env() {
 		printf 'BETTER_AUTH_JWKS_URL=http://127.0.0.1:%s/api/auth/jwks\n' "$SERVER_PORT"
 		printf 'VITE_PROXY_BACKEND_PORT=%s\n' "$SERVER_PORT"
 
-		# In quotes, because the shell reads this file as well.
-		printf "MSOAUTH_OVERRIDES='{\"tokenEndpoint\":\"http://127.0.0.1:%s/token\"}'\n" \
-			"$E2E_MSOAUTH_TOKEN_PORT"
+		# In quotes, because the shell reads this file as well. The mail servers have
+		# a host of their own, as in reality. Under the host of the suite's Dovecot,
+		# every account there would count as one at Microsoft.
+		local microsoft="http://127.0.0.1:$E2E_MICROSOFT_PORT"
+		local server='{"host":"localhost","port":%s,"tls":false,"startTls":false}'
+		printf "MSOAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/common/oauth2/v2.0/authorize\",\"tokenEndpoint\":\"%s/common/oauth2/v2.0/token\",\"graphApi\":\"%s/v1.0\",\"imapServer\":$server,\"smtpServer\":$server}'\n" \
+			"$microsoft" "$microsoft" "$microsoft" "$E2E_MICROSOFT_IMAP_PORT" "$E2E_MICROSOFT_SMTP_PORT"
 		local google="http://127.0.0.1:$E2E_GOOGLE_PORT"
 		printf "GOOGLE_OAUTH_OVERRIDES='{\"authorizationEndpoint\":\"%s/o/oauth2/v2/auth\",\"tokenEndpoint\":\"%s/token\",\"calendarApi\":\"%s/calendar/v3\"}'\n" \
 			"$google" "$google" "$google"
@@ -299,6 +306,6 @@ e2e_dev_require_free_ports() {
 	done
 	[ ${#occupied[@]} -eq 0 ] && return 0
 	echo "e2e-dev: ports already in use: ${occupied[*]}" >&2
-	echo "e2e-dev: move this run with E2E_HTTP_PORT / E2E_IMAP_PORT / E2E_IMAP_NAMED_TRASH_PORT / E2E_SMTP_PORT / E2E_SMTP_HTTP_PORT / E2E_SMTP_REJECT_PORT / E2E_SMTP_REJECT_HTTP_PORT / SERVER_PORT / QUEUE_SIDECAR_PORT / E2E_MSOAUTH_TOKEN_PORT / E2E_MCP_PORT / E2E_GOOGLE_PORT" >&2
+	echo "e2e-dev: move this run with E2E_HTTP_PORT / E2E_IMAP_PORT / E2E_IMAP_NAMED_TRASH_PORT / E2E_SMTP_PORT / E2E_SMTP_HTTP_PORT / E2E_SMTP_REJECT_PORT / E2E_SMTP_REJECT_HTTP_PORT / SERVER_PORT / QUEUE_SIDECAR_PORT / E2E_MCP_PORT / E2E_GOOGLE_PORT / E2E_MICROSOFT_PORT / E2E_MICROSOFT_IMAP_PORT / E2E_MICROSOFT_SMTP_PORT" >&2
 	return 1
 }

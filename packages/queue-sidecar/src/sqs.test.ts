@@ -16,8 +16,6 @@ import {
 	SQSClient,
 } from "@aws-sdk/client-sqs";
 import { AwsQueryProtocol } from "@aws-sdk/core/protocols";
-import { readDeliveryLimit } from "@remit/sqs-client/delivery-limit";
-import { runQueuePoller } from "@remit/sqs-client/poller";
 import { bootstrapQueues, parseQueuesConfig } from "./queues-config.js";
 import { createSidecarServer } from "./server.js";
 import { QueueStore } from "./store.js";
@@ -44,13 +42,6 @@ const config = parseQueuesConfig({
 			deadLetter: { name: "work-dlq", maxReceiveCount: 2 },
 		},
 		{ name: "work-dlq", visibilityTimeoutSeconds: 30 },
-		{
-			name: "folders.fifo",
-			fifo: true,
-			visibilityTimeoutSeconds: 1,
-			deadLetter: { name: "folders-dlq.fifo", maxReceiveCount: 4 },
-		},
-		{ name: "folders-dlq.fifo", fifo: true, visibilityTimeoutSeconds: 30 },
 	],
 });
 
@@ -303,6 +294,34 @@ describe("SQS wire protocol via the AWS SDK", () => {
 		assert.equal(second.Messages?.[0].Body, "retry-me");
 	});
 
+	it("gives nothing to a worker that is gone", async () => {
+		const url = h.queueUrl("sync.fifo");
+		await h.client.send(new PurgeQueueCommand({ QueueUrl: url }));
+		const receive = new ReceiveMessageCommand({
+			QueueUrl: url,
+			WaitTimeSeconds: 20,
+		});
+		const stop = new AbortController();
+		const waiting = h.client.send(receive, { abortSignal: stop.signal });
+		setTimeout(() => stop.abort(), 100);
+		await assert.rejects(waiting);
+
+		await h.client.send(
+			new SendMessageCommand({
+				QueueUrl: url,
+				MessageBody: "for the next worker",
+				MessageGroupId: "anna",
+				MessageDeduplicationId: "gone-1",
+			}),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+
+		const { Messages } = await h.client.send(
+			new ReceiveMessageCommand({ QueueUrl: url }),
+		);
+		assert.equal(Messages?.[0]?.Body, "for the next worker");
+	});
+
 	it("redrives a poison message to the DLQ after maxReceiveCount", async () => {
 		const url = h.queueUrl("work");
 		const dlqUrl = h.queueUrl("work-dlq");
@@ -363,62 +382,6 @@ describe("SQS wire protocol via the AWS SDK", () => {
 		);
 		assert.equal(attributes.Attributes?.ApproximateNumberOfMessages, "1");
 		assert.equal(attributes.Attributes?.FifoQueue, "true");
-	});
-
-	it("tells a worker each queue's own delivery limit, and refuses a queue without one", async () => {
-		Object.assign(process.env, {
-			AWS_REGION: "local",
-			SQS_ACCESS_KEY_ID: "local",
-			SQS_SECRET_ACCESS_KEY: "local",
-		});
-
-		assert.equal(await readDeliveryLimit(h.queueUrl("sync.fifo")), 3);
-		assert.equal(await readDeliveryLimit(h.queueUrl("work")), 2);
-		await assert.rejects(
-			readDeliveryLimit(h.queueUrl("work-dlq")),
-			/has no redrive policy/,
-		);
-	});
-
-	it("runs the next job of an account soon after a job that failed once", async () => {
-		const url = h.queueUrl("folders.fifo");
-		for (const body of ["fails once", "next"]) {
-			await h.client.send(
-				new SendMessageCommand({
-					QueueUrl: url,
-					MessageBody: body,
-					MessageGroupId: "anna",
-					MessageDeduplicationId: body,
-				}),
-			);
-		}
-		const ran: string[] = [];
-		const startedAt = Date.now();
-
-		await runQueuePoller({
-			targets: [
-				{
-					queueUrl: url,
-					functionName: "test",
-					triesEarly: true,
-					visibilityTimeoutSeconds: 60,
-					handler: async ({ Records: [record] }) => {
-						ran.push(record.body);
-						if (record.body === "next") process.emit("SIGWINCH", "SIGWINCH");
-						return {
-							batchItemFailures:
-								ran.length === 1 ? [{ itemIdentifier: record.messageId }] : [],
-						};
-					},
-				},
-			],
-			log: { info: () => {}, error: () => {} },
-			signals: ["SIGWINCH"],
-		});
-
-		assert.deepEqual(ran, ["fails once", "fails once", "next"]);
-		const waited = Date.now() - startedAt;
-		assert.ok(waited >= 900 && waited < 10_000, `waited ${waited} ms`);
 	});
 
 	it("keeps enqueued messages across a sidecar restart", async () => {

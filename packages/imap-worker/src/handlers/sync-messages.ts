@@ -27,6 +27,7 @@ import type { ProcessContext } from "../context.js";
 import { emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
 import type { SyncMessageBodyEvent, SyncMessagesEvent } from "../events.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
+import { onConnection } from "../on-connection.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { removeDeparted, removeGoneFolder } from "./departed-mail.js";
@@ -51,7 +52,6 @@ export const batchSyncedMessages = (
 export const syncMessages = async (
 	event: SyncMessagesEvent,
 	ctx: ProcessContext,
-	receiveCount = 1,
 ): Promise<void> => {
 	const { log, pool } = ctx;
 	log.info(
@@ -250,15 +250,11 @@ export const syncMessages = async (
 							);
 							return;
 						}
-						// Rethrown, so the queue tries again. That often works, so the status
-						// says `error` only from the second failure on.
-						if (receiveCount > 1) {
-							const message = err instanceof Error ? err.message : String(err);
-							await accountService.update(event.accountId, {
-								syncPhase: SyncPhase.error,
-								lastError: message,
-							});
-						}
+						const message = err instanceof Error ? err.message : String(err);
+						await accountService.update(event.accountId, {
+							syncPhase: SyncPhase.error,
+							lastError: message,
+						});
 						throw err;
 					}
 				},
@@ -398,8 +394,7 @@ const syncMailboxMessages = async (
 		await lease.renew();
 	};
 
-	const result = await (async () => {
-		const connection = await borrowed.getConnection();
+	const result = await onConnection(borrowed, async (connection) => {
 		onConnected();
 		const round = await messageSyncServiceFor(
 			ctx,
@@ -423,7 +418,7 @@ const syncMailboxMessages = async (
 			await mailboxService.update(account.accountId, mailboxId, { uidNext: 1 });
 		});
 		return round;
-	})().finally(() => borrowed.release());
+	});
 	await lease.renew();
 	log.info(
 		{

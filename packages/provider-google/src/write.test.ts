@@ -233,7 +233,7 @@ describe("a save", () => {
 		saved(await save(seen, { summary: "Dinner" }, true));
 		assert.match(
 			refusal(await save(seen, { location: "Room 4" }, true)),
-			/your change isn't there/,
+			/Your change can still arrive/,
 		);
 		assert.deepEqual(await writes(), ["PATCH"]);
 		assert.deepEqual(await mails(), [`Update ${GUEST}`]);
