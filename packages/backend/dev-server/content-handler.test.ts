@@ -8,6 +8,7 @@ import {
 	serveContent,
 } from "./content-handler.js";
 
+const ORIGIN = "https://mail.example.com";
 const PART_KEY = "accounts/cfg-1/acc-1/messages/msg-1/parts/1.2";
 
 const baseDeps = (
@@ -59,10 +60,28 @@ describe("contentHeaders", () => {
 		[undefined, "application/octet-stream"],
 	]) {
 		it(`sends ${JSON.stringify(given)} as ${sent}, with the protection`, () => {
-			assert.deepEqual(contentHeaders(given), {
+			assert.deepEqual(contentHeaders(given, ORIGIN), {
 				"Content-Type": sent,
 				...protection,
 			});
+		});
+	}
+});
+
+describe("what the browser keeps of a file", () => {
+	for (const [origin, cacheControl] of [
+		["https://mail.example.com", "private, no-cache"],
+		["http://localhost:8080", "private, no-cache"],
+		["http://127.0.0.1", "private, no-cache"],
+		["http://mail.example.com", "no-store"],
+		["http://192.168.1.20:8080", "no-store"],
+		["http://localhost.example.com", "no-store"],
+	] as const) {
+		it(`says ${cacheControl} at ${origin}`, () => {
+			assert.equal(
+				contentHeaders("text/html", origin)["Cache-Control"],
+				cacheControl,
+			);
 		});
 	}
 });
@@ -76,11 +95,12 @@ describe("serveContent", () => {
 		const result = await serveContent(deps, {
 			fullPath: "/x/parts/1.2",
 			storageKey: PART_KEY,
+			publicOrigin: ORIGIN,
 		});
 
 		assert.equal(result.status, 200);
 		assert.deepEqual(result.headers, {
-			...contentHeaders("text/html"),
+			...contentHeaders("text/html", ORIGIN),
 			"X-Remit-Partition": "cfg-1",
 		});
 		assert.equal(result.body.toString(), "hello body");
@@ -93,6 +113,7 @@ describe("serveContent", () => {
 		const result = await serveContent(deps, {
 			fullPath: "/x/parts/1.2",
 			storageKey: PART_KEY,
+			publicOrigin: ORIGIN,
 		});
 
 		assert.equal(result.status, 202);
@@ -116,6 +137,7 @@ describe("serveContent", () => {
 		const result = await serveContent(deps, {
 			fullPath: "/x/parts/1.2",
 			storageKey: PART_KEY,
+			publicOrigin: ORIGIN,
 		});
 
 		assert.equal(result.status, 202);
@@ -131,7 +153,11 @@ describe("serveContent", () => {
 
 		await assert.rejects(
 			() =>
-				serveContent(deps, { fullPath: "/x/parts/1.2", storageKey: PART_KEY }),
+				serveContent(deps, {
+					fullPath: "/x/parts/1.2",
+					storageKey: PART_KEY,
+					publicOrigin: ORIGIN,
+				}),
 			/EACCES/,
 		);
 	});

@@ -24,6 +24,21 @@ export interface ContentResult {
 const UNTYPED = "application/octet-stream";
 const MIME = /^[a-z]+\/[a-z0-9!#$&^_.+-]+$/;
 
+const ON_THIS_COMPUTER = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+
+/**
+ * Whether the browser may keep a file until the person signs out. The app saves
+ * no file for reading without a connection when this says `no-store`. Over plain
+ * http it can't save one anyway, and there a browser also ignores the header with
+ * which a sign-out clears what it kept.
+ */
+const cacheControlAt = (publicOrigin: string): string => {
+	const { protocol, hostname } = new URL(publicOrigin);
+	return protocol === "https:" || ON_THIS_COMPUTER.test(hostname)
+		? "private, no-cache"
+		: "no-store";
+};
+
 /**
  * The headers of a file that a stranger may have written. The type comes from
  * its sender, so a browser gets it only together with what stops the file from
@@ -33,12 +48,13 @@ const MIME = /^[a-z]+\/[a-z0-9!#$&^_.+-]+$/;
  */
 export const contentHeaders = (
 	type: string | undefined,
+	publicOrigin: string,
 ): Record<string, string> => {
 	const [mime = ""] = (type ?? "").split(";");
 	const known = mime.trim().toLowerCase();
 	return {
 		"Content-Type": MIME.test(known) ? known : UNTYPED,
-		"Cache-Control": "private, no-cache",
+		"Cache-Control": cacheControlAt(publicOrigin),
 		"Content-Disposition": "attachment",
 		"Content-Security-Policy":
 			"sandbox; default-src 'none'; img-src * data:; style-src 'unsafe-inline'",
@@ -105,7 +121,7 @@ export interface ServeContentDeps {
  */
 export const serveContent = async (
 	deps: ServeContentDeps,
-	args: { fullPath: string; storageKey: string },
+	args: { fullPath: string; storageKey: string; publicOrigin: string },
 ): Promise<ContentResult> => {
 	const ids = parseContentStorageKey(args.storageKey);
 	const owner = ids ?? parseOutboxAttachmentKey(args.storageKey);
@@ -121,7 +137,10 @@ export const serveContent = async (
 		return {
 			status: 200,
 			headers: {
-				...contentHeaders(await deps.recordedType(args.storageKey)),
+				...contentHeaders(
+					await deps.recordedType(args.storageKey),
+					args.publicOrigin,
+				),
 				...partition,
 			},
 			body: buffer,

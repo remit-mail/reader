@@ -163,7 +163,7 @@ after(() => {
 });
 
 describe("the feed a subscriber polls", () => {
-	it("says whose mail an answer holds only when it knows the caller", async () => {
+	it("says whose mail an answer holds, and that no browser keeps it, only when it knows the caller", async () => {
 		const owner = new Subscriber();
 		const calendarId = await owner.calendar("Team");
 		const own = await request({
@@ -175,6 +175,7 @@ describe("the feed a subscriber polls", () => {
 			own.headers?.["X-Remit-Partition"],
 			deriveAccountConfigId(owner.sub),
 		);
+		assert.equal(own.headers?.["Cache-Control"], "no-store");
 		const missing = await request({
 			method: "GET",
 			path: "/calendars/unknown",
@@ -185,6 +186,7 @@ describe("the feed a subscriber polls", () => {
 		assert.equal(feed.statusCode, 200);
 		for (const { headers } of [missing, feed])
 			assert.equal(headers?.["X-Remit-Partition"], undefined);
+		assert.equal(feed.headers?.["Cache-Control"], undefined);
 	});
 
 	it("serves the calendar as iCalendar text with no session at all", async () => {

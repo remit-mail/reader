@@ -352,7 +352,7 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 				await client.bodySyncQueue?.requestBodySync(input);
 			},
 		},
-		{ fullPath, storageKey },
+		{ fullPath, storageKey, publicOrigin: config.publicOrigin },
 	);
 
 	res.status(result.status);
