@@ -24,6 +24,9 @@ const NAME_MAX_LENGTH = 140;
 const COLORS = Object.values(CalendarColor);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** An access token. A `fresh` one is new, and not one that remit kept. */
+type Token = (fresh?: boolean) => Promise<string>;
+
 const connectedCalendarsOf = async (
 	{ calendarCollection }: ProcessContext["client"],
 	{ accountConfigId, accountId }: SyncCalendarEvent,
@@ -125,7 +128,7 @@ const syncCalendarList = async (
 	event: SyncCalendarEvent,
 	ctx: ProcessContext,
 	signIn: CalendarSignIn,
-	token: () => Promise<string>,
+	token: Token,
 ): Promise<void> => {
 	const { client } = ctx;
 	const { calendar: provider } = signIn;
@@ -136,7 +139,7 @@ const syncCalendarList = async (
 	const connected = await connectedCalendarsOf(client, event);
 	if (provider.reportsCover === "Account") {
 		const reported = { accountConfigId, id: accountId };
-		await askForReports(connected, "", reported, ctx, signIn, token);
+		await askForReports(connected, "", reported, event, ctx, signIn, token);
 	}
 	for (const calendar of connected) {
 		const { calendarId, subscriptionEnabled, syncCursor } = calendar;
@@ -164,34 +167,40 @@ const putLostChangesBack = async (
 
 /**
  * Asks the provider once to report the changes in these calendars, when the
- * moment for that has come. All of them keep the next one: three days before the
- * reports end, or a day after a refusal. Somebody who looks at a calendar gets
- * the changes without reports too, so a refusal stops no read.
+ * moment for that has come or the provider warned. All of them keep the next
+ * one: what the provider says, or a day after a refusal. Somebody who looks at a
+ * calendar gets the changes without reports too, so a refusal stops no read.
+ *
+ * A report renews the request that it came from. When that fails, the job fails:
+ * nobody has to be looking, so the queue tries again.
  */
 const askForReports = async (
 	calendars: readonly CalendarCollectionItem[],
 	remoteCalendarId: string,
 	reported: { accountConfigId: string; id: string },
+	{ watchId: renews, onlyRenews = false }: SyncCalendarEvent,
 	{ client, log }: ProcessContext,
 	signIn: CalendarSignIn,
-	token: () => Promise<string>,
+	token: Token,
 ): Promise<void> => {
 	const { accountConfigId } = reported;
 	const now = Date.now();
-	if (calendars.some(({ watchedUntil }) => watchedUntil > now)) return;
+	if (!onlyRenews && calendars.some((one) => one.watchedUntil > now)) return;
 	const request = watchRequestFor(reported, signIn, now);
 	if (!request) return;
+	const isRenewal = onlyRenews || renews !== undefined;
+	// A new token, because the reports can end with the one that asked for them.
 	const watched = await signIn.calendar
-		.watch(await token(), remoteCalendarId, request)
+		.watch(await token(true), remoteCalendarId, { ...request, renews })
 		.catch((error: unknown) => {
-			if (error instanceof AccessTokenRefusedError) throw error;
+			if (error instanceof AccessTokenRefusedError || isRenewal) throw error;
 			log.warn(
 				{ ...reported, error },
 				"The provider doesn't report changes here",
 			);
 			return null;
 		});
-	const watchedUntil = watched ? watched.until - 3 * DAY_MS : now + DAY_MS;
+	const watchedUntil = watched ? watched.askAgainAt : now + DAY_MS;
 	const { signedInAt } = signIn;
 	await client.calendarStore.commit(
 		calendars.flatMap((calendar) => [
@@ -204,13 +213,27 @@ const askForReports = async (
 			} as const,
 		]),
 	);
+	if (isRenewal) log.info(reported, "Renewed the reports of changes");
+};
+
+/** Nothing changed at the provider, so this reads nothing. */
+const renewReports = async (
+	event: SyncCalendarEvent,
+	ctx: ProcessContext,
+	signIn: CalendarSignIn,
+	token: Token,
+): Promise<void> => {
+	const { accountConfigId, accountId } = event;
+	const connected = await connectedCalendarsOf(ctx.client, event);
+	const reported = { accountConfigId, id: accountId };
+	await askForReports(connected, "", reported, event, ctx, signIn, token);
 };
 
 const syncOneCalendar = async (
 	event: SyncCalendarEvent,
 	ctx: ProcessContext,
 	signIn: CalendarSignIn,
-	token: () => Promise<string>,
+	token: Token,
 ): Promise<void> => {
 	const findEnabled = async (): Promise<CalendarCollectionItem | undefined> =>
 		(await connectedCalendarsOf(ctx.client, event)).find(
@@ -230,6 +253,7 @@ const syncOneCalendar = async (
 				[calendar],
 				remoteCalendarId,
 				reported,
+				event,
 				ctx,
 				signIn,
 				token,
@@ -271,11 +295,16 @@ export const syncCalendar = async (
 	ctx: ProcessContext,
 ): Promise<void> => {
 	const { client, log } = ctx;
-	const sync = event.calendarId ? syncOneCalendar : syncCalendarList;
+	const sync = event.onlyRenews
+		? renewReports
+		: event.calendarId
+			? syncOneCalendar
+			: syncCalendarList;
 	await withCalendarToken(event.accountId, ctx, async (tokenOf) => {
 		const account = await client.account.get(event.accountId);
 		if (isAccountDeleted(account, log)) return;
 		const signIn = await calendarSignInOf(account, client.providers);
-		if (signIn) await sync(event, ctx, signIn, () => tokenOf(signIn));
+		if (!signIn) return;
+		await sync(event, ctx, signIn, (fresh) => tokenOf(signIn, fresh));
 	});
 };

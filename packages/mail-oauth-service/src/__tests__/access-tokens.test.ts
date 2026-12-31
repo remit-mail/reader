@@ -191,6 +191,21 @@ describe("the access tokens of an account", () => {
 		assert.equal(await answer(), "access-2");
 	});
 
+	test("a fresh one is new, also while the last one still holds", async () => {
+		let refreshes = 0;
+		const tokens = createAccessTokenService(
+			listing(async () => tokenFor(`access-${++refreshes}`)),
+			noopLogger,
+		);
+		const answer = async (fresh?: boolean) =>
+			(await tokens.getAccessToken({ ...request, fresh })).accessToken;
+
+		assert.equal(await answer(), "access-1");
+		assert.equal(await answer(true), "access-2");
+		assert.equal(await answer(), "access-2");
+		assert.equal(await answer(true), "access-3");
+	});
+
 	test("a refused client gives the operator one alert, however many callers wait", async () => {
 		const alerts: unknown[] = [];
 		const answers = Promise.withResolvers<AccessToken>();

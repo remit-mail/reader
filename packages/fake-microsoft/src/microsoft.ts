@@ -45,6 +45,12 @@ export class Microsoft extends StandIn<SignInAnswer> {
 
 	readonly controls: Controls = {
 		...this.sharedControls,
+		// With 0 it only sends the warnings that are due, for a test that moved the
+		// clock of the process itself.
+		passTime: (seconds) => {
+			this.sharedControls.passTime(seconds);
+			this.graph.subscriptions.warn();
+		},
 		addAccount: (account) => {
 			this.signIn.add(account);
 			this.graph.addAccount(account.email);

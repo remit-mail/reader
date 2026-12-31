@@ -12,6 +12,10 @@ interface CalendarJobEventBase {
 export interface SyncCalendarEvent extends CalendarJobEventBase {
 	type: "SYNC_CALENDAR";
 	calendarId?: string;
+	/** The provider's id of the request whose report started this. */
+	watchId?: string;
+	/** The provider only warned that its reports end, so this reads nothing. */
+	onlyRenews?: boolean;
 }
 
 /**

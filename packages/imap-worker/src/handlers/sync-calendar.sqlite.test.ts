@@ -969,7 +969,7 @@ describe("the reports of changes at a provider", () => {
 
 	it("are asked for before a read, and again once less than three days are left", async () => {
 		const month = Date.now() + 30 * DAY_MS;
-		provider.watch = () => ({ until: month });
+		provider.watch = () => ({ askAgainAt: month - 3 * DAY_MS });
 		const { calendarId, accountConfigId } = calendar;
 		const leave = (left: number) =>
 			w.client.calendarCollection.update(accountConfigId, calendarId, {
@@ -1054,7 +1054,7 @@ describe("the reports of changes at a provider", () => {
 				),
 			});
 		};
-		provider.watch = () => ({ until: month });
+		provider.watch = () => ({ askAgainAt: month - 3 * DAY_MS });
 		await run(job());
 		const before = await w.client.account.get(w.account.accountId);
 		await signInAgain("second");
@@ -1062,12 +1062,12 @@ describe("the reports of changes at a provider", () => {
 
 		provider.watch = async () => {
 			await signInAgain("third");
-			return { until: month };
+			return { askAgainAt: month - 3 * DAY_MS };
 		};
 		await assert.rejects(run(job()), CalendarOvertakenError);
 		assert.equal((await row()).watchedUntil, 0);
 
-		provider.watch = () => ({ until: month });
+		provider.watch = () => ({ askAgainAt: month - 3 * DAY_MS });
 		await run(job());
 		const { watchedUntil } = await row();
 		assert.equal(watchedUntil, month - 3 * DAY_MS);
@@ -1084,7 +1084,7 @@ describe("the reports of changes at a provider", () => {
 	it("are asked for once by the read of the list when they cover the account, also with a calendar off", async () => {
 		const until = Date.now() + 7 * DAY_MS;
 		provider.reportsCover = "Account";
-		provider.watch = () => ({ until });
+		provider.watch = () => ({ askAgainAt: until - 3 * DAY_MS });
 		provider.list = [listed(TEAM), listed("family", { selected: false })];
 		const { accountConfigId, calendarId } = calendar;
 		await connect({ remoteCalendarId: "family", subscriptionEnabled: true });

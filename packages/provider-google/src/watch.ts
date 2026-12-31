@@ -3,6 +3,8 @@ import { type CallGoogle, GoogleError } from "./call.js";
 
 /** Google gives seven days unless it is asked for more, and can give less. */
 const SECONDS_TO_ASK = 30 * 24 * 60 * 60;
+/** How long before their end the reports are asked for again. */
+const MARGIN_MS = 3 * 24 * 60 * 60 * 1000;
 
 type Reports = Pick<
 	NonNullable<AccountProvider["calendar"]>,
@@ -35,14 +37,14 @@ export const googleCalendarReports = (callGoogle: CallGoogle): Reports => ({
 		if (!channel.expiration) {
 			throw new Error("Google didn't say until when it reports changes");
 		}
-		return { until: Number(channel.expiration) };
+		return { askAgainAt: Number(channel.expiration) - MARGIN_MS };
 	},
 	// The first call only says that the reports have started.
 	readNotification: ({ headers }) => ({
 		kind: "Reports",
-		signedTexts:
+		reports:
 			headers.get("x-goog-resource-state") === "sync"
 				? []
-				: [headers.get("x-goog-channel-token") ?? ""],
+				: [{ signedText: headers.get("x-goog-channel-token") ?? "" }],
 	}),
 });

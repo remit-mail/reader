@@ -13,6 +13,8 @@ export interface AccessTokenRequest {
 	signedInAt: number | undefined;
 	/** An access token that the provider refused. It isn't handed out again. */
 	refused?: string;
+	/** Asks the provider, also when a token is kept: something will rest on it. */
+	fresh?: boolean;
 }
 
 export interface AccessTokenService {
@@ -80,10 +82,16 @@ export const createAccessTokenService = (
 
 	return {
 		getAccessToken: async (request) => {
-			const { accountId, service, signedInAt, refreshToken, refused } = request;
+			const { accountId, service, signedInAt, refreshToken, refused, fresh } =
+				request;
 			const key = `${accountId} ${service} ${signedInAt}`;
 			const token = tokens.get(key);
-			if (token && token.accessToken !== refused && !isExpiringSoon(token)) {
+			if (
+				token &&
+				!fresh &&
+				token.accessToken !== refused &&
+				!isExpiringSoon(token)
+			) {
 				return token;
 			}
 
