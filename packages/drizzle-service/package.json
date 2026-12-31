@@ -50,7 +50,7 @@
     "@remit/data-ports": ">=0.0.0",
     "@remit/domain-enums": ">=0.0.0",
     "drizzle-orm": "1.0.0-rc.5",
-    "uuid": "^13.0.2",
+    "uuid": "^14.0.3",
     "@remit/drizzle-sqlite-schema": ">=0.0.0",
     "@remit/storage-service": ">=0.0.0",
     "p-map": "^2.1.0"
