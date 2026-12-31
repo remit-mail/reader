@@ -359,7 +359,10 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 	for (const [name, value] of Object.entries(result.headers)) {
 		res.setHeader(name, value);
 	}
-	res.send(result.body);
+	// Not `send`, which adds an ETag. With one, WebKit keeps the file, also after a
+	// sign-out. Without one it doesn't. Every link is signed anew, so no browser
+	// asks for the same address again.
+	res.end(result.body);
 });
 
 app.all(/(.*)/, async (req: Request, res: Response) => {
