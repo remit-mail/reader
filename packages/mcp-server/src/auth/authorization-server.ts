@@ -35,6 +35,7 @@ import {
 	createAuthEndpoint,
 	createAuthMiddleware,
 	formCsrfMiddleware,
+	getSessionFromCtx,
 	isAPIError,
 	sessionMiddleware,
 } from "better-auth/api";
@@ -44,6 +45,7 @@ import { serializeSignedCookie } from "better-call";
 import { z } from "zod";
 import { approveDevice, denyDevice } from "./device-decision.js";
 import type { McpDatabase } from "./mcp-database.js";
+import { slidingLimit } from "./sliding-limit.js";
 import type { TokenVerifier } from "./token-verifier.js";
 
 export const AUTH_BASE_PATH = "/auth";
@@ -200,6 +202,34 @@ const withOfflineAccess = (query: Record<string, unknown>) => {
 	const scopes = query.scope.split(" ").filter((scope) => scope.length > 0);
 	if (scopes.includes(OFFLINE_ACCESS_SCOPE)) return query;
 	return { ...query, scope: [...scopes, OFFLINE_ACCESS_SCOPE].join(" ") };
+};
+
+/**
+ * Every client asks for the operator permission, because the metadata offers it.
+ * Only an operator who ticks it on the consent page gets it, so for everybody else
+ * the recorded consent never covers the request, and they were asked every time.
+ * After a yes to all the rest, the request goes on without it. This only takes the
+ * permission out: the provider still compares what is left with the consent.
+ */
+const withoutRefusedOperator = async (
+	ctx: GenericEndpointContext,
+	query: Record<string, unknown>,
+) => {
+	if (typeof query.scope !== "string") return query;
+	const scopes = query.scope.split(" ");
+	if (!scopes.includes(MCP_OPERATOR_SCOPE)) return query;
+	const session = await getSessionFromCtx(ctx);
+	if (!session || typeof query.client_id !== "string") return query;
+	const consent = await ctx.context.adapter.findOne<{ scopes: string[] }>({
+		model: "oauthConsent",
+		where: grantOf(session.user.id, query.client_id),
+	});
+	const missing = scopes.filter((scope) => !consent?.scopes.includes(scope));
+	if (missing.some((scope) => scope !== MCP_OPERATOR_SCOPE)) return query;
+	return {
+		...query,
+		scope: scopes.filter((scope) => !missing.includes(scope)).join(" "),
+	};
 };
 
 interface DeviceCodeRow {
@@ -484,7 +514,10 @@ const remitMcpBridge = (
 									.filter((value: string) => value !== "consent")
 									.join(" ") || undefined;
 						}
-						const query = withOfflineAccess(asked);
+						const query = await withoutRefusedOperator(
+							ctx,
+							withOfflineAccess(asked),
+						);
 						return {
 							context: {
 								query: hasResource(query) ? query : { ...query, resource },
@@ -722,6 +755,9 @@ const renewableDeviceAuthorization = (
 	};
 };
 
+// One for the process, because a host can make a new server for every request.
+const rateLimitStorage = slidingLimit();
+
 const buildMcpAuthOptions = (
 	config: McpAuthConfig,
 	database: McpDatabase,
@@ -745,6 +781,7 @@ const buildMcpAuthOptions = (
 		rateLimit: {
 			enabled: true,
 			customRules: { [SIGN_IN_PATH]: { window: 60, max: 5 } },
+			customStorage: rateLimitStorage,
 		},
 		session: {
 			modelName: "mcp_session",

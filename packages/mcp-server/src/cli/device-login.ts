@@ -48,6 +48,13 @@ const read = async <T>(
 	schema: z.ZodType<T>,
 	step: string,
 ): Promise<Step<T>> => {
+	if (response.status === 429) {
+		return {
+			ok: false,
+			error: "slow_down",
+			description: `${step} answered that there are too many requests`,
+		};
+	}
 	const body: unknown = await response.json();
 	if (response.ok) {
 		const parsed = schema.safeParse(body);
@@ -72,11 +79,12 @@ const read = async <T>(
 			};
 };
 
+// `--header` takes every word that follows it, so it comes last.
 export const claudeMcpAddCommand = (
 	origin: string,
 	accessToken: string,
 ): string =>
-	`claude mcp add --transport http --header "Authorization: Bearer ${accessToken}" remit ${origin}/mcp`;
+	`claude mcp add --transport http remit ${origin}/mcp --header "Authorization: Bearer ${accessToken}"`;
 
 export const deviceLogin = async (
 	origin: string,
@@ -131,6 +139,7 @@ export const deviceLogin = async (
 			`The code expires in ${Math.round(grant.expires_in / 60)} minutes.`,
 		);
 
+		const end = Date.now() + grant.expires_in * 1000;
 		let intervalSeconds = grant.interval;
 		for (;;) {
 			await io.sleep(intervalSeconds * 1000);
@@ -156,7 +165,9 @@ export const deviceLogin = async (
 				};
 			}
 			if (polled.error === "authorization_pending") continue;
-			if (polled.error === "slow_down") {
+			// The server ends the wait when the code runs out. Something in front of
+			// it can go on saying this.
+			if (polled.error === "slow_down" && Date.now() < end) {
 				intervalSeconds += SLOW_DOWN_STEP_SECONDS;
 				continue;
 			}
