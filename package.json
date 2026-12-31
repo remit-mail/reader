@@ -89,7 +89,6 @@
     "openapi-client-axios": "^7.9.1",
     "semantic-release": "^25.0.9",
     "sharp": "0.35.6",
-    "short-uuid": "^6.0.3",
     "tsx": "^4",
     "typescript": "^5.9.3",
     "typespec-electrodb-emitter": "^6.1.0"

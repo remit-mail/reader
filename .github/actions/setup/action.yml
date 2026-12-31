@@ -33,9 +33,9 @@ runs:
     # the lockfile and the install is skipped outright.
     #
     # build/*/node_modules is an install artifact, not codegen output: the
-    # `file:build/*` dependencies pin their own copies (short-uuid 5.2.0 against
-    # the root's 6.0.3) and `make` builds them with tsc. It belongs to this
-    # cache, because a codegen miss must not leave it unrestored.
+    # `file:build/*` dependencies can pin their own copies and `make` builds them
+    # with tsc. It belongs to this cache, because a codegen miss must not leave it
+    # unrestored.
     - name: Restore node_modules
       id: modules
       uses: actions/cache@v4

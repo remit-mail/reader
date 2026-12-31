@@ -36,7 +36,7 @@
 		"@remit/domain-enums": ">=0.0.0",
 		"@remit/mail-oauth-service": ">=0.0.0",
 		"ical.js": "^2.2.1",
-		"p-map": "^2.1.0",
+		"p-map": "^7.1.2",
 		"windows-iana": "^5.1.0"
 	},
 	"devDependencies": {
