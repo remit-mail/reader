@@ -3,7 +3,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, beforeEach, describe, it } from "node:test";
+import {
+	after,
+	before,
+	beforeEach,
+	describe,
+	it,
+	type TestContext,
+} from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	type AuditRecord,
@@ -704,6 +711,44 @@ describe("the MCP authorization server", () => {
 		assert.equal(next.searchParams.get("scope")?.includes("operator"), false);
 	});
 
+	it("asks once when a client wants more than anybody here can give", async () => {
+		// What Claude Code sends: every permission that the metadata lists.
+		const metadata = await call("/.well-known/oauth-protected-resource/mcp");
+		const { scopes_supported } = (await metadata.json()) as {
+			scopes_supported: string[];
+		};
+		assert.ok(scopes_supported.includes("operator"));
+		const url = new URL(
+			`${authorizeUrl(await registerClient(), pkce().challenge)}&prompt=consent`,
+			MCP_ORIGIN,
+		);
+		url.searchParams.set("scope", scopes_supported.join(" "));
+		const open = async (cookie: string) =>
+			locationOf(
+				await call(url.pathname + url.search, { headers: { cookie } }),
+			);
+		const first = await open(mcpSessionCookie);
+		assert.equal(first.pathname, "/consent");
+		await consent(first, mcpSessionCookie);
+
+		const second = await open(mcpSessionCookie);
+		assert.equal(second.origin + second.pathname, CALLBACK);
+		assert.ok(second.searchParams.get("code"));
+
+		// A browser that has to sign in first isn't asked either.
+		const toLogin = await open("");
+		assert.equal(toLogin.pathname, "/login");
+		const third = locationOf(
+			await form("/login", {
+				email: EMAIL,
+				password: PASSWORD,
+				oauth_query: toLogin.search.slice(1),
+			}),
+		);
+		assert.equal(third.origin + third.pathname, CALLBACK);
+		assert.ok(third.searchParams.get("code"));
+	});
+
 	it("renews the refresh token and its session on use, and refuses the spent one", async (t) => {
 		const before = database.sqlite
 			.prepare(
@@ -1227,6 +1272,80 @@ describe("a host that authenticates the browser itself", () => {
 		);
 	});
 
+	it("gives operator access only after a tick, and asks an operator once", async () => {
+		const { handle, server } = hosted(false, true);
+		const headers = asSubject("host-operator");
+		headers.set("origin", MCP_ORIGIN);
+		headers.set("x-remit-client-ip", "203.0.113.97");
+		const send = (path: string, fields?: Record<string, string>) =>
+			handle(
+				new Request(`${MCP_ORIGIN}${path}`, {
+					headers,
+					...(fields
+						? { method: "POST", body: new URLSearchParams(fields) }
+						: {}),
+				}),
+			);
+		const connect = async (client: string, scope: string) => {
+			const { verifier, challenge } = pkce();
+			const url = new URL(authorizeUrl(client, challenge), MCP_ORIGIN);
+			url.searchParams.set("scope", scope);
+			url.searchParams.set("prompt", "consent");
+			return {
+				verifier,
+				next: locationOf(await send(url.pathname + url.search)),
+			};
+		};
+		const scopeOf = async (client: string, callback: URL, verifier: string) => {
+			assert.equal(callback.origin + callback.pathname, CALLBACK);
+			const code = callback.searchParams.get("code") ?? "";
+			const exchanged = await send("/auth/oauth2/token", {
+				grant_type: "authorization_code",
+				client_id: client,
+				code,
+				redirect_uri: CALLBACK,
+				code_verifier: verifier,
+			});
+			const { access_token = "" } = (await exchanged.json()) as TokenResponse;
+			const verified = await createBetterAuthTokenVerifier(server.auth).verify(
+				access_token,
+				RESOURCE,
+			);
+			assert.ok(verified.ok, JSON.stringify(verified));
+			return verified.principal.scopes;
+		};
+		const answer = async (toConsent: URL, tick: Record<string, string>) => {
+			assert.equal(toConsent.pathname, "/consent");
+			const page = await send(`/consent${toConsent.search}`);
+			assert.match(await page.text(), /Grant operator access/);
+			const oauth_query = toConsent.search.slice(1);
+			return locationOf(
+				await send("/consent", { accept: "true", oauth_query, ...tick }),
+			);
+		};
+		const wanted = "mail:read operator";
+
+		const plain = await registerClient();
+		const asked = await connect(plain, wanted);
+		const unticked = await answer(asked.next, {});
+		assert.deepEqual(await scopeOf(plain, unticked, asked.verifier), [
+			"mail:read",
+			"offline_access",
+		]);
+		const again = await connect(plain, wanted);
+		assert.deepEqual(await scopeOf(plain, again.next, again.verifier), [
+			"mail:read",
+			"offline_access",
+		]);
+
+		// A wider request is a new question, with the box, and the tick counts.
+		const wider = await connect(plain, "mail:read mail:send operator");
+		const ticked = await answer(wider.next, { operator: "true" });
+		assert.ok(
+			(await scopeOf(plain, ticked, wider.verifier)).includes("operator"),
+		);
+	});
+
 	it("refuses a real issued token when the host reports its account disabled", async () => {
 		assert.equal((await listTools(connectedAccessToken)).status, 200);
 		const response = await hosted(true).handle(
@@ -1405,7 +1524,24 @@ describe("the connector on the address of the app", () => {
 });
 
 describe("device authorization (RFC 8628)", () => {
+	const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 	let deviceSessionCookie: string;
+
+	const registerDevice = async (peer: string): Promise<string> => {
+		const response = await app(
+			new Request(`${MCP_ORIGIN}/auth/oauth2/register`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					grant_types: [DEVICE_GRANT],
+					token_endpoint_auth_method: "none",
+				}),
+			}),
+			peer,
+		);
+		assert.equal(response.status, 201, await response.clone().text());
+		return ((await response.json()) as { client_id: string }).client_id;
+	};
 
 	before(async () => {
 		deviceSessionCookie = await signInCookie();
@@ -1507,7 +1643,8 @@ describe("device authorization (RFC 8628)", () => {
 		);
 		assert.equal(
 			result.command,
-			`claude mcp add --transport http --header "Authorization: Bearer ${result.accessToken}" remit ${MCP_ORIGIN}/mcp`,
+			`claude mcp add --transport http remit ${MCP_ORIGIN}/mcp --header "Authorization: Bearer ${result.accessToken}"`,
+			"Claude Code takes every word after --header as another header",
 		);
 		const claims = await claimsOf(result.accessToken);
 		assert.ok([claims.aud].flat().includes(RESOURCE));
@@ -1631,6 +1768,87 @@ describe("device authorization (RFC 8628)", () => {
 		const result = await deviceLogin(MCP_ORIGIN, io);
 		assert.ok(result.ok, JSON.stringify(result));
 		assert.ok(io.lines.includes("Pairing expired. Requesting a new code."));
+	});
+
+	const waitFor = async (
+		t: TestContext,
+		peer: string,
+		minutes: number,
+		wire = (send: () => Promise<Response>) => send(),
+	) => {
+		const start = Date.now();
+		t.mock.timers.enable({ apis: ["Date"], now: start });
+		const io = deviceIo(peer, async (userCode, _round, ms) => {
+			t.mock.timers.setTime(Date.now() + ms);
+			const waited = Date.now() - start;
+			if (waited - ms < minutes * 60_000 && waited >= minutes * 60_000) {
+				assert.equal((await decide(peer, userCode, "approve")).status, 200);
+			}
+		});
+		const result = await deviceLogin(MCP_ORIGIN, {
+			...io,
+			fetch: (input, init) =>
+				String(input).endsWith("/oauth2/token")
+					? wire(() => io.fetch(input, init))
+					: io.fetch(input, init),
+		});
+		return { result, waitedMs: Date.now() - start };
+	};
+
+	it("signs in after an approval in the last of the thirty minutes", async (t) => {
+		const { result, waitedMs } = await waitFor(t, "203.0.113.26", 29);
+		assert.ok(result.ok, JSON.stringify(result));
+		assert.ok(waitedMs < 30 * 60_000);
+		assert.equal((await listTools(result.accessToken)).status, 200);
+	});
+
+	it("goes on waiting when it is told that it asks too much", async (t) => {
+		let asked = 0;
+		const { result } = await waitFor(t, "203.0.113.27", 1, async (send) => {
+			asked += 1;
+			return asked === 2
+				? Response.json({ message: "Too many requests." }, { status: 429 })
+				: send();
+		});
+		assert.ok(result.ok, JSON.stringify(result));
+	});
+
+	it("tries twenty codes a minute for one address, and no right one after them", async (t) => {
+		const peer = "203.0.113.28";
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const post = async (path: string, fields: Record<string, string>) =>
+			app(
+				new Request(`${MCP_ORIGIN}${path}`, {
+					method: "POST",
+					headers: { "content-type": "application/x-www-form-urlencoded" },
+					body: new URLSearchParams(fields),
+				}),
+				peer,
+			);
+		const client_id = await registerDevice(peer);
+		const authorized = await post("/auth/device/code", { client_id });
+		const { device_code } = (await authorized.json()) as {
+			device_code: string;
+		};
+		const ask = async (code: string) =>
+			(
+				await post("/auth/oauth2/token", {
+					grant_type: DEVICE_GRANT,
+					client_id,
+					device_code: code,
+				})
+			).status;
+		for (let minute = 0; minute < 3; minute += 1) {
+			const statuses: number[] = [];
+			for (let i = 0; i < 25; i += 1) statuses.push(await ask(`wrong-${i}`));
+			assert.deepEqual(
+				statuses,
+				statuses.map((_, i) => (i < 20 ? 400 : 429)),
+			);
+			// Another answer than a wrong one gets would let somebody go on guessing.
+			assert.equal(await ask(device_code), 429);
+			t.mock.timers.setTime(Date.now() + 60_000);
+		}
 	});
 
 	it("refuses a device code for an unregistered client", async () => {

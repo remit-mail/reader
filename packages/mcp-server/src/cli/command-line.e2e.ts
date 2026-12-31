@@ -385,6 +385,54 @@ it("stops when the person refuses", async () => {
 	assert.equal((await remit(["status"])).code, 1);
 });
 
+it("goes on waiting when the server says that it asks too much", async () => {
+	let asked = 0;
+	const busy = createHttpServer((request, response) => {
+		const here = `http://${request.headers.host}`;
+		const answers: Record<string, object> = {
+			"/.well-known/oauth-protected-resource/mcp/api": {
+				resource: `${here}/mcp/api`,
+				authorization_servers: [here],
+				scopes_supported: ["mail:read"],
+			},
+			"/.well-known/oauth-authorization-server": {
+				registration_endpoint: `${here}/register`,
+				device_authorization_endpoint: `${here}/code`,
+				token_endpoint: `${here}/token`,
+				revocation_endpoint: `${here}/revoke`,
+			},
+			"/register": { client_id: "client" },
+			"/code": {
+				device_code: "device",
+				user_code: "USER",
+				verification_uri: `${here}/device`,
+				verification_uri_complete: `${here}/device?user_code=USER`,
+				expires_in: 1800,
+				interval: 0,
+			},
+			"/token": { access_token: "made-up" },
+		};
+		if (request.url === "/token") asked += 1;
+		const isBusy = request.url === "/token" && asked === 1;
+		response.writeHead(isBusy ? 429 : 200, {
+			"content-type": "application/json",
+		});
+		response.end(
+			JSON.stringify(
+				isBusy ? { message: "Too many requests." } : answers[request.url ?? ""],
+			),
+		);
+	});
+	const port = await freePort();
+	await once(busy.listen(port), "listening");
+	const address = `http://localhost:${port}`;
+	const printed = await remit(["login", address, "--print"]);
+	busy.close();
+	assert.equal(printed.code, 0, printed.stderr);
+	assert.equal(printed.stdout, "made-up\n");
+	assert.equal(asked, 2);
+});
+
 it("prints a token for a script, and keeps nothing", async () => {
 	const printed = await login([origin, "--print"]);
 	scriptToken = printed.stdout.trim();

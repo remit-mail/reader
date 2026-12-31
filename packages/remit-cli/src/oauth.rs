@@ -12,6 +12,7 @@ const DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// What the protocol adds to the time between two questions when the server asks for it.
 const SLOW_DOWN: u64 = 5;
+const SLOW_DOWN_ERROR: &str = "slow_down";
 
 /// Where a server lets the command line in.
 pub struct Door {
@@ -181,7 +182,7 @@ impl Door {
             };
             match refusal.error.as_str() {
                 "authorization_pending" => {}
-                "slow_down" => interval += SLOW_DOWN,
+                SLOW_DOWN_ERROR => interval += SLOW_DOWN,
                 "expired_token" => {
                     return Err(
                         "The code ran out before somebody approved it. Run the same command again \
@@ -284,11 +285,17 @@ async fn refusal(response: Response) -> Refusal {
         "The server answered the sign-in with status {}",
         response.status()
     );
+    let is_busy = response.status() == StatusCode::TOO_MANY_REQUESTS;
     let text = response.text().await.unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or(Refusal {
+    let mut refusal = serde_json::from_str(&text).unwrap_or(Refusal {
         message,
         ..Refusal::default()
-    })
+    });
+    // Whatever limits the requests knows nothing of this protocol.
+    if is_busy {
+        SLOW_DOWN_ERROR.clone_into(&mut refusal.error);
+    }
+    refusal
 }
 
 /// The server's own sentence.

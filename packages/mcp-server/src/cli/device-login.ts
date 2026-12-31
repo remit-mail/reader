@@ -48,6 +48,13 @@ const read = async <T>(
 	schema: z.ZodType<T>,
 	step: string,
 ): Promise<Step<T>> => {
+	if (response.status === 429) {
+		return {
+			ok: false,
+			error: "slow_down",
+			description: `${step} answered that there are too many requests`,
+		};
+	}
 	const body: unknown = await response.json();
 	if (response.ok) {
 		const parsed = schema.safeParse(body);
@@ -72,11 +79,12 @@ const read = async <T>(
 			};
 };
 
+// `--header` takes every word that follows it, so it comes last.
 export const claudeMcpAddCommand = (
 	origin: string,
 	accessToken: string,
 ): string =>
-	`claude mcp add --transport http --header "Authorization: Bearer ${accessToken}" remit ${origin}/mcp`;
+	`claude mcp add --transport http remit ${origin}/mcp --header "Authorization: Bearer ${accessToken}"`;
 
 export const deviceLogin = async (
 	origin: string,
