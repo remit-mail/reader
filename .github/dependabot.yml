@@ -52,6 +52,14 @@ updates:
       - dependency-name: "expect-env"
         update-types:
           - version-update:semver-major
+      # From 3.15.8 on it finds no address in some senders, and from 3.15.10 on it
+      # reads fewer headers of a malformed mail. address-headers.test.ts and
+      # classifier-request.test.ts say what has to be read.
+      - dependency-name: "mailparser"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
       # 12 reads several tags of a mail in another way, and html-scan.ts is
       # written for how 10 reads them.
       - dependency-name: "htmlparser2"
