@@ -131,6 +131,7 @@ beforeEach(async () => {
 		},
 	);
 	const { refreshToken } = await signInAtMicrosoft();
+	assert.ok(refreshToken);
 	w = await store.world();
 	await w.client.account.update(w.account.accountId, {
 		email: ALIAS,
