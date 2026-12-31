@@ -20,11 +20,12 @@ The software that reads your mail stays on your hardware too. Classification and
 
 ## Run it
 
-One command on a Linux box with Docker and Compose v2:
+One command on a Linux box with Docker and Compose v2, after your own address:
 
-```
+```bash
+REMIT_ORIGIN="https://<the address you will load the app from>"
 curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
-  | bash -s -- --origin https://mail.example.com
+  | bash -s -- --origin "$REMIT_ORIGIN"
 ```
 
 A 2 vCPU / 4 GB box is enough. [Install](getting-started/install/) walks through it, TLS options included.

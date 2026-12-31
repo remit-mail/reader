@@ -31,8 +31,8 @@ curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
 The installer checks the host, downloads the SQLite compose stack, generates
 your secrets into a `.env`, and starts everything. When it finishes it prints
 the URL to open. The first sign-up on that page creates your account; after
-that you add your mailbox from **Settings -> Add account** with your IMAP and
-SMTP details.
+that you add your mailbox with your IMAP and SMTP details, and `remit sign-up
+off` closes the sign-up.
 
 Re-running the installer is safe: it keeps your existing `.env` and secrets.
 

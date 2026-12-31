@@ -266,6 +266,14 @@ check_origin() {
 		;;
 	*) die "--tls-mode must be one of off, internal, tailscale, acme, tunnel (got '$TLS_MODE')" ;;
 	esac
+	[ "$TLS_MODE" = "off" ] && return 0
+	# A browser that opens an IP address doesn't say which one, so Caddy can't
+	# pick a certificate and no page ever loads.
+	case "$(origin_host_of "$ORIGIN")" in
+	*:*) ;;
+	*[!0-9.]*) return 0 ;;
+	esac
+	die "--origin needs a name, not an IP address (got '$ORIGIN'): no browser can open an IP address over HTTPS here. Use a name that your devices can look up, or --tls-mode off with http://."
 }
 
 # --- tunnel credential and loopback publish ---------------------------------
@@ -875,9 +883,9 @@ summary() {
 reader is up.
 
   Open        $ORIGIN
-              The first sign-up on that page creates your account. After you
-              are in, add a mailbox from Settings -> Add account with your
-              IMAP/SMTP details (or "Sign in with Microsoft" if configured).
+              Press "Create account" on that page, and then "Add your first
+              account" for your mail. After that, '$remit sign-up off' keeps
+              other people from making an account.
 EOF
 	origin_warning_block
 	cat <<EOF

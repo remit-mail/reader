@@ -1,6 +1,7 @@
 # TLS_MODE=internal — HTTPS on :443 signed by Caddy's own locally-trusted CA.
 # No external dependency: no public DNS, no ACME, no tailnet. Works for any
-# hostname or IP you point at the box. Browsers show a warning until you trust
+# hostname you point at the box, and not for an IP address: a browser sends none
+# in the handshake, so there is no certificate to pick. Browsers show a warning until you trust
 # Caddy's root CA on the client (README: TLS). PUBLIC_ORIGIN must be https://…
 # and its host is the name on the certificate.
 import /etc/caddy/routes.caddy
