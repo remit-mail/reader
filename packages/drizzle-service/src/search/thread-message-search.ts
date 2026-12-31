@@ -11,6 +11,7 @@ import {
 	lt,
 	or,
 	type SQL,
+	type SQLWrapper,
 	sql,
 } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -72,13 +73,15 @@ const rowidsOf = (second: number): RowidRange => ({
 // is an integer; it reads every document otherwise.
 const integerOf = (value: number): SQL => sql`cast(${value} as integer)`;
 
+const perSecond = sql.raw(String(ROWIDS_PER_SECOND));
+
+// The first rowid of the second a mail was sent in, the way `rowidsOf` counts.
+// The numbers are part of the statement, because a bound one is a float.
+const firstRowid = sql`(min(max(${threadMessageTable.sentDate} / 1000, 0), ${sql.raw(String(LAST_SECOND))}) * ${perSecond})`;
+
 // One past the highest number of the second, or back at its first. A rowid never
 // leaves its second, and a second that is full refuses the write.
-const nextRowid = (sentDate: number): SQL<number> => {
-	const { from, to } = rowidsOf(secondOf(sentDate));
-	const first = integerOf(from);
-	return sql<number>`(select ${first} + coalesce(max(rowid) + 1 - ${first}, 0) % ${integerOf(ROWIDS_PER_SECOND)} from ${threadMessageSearchTable} where rowid >= ${first} and rowid < ${integerOf(to)})`;
-};
+const nextRowid = sql<number>`(select ${firstRowid} + coalesce(max(rowid) + 1 - ${firstRowid}, 0) % ${perSecond} from ${threadMessageSearchTable} where rowid >= ${firstRowid} and rowid < ${firstRowid} + ${perSecond})`;
 
 // An id is one word to the tokenizer, or a run of words when it holds a
 // separator, which a longer id can hold too: the ids are compared as well.
@@ -94,41 +97,24 @@ const allOf = (expressions: readonly string[]): string =>
 const matching = (expression: string): SQL =>
 	sql`${threadMessageSearchTable} match ${expression}`;
 
-const indexedColumns = {
+const orEmpty = (column: SQLWrapper): SQL<string> =>
+	sql<string>`coalesce(${column}, '')`;
+
+/** The document of a thread message, from its row and the text of its mail. */
+const documentColumns = {
+	rowid: nextRowid.as("rowid"),
 	threadMessageId: threadMessageTable.threadMessageId,
 	accountConfigId: threadMessageTable.accountConfigId,
 	mailboxId: threadMessageTable.mailboxId,
 	sentDate: threadMessageTable.sentDate,
-	listId: threadMessageTable.listId,
-	subject: threadMessageTable.subject,
-	fromName: threadMessageTable.fromName,
-	fromEmail: threadMessageTable.fromEmail,
-	searchText: messageSearchTextTable.text,
+	listId: orEmpty(threadMessageTable.listId).as("list_id"),
+	subject: orEmpty(threadMessageTable.subject).as("subject"),
+	sender:
+		sql<string>`${orEmpty(threadMessageTable.fromName)} || ' ' || ${orEmpty(threadMessageTable.fromEmail)}`.as(
+			"sender",
+		),
+	body: orEmpty(messageSearchTextTable.text).as("body"),
 };
-
-interface IndexedRow {
-	threadMessageId: string;
-	accountConfigId: string;
-	mailboxId: string;
-	sentDate: number;
-	listId: string | null;
-	subject: string | null;
-	fromName: string | null;
-	fromEmail: string | null;
-	searchText: string | null;
-}
-
-const toDocument = (row: IndexedRow) => ({
-	rowid: nextRowid(row.sentDate),
-	threadMessageId: row.threadMessageId,
-	accountConfigId: row.accountConfigId,
-	mailboxId: row.mailboxId,
-	sentDate: row.sentDate,
-	listId: row.listId ?? "",
-	subject: row.subject ?? "",
-	sender: `${row.fromName ?? ""} ${row.fromEmail ?? ""}`,
-	body: row.searchText ?? "",
-});
 
 /** Every second a date range touches; the caller checks each row's own date. */
 const rowidsSent = ({
@@ -248,9 +234,11 @@ export const matchedDocuments = (
  * The thread-message search index, kept in its own database.
  *
  * It is written after the mail write it follows has committed, and never in
- * the same batch: a write reads the rows it names back from the mail database
- * and makes the index match them, so repeating one is harmless and a missed one
- * is repaired by the next write to that row or by {@link rebuild}.
+ * the same batch: a write names the rows, and the statements that write their
+ * documents read them from the mail database. So no other change of the mail
+ * comes in between, repeating a write is harmless and a missed one is repaired by
+ * the next write to that row or by {@link rebuild}. The search handle reads the
+ * mail too: they share a database, or `attachMail` gave it the mail's file.
  *
  * A search is answered here, matched, scoped to its mailboxes and in date
  * order, and the mail database is then asked for the rows of the matches read.
@@ -258,70 +246,56 @@ export const matchedDocuments = (
  * returns, however many there are.
  */
 export class SearchIndex {
-	private readonly search: AnyDb;
+	/** The handle of the index, which reads the mail as well. */
+	readonly db: AnyDb;
 	private readonly batch: WriteBatch;
 	private readonly matchesPerRead: number;
 	private readonly documentsPerWrite: number;
-	/** The index and the handle that joins it with the mail, for one statement over both. */
-	readonly withMail: { db: AnyDb; documents: SQL };
 
 	constructor(
 		private readonly mail: AnyDb,
 		store: SqliteStore<Record<string, unknown>>,
 	) {
-		this.search = store.db;
+		this.db = store.db;
 		this.batch = store.batch;
 		this.matchesPerRead = store.searchMatchesPerRead;
 		this.documentsPerWrite = store.searchDocumentsPerWrite;
-		// Named with its database: a mail file that once held the index still has
-		// the old one, and SQLite would read that first.
-		this.withMail = store.joined
-			? {
-					db: store.joined,
-					documents: sql`search.${threadMessageSearchTable} as ${threadMessageSearchTable}`,
-				}
-			: { db: mail, documents: sql`${threadMessageSearchTable}` };
 	}
 
-	/**
-	 * Make the index match the mail database for these thread messages. Another
-	 * process can delete one between the read and the write, and nothing leads to
-	 * its document after that, so it is looked up once more.
-	 */
+	/** Make the index match the mail database for these thread messages. */
 	async sync(threadMessageIds: readonly string[]): Promise<void> {
 		for (const ids of chunk(
 			[...new Set(threadMessageIds)],
 			this.documentsPerWrite,
 		)) {
-			const rows = await this.mail
-				.select(indexedColumns)
-				.from(threadMessageTable)
-				.leftJoin(
-					messageSearchTextTable,
-					eq(messageSearchTextTable.messageId, threadMessageTable.messageId),
-				)
-				.where(inList(threadMessageTable.threadMessageId, ids));
-			await this.replace(ids, rows);
-			if (rows.length === 0) continue;
-			const indexed = rows.map((row) => row.threadMessageId);
-			const left = await this.mail
-				.select({ threadMessageId: threadMessageTable.threadMessageId })
-				.from(threadMessageTable)
-				.where(inList(threadMessageTable.threadMessageId, indexed));
-			if (left.length < rows.length) {
-				const leftIds = new Set(left.map((row) => row.threadMessageId));
-				await this.replace(
-					indexed.filter((id) => !leftIds.has(id)),
-					[],
-				);
-			}
+			// One insert a document, so each counts on from the one before.
+			await this.batch([
+				this.drop(ids),
+				...ids.map((id) =>
+					this.db
+						.insert(threadMessageSearchTable)
+						.select(
+							this.db
+								.select(documentColumns)
+								.from(threadMessageTable)
+								.leftJoin(
+									messageSearchTextTable,
+									eq(
+										messageSearchTextTable.messageId,
+										threadMessageTable.messageId,
+									),
+								)
+								.where(eq(threadMessageTable.threadMessageId, id)),
+						),
+				),
+			]);
 		}
 	}
 
 	/** Drop the documents of these thread messages, before their rows go. */
 	async remove(threadMessageIds: readonly string[]): Promise<void> {
 		for (const ids of chunk(threadMessageIds, this.documentsPerWrite)) {
-			await this.replace(ids, []);
+			await this.drop(ids);
 		}
 	}
 
@@ -332,31 +306,22 @@ export class SearchIndex {
 		);
 	}
 
-	// One insert a document, so each counts on from the one before.
-	private async replace(
-		threadMessageIds: readonly string[],
-		rows: readonly IndexedRow[],
-	): Promise<void> {
-		await this.batch([
-			this.search
-				.delete(threadMessageSearchTable)
-				.where(
-					inArray(
-						threadMessageSearchTable.rowid,
-						this.search
-							.select({ rowid: threadMessageSearchTable.rowid })
-							.from(threadMessageSearchTable)
-							.where(this.documentsOf(threadMessageIds)),
-					),
+	private drop(threadMessageIds: readonly string[]) {
+		return this.db
+			.delete(threadMessageSearchTable)
+			.where(
+				inArray(
+					threadMessageSearchTable.rowid,
+					this.db
+						.select({ rowid: threadMessageSearchTable.rowid })
+						.from(threadMessageSearchTable)
+						.where(this.documentsOf(threadMessageIds)),
 				),
-			...rows.map((row) =>
-				this.search.insert(threadMessageSearchTable).values(toDocument(row)),
-			),
-		]);
+			);
 	}
 
 	async removeAccount(accountConfigId: string): Promise<void> {
-		await this.search
+		await this.db
 			.delete(threadMessageSearchTable)
 			.where(eq(threadMessageSearchTable.accountConfigId, accountConfigId));
 	}
@@ -364,10 +329,10 @@ export class SearchIndex {
 	/** Drop the documents of these mailboxes, also those whose mail is gone. */
 	async removeMailboxes(mailboxIds: readonly string[]): Promise<void> {
 		const table = threadMessageSearchTable;
-		await this.search.delete(table).where(
+		await this.db.delete(table).where(
 			inArray(
 				table.rowid,
-				this.search
+				this.db
 					.select({ rowid: table.rowid })
 					.from(table)
 					.where(
@@ -448,7 +413,7 @@ export class SearchIndex {
 		limit = -1,
 	) {
 		const table = threadMessageSearchTable;
-		return this.search
+		return this.db
 			.select({
 				threadMessageId: table.threadMessageId,
 				sentDate: table.sentDate,
@@ -466,7 +431,7 @@ export class SearchIndex {
 	 */
 	async needsRebuild(): Promise<boolean> {
 		const [[documents], [threads]] = await Promise.all([
-			this.search.select({ n: count() }).from(threadMessageSearchTable),
+			this.db.select({ n: count() }).from(threadMessageSearchTable),
 			this.mail.select({ n: count() }).from(threadMessageTable),
 		]);
 		return documents?.n !== threads?.n;
@@ -474,28 +439,19 @@ export class SearchIndex {
 
 	/** Drop every document and index the whole mail database again. */
 	async rebuild(): Promise<number> {
-		await this.search.delete(threadMessageSearchTable);
+		await this.db.delete(threadMessageSearchTable);
 		let indexed = 0;
 		let after = "";
 		for (;;) {
 			const rows = await this.mail
-				.select(indexedColumns)
+				.select({ threadMessageId: threadMessageTable.threadMessageId })
 				.from(threadMessageTable)
-				.leftJoin(
-					messageSearchTextTable,
-					eq(messageSearchTextTable.messageId, threadMessageTable.messageId),
-				)
 				.where(gt(threadMessageTable.threadMessageId, after))
 				.orderBy(asc(threadMessageTable.threadMessageId))
 				.limit(this.documentsPerWrite);
 			const last = rows.at(-1);
 			if (!last) return indexed;
-			// A live writer may index one of these messages after the delete
-			// above, so each page replaces its documents the way sync does.
-			await this.replace(
-				rows.map((row) => row.threadMessageId),
-				rows,
-			);
+			await this.sync(rows.map((row) => row.threadMessageId));
 			indexed += rows.length;
 			after = last.threadMessageId;
 		}

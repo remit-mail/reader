@@ -1,7 +1,8 @@
+import { pathToFileURL } from "node:url";
 import { syncBatch, type TransactionRunner } from "./batch.js";
 import type { SqliteLimits } from "./bound-parameters.js";
 import type { Db, SqliteStore } from "./db.js";
-import type { OpenSqliteOptions } from "./sqlite.js";
+import type { OpenSqliteOptions, SqliteHandle } from "./sqlite.js";
 
 // The three databases an instance runs on (#1420), each on the file its
 // SQLITE_*_DB_PATH names; a self-host points all three at one remit.db. The app
@@ -14,11 +15,6 @@ export interface SqliteDatabases {
 	app: Db;
 	mail: Db;
 	search: Db;
-	/**
-	 * When the index has a file of its own: a read-only connection to the mail
-	 * database, with that file attached as `search`. Mail writes never touch it.
-	 */
-	joined?: Db;
 	transactions: SqliteTransactions;
 }
 
@@ -45,12 +41,12 @@ export const syncStore = (
 });
 
 export const syncStores = (
-	{ app, mail, search, joined, transactions }: SqliteDatabases,
+	{ app, mail, search, transactions }: SqliteDatabases,
 	limits: SqliteLimits,
 ): SqliteStores => ({
 	app: syncStore(app, limits, transactions.app),
 	mail: syncStore(mail, limits, transactions.mail),
-	search: { ...syncStore(search, limits, transactions.search), joined },
+	search: syncStore(search, limits, transactions.search),
 });
 
 export interface SqliteDatabasePaths {
@@ -88,6 +84,32 @@ export const sqliteDatabasePathsFromEnv = (
 	};
 };
 
+/**
+ * Lets the handle of an index with a file of its own read the mail, and never
+ * write it. SQLite looks a table up in the handle's own file before an attached
+ * one, and that file can be a former remit.db that still has the mail of then,
+ * so a temporary view, which comes before both, leads to the attached mail.
+ */
+export const attachMail = (
+	search: Pick<SqliteHandle, "sqlite" | "exec">,
+	paths: Pick<SqliteDatabasePaths, "mail" | "search">,
+): void => {
+	if (paths.search === paths.mail) return;
+	search.sqlite
+		.prepare("ATTACH ? AS mail")
+		.run(`${pathToFileURL(paths.mail)}?mode=ro`);
+	const old = search.sqlite
+		.prepare(
+			`SELECT name FROM mail.sqlite_schema WHERE type = 'table'
+				AND name IN (SELECT name FROM main.sqlite_schema)
+				AND name NOT LIKE 'thread_message_fts%' AND name NOT LIKE 'sqlite_%'`,
+		)
+		.all() as { name: string }[];
+	for (const { name } of old) {
+		search.exec(`CREATE TEMP VIEW "${name}" AS SELECT * FROM mail."${name}"`);
+	}
+};
+
 export const openSqliteDatabases = async (
 	paths: SqliteDatabasePaths,
 	mailOptions: Pick<OpenSqliteOptions, "synchronous"> = {},
@@ -101,16 +123,11 @@ export const openSqliteDatabases = async (
 		...mailOptions,
 	});
 	const search = open(paths.search);
-	const joined =
-		paths.search === paths.mail
-			? undefined
-			: openSqlite({ filename: paths.mail, mode: "readonly" });
-	joined?.sqlite.prepare("ATTACH ? AS search").run(paths.search);
+	attachMail(search, paths);
 	return {
 		app: app.db,
 		mail: mail.db,
 		search: search.db,
-		joined: joined?.db,
 		transactions: {
 			app: app.immediate,
 			mail: mail.immediate,
@@ -120,7 +137,6 @@ export const openSqliteDatabases = async (
 			app.close();
 			mail.close();
 			search.close();
-			joined?.close();
 		},
 	};
 };

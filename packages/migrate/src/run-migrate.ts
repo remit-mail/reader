@@ -3,6 +3,7 @@ import { logger } from "@remit/logger";
 import { installNodeLogger } from "@remit/logger-lambda/node";
 import { NODE_SQLITE_LIMITS } from "../../drizzle-service/src/bound-parameters.js";
 import {
+	attachMail,
 	sqliteDatabasePathsFromEnv,
 	syncStore,
 } from "../../drizzle-service/src/databases.js";
@@ -73,6 +74,7 @@ const runSqlite = async (mode: Mode): Promise<void> => {
 		applyMigrationSets({ app, mail, search }, ".", (database) =>
 			logStep({ database }, "applying schema migrations (sqlite)"),
 		);
+		attachMail(search, paths);
 
 		// The search index is written after each mail write and never with it,
 		// so it only needs building here when it cannot have followed: a count

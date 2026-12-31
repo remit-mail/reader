@@ -1,17 +1,29 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
 import { eq, sql } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
-import { syncStore } from "../databases.js";
+import {
+	attachMail,
+	openSqliteDatabases,
+	syncStore,
+	syncStores,
+} from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
 
 import { messageSearchTextTable } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
-import { openMemorySqlite } from "../sqlite.js";
+import { openSqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
-import { savingMail } from "../test-sqlite.js";
+import {
+	applyShippedMigrations,
+	createShippedSqliteFiles,
+	savingMail,
+} from "../test-sqlite.js";
 import {
 	SearchIndex,
 	threadMessageSearchTable,
@@ -41,15 +53,20 @@ const input = (
 	...overrides,
 });
 
-const open = (set: "mail" | "search") => {
-	const handle = openMemorySqlite();
-	applyMigrationSet(handle, set);
-	return handle;
-};
-
 describe("the thread-message search index in its own database", () => {
+	const directory = mkdtempSync(join(tmpdir(), "search-index-"));
+	const paths = {
+		mail: join(directory, "mail.db"),
+		search: join(directory, "search.db"),
+	};
+	const open = (set: "mail" | "search") => {
+		const handle = openSqlite({ filename: paths[set], mode: "create" });
+		applyMigrationSet(handle, set);
+		return handle;
+	};
 	const mail = open("mail");
 	const search = open("search");
+	attachMail(search, paths);
 	const index = new SearchIndex(
 		mail.db,
 		syncStore(search.db, NODE_SQLITE_LIMITS, search.immediate),
@@ -99,6 +116,7 @@ describe("the thread-message search index in its own database", () => {
 	after(() => {
 		mail.close();
 		search.close();
+		rmSync(directory, { recursive: true });
 	});
 
 	test("finds a message by subject, sender and body once it is written", async () => {
@@ -310,4 +328,94 @@ describe("the thread-message search index in its own database", () => {
 
 		assert.equal(documents(), before - 1);
 	});
+});
+
+describe("the document of a mail that another process changes", () => {
+	const layouts = {
+		"in the mail's file": (directory: string) => {
+			const filename = join(directory, "remit.db");
+			const handle = openSqlite({ filename, mode: "create" });
+			applyShippedMigrations(handle);
+			handle.close();
+			return { app: filename, mail: filename, search: filename };
+		},
+		"in its own file": createShippedSqliteFiles,
+		"in a file that still has the mail of before": (directory: string) => {
+			const paths = createShippedSqliteFiles(directory);
+			const old = openSqlite({ filename: paths.search, mode: "open" });
+			applyMigrationSet(old, "mail");
+			old.close();
+			return paths;
+		},
+	};
+
+	for (const [layout, filesIn] of Object.entries(layouts)) {
+		test(`has the new folder and text, and takes one call, ${layout}`, async () => {
+			const directory = mkdtempSync(join(tmpdir(), "search-race-"));
+			const paths = filesIn(directory);
+			const own = await openSqliteDatabases(paths);
+			const other = await openSqliteDatabases(paths);
+			try {
+				const { threadMessage } = createSqliteRepositories(
+					own,
+					NODE_SQLITE_LIMITS,
+					messageObjectsInMemory(),
+				);
+				savingMail(own.mail, threadMessage);
+				const { threadMessageId, messageId } = await threadMessage.create(
+					input({ subject: "Wandering mail", sentDate: 1_700_000_000_999 }),
+				);
+
+				const { mail, search } = syncStores(own, NODE_SQLITE_LIMITS);
+				let calls = 0;
+				await new SearchIndex(mail.db, {
+					...search,
+					batch: async (statements) => {
+						calls += 1;
+						await other.mail
+							.update(threadMessageTable)
+							.set({ mailboxId: "elsewhere" })
+							.where(eq(threadMessageTable.threadMessageId, threadMessageId));
+						await other.mail.insert(messageSearchTextTable).values({
+							messageId,
+							text: "a late text",
+							createdAt: 0,
+							updatedAt: 0,
+						});
+						return search.batch(statements);
+					},
+				}).sync([threadMessageId]);
+
+				assert.equal(calls, 1);
+				assert.deepEqual(
+					await own.search.select().from(threadMessageSearchTable),
+					[
+						{
+							rowid: 1_700_000_000 * 2 ** 20,
+							threadMessageId,
+							accountConfigId: ACCOUNT,
+							mailboxId: "elsewhere",
+							sentDate: 1_700_000_000_999,
+							listId: "",
+							subject: "Wandering mail",
+							sender: " ",
+							body: "a late text",
+						},
+					],
+				);
+				assert.equal(
+					await threadMessage.countThreadsInScope(
+						ACCOUNT,
+						{ query: "late" },
+						{ mailboxIds: new Set(["elsewhere"]) },
+					),
+					1,
+				);
+			} finally {
+				await own.close();
+				await other.close();
+				rmSync(directory, { recursive: true });
+			}
+		});
+	}
 });
