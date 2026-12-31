@@ -37,7 +37,7 @@
     "@remit/ui": "0.0.305",
     "better-auth": "^1.7.32",
     "better-call": "~1.4.5",
-    "drizzle-orm": "1.0.0-rc.5",
+    "drizzle-orm": "1.0.0-rc.6",
     "jose": "^6.3.1",
     "react": "^19",
     "react-dom": "^19",

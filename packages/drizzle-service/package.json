@@ -49,7 +49,7 @@
   "dependencies": {
     "@remit/data-ports": ">=0.0.0",
     "@remit/domain-enums": ">=0.0.0",
-    "drizzle-orm": "1.0.0-rc.5",
+    "drizzle-orm": "1.0.0-rc.6",
     "uuid": "^13.0.2",
     "@remit/drizzle-sqlite-schema": ">=0.0.0",
     "@remit/storage-service": ">=0.0.0",
