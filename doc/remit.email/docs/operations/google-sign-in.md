@@ -85,7 +85,7 @@ Then run:
 remit restart
 ```
 
-**Settings → Add account** now offers Google. `remit config` shows the settings with the secret hidden.
+**Settings › Accounts › Add account** now offers Google. Tick **Mail**, **Calendar** or both there, and press **Sign in with Google**. `remit config` shows the settings with the secret hidden.
 
 **No Google in the list?** Check that the id and the secret are both filled in. Then run `remit logs backend` and look for `sign_in_client_unreadable`: that line says which setting is wrong, for example when the id and the secret are swapped. It never shows the value.
 

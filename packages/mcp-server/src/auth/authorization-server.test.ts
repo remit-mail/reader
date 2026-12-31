@@ -681,12 +681,18 @@ describe("the MCP authorization server", () => {
 
 	it("reuses unchanged consent even with prompt=consent, but asks for wider scopes", async () => {
 		const query = authorizeUrl(clientId, pkce().challenge);
-		const same = locationOf(
-			await call(`${query}&prompt=consent`, {
-				headers: { cookie: mcpSessionCookie },
-			}),
-		);
-		assert.equal(same.origin + same.pathname, CALLBACK);
+		for (const scope of ["mail:read offline_access", "mail:read"]) {
+			const url = new URL(`${query}&prompt=consent`, MCP_ORIGIN);
+			url.searchParams.set("scope", scope);
+			const same = locationOf(
+				await call(url.pathname + url.search, {
+					headers: { cookie: mcpSessionCookie },
+				}),
+			);
+			assert.equal(same.origin + same.pathname, CALLBACK, scope);
+			assert.equal(same.searchParams.get("error"), null);
+			assert.ok(same.searchParams.get("code"));
+		}
 		const wider = new URL(query, MCP_ORIGIN);
 		wider.searchParams.set("scope", "mail:read mail:send offline_access");
 		const next = locationOf(

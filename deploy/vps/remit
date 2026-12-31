@@ -4002,7 +4002,9 @@ shows caddy running, then try again."
 	printf 'Import it into the trust store of every machine you browse from:\n'
 	printf '  macOS    Keychain Access, then mark it "Always Trust"\n'
 	printf '  Windows  certlm.msc, Trusted Root Certification Authorities\n'
-	printf '  Linux    /usr/local/share/ca-certificates + update-ca-certificates\n'
+	printf '  Linux    Chrome: chrome://certificate-manager, Local certificates, Installed by you,\n'
+	printf '           Trusted Certificates, Import\n'
+	printf '           Terminal programs: /usr/local/share/ca-certificates + update-ca-certificates\n'
 	printf '  Firefox  Settings, Certificates, View Certificates, Authorities\n'
 }
 

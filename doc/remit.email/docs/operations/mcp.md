@@ -27,6 +27,8 @@ The container goes. Client registrations and tokens stay in the database, so tur
 
 A hosted client such as claude.ai or Le Chat connects from its vendor's servers, so for a hosted client the address must be reachable from the internet, with a certificate that is trusted there. The `internal` and `off` modes don't give that.
 
+A client on your own computer, such as Claude Code, does work with `internal`. That computer first has to trust the certificate of your server, also when your browser already does. [`remit login --help`](../../getting-started/command-line/) has the steps.
+
 ## On an address of its own
 
 The connector can answer on another host, which can be on a different domain. Then nothing of it answers on the instance's address, except the document that says where it is. Your sign-in to the app doesn't reach that address, so the connector asks for your email and password there.
@@ -56,7 +58,7 @@ In the steps below, use that host instead of `mail.example.com`.
 claude mcp add --transport http remit https://mail.example.com/mcp
 ```
 
-Then run `/mcp` inside Claude Code and pick `remit`. A browser opens with the question. Allow the access. Claude Code keeps the token and refreshes it.
+Then run `claude mcp login remit`, or run `/mcp` inside Claude Code and pick `remit`. A browser opens with the question. Allow the access. Claude Code keeps the token and refreshes it.
 
 ## Claude Code, headless
 

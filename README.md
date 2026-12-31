@@ -23,16 +23,17 @@ You need a Linux box (amd64) with a container engine (Docker 25 or newer, or
 Podman 5.8.2 or newer) and the Compose v2 plugin. Point the installer at the
 address you will reach the app on:
 
-```
+```bash
+REMIT_ORIGIN="https://<the address you will load the app from>"
 curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
-  | bash -s -- --origin https://mail.example.com
+  | bash -s -- --origin "$REMIT_ORIGIN"
 ```
 
 The installer checks the host, downloads the SQLite compose stack, generates
 your secrets into a `.env`, and starts everything. When it finishes it prints
 the URL to open. The first sign-up on that page creates your account; after
-that you add your mailbox from **Settings -> Add account** with your IMAP and
-SMTP details.
+that you add your mailbox with your IMAP and SMTP details, and `remit sign-up
+off` closes the sign-up.
 
 Re-running the installer is safe: it keeps your existing `.env` and secrets.
 

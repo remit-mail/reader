@@ -188,6 +188,23 @@ function sandbox({ stubWrapper = true } = {}) {
 
 const baseArgs = ["--origin", ORIGIN, "--dry-run"];
 
+describe("an IP address as the origin", () => {
+	const install = (...args) => sandbox().run([...args, "--dry-run"]);
+
+	it("is refused over https, where no browser could open it", () => {
+		for (const origin of ["https://192.0.2.7", "https://[2001:db8::7]"]) {
+			const run = install("--origin", origin);
+			assert.notEqual(run.status, 0, `${origin} was accepted`);
+			assert.match(run.stderr, /needs a name, not an IP address/);
+		}
+	});
+
+	it("is fine over plain http", () => {
+		const run = install("--origin", "http://192.0.2.7", "--tls-mode", "off");
+		assert.equal(run.status, 0, run.output);
+	});
+});
+
 describe("a deployment states its own compose project", () => {
 	it("is the default one when nothing says otherwise", () => {
 		const box = sandbox();

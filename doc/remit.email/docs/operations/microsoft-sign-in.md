@@ -52,7 +52,7 @@ Then run:
 remit restart
 ```
 
-**Settings → Add account** now offers Microsoft. `remit config` shows the settings with the secret hidden.
+**Settings › Accounts › Add account** now offers Microsoft. `remit config` shows the settings with the secret hidden.
 
 **No Microsoft in the list?** Check that the id and the secret are both filled in. Then run `remit logs backend` and look for `sign_in_client_unreadable`: that line says which setting is wrong.
 

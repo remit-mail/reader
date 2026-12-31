@@ -49,7 +49,7 @@ Back up `FAKE_KMS_DATAKEY` from `.env`.
 
 Then visit `$REMIT_ORIGIN`, which the installer prints when it finishes. The
 first sign-up on that page creates your account; every subsequent IMAP account
-is added from the app itself (Settings → Add account). Close sign-up once you
+is added from the app itself (Settings › Accounts › Add account). Close sign-up once you
 have your account:
 
 ```bash
@@ -315,11 +315,13 @@ current directory with:
 remit cert
 ```
 
-Then import `reader-root.crt` into the client's trust store (macOS Keychain, the
-Windows cert store, `/usr/local/share/ca-certificates` +
-`update-ca-certificates` on Linux, or the browser's own authorities). The same
-file is a download in the app, at Settings › Advanced, for a client with no
-shell access to the box.
+Then import `reader-root.crt` on the client. The [install
+page](../../doc/remit.email/docs/getting-started/install.md#trust-the-certificate)
+says where, for each kind of device. On Linux a browser has a list of its own,
+and `/usr/local/share/ca-certificates` + `update-ca-certificates` is only for
+programs in a terminal. A client with no shell access to the box downloads the
+same file from `https://<your address>/tls-root-ca.crt`, or in the app at
+Settings › Advanced.
 
 `tailscale` needs two things beyond `TLS_MODE`: enable HTTPS for your tailnet
 (Tailscale admin console → DNS → **Enable HTTPS**), and set `TAILSCALED_SOCKET`
@@ -578,8 +580,8 @@ remit purge --yes                      # every data volume, mail included
 remit restart
 ```
 
-Then sign up again on `PUBLIC_ORIGIN` — set `SELF_SIGN_UP_ENABLED=true` in
-`.env` first if you closed it — import the file from Settings → Advanced, and
+Then sign up again on `PUBLIC_ORIGIN` — run `remit sign-up on` first if you
+closed it — import the file from Settings → Advanced, and
 give each account its password again, or sign in again at its provider, because
 the export carries no credential and no OAuth token. Mail re-syncs from IMAP.
 

@@ -182,6 +182,8 @@ export const connectAsClient = async (
 			redirect_uri: callback,
 			scope,
 			state: "e2e-state",
+			// Claude Code sends it.
+			prompt: "consent",
 			code_challenge: challenge,
 			code_challenge_method: "S256",
 			resource,
