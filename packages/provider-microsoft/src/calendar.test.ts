@@ -404,7 +404,7 @@ describe("a new event", () => {
 		await microsoft.failNext({
 			method: "GET",
 			path: "/events/",
-			with: { status: 429, reason: "ApplicationThrottled" },
+			with: { status: 503, reason: "ErrorServerBusy" },
 		});
 		await assert.rejects(create(NEW, newEventId()), AnswerLostError);
 	});
@@ -443,22 +443,20 @@ describe("a new event", () => {
 		const id = newEventId();
 		await create(NEW, id);
 		const part = await partOf(id);
-		const listFails = (status: number) =>
+		const listFails = () =>
 			microsoft.failNext({
 				method: "GET",
 				path: "/events",
-				with: { status, reason: "ErrorServerBusy" },
+				with: { status: 503, reason: "ErrorServerBusy" },
 			});
 
-		await listFails(429);
-		assert.match(refusal(await save(part, () => "")), /too many requests/);
-		await listFails(503);
+		await listFails();
 		await assert.rejects(
 			save(part, () => ""),
 			/503/,
 		);
-		await listFails(429);
-		await assert.rejects(create(NEW, id, true), /429/);
+		await listFails();
+		await assert.rejects(create(NEW, id, true), /503/);
 		assert.equal((await microsoft.events(HOME)).length, 1);
 
 		assert.equal(saved(await save(part, () => "")), null);
@@ -646,9 +644,9 @@ describe("a change of an event", () => {
 		await assert.rejects(save(part, titled("Mine")), AnswerLostError);
 		await microsoft.failNext({
 			path: "/events/",
-			with: { status: 429, reason: "ApplicationThrottled" },
+			with: { status: 503, reason: "ErrorServerBusy" },
 		});
-		await assert.rejects(save(part, titled("Mine"), true), /429/);
+		await assert.rejects(save(part, titled("Mine"), true), /503/);
 		assert.match(
 			refusal(await save(part, titled("Mine"), true)),
 			/can still arrive/,

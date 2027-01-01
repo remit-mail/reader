@@ -1,8 +1,17 @@
+import { setTimeout as wait } from "node:timers/promises";
 import { AccessTokenRefusedError } from "@remit/mail-oauth-service";
 
 export const GRAPH_API = "https://graph.microsoft.com/v1.0";
 
 const TIMEOUT_MS = 30_000;
+
+/**
+ * How long one read waits for its turn in all. A longer wait isn't about a busy
+ * moment, and the other jobs of a self-hosted server stand behind this one.
+ */
+const MAX_WAIT_SECONDS = 120;
+/** When Microsoft doesn't say how long to wait. */
+const DEFAULT_WAIT_SECONDS = 10;
 
 /** Microsoft answered, and the answer isn't a yes. */
 export class MicrosoftError extends Error {
@@ -45,17 +54,38 @@ export const microsoftCaller = (api: string = GRAPH_API) => {
 		url: string,
 		{ method = "GET", body }: Pick<MicrosoftRequest, "method" | "body"> = {},
 	): Promise<T> => {
-		const response = await fetch(url, {
-			method,
-			headers: {
-				authorization: `Bearer ${token}`,
-				// Otherwise a description is HTML.
-				prefer: 'outlook.body-content-type="text"',
-				...(body && { "content-type": "application/json" }),
-			},
-			body: body && JSON.stringify(body),
-			signal: AbortSignal.timeout(TIMEOUT_MS),
-		});
+		const ask = () =>
+			fetch(url, {
+				method,
+				headers: {
+					authorization: `Bearer ${token}`,
+					// Otherwise a description is HTML.
+					prefer: 'outlook.body-content-type="text"',
+					...(body && { "content-type": "application/json" }),
+				},
+				body: body && JSON.stringify(body),
+				signal: AbortSignal.timeout(TIMEOUT_MS),
+			});
+		let response = await ask();
+		// Microsoft takes four requests at a time for a mailbox, and a host can read
+		// several calendars at once. Only a read asks again, never a change. The pause
+		// grows, because Microsoft also counts what it refuses:
+		// https://learn.microsoft.com/en-us/graph/throttling
+		let left = MAX_WAIT_SECONDS;
+		for (
+			let least = 1;
+			method === "GET" && response.status === 429;
+			least *= 1.5
+		) {
+			const asked =
+				Number(response.headers.get("retry-after")) || DEFAULT_WAIT_SECONDS;
+			const seconds = Math.max(asked, least);
+			left -= seconds;
+			if (left < 0) break;
+			await response.body?.cancel();
+			await wait(seconds * 1000);
+			response = await ask();
+		}
 		const text = await response.text();
 		if (response.ok) return (text ? JSON.parse(text) : undefined) as T;
 		// A server on the way can refuse with a page instead of JSON.
