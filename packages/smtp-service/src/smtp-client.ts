@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
-import addressparser from "nodemailer/lib/addressparser";
+import MimeNode, { type MimeNodeEnvelope } from "nodemailer/lib/mime-node";
 import SMTPConnection from "nodemailer/lib/smtp-connection";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
 import XOAuth2 from "nodemailer/lib/xoauth2";
@@ -61,14 +61,8 @@ export class StartTlsMissingError extends SmtpConnectionError {
 	}
 }
 
-/** A recipient has no address that can be read, so the message went to nobody. */
-export class UnreadableRecipientError extends Error {
-	constructor(recipient: string) {
-		super(
-			`Remit can't read the address in "${recipient}", so this message was not sent to anybody. Correct that recipient, then send this message again.`,
-		);
-	}
-}
+/** An address is wrong or refused, so the message went to nobody. Its text is for the sender. */
+export class SentToNobodyError extends Error {}
 
 export type SmtpGetSocket = SMTPTransportGetSocket;
 
@@ -341,17 +335,57 @@ const withWireLineEnds = async function* (
 };
 
 /**
- * nodemailer leaves out an entry that it reads no address in, and sends the
- * message to the others.
+ * nodemailer leaves out a recipient that it can't read, and sends the message to
+ * the others. It refuses such a sender, in words for developers.
  */
-const unreadableRecipient = ({
+const unreadableAddress = ({
+	from,
 	to,
 	cc = [],
 	bcc = [],
-}: MailMessage): string | undefined =>
-	[...to, ...cc, ...bcc].find((recipient) =>
-		addressparser(recipient, { flatten: true }).some(({ address }) => !address),
-	);
+}: MailMessage): SentToNobodyError | undefined => {
+	const refused = new MimeNode("text/plain")
+		.setHeader({ From: from, To: to, Cc: cc, Bcc: bcc })
+		.getRefusedAddresses();
+	if (refused.from) {
+		return new SentToNobodyError(
+			`Remit can't read the address of this account, "${refused.from}", so this message was not sent to anybody. Add an account with its full address, such as ann@example.com, and send from that one.`,
+		);
+	}
+	const [recipient] = refused.to;
+	return recipient === undefined
+		? undefined
+		: new SentToNobodyError(
+				`Remit can't read the address in "${recipient}", so this message was not sent to anybody. Correct that recipient, then send this message again.`,
+			);
+};
+
+type RefusedRecipient = SmtpFailure & { recipient: string };
+
+/** nodemailer keeps the refusals on the envelope it sends, and goes on with the other recipients. */
+const refusedRecipients = (
+	envelope: MimeNodeEnvelope | undefined,
+): RefusedRecipient[] =>
+	(envelope?.rejectedErrors as RefusedRecipient[] | undefined) ?? [];
+
+const refusedResult = (refused: RefusedRecipient[]): SendResult => {
+	const permanent = refused.find(({ responseCode = 0 }) => responseCode >= 500);
+	const told = permanent ?? refused[0];
+	const who = refused
+		.map((one) => `${one.recipient} (${one.response?.trim()})`)
+		.join(", ");
+	return {
+		success: false,
+		response: told?.response?.trim(),
+		error: new SentToNobodyError(
+			permanent
+				? `The mail server refused ${who}, so this message was not sent to anybody. Correct or remove who was refused, then send this message again.`
+				: `The mail server can't take mail for ${who} right now, so this message was not sent to anybody. Send it again later.`,
+		),
+		smtpCode: told?.responseCode,
+		isTransient: !permanent,
+	};
+};
 
 /**
  * Send email via SMTP using Nodemailer. `onContent` gets the message piece by
@@ -369,22 +403,23 @@ export const sendMail = async (
 	onContent: (piece: Buffer) => void = () => {},
 	beforeEnd: () => Promise<void> = async () => {},
 ): Promise<SendResult> => {
-	const unreadable = unreadableRecipient(message);
-	if (unreadable !== undefined) {
-		return {
-			success: false,
-			error: new UnreadableRecipientError(unreadable),
-			isTransient: false,
-		};
+	const unreadable = unreadableAddress(message);
+	if (unreadable) {
+		return { success: false, error: unreadable, isTransient: false };
 	}
 
 	// Set before the end of the message goes out: from here the server may hold a copy.
 	let afterData = false;
 	let stopped: { error: unknown } | undefined;
+	let envelope: MimeNodeEnvelope | undefined;
 	const markEnd = async function* (
 		content: AsyncIterable<Buffer>,
 		allow: (ms: number) => void,
 	) {
+		// nodemailer reads this once every recipient has its answer.
+		if (refusedRecipients(envelope).length > 0) {
+			throw new Error("The server refused a recipient");
+		}
 		for await (const piece of withWireLineEnds(content)) {
 			// A second for each KB, however slow the server takes it.
 			allow(piece.length);
@@ -402,16 +437,17 @@ export const sendMail = async (
 		version: "1",
 		send: ({ message: content }, done) => {
 			withLogin(config, ANSWER_TIMEOUT_MS, async (connection, allow) => {
-				const envelope = content.getEnvelope();
+				const sending = content.getEnvelope();
+				envelope = sending;
 				// To the sender, to each recipient, before the message and after it.
-				allow(ANSWER_TIMEOUT_MS * (envelope.to.length + 3));
+				allow(ANSWER_TIMEOUT_MS * (sending.to.length + 3));
 				content.processFunc((input: Readable) =>
 					Readable.from(markEnd(input, allow)),
 				);
 				const sent = await step<{ response: string }>(connection, (done) =>
-					connection.send(envelope, content.createReadStream(), done),
+					connection.send(sending, content.createReadStream(), done),
 				);
-				return { ...sent, envelope, messageId: content.messageId() };
+				return { ...sent, envelope: sending, messageId: content.messageId() };
 			}).then((info) => done(null, info), done);
 		},
 	});
@@ -426,6 +462,16 @@ export const sendMail = async (
 		}))
 		.catch((error: SmtpFailure) => {
 			if (stopped) throw stopped.error;
+			const refused = refusedRecipients(envelope);
+			// A refused sender makes the server refuse the recipients too, and 421 is
+			// about the connection.
+			if (
+				refused.length > 0 &&
+				error.command !== "MAIL FROM" &&
+				error.responseCode !== 421
+			) {
+				return refusedResult(refused);
+			}
 			const classified = classifySmtpError(config, error, afterData);
 			if (classified) {
 				throw classified;

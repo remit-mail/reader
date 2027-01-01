@@ -145,7 +145,7 @@ test.describe("A send the outgoing server refuses (#925)", () => {
 			"failed",
 		);
 		const reason = refused.lastError ?? "";
-		expect(reason).toMatch(/^The mail server refused this message: 550 /);
+		expect(reason).toContain(`The mail server refused ${RECIPIENT} (550 `);
 
 		// The claim the refusal makes: nobody got this. Read after the row has
 		// settled, so the submission is over rather than still in flight, and given

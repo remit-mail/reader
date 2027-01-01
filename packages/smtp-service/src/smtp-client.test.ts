@@ -253,6 +253,82 @@ describe("sendMail", () => {
 		assert.equal(server.received.length, 0);
 	});
 
+	for (const pipelining of [false, true]) {
+		const how = pipelining
+			? "several commands at once"
+			: "one command at a time";
+		const refusing = (answers: Record<string, string>) =>
+			spawn({
+				pipelining,
+				rcptResponse: (line) =>
+					Object.entries(answers).find(([name]) => line.includes(name))?.[1] ??
+					"250 2.1.0 Ok\r\n",
+			});
+		const three = {
+			...testMessage,
+			to: ["ann@example.com"],
+			cc: ["bob@example.com"],
+			bcc: ["carol@example.com"],
+		};
+
+		for (const name of ["ann", "bob", "carol"]) {
+			it(`sends to nobody when the server refuses ${name}, with ${how}`, async () => {
+				const server = await refusing({ [name]: "550 5.1.1 No such user\r\n" });
+
+				const result = await sendMail(configFor(server.port), three);
+
+				assert.equal(result.success, false);
+				assert.equal(result.smtpCode, 550);
+				assert.equal(result.isTransient, false);
+				assert.equal(
+					result.error?.message,
+					`The mail server refused ${name}@example.com (550 5.1.1 No such user), so this message was not sent to anybody. Correct or remove who was refused, then send this message again.`,
+				);
+				assert.deepEqual(server.received, []);
+			});
+		}
+
+		it(`sends to nobody when the server refuses one for now, with ${how}`, async () => {
+			const server = await refusing({ bob: "451 4.7.1 Try later\r\n" });
+
+			const result = await sendMail(configFor(server.port), three);
+
+			assert.equal(result.smtpCode, 451);
+			assert.equal(result.isTransient, true);
+			assert.equal(
+				result.error?.message,
+				"The mail server can't take mail for bob@example.com (451 4.7.1 Try later) right now, so this message was not sent to anybody. Send it again later.",
+			);
+			assert.deepEqual(server.received, []);
+		});
+
+		it(`says everybody who was refused, with ${how}`, async () => {
+			const server = await refusing({
+				ann: "451 4.7.1 Try later\r\n",
+				carol: "550 5.1.1 No such user\r\n",
+			});
+
+			const result = await sendMail(configFor(server.port), three);
+
+			assert.equal(result.smtpCode, 550);
+			assert.equal(result.isTransient, false);
+			assert.match(
+				String(result.error?.message),
+				/ann@example\.com \(451 .+\), carol@example\.com \(550 .+\)/,
+			);
+			assert.deepEqual(server.received, []);
+		});
+
+		it(`sends to all three when the server takes them, with ${how}`, async () => {
+			const server = await refusing({});
+
+			const result = await sendMail(configFor(server.port), three);
+
+			assert.equal(result.success, true);
+			assert.equal(server.mails.length, 1);
+		});
+	}
+
 	for (const field of ["to", "cc", "bcc"] as const) {
 		it(`sends to nobody when an address in ${field} can't be read`, async () => {
 			const server = await spawn();
@@ -266,6 +342,37 @@ describe("sendMail", () => {
 			assert.match(
 				String(result.error?.message),
 				/"ann@example\.com bob@example\.com"/,
+			);
+			assert.deepEqual(server.authCommands, []);
+		});
+	}
+
+	it("sends to nobody when nodemailer reads an address and then can't use its domain", async () => {
+		const server = await spawn();
+
+		const result = await sendMail(configFor(server.port), {
+			...testMessage,
+			to: ["mü@xn--l8.xn--lbe.com", "carol@example.com"],
+		});
+
+		assert.match(String(result.error?.message), /"mü@xn--l8\.xn--lbe\.com"/);
+		assert.deepEqual(server.authCommands, []);
+	});
+
+	for (const from of ["ann", "ann@@example.com", '"Ann" <ann@exa mple.com>']) {
+		it(`sends to nobody from ${from}, which can't be read`, async () => {
+			const server = await spawn();
+
+			const result = await sendMail(configFor(server.port), {
+				...testMessage,
+				from,
+			});
+
+			assert.equal(result.success, false);
+			assert.ok(
+				result.error?.message.startsWith(
+					`Remit can't read the address of this account, "${from}"`,
+				),
 			);
 			assert.deepEqual(server.authCommands, []);
 		});

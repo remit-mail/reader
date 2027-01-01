@@ -477,6 +477,31 @@ describe("handleSendMessage", () => {
 		assert.deepEqual(w.queue.sent, []);
 	});
 
+	it("sends to nobody when the server refuses one recipient, and says which one and why", async () => {
+		w.close();
+		w = await openWorld({
+			rcptResponse: (line) =>
+				line.includes("ann")
+					? "550 5.1.1 No such user\r\n"
+					: "250 2.1.0 Ok\r\n",
+		});
+		const a = await arrange(w, {
+			outbox: { toAddresses: ["bob@example.com", "ann@example.com"] },
+		});
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		assert.equal(mailsTaken(w), 0);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.equal(row.lastSmtpCode, 550);
+		assert.match(
+			String(row.lastError),
+			/^The mail server refused ann@example\.com \(550 5\.1\.1 No such user\), so this message was not sent to anybody\./,
+		);
+		assert.deepEqual(w.queue.sent, []);
+	});
+
 	it("marks status `failed` (not `sent`) on a permanent SMTP refusal, counting no engagement", async () => {
 		w.close();
 		w = await openWorld({ dataFinalResponse: "554 5.7.1 Rejected\r\n" });

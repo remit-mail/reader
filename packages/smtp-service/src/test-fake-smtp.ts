@@ -2,7 +2,9 @@ import net from "node:net";
 
 export interface FakeSmtpOptions {
 	authResponse?: string;
-	rcptResponse?: string;
+	rcptResponse?: string | ((line: string) => string);
+	/** Takes several commands at once. */
+	pipelining?: boolean;
 	dataFinalResponse?: string;
 	dropBeforeGreeting?: boolean;
 	dropAfterData?: boolean;
@@ -77,8 +79,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 			socket.write("220 fake ESMTP\r\n");
 			let inData = false;
 			let mail = "";
-			socket.on("data", async (buffer) => {
-				const line = buffer.toString();
+			const handle = async (line: string) => {
 				if (inData) {
 					received.push(line);
 					mail += line;
@@ -99,7 +100,9 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 				if (opts.onCommand?.(line, socket)) return;
 				const command = line.slice(0, 4).toUpperCase();
 				if (command.startsWith("EHLO") || command.startsWith("HELO")) {
-					socket.write("250-fake\r\n250 AUTH PLAIN LOGIN XOAUTH2\r\n");
+					socket.write(
+						`250-fake\r\n${opts.pipelining ? "250-PIPELINING\r\n" : ""}250 AUTH PLAIN LOGIN XOAUTH2\r\n`,
+					);
 					return;
 				}
 				if (command.startsWith("STAR")) {
@@ -116,7 +119,12 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					return;
 				}
 				if (command.startsWith("RCPT")) {
-					socket.write(opts.rcptResponse ?? "250 2.1.0 Ok\r\n");
+					const { rcptResponse = "250 2.1.0 Ok\r\n" } = opts;
+					socket.write(
+						typeof rcptResponse === "string"
+							? rcptResponse
+							: rcptResponse(line),
+					);
 					return;
 				}
 				if (command.startsWith("DATA")) {
@@ -130,6 +138,11 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					return;
 				}
 				socket.write("250 Ok\r\n");
+			};
+			socket.on("data", async (buffer) => {
+				const text = buffer.toString();
+				if (inData) return handle(text);
+				for (const line of text.split(/(?<=\r\n)/)) await handle(line);
 			});
 		});
 		server.listen(0, "127.0.0.1", () => {
