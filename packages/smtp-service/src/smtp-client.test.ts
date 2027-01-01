@@ -271,6 +271,37 @@ describe("sendMail", () => {
 		});
 	}
 
+	it("sends to nobody when nodemailer reads an address and then can't use its domain", async () => {
+		const server = await spawn();
+
+		const result = await sendMail(configFor(server.port), {
+			...testMessage,
+			to: ["mü@xn--l8.xn--lbe.com", "carol@example.com"],
+		});
+
+		assert.match(String(result.error?.message), /"mü@xn--l8\.xn--lbe\.com"/);
+		assert.deepEqual(server.authCommands, []);
+	});
+
+	for (const from of ["ann", "ann@@example.com", '"Ann" <ann@exa mple.com>']) {
+		it(`sends to nobody from ${from}, which can't be read`, async () => {
+			const server = await spawn();
+
+			const result = await sendMail(configFor(server.port), {
+				...testMessage,
+				from,
+			});
+
+			assert.equal(result.success, false);
+			assert.ok(
+				result.error?.message.startsWith(
+					`Remit can't read the address of this account, "${from}"`,
+				),
+			);
+			assert.deepEqual(server.authCommands, []);
+		});
+	}
+
 	it("sends to every address in the forms people write them in", async () => {
 		const recipients: string[] = [];
 		const server = await spawn({

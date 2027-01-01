@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
 import addressparser from "nodemailer/lib/addressparser";
+import MimeNode from "nodemailer/lib/mime-node";
 import SMTPConnection from "nodemailer/lib/smtp-connection";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
 import XOAuth2 from "nodemailer/lib/xoauth2";
@@ -61,14 +62,8 @@ export class StartTlsMissingError extends SmtpConnectionError {
 	}
 }
 
-/** A recipient has no address that can be read, so the message went to nobody. */
-export class UnreadableRecipientError extends Error {
-	constructor(recipient: string) {
-		super(
-			`Remit can't read the address in "${recipient}", so this message was not sent to anybody. Correct that recipient, then send this message again.`,
-		);
-	}
-}
+/** An address of the message can't be read, so the message went to nobody. */
+export class UnreadableAddressError extends Error {}
 
 export type SmtpGetSocket = SMTPTransportGetSocket;
 
@@ -340,18 +335,37 @@ const withWireLineEnds = async function* (
 	}
 };
 
+/** Asks the envelope too, which takes no address whose domain can't be written. */
+const isReadable = (value: string): boolean =>
+	addressparser(value, { flatten: true }).every(
+		(entry) =>
+			entry.address &&
+			new MimeNode("text/plain").setEnvelope({ to: [entry] }).getEnvelope().to
+				.length > 0,
+	);
+
 /**
- * nodemailer leaves out an entry that it reads no address in, and sends the
- * message to the others.
+ * nodemailer leaves out a recipient that it reads no address in, and sends the
+ * message to the others. It refuses such a sender, in words for developers.
  */
-const unreadableRecipient = ({
+const unreadableAddress = ({
+	from,
 	to,
 	cc = [],
 	bcc = [],
-}: MailMessage): string | undefined =>
-	[...to, ...cc, ...bcc].find((recipient) =>
-		addressparser(recipient, { flatten: true }).some(({ address }) => !address),
-	);
+}: MailMessage): UnreadableAddressError | undefined => {
+	if (!isReadable(from)) {
+		return new UnreadableAddressError(
+			`Remit can't read the address of this account, "${from}", so this message was not sent to anybody. Add an account with its full address, such as ann@example.com, and send from that one.`,
+		);
+	}
+	const recipient = [...to, ...cc, ...bcc].find((value) => !isReadable(value));
+	return recipient === undefined
+		? undefined
+		: new UnreadableAddressError(
+				`Remit can't read the address in "${recipient}", so this message was not sent to anybody. Correct that recipient, then send this message again.`,
+			);
+};
 
 /**
  * Send email via SMTP using Nodemailer. `onContent` gets the message piece by
@@ -369,13 +383,9 @@ export const sendMail = async (
 	onContent: (piece: Buffer) => void = () => {},
 	beforeEnd: () => Promise<void> = async () => {},
 ): Promise<SendResult> => {
-	const unreadable = unreadableRecipient(message);
-	if (unreadable !== undefined) {
-		return {
-			success: false,
-			error: new UnreadableRecipientError(unreadable),
-			isTransient: false,
-		};
+	const unreadable = unreadableAddress(message);
+	if (unreadable) {
+		return { success: false, error: unreadable, isTransient: false };
 	}
 
 	// Set before the end of the message goes out: from here the server may hold a copy.
