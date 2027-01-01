@@ -370,19 +370,19 @@ const refusedRecipients = (
 
 const refusedResult = (refused: RefusedRecipient[]): SendResult => {
 	const permanent = refused.find(({ responseCode = 0 }) => responseCode >= 500);
-	const { response, responseCode } = permanent ?? refused[0];
+	const told = permanent ?? refused[0];
 	const who = refused
 		.map((one) => `${one.recipient} (${one.response?.trim()})`)
 		.join(", ");
 	return {
 		success: false,
-		response: response?.trim(),
+		response: told?.response?.trim(),
 		error: new SentToNobodyError(
 			permanent
 				? `The mail server refused ${who}, so this message was not sent to anybody. Correct or remove who was refused, then send this message again.`
 				: `The mail server can't take mail for ${who} right now, so this message was not sent to anybody. Send it again later.`,
 		),
-		smtpCode: responseCode,
+		smtpCode: told?.responseCode,
 		isTransient: !permanent,
 	};
 };
