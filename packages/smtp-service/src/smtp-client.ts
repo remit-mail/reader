@@ -1,7 +1,6 @@
 import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
-import addressparser from "nodemailer/lib/addressparser";
 import MimeNode, { type MimeNodeEnvelope } from "nodemailer/lib/mime-node";
 import SMTPConnection from "nodemailer/lib/smtp-connection";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
@@ -335,18 +334,9 @@ const withWireLineEnds = async function* (
 	}
 };
 
-/** Asks the envelope too, which takes no address whose domain can't be written. */
-const isReadable = (value: string): boolean =>
-	addressparser(value, { flatten: true }).every(
-		(entry) =>
-			entry.address &&
-			new MimeNode("text/plain").setEnvelope({ to: [entry] }).getEnvelope().to
-				.length > 0,
-	);
-
 /**
- * nodemailer leaves out a recipient that it reads no address in, and sends the
- * message to the others. It refuses such a sender, in words for developers.
+ * nodemailer leaves out a recipient that it can't read, and sends the message to
+ * the others. It refuses such a sender, in words for developers.
  */
 const unreadableAddress = ({
 	from,
@@ -354,12 +344,15 @@ const unreadableAddress = ({
 	cc = [],
 	bcc = [],
 }: MailMessage): SentToNobodyError | undefined => {
-	if (!isReadable(from)) {
+	const refused = new MimeNode("text/plain")
+		.setHeader({ From: from, To: to, Cc: cc, Bcc: bcc })
+		.getRefusedAddresses();
+	if (refused.from) {
 		return new SentToNobodyError(
-			`Remit can't read the address of this account, "${from}", so this message was not sent to anybody. Add an account with its full address, such as ann@example.com, and send from that one.`,
+			`Remit can't read the address of this account, "${refused.from}", so this message was not sent to anybody. Add an account with its full address, such as ann@example.com, and send from that one.`,
 		);
 	}
-	const recipient = [...to, ...cc, ...bcc].find((value) => !isReadable(value));
+	const [recipient] = refused.to;
 	return recipient === undefined
 		? undefined
 		: new SentToNobodyError(
