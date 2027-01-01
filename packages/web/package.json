@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@remit/ui": "0.0.306",
-    "@remit/web-client": "0.0.456",
+    "@remit/web-client": "0.0.457",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
