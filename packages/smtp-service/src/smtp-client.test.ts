@@ -253,6 +253,48 @@ describe("sendMail", () => {
 		assert.equal(server.received.length, 0);
 	});
 
+	for (const field of ["to", "cc", "bcc"] as const) {
+		it(`sends to nobody when an address in ${field} can't be read`, async () => {
+			const server = await spawn();
+
+			const result = await sendMail(configFor(server.port), {
+				...testMessage,
+				[field]: ["ann@example.com bob@example.com", "carol@example.com"],
+			});
+
+			assert.equal(result.success, false);
+			assert.match(
+				String(result.error?.message),
+				/"ann@example\.com bob@example\.com"/,
+			);
+			assert.deepEqual(server.authCommands, []);
+		});
+	}
+
+	it("sends to every address in the forms people write them in", async () => {
+		const recipients: string[] = [];
+		const server = await spawn({
+			onCommand: (line) => {
+				const [, address] = /^RCPT TO:<(.+)>/.exec(line) ?? [];
+				if (address) recipients.push(address);
+				return false;
+			},
+		});
+
+		const result = await sendMail(configFor(server.port), {
+			...testMessage,
+			to: ['"Hopper, Ann" <ann@example.com>', "bob@example.com (Bob)", ""],
+			cc: ["carol@example.com, Dan <dan@example.com>", "Nobody:;"],
+			bcc: ["erin@example.com <erin@example.com>"],
+		});
+
+		assert.equal(result.success, true);
+		assert.deepEqual(
+			recipients,
+			["ann", "bob", "carol", "dan", "erin"].map((n) => `${n}@example.com`),
+		);
+	});
+
 	it("waits before the end of the message, and ends it when it may", async () => {
 		const server = await spawn();
 		let before = "";

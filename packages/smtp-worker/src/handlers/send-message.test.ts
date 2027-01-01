@@ -460,6 +460,23 @@ describe("handleSendMessage", () => {
 		assert.deepEqual(w.queue.sent, [], "must not enqueue APPEND_SENT_MESSAGE");
 	});
 
+	it("sends to nobody when one recipient can't be read, and says which one", async () => {
+		const a = await arrange(w, {
+			outbox: { toAddresses: ["bob@example.com", "ann@@example.com"] },
+		});
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		assert.equal(mailsTaken(w), 0);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.equal(
+			row.lastError,
+			`Remit can't read the address in "ann@@example.com", so this message was not sent to anybody. Correct that recipient, then send this message again.`,
+		);
+		assert.deepEqual(w.queue.sent, []);
+	});
+
 	it("marks status `failed` (not `sent`) on a permanent SMTP refusal, counting no engagement", async () => {
 		w.close();
 		w = await openWorld({ dataFinalResponse: "554 5.7.1 Rejected\r\n" });

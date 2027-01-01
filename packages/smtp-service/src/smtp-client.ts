@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
+import addressparser from "nodemailer/lib/addressparser";
 import SMTPConnection from "nodemailer/lib/smtp-connection";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
 import XOAuth2 from "nodemailer/lib/xoauth2";
@@ -56,6 +57,15 @@ export class StartTlsMissingError extends SmtpConnectionError {
 			"network",
 			"The outgoing mail server doesn't offer STARTTLS, so this account did not sign in. Choose another security for that server in Settings → Accounts, such as TLS, and check its port too.",
 			cause,
+		);
+	}
+}
+
+/** A recipient has no address that can be read, so the message went to nobody. */
+export class UnreadableRecipientError extends Error {
+	constructor(recipient: string) {
+		super(
+			`Remit can't read the address in "${recipient}", so this message was not sent to anybody. Correct that recipient, then send this message again.`,
 		);
 	}
 }
@@ -331,6 +341,19 @@ const withWireLineEnds = async function* (
 };
 
 /**
+ * nodemailer leaves out an entry that it reads no address in, and sends the
+ * message to the others.
+ */
+const unreadableRecipient = ({
+	to,
+	cc = [],
+	bcc = [],
+}: MailMessage): string | undefined =>
+	[...to, ...cc, ...bcc].find((recipient) =>
+		addressparser(recipient, { flatten: true }).some(({ address }) => !address),
+	);
+
+/**
  * Send email via SMTP using Nodemailer. `onContent` gets the message piece by
  * piece, as the server gets it. Right before the end of the message goes out it
  * waits for `beforeEnd`. When that rejects, the message can't arrive, and this
@@ -346,6 +369,15 @@ export const sendMail = async (
 	onContent: (piece: Buffer) => void = () => {},
 	beforeEnd: () => Promise<void> = async () => {},
 ): Promise<SendResult> => {
+	const unreadable = unreadableRecipient(message);
+	if (unreadable !== undefined) {
+		return {
+			success: false,
+			error: new UnreadableRecipientError(unreadable),
+			isTransient: false,
+		};
+	}
+
 	// Set before the end of the message goes out: from here the server may hold a copy.
 	let afterData = false;
 	let stopped: { error: unknown } | undefined;
