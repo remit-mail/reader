@@ -118,6 +118,11 @@ test.describe("Moving and deleting while another mail program works", () => {
 	});
 
 	test("a move takes the mail that is still there, and one goes back by hand", async () => {
+		// Most of this is the test reading the mail server itself, over a new connection
+		// each time and four times in every folder. From outside that can take a minute.
+		// What the app does has its own, shorter limits below.
+		test.setTimeout(120_000);
+
 		const moved = `Moved here ${STAMP}`;
 		const movedBack = `Moved here and back ${STAMP}`;
 		const erased = `Erased on the phone ${STAMP}`;
@@ -137,7 +142,7 @@ test.describe("Moving and deleting while another mail program works", () => {
 			run.imapUser,
 			"INBOX",
 			(subjects) => !subjects.includes(erased),
-			{ what: `"${erased}" to be erased` },
+			{ timeoutMs: 30_000, what: `"${erased}" to be erased` },
 		);
 		await expectSameFolders(api, run);
 
@@ -155,7 +160,7 @@ test.describe("Moving and deleting while another mail program works", () => {
 			run.imapUser,
 			FOLDER,
 			(subjects) => subjects.length === 3,
-			{ what: `both mails to reach "${FOLDER}"` },
+			{ timeoutMs: 30_000, what: `both mails to reach "${FOLDER}"` },
 		);
 		await expectSameFolders(api, run);
 		await serverHolds(FOLDER, [moved, movedBack, filedElsewhere]);
@@ -171,7 +176,7 @@ test.describe("Moving and deleting while another mail program works", () => {
 			run.imapUser,
 			"INBOX",
 			(subjects) => subjects.includes(movedBack),
-			{ what: `"${movedBack}" to come back` },
+			{ timeoutMs: 30_000, what: `"${movedBack}" to come back` },
 		);
 		await expectSameFolders(api, run);
 		await serverHolds(FOLDER, [moved, filedElsewhere]);
