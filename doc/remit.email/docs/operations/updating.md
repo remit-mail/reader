@@ -29,8 +29,8 @@ After an update that worked, only the images of the running version and of the o
 
 ## When it goes wrong
 
-A killed updater recovers on its next start: `remit update --recover` reads the breadcrumb and branches on the recorded phase. An update at a shell that was cut off is finished by the updater, by the next `remit update` or by `remit restart`. The lock is an `flock`, so a killed updater never locks out its own recovery.
+A killed updater recovers on its next start: `remit update --recover` reads the breadcrumb and branches on the recorded phase. An update at a shell that was cut off is finished by the updater, or by the next `remit update`, `remit restart`, `remit sign-in`, `remit sign-up`, `remit mcp enable` or `remit mcp disable`. The lock is an `flock`, so a killed updater never locks out its own recovery.
 
-`rolledBack` means the failed update undid itself. `rollbackFailed` is the one outcome that needs you: the pre-update snapshot is still on the updater's volume under `snapshots/<runId>/`, so restore it over `sqlite_data` as uid 1000, put the earlier tag in `.env`, and `remit restart`.
+`rolledBack` means the failed update undid itself. `rollbackFailed` is the one outcome that needs you: [Rollback in the deployment README](https://github.com/remit-mail/reader/blob/main/deploy/vps/README.md#rollback) says what to do.
 
-Don't go back on purpose with `remit update --tag <an older tag>`. It installs the older version on the updated database, which that version may not be able to read. The README in `deploy/vps` has the steps, under Rollback.
+To go back on purpose, let the waiting mail jobs finish first, and then restore the copies the update made. The same section has the steps. Don't go back with `remit update --tag`: it installs the older version on the updated database, which that version may not be able to read. Anything done in Remit after the update is not in the copies.

@@ -528,20 +528,142 @@ A failed update rolls itself back. The copy it restores was made once the server
 had stopped, so it holds everything stored until then. The restored files are left owned by `1000:1000`: a root-owned file on `sqlite_data`
 makes every app writer fail with `EACCES`.
 
-To go back deliberately, restore the copies the update made. After an update from
-the app they are on the updater's volume, in `/data/updater`. After `remit
-update` at a shell they are in `.update` beside `.env`. The databases are in
-`snapshots/<runId>/`, and the wrapper, compose file, `queues.json` and Caddy
-files in `host-files/<runId>/installed/`. Both stay until the next update
-succeeds or rolls back.
+To go back deliberately, restore the copies that the last update made. They hold
+what Remit had stored before that update: settings, accounts, rules, drafts and
+its list of your mail. **What was done in Remit since then is not in them.** So
+first ask everybody to finish their drafts or copy them out, and to empty the
+Outbox, also of mail that failed to send.
 
-1. Stop the stack with `remit down`.
-2. Restore the databases over `sqlite_data` as uid 1000, and remove any `-wal`
-   and `-shm` file beside the ones they replace.
-3. Copy the files from `installed/` back beside `.env`.
-4. Put the previous tag back in `.env` and run `remit restart`.
+Then check that there is a copy of the version you want. Run every command here
+from the install directory. After an update from the app:
 
-Anything done in Remit after the update is not in the copy.
+```bash
+docker compose -f docker-compose.sqlite.yml --env-file .env exec updater cat /data/updater/run.json
+docker compose -f docker-compose.sqlite.yml --env-file .env exec updater ls /data/updater/snapshots
+```
+
+After `remit update` at a shell:
+
+```bash
+cat .update/run.json
+ls .update/snapshots
+```
+
+If that says "Permission denied", put `sudo` in front of `cat`.
+
+Go on only when `outcome` is `succeeded`, `targetVersion` is the version that runs
+now, and `runId` is in the list. You go back to `fromVersion`. You need free disk
+space for three more copies of the databases.
+
+If `fromVersion` is `latest`, find out which release that was. It is the first
+[release](https://github.com/remit-mail/reader/releases) published after the time
+that the first command shows, which is in UTC. It must be older than the version
+that runs now, and the last command must show the same id twice. If not, or if
+the image is gone, stay on the version you have.
+
+```bash
+docker image inspect --format '{{.Created}}' ghcr.io/remit-mail/reader/backend:latest
+docker pull ghcr.io/remit-mail/reader/backend:vX.Y.Z
+docker image inspect --format '{{.Id}}' ghcr.io/remit-mail/reader/backend:latest ghcr.io/remit-mail/reader/backend:vX.Y.Z
+```
+
+Before you start, run `remit doctor` and repair what it reports, above all an
+account that can't sign in or whose mail server doesn't answer. Pick a quiet
+moment too: from the first step on, nobody can use Remit until the older version
+runs. Until you start step 3 of "Then go back", `remit restart --hard` brings back
+the version you have. Without `--hard`, Remit can keep answering with a 502.
+
+Let the waiting mail jobs finish first, on the version that runs now:
+
+1. Stop what sends new jobs, and leave the queue and the workers running. Leave
+   `mcp` out if you turned it off.
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env stop scheduler backend mcp
+   ```
+
+2. Read [the metrics of the queue](observability.md#metrics). Wait until
+   `remit_queue_messages` and `remit_queue_messages_in_flight` are both 0 for
+   every queue with `role="work"`.
+3. Both have to be 0 for `remit-message-mgmt-dlq` too. If they aren't, run
+   `remit redrive remit-message-mgmt-dlq` and go back to step 2.
+
+If a number doesn't get to 0, see
+[When the queue doesn't get empty](#when-the-queue-doesnt-get-empty).
+
+Then go back:
+
+1. Take out the copies, with the `runId` from `run.json`. `snapshot`, `installed`
+   and `newer` must not exist yet in the install directory. After an update from
+   the app:
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env cp updater:/data/updater/snapshots/<runId> ./snapshot
+   docker compose -f docker-compose.sqlite.yml --env-file .env cp updater:/data/updater/host-files/<runId>/installed ./installed
+   ```
+
+   After `remit update` at a shell:
+
+   ```bash
+   cp -R .update/snapshots/<runId> ./snapshot
+   cp -R .update/host-files/<runId>/installed ./installed
+   ```
+
+   Go on only when both ended without an error. If one didn't, make room on the
+   disk, remove `snapshot` and `installed`, and run both again.
+2. Stop the stack with `remit down`.
+3. Put the databases back. This deletes nothing: the newer ones move to a folder
+   `replaced-<number>` on the same volume.
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps \
+     -v "$PWD/snapshot:/copy:ro,z" --entrypoint sh volume-init -c '
+       set -e
+       from=/copy
+       ls "$from"/*
+       old=/data/sqlite/replaced-$(date +%s)
+       mkdir "$old"
+       echo "the present databases go to $old"
+       for c in "$from"/*; do
+         f=/data/sqlite/${c##*/}
+         for g in "$f" "$f-wal" "$f-shm"; do test ! -e "$g" || mv "$g" "$old"; done
+       done
+       for c in "$from"/*; do
+         f=/data/sqlite/${c##*/}
+         cp "$c" "$f"
+         chown 1000:1000 "$f"
+       done'
+   ```
+
+   Go on only when it ends without an error. If it doesn't, make room on the disk
+   and run it again. It then makes another `replaced-<number>`, and the first one
+   has the newer databases.
+4. Keep the present files in `newer`, and put the older ones back:
+
+   ```bash
+   mkdir newer &&
+   cp -R .env remit docker-compose.sqlite.yml queues.json caddy newer/ &&
+   cp -R installed/. .
+   ```
+
+   If the first `cp` fails, make room, remove `newer` and run the block again. If
+   the second one fails, run only that line again.
+5. Set `REMIT_TAG` in `.env` to the version you go back to, as `vX.Y.Z`, and run
+   `remit restart`.
+6. Once the older version works, remove `snapshot` and `installed`. They hold
+   everybody's data, and they are in the way the next time. When you are sure that
+   you stay, remove `newer` and each `replaced-<number>` too:
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps --entrypoint ls volume-init /data/sqlite
+   docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps --entrypoint rm volume-init -r /data/sqlite/replaced-<number>
+   ```
+
+If you can't finish step 3, or the older version doesn't start, you can return to
+the newer one with everything in it. Run `remit down`, and then step 3 with
+`from=/data/sqlite/replaced-<number>` in place of `from=/copy`, with the number
+that step 3 showed first. Then run `cp -R newer/. .` if you had started step 4,
+and `remit restart`. Once that works, clean up as in step 6.
 
 Don't go back with `remit update --tag <previous tag>`. It installs the older
 version on the updated database, which that version may not be able to read, and
@@ -553,14 +675,48 @@ recorded. Interrupted before anything stopped, the update is abandoned.
 Interrupted before the databases were copied, the version that ran starts again.
 Interrupted after, the gate decides. An update that goes back restores the
 database once, so what you store after that stays. An update at a shell that was
-cut off is finished the same way by the updater, by the next `remit update` or
-by `remit restart`. The lock is an `flock`, so a killed updater
-never locks its own recovery out.
+cut off is finished the same way by the updater, or by the next `remit update`,
+`remit restart`, `remit sign-in`, `remit sign-up`, `remit mcp enable` or
+`remit mcp disable`. The lock is an `flock`, so a killed updater never locks its
+own recovery out.
 
-`rollbackFailed` is the one outcome that needs you. The pre-update snapshot is
-still on the updater's volume under `snapshots/<runId>/` and the previous
-release's images are still pulled: restore the snapshot over `sqlite_data` as
-uid 1000, put the previous tag back in `.env`, and `remit restart`.
+`rollbackFailed` is the one outcome that needs you. First read `message` in
+`run.json`, and look for a folder with that `runId` in `snapshots`:
+
+- **The message says that the database must not be rolled back.** The new version
+  had passed its check. Do what the message says, and don't go back.
+- **There is no such folder.** The update ended before the copy was complete, so
+  the databases, the files and the version are as they were. Repair the cause and
+  run `remit restart`. The message can still name a copy that isn't there.
+
+In any other case the copies are there, and the previous release's images are
+still pulled. Follow the steps under "Then go back" above, with the `runId` and
+`fromVersion` from `run.json`. If that is `latest`, use `latest` in step 5: the
+previous images still have that tag, unless somebody pulled it again. The server
+is down then, so skip the part about the queue. There is no newer version to
+return to: if the older one doesn't start either, look at
+`remit logs migrate backend`.
+
+### When the queue doesn't get empty
+
+- **A number stands still.** That is normal for a quarter of an hour. A failed job
+  is tried again after five minutes, and gets three attempts.
+- **An account can't sign in, or its mail server doesn't answer.** Its jobs fail
+  one after another, so this can take very long. Run `remit restart --hard`, repair
+  the account, and start again. If you can't repair it, stay on this version.
+- **Another queue stands still for longer.** `remit logs imap-worker smtp-worker
+  account-worker` shows why. A worker that doesn't run leaves its queue as it is.
+- **Jobs come back to `remit-message-mgmt-dlq`.** `remit logs imap-worker` shows
+  why. If you can't repair the cause, empty that queue. The moves, deletes, copies
+  to Sent and calendar changes in it are then not made.
+
+  ```bash
+  docker compose -f docker-compose.sqlite.yml --env-file .env exec queue \
+    node -e 'fetch("http://127.0.0.1:9324/",{method:"POST",body:new URLSearchParams({Action:"PurgeQueue",QueueUrl:"http://localhost:9324/000000000000/remit-message-mgmt-dlq"})}).then(r=>console.log(r.status))'
+  ```
+
+Don't empty a queue with `role="work"`. `remit-mailboxes.fifo` holds more than
+syncs: the moves, deletes and folder changes that people made wait there too.
 
 ## When a release rekeys stored data
 
