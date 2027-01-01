@@ -39,11 +39,11 @@ import type { SecretsService } from "@remit/secrets-service";
 import {
 	buildMailMessage,
 	type SendResult,
+	SentToNobodyError,
 	SmtpConnectionError,
 	type SmtpGetSocket,
 	StartTlsMissingError,
 	sendMail,
-	UnreadableAddressError,
 } from "@remit/smtp-service";
 import type { AppendSentMessageEvent, SendMessageEvent } from "../events.js";
 import { smtpFailureKind } from "../failure-kind.js";
@@ -197,7 +197,7 @@ const refusalReason = ({
 	error,
 	isTransient,
 }: SendResult): string => {
-	if (error instanceof UnreadableAddressError) return error.message;
+	if (error instanceof SentToNobodyError) return error.message;
 	if (!response) return FAILED_BEFORE_SENDING;
 	return isTransient
 		? `${UNAVAILABLE} The server said: ${response}`
