@@ -322,6 +322,41 @@ describe("SQS wire protocol via the AWS SDK", () => {
 		assert.equal(Messages?.[0]?.Body, "for the next worker");
 	});
 
+	it("gives a worker the message again when the answer with it got lost", async () => {
+		const url = h.queueUrl("sync.fifo");
+		await h.client.send(new PurgeQueueCommand({ QueueUrl: url }));
+		await h.client.send(
+			new SendMessageCommand({
+				QueueUrl: url,
+				MessageBody: "lost on the way",
+				MessageGroupId: "anna",
+				MessageDeduplicationId: "lost-1",
+			}),
+		);
+
+		const receive = new ReceiveMessageCommand({
+			QueueUrl: url,
+			MessageSystemAttributeNames: ["ApproximateReceiveCount"],
+		});
+		let answers = 0;
+		receive.middlewareStack.add(
+			(next) => async (args) => {
+				const answer = await next(args);
+				answers += 1;
+				if (answers > 1) return answer;
+				throw Object.assign(new Error("socket hang up"), {
+					code: "ECONNRESET",
+				});
+			},
+			{ step: "deserialize", priority: "low" },
+		);
+		const { Messages } = await h.client.send(receive);
+
+		assert.equal(answers, 2);
+		assert.equal(Messages?.[0]?.Body, "lost on the way");
+		assert.equal(Messages?.[0]?.Attributes?.ApproximateReceiveCount, "1");
+	});
+
 	it("redrives a poison message to the DLQ after maxReceiveCount", async () => {
 		const url = h.queueUrl("work");
 		const dlqUrl = h.queueUrl("work-dlq");
