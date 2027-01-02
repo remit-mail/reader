@@ -144,6 +144,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 		maxMessages: number,
 		visibilityTimeoutSeconds: number | undefined,
 		waitSeconds: number,
+		attemptId: string | undefined,
 		isGone: () => boolean,
 	): Promise<ReturnType<QueueStore["receiveMessages"]>> => {
 		const deadline = Date.now() + waitSeconds * 1000;
@@ -153,6 +154,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 			const messages = store.receiveMessages({
 				queueName,
 				maxMessages,
+				attemptId,
 				visibilityTimeoutSeconds,
 			});
 			if (messages.length > 0 || Date.now() >= deadline || closing) {
@@ -166,6 +168,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 		action: string,
 		params: URLSearchParams,
 		host: string,
+		attemptId: string | undefined,
 		isGone: () => boolean,
 	): Promise<DispatchResult> => {
 		const requestId = randomUUID();
@@ -289,6 +292,7 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 					? undefined
 					: Number(visibilityTimeoutParam),
 				waitSeconds,
+				attemptId,
 				isGone,
 			);
 			return {
@@ -435,12 +439,14 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 			return;
 		}
 		const host = req.headers.host ?? `localhost`;
+		// The AWS SDK sends the same id when it tries a request again.
+		const attemptId = req.headers["amz-sdk-invocation-id"]?.toString();
 		readBody(req)
 			.then((body) => {
 				const params = new URLSearchParams(body);
 				const action = params.get("Action");
 				if (!action) throw new InvalidRequestError("request is missing Action");
-				return dispatch(action, params, host, () => res.destroyed);
+				return dispatch(action, params, host, attemptId, () => res.destroyed);
 			})
 			.then((result) => respond(res, result))
 			.catch((error) => respondError(res, error));

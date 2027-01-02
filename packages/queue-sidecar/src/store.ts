@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { openSqlite, type SqliteHandle } from "@remit/drizzle-service/sqlite";
-import { and, asc, count, eq, gt, lt, lte, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, gte, lt, lte, sql } from "drizzle-orm";
 import {
 	integer,
 	primaryKey,
@@ -113,6 +113,23 @@ const toQueueRecord = (row: QueueRow): QueueRecord => ({
 	contentBasedDeduplication: row.contentBasedDeduplication === 1,
 });
 
+const toReceivedMessage = (row: MessageRow): ReceivedMessage => {
+	if (row.receiptHandle === null || row.firstReceivedAt === null) {
+		throw new Error(`message ${row.messageId} was not received`);
+	}
+	return {
+		messageId: row.messageId,
+		body: row.body,
+		md5OfBody: row.md5Body,
+		receiptHandle: row.receiptHandle,
+		receiveCount: row.receiveCount,
+		sentTimestamp: row.sentAt,
+		firstReceivedTimestamp: row.firstReceivedAt,
+		groupId: row.groupId,
+		sequenceNumber: row.sequenceNumber,
+	};
+};
+
 /**
  * SQLite-backed store for the queue sidecar. Owns its own database file and
  * schema, isolated from the application and search data (ADR constraint 4).
@@ -174,6 +191,8 @@ export class QueueStore {
 				ON messages (queue_name, id);
 			CREATE INDEX IF NOT EXISTS messages_queue_group
 				ON messages (queue_name, group_id, id);
+			CREATE INDEX IF NOT EXISTS messages_queue_receipt
+				ON messages (queue_name, receipt_handle);
 			CREATE TABLE IF NOT EXISTS dedup (
 				queue_name TEXT NOT NULL,
 				dedup_id TEXT NOT NULL,
@@ -322,9 +341,15 @@ export class QueueStore {
 		this.db.insert(messages).values(message).run();
 	}
 
+	/**
+	 * `attemptId` is the same when a worker asks again because it got no answer. It
+	 * then gets the messages that were lost on the way, and that is no second
+	 * delivery: a worker takes that for a job that was cut off.
+	 */
 	receiveMessages(input: {
 		queueName: string;
 		maxMessages: number;
+		attemptId?: string;
 		visibilityTimeoutSeconds?: number;
 		now?: number;
 	}): ReceivedMessage[] {
@@ -332,8 +357,24 @@ export class QueueStore {
 		const now = input.now ?? Date.now();
 		const visibilityTimeout =
 			input.visibilityTimeoutSeconds ?? queue.visibilityTimeoutSeconds;
+		const attemptId = input.attemptId ?? randomUUID();
 
 		const received = this.db.transaction((): ReceivedMessage[] => {
+			const lost = this.db
+				.update(messages)
+				.set({ visibleAt: now + visibilityTimeout * 1000 })
+				.where(
+					and(
+						eq(messages.queueName, input.queueName),
+						// Every handle of this attempt: "0" is the character after "/".
+						gte(messages.receiptHandle, `${attemptId}/`),
+						lt(messages.receiptHandle, `${attemptId}0`),
+					),
+				)
+				.returning()
+				.all();
+			if (lost.length > 0) return lost.map(toReceivedMessage);
+
 			const picked: ReceivedMessage[] = [];
 
 			for (const candidate of this.nextCandidates(
@@ -354,31 +395,18 @@ export class QueueStore {
 					continue;
 				}
 
-				const receiptHandle = randomUUID();
-				const receiveCount = candidate.receiveCount + 1;
-				const firstReceived = candidate.firstReceivedAt ?? now;
-				this.db
+				const rows = this.db
 					.update(messages)
 					.set({
-						receiveCount,
+						receiveCount: candidate.receiveCount + 1,
 						visibleAt: now + visibilityTimeout * 1000,
-						receiptHandle,
-						firstReceivedAt: firstReceived,
+						receiptHandle: `${attemptId}/${candidate.messageId}`,
+						firstReceivedAt: candidate.firstReceivedAt ?? now,
 					})
 					.where(eq(messages.id, candidate.id))
-					.run();
-
-				picked.push({
-					messageId: candidate.messageId,
-					body: candidate.body,
-					md5OfBody: candidate.md5Body,
-					receiptHandle,
-					receiveCount,
-					sentTimestamp: candidate.sentAt,
-					firstReceivedTimestamp: firstReceived,
-					groupId: candidate.groupId,
-					sequenceNumber: candidate.sequenceNumber,
-				});
+					.returning()
+					.all();
+				picked.push(...rows.map(toReceivedMessage));
 			}
 
 			return picked;
