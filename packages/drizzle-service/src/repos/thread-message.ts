@@ -388,6 +388,13 @@ const rowConditions = (query: RowQuery): SQL | undefined =>
 		),
 	);
 
+// One folder is an equality, so an index that starts at the folder gives its mail
+// in date order. Passed as a list, SQLite walks the mail of the whole account.
+const inFolders = (mailboxIds: readonly string[]): SQL =>
+	mailboxIds.length === 1
+		? eq(threadMessageTable.mailboxId, mailboxIds[0])
+		: inList(threadMessageTable.mailboxId, mailboxIds);
+
 const rowsInFolders = (
 	query: RowQuery,
 	folders: SQL | undefined,
@@ -570,9 +577,7 @@ export class DrizzleThreadMessageRepository
 		}
 		return this.rowsByDate(
 			query,
-			mailboxIds
-				? inArray(threadMessageTable.mailboxId, [...mailboxIds])
-				: undefined,
+			mailboxIds ? inFolders(mailboxIds) : undefined,
 		);
 	}
 
@@ -705,9 +710,7 @@ export class DrizzleThreadMessageRepository
 				.where(
 					rowsInFolders(
 						rowQuery,
-						query.mailboxIds
-							? inArray(threadMessageTable.mailboxId, [...query.mailboxIds])
-							: undefined,
+						query.mailboxIds ? inFolders(query.mailboxIds) : undefined,
 					),
 				);
 			return count;
